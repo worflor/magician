@@ -101,6 +101,8 @@ a Lash skin's gallery (2026-11-29):
 3. `film.py render <scene> --stills 6` with free cameras facing him, pick frames, then `--stills` again on the
    few that need another angle. The stills are 1920x1080 and need no HUD masking.
 
+**Build 6889: the bridge loads but never arms.** console.log has `cinema_bridge: loaded in hud_replay, 8 baked path(s)`, then nothing for the arm keys; every substep shot fell back to realtime by key taps, recorded at 60 fps from the demo played at the shot's speed and cut from the slate (2026-11-29, two sessions, ten shots). The paced frames are gone but the realtime takes are clean. Typed console commands and held movement keys still reach the game on 6889; injected function keys (the bridge's F8 to F11) and mouse moves (the inspect orbit, ingame/README.md) do not. Lockstep shots and `--stills` are unaffected.
+
 Death Slam lifts heroes, not the sandbox's `hero_targetdummy`: with only dummies in reach Lash stays on the ground.
 Spawn an enemy hero bot to take (`citadel_create_unit hero_haze enemy`, then `citadel_bot_brain_disable_movement 1`
 and `citadel_bot_brain_disable_attacks 1`, with `god` on your hero). The sandbox's own dummies stand along the
