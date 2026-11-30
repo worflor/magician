@@ -199,7 +199,11 @@ Every other command:
                                                 frame's (with the probe) or a file fact, and the game's complaints no
                                                 finding predicted are listed; every outcome is added to
                                                 <reference>/<build>/witness.tsv under --pass (default: the log's folder)
-  magician pack <src_dir> <out/pakNN_dir.vpk>   deterministic single-file VPK, then lint it (with lint's options)
+  magician pack <src>... <out/pakNN_dir.vpk>    deterministic single-file VPK from folders laid out at the game's
+                                                paths and paks (several: merged; a path two sources hold with
+                                                different bytes is refused, exit 1), then lint it (with lint's options)
+  magician unpack <vpk> <out_dir> [prefix]      every file of a pak (or those under prefix) into a new or empty folder,
+                                                at its paths: what pack takes back
   magician rules [<rule>...] [--json]           list lint rules and what each means in-game, with each rule's record
                                                 on the installed build: Valve's own content it fires on (`corpus`) and
                                                 what the game confirmed or contradicted (`witness`); a code or name
@@ -509,6 +513,7 @@ fn dispatch(args: &[String]) -> R {
         Some("lint") => cmd_lint(&args[1..]),
         Some("cache") => cmd_cache(&args[1..]),
         Some("pack") => cmd_pack(&args[1..]),
+        Some("unpack") => cmd_unpack(&args[1..]),
         Some("rules") => cmd_rules(&args[1..]),
         Some("scan") => cmd_scan(&args[1..]),
         Some("footprint") => cmd_footprint(&args[1..]),
@@ -643,7 +648,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
-    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "rules", "scan", "footprint", "grade", "rubric",
+    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
     "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
 ];
 
@@ -1656,20 +1661,76 @@ fn cmd_lint(args: &[String]) -> R {
 
 fn cmd_pack(args: &[String]) -> R {
     let p = positional(args);
-    let src = PathBuf::from(p.first().ok_or("pack <src_dir> <out.vpk>")?);
-    let out = PathBuf::from(p.get(1).ok_or("pack <src_dir> <out.vpk>")?);
-    if !src.is_dir() {
-        return Err(Stop::Usage(format!("{}: no such folder (pack takes a folder laid out at the game's paths)", src.display())));
+    if p.len() < 2 {
+        return Err(Stop::Usage("pack <src_dir | pak.vpk>... <out.vpk>".into()));
     }
-    let mut files = Vec::new();
-    walk(&src, &src, &mut files).map_err(|e| format!("{}: {e}", src.display()))?;
-    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let (srcs, out) = (&p[..p.len() - 1], PathBuf::from(&p[p.len() - 1]));
+    let mut merged: std::collections::BTreeMap<String, (Vec<u8>, String)> = std::collections::BTreeMap::new();
+    let mut clashes = Vec::new();
+    for s in srcs {
+        let src = PathBuf::from(s);
+        let mut files = Vec::new();
+        if src.is_dir() {
+            walk(&src, &src, &mut files).map_err(|e| format!("{}: {e}", src.display()))?;
+        } else if src.is_file() && src.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
+            if out.exists() && updateapply::same_file(&src, &out) {
+                return Err(Stop::Usage(format!("{}: is also the output; pack into a new file", src.display())));
+            }
+            let v = open(&src)?;
+            for e in &v.entries {
+                files.push((e.path.clone(), v.read(e).map_err(|x| format!("{}: {}: {x}", src.display(), e.path))?));
+            }
+        } else {
+            return Err(Stop::Usage(format!("{}: no such folder or pak (pack takes folders laid out at the game's paths, or paks)", src.display())));
+        }
+        for (path, bytes) in files {
+            match merged.get(&path) {
+                Some((had, from)) if *had != bytes => clashes.push(format!("{path} ({from} and {})", src.display())),
+                Some(_) => {}
+                None => {
+                    merged.insert(path, (bytes, src.display().to_string()));
+                }
+            }
+        }
+    }
+    if !clashes.is_empty() {
+        let n = clashes.len();
+        clashes.truncate(10);
+        return Err(Stop::Broken(format!("{n} path(s) are in two sources with different bytes, and a pak holds one: {}", clashes.join("; "))));
+    }
+    let files: Vec<(String, Vec<u8>)> = merged.into_iter().map(|(k, (b, _))| (k, b)).collect();
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     vpk::write(&out, &files).map_err(|e| format!("{}: {e}", out.display()))?;
     say!("packed {} files -> {}", files.len(), out.display());
     lint_vpk(&out, args)
+}
+
+fn cmd_unpack(args: &[String]) -> R {
+    let p = positional(args);
+    let vp = PathBuf::from(p.first().ok_or("unpack <vpk> <out_dir> [prefix]")?);
+    let out = PathBuf::from(p.get(1).ok_or("unpack <vpk> <out_dir> [prefix]")?);
+    let prefix = p.get(2).map(|s| s.as_str()).unwrap_or("");
+    let v = open(&vp)?;
+    if out.is_dir() && std::fs::read_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?.next().is_some() {
+        return Err(Stop::Usage(format!("{}: not empty; unpack writes into a new or empty folder", out.display())));
+    }
+    let mut n = 0;
+    for e in v.entries.iter().filter(|e| e.path.starts_with(prefix)) {
+        let rel = Path::new(&e.path);
+        if e.path.contains(':') || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return Err(Stop::Broken(format!("{}: {} is not a path inside a folder; nothing more written", vp.display(), e.path)));
+        }
+        let dst = out.join(rel);
+        if let Some(dir) = dst.parent() {
+            std::fs::create_dir_all(dir).map_err(|x| format!("{}: {x}", dir.display()))?;
+        }
+        std::fs::write(&dst, v.read(e).map_err(|x| format!("{}: {}: {x}", vp.display(), e.path))?).map_err(|x| format!("{}: {x}", dst.display()))?;
+        n += 1;
+    }
+    say!("unpacked {n} files -> {}", out.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {

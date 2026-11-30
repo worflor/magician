@@ -1394,6 +1394,38 @@ fn material_diff_holds_one_number_as_one_and_names_what_it_was_given() {
 }
 
 #[test]
+fn pack_merges_paks_and_unpack_gives_back_the_same_files() {
+    let d = scratch("merge");
+    let (a, b, clash) = (d.join("pak10_dir.vpk"), d.join("pak11_dir.vpk"), d.join("pak12_dir.vpk"));
+    vpk::write(&a, &[("materials/a/skin.txt".into(), b"skin".to_vec()), ("materials/shared.txt".into(), b"same".to_vec())]).unwrap();
+    vpk::write(&b, &[("materials/b/kit.txt".into(), b"kit".to_vec()), ("materials/shared.txt".into(), b"same".to_vec())]).unwrap();
+    vpk::write(&clash, &[("materials/a/skin.txt".into(), b"another skin".to_vec())]).unwrap();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let out = d.join("release").join("pak10_dir.vpk");
+    let o = magician(&d, &["pack", &s(&a), &s(&b), &s(&out)]);
+    assert!(text(&o).contains("packed 3 files"), "{}", text(&o));
+    let v = vpk::Vpk::open(&out).unwrap();
+    let mut got: Vec<_> = v.entries.iter().map(|e| (e.path.clone(), v.read(e).unwrap())).collect();
+    got.sort();
+    assert_eq!(got, vec![("materials/a/skin.txt".into(), b"skin".to_vec()), ("materials/b/kit.txt".into(), b"kit".to_vec()), ("materials/shared.txt".into(), b"same".to_vec())]);
+    let o = magician(&d, &["pack", &s(&a), &s(&clash), &s(&d.join("bad_dir.vpk"))]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("materials/a/skin.txt") && !d.join("bad_dir.vpk").exists(), "{}", text(&o));
+    let o = magician(&d, &["pack", &s(&a), &s(&a)]);
+    assert_eq!(o.status.code(), Some(2), "a pak packed over itself: {}", text(&o));
+    let un = d.join("unpacked");
+    let o = magician(&d, &["unpack", &s(&out), &s(&un)]);
+    assert!(text(&o).contains("unpacked 3 files"), "{}", text(&o));
+    assert_eq!(std::fs::read(un.join("materials").join("b").join("kit.txt")).unwrap(), b"kit");
+    let o = magician(&d, &["unpack", &s(&out), &s(&un)]);
+    assert_eq!(o.status.code(), Some(2), "never over a folder with files in it: {}", text(&o));
+    let again = d.join("again_dir.vpk");
+    magician(&d, &["pack", &s(&un), &s(&again)]);
+    assert_eq!(std::fs::read(&again).unwrap(), std::fs::read(&out).unwrap(), "unpack then pack is the same pak, byte for byte");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_file_or_folder_that_is_not_what_was_asked_for_is_named() {
     // seen dogfooding: "io: failed to fill whole buffer" for an empty pak, an `os error 3` with no path from pack, and
     // a mistyped --fairplay view refused only after the whole mesh report

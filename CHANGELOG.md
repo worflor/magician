@@ -10,6 +10,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - An in-game session refuses to film when the mod's own pak is not the installed one (`--as-installed` films it anyway), so a proof can no longer be recorded against bytes the pass never saw.
 - The harness waits, typing nothing, while a person has another window in front, and types no key into it: a command cut off part-way is wiped and typed again.
 - `@clean` and `@hud` in scenarios: frames with no HUD at all, the health dial included. The stock `angles` and `motion` passes use it.
+- `magician pack` takes several folders and paks and merges them into one (a path two hold with different bytes is refused); `magician unpack` takes a pak apart into a folder. Folding an add-on pak into a release no longer needs a hand-written extractor.
 - `film.py render` and `make` build the cinema pak themselves when it was built on another game build or for other scenes.
 
 ## 0.4.0 (2026-11-27)
