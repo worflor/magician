@@ -117,6 +117,35 @@ class Status(unittest.TestCase):
         self.assertIsNone(S.slot_of(rows, "example_showcase"), "a scene map is not a pak slot")
         self.assertIsNone(S.slot_of(rows, "nobody"))
 
+    def test_the_mods_own_paks_are_its_list_else_the_ones_beside_it(self):
+        d = tempfile.mkdtemp()
+        try:
+            write(os.path.join(d, "mod.toml"), '[mod]\nslug = "example-skin"\n')
+            write(os.path.join(d, "pak33_dir.vpk"), "beside")
+            write(os.path.join(d, "notes.vpk"), "not a pak slot")
+            self.assertEqual(S.read_mod(os.path.join(d, "mod.toml"))["paks"], [os.path.join(d, "pak33_dir.vpk")])
+            write(os.path.join(d, "mod.toml"), '[mod]\nslug = "example-skin"\npaks = ["build/pak10_dir.vpk"]\n')
+            self.assertEqual(S.read_mod(os.path.join(d, "mod.toml"))["paks"], [os.path.join(d, "build", "pak10_dir.vpk")],
+                             "a [mod] paks list wins over what lies beside it")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_mod_pak_that_is_not_the_installed_one_is_named(self):
+        d = tempfile.mkdtemp()
+        try:
+            mine = os.path.join(d, "pak12_dir.vpk")
+            write(mine, "the build in the folder")
+            rows = S.status_rows(STATUS)
+            stale = S.not_installed([mine], rows, ["example_skin", "example_voice"])
+            self.assertEqual(stale, [(mine, S.crc_of(mine), ["pak06_dir.vpk 0a0455ab", "pak12_dir.vpk c7387a19"])])
+            same = rows[:2] + [("pak12_dir.vpk", S.crc_of(mine), "example_skin", "installed")] + rows[3:]
+            self.assertEqual(S.not_installed([mine], same, ["example_skin", "example_voice"]), [])
+            self.assertEqual(S.not_installed([], rows, ["example_skin"]), [], "a mod with no pak of its own has nothing to check")
+            self.assertEqual(S.not_installed([os.path.join(d, "missing_dir.vpk")], rows, ["example_skin"]), [],
+                             "a listed pak that is not built yet is doctor's business, not the session's")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_the_command_line_refuses_what_it_does_not_know(self):
         for argv in (["up"], ["bogus"], ["up", "--out"], ["up", "--out", "x", "--frobnicate"], ["up", "--out", "x", "--pak", "a", "--vanilla"]):
             with self.assertRaises(S.Stop, msg=argv) as e:

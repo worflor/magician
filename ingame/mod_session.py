@@ -3,7 +3,7 @@ select the hero, run scenarios and timed takes, film a SourceTV take from free c
 back, cut contact sheets. Standard library only; no Git Bash.
 
     python -I mod_session.py up     --out DIR [--mod DIR|mod.toml] [--pak FILE [--as pakNN_dir.vpk] [--force]] [--vanilla]
-                                [--restore] [--holder NAME] [--map NAME | --menu] [--hero HERO | --no-hero] [--no-tv] [--wait SECS]
+                                [--restore] [--as-installed] [--holder NAME] [--map NAME | --menu] [--hero HERO | --no-hero] [--no-tv] [--wait SECS]
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
     python -I mod_session.py film   --out DIR <shots.txt> [--take FILE.dem] [--marks marks.tsv] [--w0 SECS] [--load]
@@ -36,7 +36,10 @@ vanilla pass, and `--restore` puts back at `down` exactly the paks that were the
 `down` compares `magician install --status` with the one taken before); a --pak put into a slot that was free is
 uninstalled again at `down`. `--force` (only with --pak and --restore) installs a pak that lint refuses, to look at
 what the game does with it; the session still takes it out at the end. Without --pak or --vanilla nothing is
-installed: what is in the addons folder is what is filmed (listed in <out>/installed_before.txt).
+installed: what is in the addons folder is what is filmed (listed in <out>/installed_before.txt). The mod's own paks
+([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the installed bytes:
+when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing about them.
+`--as-installed` films what is installed anyway, and `up` says so.
 
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
 this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
@@ -100,10 +103,16 @@ def read_mod(path):
     slug = m.get("slug") or os.path.basename(os.path.dirname(os.path.abspath(path)))
     ing = d.get("ingame", {}) if isinstance(d.get("ingame"), dict) else {}
     passes = ing.get("pass", [])
-    return {"toml": os.path.abspath(path), "dir": os.path.dirname(os.path.abspath(path)), "slug": slug,
+    here = os.path.dirname(os.path.abspath(path))
+    listed = m.get("paks")
+    if isinstance(listed, str):
+        listed = [listed]
+    paks = ([os.path.normpath(os.path.join(here, p)) for p in listed] if listed
+            else sorted(glob.glob(os.path.join(here, "pak[0-9][0-9]_dir.vpk"))))
+    return {"toml": os.path.abspath(path), "dir": here, "slug": slug,
             "owner": slug.replace("-", "_"), "owners": [slug.replace("-", "_")] + list(m.get("owners", [])),
             "hero": m.get("hero") or None, "holder": ing.get("holder"), "map": ing.get("map"),
-            "pass": [passes] if isinstance(passes, str) else list(passes)}
+            "pass": [passes] if isinstance(passes, str) else list(passes), "paks": paks}
 
 
 def resolve_item(name, mod_dir=None):
@@ -149,6 +158,18 @@ def crc_of(path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             c = zlib.crc32(chunk, c)
     return "%08x" % c
+
+
+def not_installed(paks, rows, owners):
+    held = [(n, c) for n, c, own, _ in rows if own in owners and re.fullmatch(r"pak\d\d_dir\.vpk", n)]
+    out = []
+    for p in paks:
+        if not os.path.isfile(p):
+            continue
+        crc = crc_of(p)
+        if all(c != crc for _, c in held):
+            out.append((p, crc, sorted(f"{n} {c}" for n, c in held)))
+    return out
 
 
 def magician_exe():
@@ -340,6 +361,17 @@ def _up(st, o, mod):
     elif o.get("vanilla"):
         uninstall_mod(st, holder, bool(o.get("restore")))
         st["vanilla"] = True
+    else:
+        stale = not_installed(mod["paks"], rows, st["owners"])
+        if stale and not o.get("as-installed"):
+            raise Stop(4, "the mod's own pak is not the one installed, so this pass would film other bytes: "
+                       + "; ".join(f"{os.path.basename(p)} crc {c} (installed for {', '.join(st['owners'])}: "
+                                   f"{', '.join(h) or 'nothing'})" for p, c, h in stale)
+                       + ". Install it (magician install <pak> --mod " + st["owner"] + "), film it once with --pak, "
+                       "or pass --as-installed to film what is installed on purpose")
+        for p, c, h in stale:
+            say(f"AS INSTALLED: {os.path.basename(p)} crc {c} is not installed; filming {', '.join(h) or 'nothing of the mod'}")
+        st["stale"] = [{"pak": p, "crc": c, "installed": h} for p, c, h in stale]
     save(st)
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
     game_map = None if o.get("menu") else (o.get("map") or mod["map"] or "new_player_basics")
@@ -374,13 +406,15 @@ def _up(st, o, mod):
             raise Stop(1, "the map never reached GameInProgress")
         time.sleep(3)
     con = C.Console(st["key"])
-    deadline = time.time() + (120 if not game_map else 30)   # the menu answers once it has finished loading
+    deadline = time.time() + 120
     while True:
         C.release_stuck()
-        C.focus_game()
+        C.ensure_focus()
         try:
             con.probe()
             break
+        except C.FocusLost as e:
+            raise Stop(1, f"the game never came back to the front: {e}")
         except RuntimeError:
             if time.time() > deadline:
                 raise Stop(1, "the console does not answer")
@@ -694,7 +728,7 @@ def warning_lines(hits, vanilla, have_base, limit=40):
 
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
           "--take", "--marks", "--w0", "--actor", "--fps"}
-FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe"}
+FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed"}
 VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where")
 
 

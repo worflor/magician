@@ -80,10 +80,19 @@ def console_key():
         return "grave"
 
 
+class FocusLost(RuntimeError):
+    pass
+
+
+_FRONT = {"hwnd": 0}
+
+
 def press(name, up):
     """One key down or up, as hardware sends it."""
     if name not in SC:
         raise ValueError(f"no key named {name!r}")
+    if not up and _FRONT["hwnd"] and not D().in_front(_FRONT["hwnd"]):
+        raise FocusLost(f"the game is not in front ({_describe(D().foreground())} is); key {name} not sent")
     D().key(name, up)
 
 
@@ -191,6 +200,7 @@ def focus_game():
         time.sleep(0.4)
     if not D().in_front(hwnd):
         sys.exit("console: could not bring the Deadlock window to the front; in front: " + _describe(D().foreground()))
+    _FRONT["hwnd"] = hwnd
     return hwnd
 
 
@@ -216,14 +226,52 @@ def release_held():
     HELD.clear()
 
 
+FRONT_PATIENCE = float(os.environ.get("MAGICIAN_FOCUS_PATIENCE", "600"))
+
+
+def wait_for_front(patience=None, poll=1.0, retake=15.0):
+    patience = FRONT_PATIENCE if patience is None else patience
+    start, said, asked = time.time(), False, 0.0
+    while True:
+        hwnd = game_window()
+        if hwnd and D().in_front(hwnd):
+            guard()
+            _FRONT["hwnd"] = hwnd
+            if said:
+                print(f"console: the game is in front again after {time.time() - start:.0f} s; carrying on")
+            return hwnd
+        if not said:
+            print(f"console: waiting for the game window: {_describe(D().foreground())} is in front (someone using "
+                  f"the computer?); nothing is typed until the game is back in front (up to {patience:.0f} s)")
+            said = True
+        if time.time() - start > patience:
+            raise FocusLost(f"the game stayed behind {_describe(D().foreground())} for {patience:.0f} s")
+        if hwnd and time.time() - asked > retake:
+            asked = time.time()
+            D().bring_forward(hwnd, 1)
+        time.sleep(poll)
+
+
 def ensure_focus():
     """Cheap check before each command or key: one call when the game is already in front."""
     hwnd = game_window()
     if hwnd and D().in_front(hwnd):
         guard()
+        _FRONT["hwnd"] = hwnd
         return
     print(f"console: the game lost the foreground to {_describe(D().foreground())}; taking it back")
-    focus_game()
+    if not hwnd:
+        sys.exit("console: no Deadlock window")
+    guard()
+    deadline, tries = time.time() + FOCUS_WAIT, 0
+    while time.time() < deadline and not D().in_front(hwnd):
+        tries += 1
+        D().bring_forward(hwnd, tries)
+        time.sleep(0.4)
+    if D().in_front(hwnd):
+        _FRONT["hwnd"] = hwnd
+        return
+    wait_for_front()
 
 
 def log_size():
@@ -301,7 +349,7 @@ class Console:
             if attempt == 1:
                 self._track(None)      # forget any tracked state and read the screen again
                 release_stuck()
-                focus_game()
+                ensure_focus()
         raise RuntimeError("commands do not reach the game's console (the probe never appeared in console.log)")
 
     def set_open(self, want):
@@ -322,6 +370,25 @@ class Console:
             raise RuntimeError(f"console would not {'open' if want else 'close'}")
 
     def run(self, cmd):
+        for attempt in range(3):
+            try:
+                if attempt:
+                    self._wipe(len(cmd) + 4)
+                self._run(cmd)
+                return
+            except FocusLost as e:
+                if attempt == 2:
+                    raise
+                print(f"console: {e}")
+                wait_for_front()
+
+    def _wipe(self, n):
+        ensure_focus()
+        self.set_open(True)
+        for _ in range(n):
+            tap("backspace", 0.005)
+
+    def _run(self, cmd):
         ensure_focus()
         self.set_open(True)
         type_text(cmd)
@@ -390,6 +457,21 @@ def _run_script(lines, key, out_dir, probe):
             except Exception as e:   # the evidence is a courtesy; the failure is what matters
                 print(f"console: could not save the failure shots ({e})")
             raise
+    try:
+        _directives(lines, con, state, proven, out_dir)
+    finally:
+        if state.get("clean"):
+            try:
+                con.run(UNCLEAN)
+                print("console: the HUD is drawn again (the script ended under @clean)")
+            except RuntimeError as e:
+                print(f"console: could not draw the HUD again ({e}); `r_drawpanorama 1` puts it back")
+
+
+CLEAN, UNCLEAN = "r_drawpanorama 0", "r_drawpanorama 1"
+
+
+def _directives(lines, con, state, proven, out_dir):
     variables = {}
     script_start = log_size()
     for raw in lines:
@@ -462,7 +544,15 @@ def _run_script(lines, key, out_dir, probe):
                         continue
                     subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
                                     os.path.join(out_dir, tag, f"{tag}_{int(deg):03d}.png")], check=True)
+            elif op == "clean":
+                proven()
+                con.run("citadel_hud_visible 0;" + CLEAN)
+                state["clean"] = True
+            elif op == "hud":
+                con.run(UNCLEAN + ";citadel_hud_visible 1")
+                state["clean"] = False
             elif op == "mouse":   # @mouse <dx> <dy> [seconds]: relative move, spread over the time (inspect orbit)
+                ensure_focus()
                 dx, dy = int(parts[1]), int(parts[2])
                 secs = float(parts[3]) if len(parts) > 3 else 0.0
                 steps = max(1, int(secs * 60))
@@ -474,6 +564,7 @@ def _run_script(lines, key, out_dir, probe):
                     if steps > 1:
                         time.sleep(secs / steps)
             elif op == "wheel":   # @wheel <notches>: mouse wheel, + away from you
+                ensure_focus()
                 D().wheel(int(parts[1]))
             elif op == "key":
                 ensure_focus()

@@ -6,6 +6,11 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 - A ranked-safe skin's grade label says `· ranked-safe`, as a freeform one says `· freeform`.
 - `magician bundle --target divine` writes a Divine Skins upload kit from the same `bundle.json`.
+- **Judgement changed in M111 (and every rule that reads the hero's skin).** A material that extends Valve's body material and keeps its name (`lash_body_ext`) is the hero's skin, so a skin's own cut-away shins no longer read as floating parts. Re-run `lint` on skins that add to the body.
+- An in-game session refuses to film when the mod's own pak is not the installed one (`--as-installed` films it anyway), so a proof can no longer be recorded against bytes the pass never saw.
+- The harness waits, typing nothing, while a person has another window in front, and types no key into it: a command cut off part-way is wiped and typed again.
+- `@clean` and `@hud` in scenarios: frames with no HUD at all, the health dial included. The stock `angles` and `motion` passes use it.
+- `film.py render` and `make` build the cinema pak themselves when it was built on another game build or for other scenes.
 
 ## 0.4.0 (2026-11-27)
 

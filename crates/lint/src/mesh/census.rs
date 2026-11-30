@@ -600,6 +600,10 @@ pub struct Census {
     pub reach: f64,
 }
 
+pub fn is_skin_stem(stem: &str) -> bool {
+    stem.contains("skin") || stem.split('_').skip(1).any(|w| matches!(w, "body" | "head" | "face"))
+}
+
 /// Barycentric coordinates of p (on or near triangle a, b, c).
 pub fn barycentric(p: V3, a: V3, b: V3, c: V3) -> [f64; 3] {
     let (v0, v1, v2) = (v3::sub(b, a), v3::sub(c, a), v3::sub(p, a));
@@ -685,10 +689,8 @@ impl Census {
                 c.materials.insert(s.material.clone(), m);
             }
         }
-        // The hero's skin: Valve names it <hero>_body / _head / _face / _skin.
         for m in c.materials.keys() {
-            let st = stem(m);
-            if st.ends_with("_body") || st.ends_with("_head") || st.ends_with("_face") || st.contains("skin") {
+            if is_skin_stem(stem(m)) {
                 c.skin_materials.insert(m.clone());
             }
         }

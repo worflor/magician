@@ -90,12 +90,8 @@ def stills_of(frames, n):
     return [frames[i] for i in idx]
 
 
-def write_chains(scenes, stills=0):
-    os.makedirs(CHAIN_DIR, exist_ok=True)
-    for f in os.listdir(CHAIN_DIR):   # the pak carries only the scenes being built
-        if f.endswith(".cfg"):
-            os.remove(os.path.join(CHAIN_DIR, f))
-    written, bridge_paths = [], []
+def chain_files(scenes, stills=0):
+    files, bridge_paths = {}, []
     for sc in scenes:
         for shot in sc.all_shots():
             if shot.card is not None:   # cards are drawn by the encoder: nothing to film
@@ -110,22 +106,41 @@ def write_chains(scenes, stills=0):
                                          "fps_max": PACED_FPS} if shot.mode() == "substep" else {}),
                                      "samples": [[round(f.pos[0], 2), round(f.pos[1], 2), round(f.pos[2], 2),
                                                   round(f.pitch, 3), round(f.yaw, 3)] for f in fr]})
-            text = chain_text(sc, shot, fr, realtime=rt)
-            path = os.path.join(CHAIN_DIR, chain_name(sc, shot) + ".cfg")
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
-            written.append(path)
+            files[chain_name(sc, shot) + ".cfg"] = chain_text(sc, shot, fr, realtime=rt)
             if stills:
                 # stills: frames placed by seeking (each still is its own tick), so their chain has no steps
                 st = stills_of(fr, stills)
                 lines = [f'alias cin_next "cs_0"']
                 for i, f_ in enumerate(st):
                     lines.append(f'alias cs_{i} "{f_.spec_goto()};alias cin_next cs_{i + 1}"')
-                with open(os.path.join(CHAIN_DIR, chain_name(sc, shot) + "_stills.cfg"), "w", encoding="utf-8", newline="\n") as f:
-                    f.write("\n".join(lines) + "\n")
+                files[chain_name(sc, shot) + "_stills.cfg"] = "\n".join(lines) + "\n"
+    return files, bridge_paths
+
+
+def chains_fingerprint(files, bridge_paths):
+    import hashlib
+    h = hashlib.sha256()
+    for name in sorted(files):
+        h.update(name.encode() + b"\0" + files[name].encode() + b"\0")
+    h.update(json.dumps(bridge_paths, separators=(",", ":")).encode())
+    return h.hexdigest()
+
+
+def write_chains(scenes, stills=0):
+    os.makedirs(CHAIN_DIR, exist_ok=True)
+    for f in os.listdir(CHAIN_DIR):   # the pak carries only the scenes being built
+        if f.endswith(".cfg"):
+            os.remove(os.path.join(CHAIN_DIR, f))
+    files, bridge_paths = chain_files(scenes, stills)
+    written = []
+    for name, text in files.items():
+        path = os.path.join(CHAIN_DIR, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        written.append(path)
     with open(BRIDGE_PATHS, "w", encoding="utf-8", newline="\n") as f:
         json.dump(bridge_paths, f, separators=(",", ":"))
-    return written
+    return written, chains_fingerprint(files, bridge_paths)
 
 
 def bridge_index():
@@ -139,12 +154,38 @@ def bridge_index():
 
 
 def build(scenes, stills=0):
-    write_chains(scenes, stills)
+    from session import PAK
+    _, fp = write_chains(scenes, stills)
     r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "cinema.py"), "build"], capture_output=True, text=True)
     tail = (r.stdout.strip().splitlines() or [""])[-1]
     if r.returncode != 0:
         raise RuntimeError(f"cinema pak build failed: {r.stdout[-1500:]}{r.stderr[-500:]}")
+    with open(PAK + ".built", "w", encoding="utf-8") as f:
+        json.dump({"build": gamepaths.build(), "chains": fp}, f)
     return tail
+
+
+def stale_pak(scenes, stills=0):
+    from session import PAK
+    if not os.path.isfile(PAK):
+        return "it was never built"
+    try:
+        with open(PAK + ".built", encoding="utf-8") as f:
+            stamp = json.load(f)
+    except (OSError, ValueError):
+        return "it has no build stamp (built before stamps)"
+    if stamp.get("build") != gamepaths.build():
+        return f"it was built on game build {stamp.get('build')}, the game is {gamepaths.build()}"
+    if stamp.get("chains") != chains_fingerprint(*chain_files(scenes, stills)):
+        return "it was built for other scenes, shots or --stills"
+    return None
+
+
+def ensure_built(scenes, stills=0, say=print):
+    why = stale_pak(scenes, stills)
+    if why:
+        say(f"the cinema pak is out of date ({why}): building it")
+        say(build(scenes, stills))
 
 
 # ---- the plan (dry run) ---------------------------------------------------------------------------------------
@@ -1481,6 +1522,7 @@ def main(a):
     if a[0] in ("build", "make"):
         print(build(scenes, stills))
     if a[0] in ("render", "make"):
+        ensure_built(scenes, stills)
         route = opt("--route", "console" if stills else "keys")
         if len(scenes) == 1:
             render(scenes[0], only, stills, route=route)

@@ -77,6 +77,40 @@ def load(text, scene_extra=""):
     return scn.load(p)
 
 
+class PakFreshness(unittest.TestCase):
+    def setUp(self):
+        import session
+        self.pak = session.PAK
+        self.saved = film.gamepaths.build
+        film.gamepaths.build = lambda *a, **k: 6883
+        self.scene = load('[[shot]]\nlength = 0.25\ntick = 1000\n[shot.camera]\npreset = "chase"\nactor = "maid"\n'
+                          '[actors]\nmaid = "Lash"\n')
+
+    def tearDown(self):
+        film.gamepaths.build = self.saved
+        for p in (self.pak, self.pak + ".built"):
+            if os.path.exists(p):
+                os.remove(p)
+
+    def stamp(self, build, scenes, stills=0):
+        open(self.pak, "wb").write(b"a pak")
+        with open(self.pak + ".built", "w") as f:
+            json.dump({"build": build, "chains": film.chains_fingerprint(*film.chain_files(scenes, stills))}, f)
+
+    def test_a_pak_for_these_scenes_on_this_build_is_used_as_it_is(self):
+        self.stamp(6883, [self.scene])
+        self.assertIsNone(film.stale_pak([self.scene]))
+
+    def test_every_other_pak_is_named_stale_with_the_reason(self):
+        self.assertIn("never built", film.stale_pak([self.scene]))
+        self.stamp(6880, [self.scene])
+        self.assertIn("6880", film.stale_pak([self.scene]))
+        self.stamp(6883, [self.scene], stills=3)
+        self.assertIn("other scenes", film.stale_pak([self.scene]), "a stills build carries other chains")
+        os.remove(self.pak + ".built")
+        self.assertIn("no build stamp", film.stale_pak([self.scene]))
+
+
 class ShotLanguage(unittest.TestCase):
     def test_real_time_is_two_ticks_a_frame(self):
         sc = load('[[shot]]\nlength = 1\ntick = 1000\n[shot.camera]\ntype = "fixed"\npos = [0, -300, 60]\nlook = "Lash"\n')

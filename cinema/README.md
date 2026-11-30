@@ -84,7 +84,27 @@ Write, `check`, watch the `animatic`, fix; then `--stills 3` for the real light 
 shots you changed); `photomatic` to see them at the film's timing with the music (the cut to approve); then `make`.
 `make` is `build` (the alias chains into pak90), `render` and `encode`, which `film.py --help` lists one by one with
 `lossy` (the preview and phone copies again from the master). A stills pass of a 30 s scene is about 7 minutes in
-game; a full render of it about 12 (0.3-0.5 s a lockstep frame, 0.25 s a paced frame, 20 s a change of take).
+game; a full render of it about 12 (0.3-0.5 s a lockstep frame, 0.25 s a paced frame, 20 s a change of take). `render` and `make` build the pak first by themselves when the one on disk was built on another game build or for other scenes, shots or `--stills` (its stamp is `pak90_dir.vpk.built`): an old one failed lint on a new build and was refused mid-render.
+
+### A mod's gallery from its pass
+
+Store stills of a skin in action come from a SourceTV take, not from the pass's own screenshots: the inspect orbit
+plays no ability (README of `ingame/`), and the gameplay camera only ever sees the hero's back. The route that made
+a Lash skin's gallery (2026-11-29):
+
+1. Stage the take with `mod_session.py all` and a scenario of beats on a street worth seeing (every session records
+   SourceTV): the idle, a shot and a reload, each ability once, a few seconds apart. Use `@clean`, so even the
+   recorded HUD state is clean.
+2. `track.py list <take>` names the actors; the take's track file lists every cast with its tick
+   (`"abilities"`), and the pawn samples say where the hero stood and when he left the ground. Anchor shots to
+   those ticks (`tick = "cast flog -4"`, or a number read off the samples) rather than guessing from wall time.
+3. `film.py render <scene> --stills 6` with free cameras facing him, pick frames, then `--stills` again on the
+   few that need another angle. The stills are 1920x1080 and need no HUD masking.
+
+Death Slam lifts heroes, not the sandbox's `hero_targetdummy`: with only dummies in reach Lash stays on the ground.
+Spawn an enemy hero bot to take (`citadel_create_unit hero_haze enemy`, then `citadel_bot_brain_disable_movement 1`
+and `citadel_bot_brain_disable_attacks 1`, with `god` on your hero). The sandbox's own dummies stand along the
+streets and end up in wide shots; frame or crop past them.
 
 ### Time
 

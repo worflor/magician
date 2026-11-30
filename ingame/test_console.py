@@ -1,0 +1,156 @@
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import console as C  # noqa: E402
+
+GAME, BROWSER = 7, 9
+
+
+class Display:
+    def __init__(self):
+        self.front = GAME
+        self.sent = []
+        self.steal_after = None
+        self.give_back_after = None
+        self.polls = 0
+
+    def in_front(self, hwnd):
+        if self.give_back_after is not None and self.front == BROWSER:
+            self.polls += 1
+            if self.polls > self.give_back_after:
+                self.front = GAME
+        return self.front == hwnd
+
+    def foreground(self):
+        return self.front
+
+    def describe(self, hwnd):
+        return "Deadlock" if hwnd == GAME else "a browser"
+
+    def find_window(self):
+        return GAME
+
+    def bring_forward(self, hwnd, tries):
+        pass
+
+    def key(self, name, up):
+        self.sent.append((name if up or self.front == GAME else "LEAKED " + name, up))
+        if up and self.steal_after is not None and len([k for k in self.sent if not k[1]]) >= self.steal_after:
+            self.front = BROWSER
+            self.steal_after = None
+
+    def keys(self, names, up):
+        for n in names:
+            self.key(n, up)
+
+
+class Focus(unittest.TestCase):
+    def setUp(self):
+        self.d = Display()
+        self.saved = (C.D, C.guard, C.console_open, C.time.sleep, dict(C._FRONT))
+        C.D = lambda: self.d
+        C.guard = lambda: GAME
+        self.open = [False]
+
+        def toggled(name=None):
+            return self.open[0]
+        C.console_open = toggled
+        C.time.sleep = lambda s: None
+        C._FRONT["hwnd"] = GAME
+
+    def tearDown(self):
+        C.D, C.guard, C.console_open, C.time.sleep, front = self.saved
+        C._FRONT.clear()
+        C._FRONT.update(front)
+
+    def downs(self):
+        return [n for n, up in self.d.sent if not up]
+
+    def test_a_key_down_is_refused_while_another_window_is_in_front_and_a_key_up_still_goes(self):
+        self.d.front = BROWSER
+        with self.assertRaises(C.FocusLost):
+            C.press("a", False)
+        C.press("a", True)
+        self.assertEqual(self.d.sent, [("a", True)], "nothing typed into the browser; the key-up is sent")
+
+    def test_waiting_for_the_game_says_so_and_returns_when_it_is_back(self):
+        self.d.front = BROWSER
+        self.d.give_back_after = 5
+        self.assertEqual(C.wait_for_front(patience=60), GAME)
+        self.assertEqual(self.d.sent, [], "nothing is typed while waiting")
+
+    def test_a_person_who_never_hands_back_ends_the_wait(self):
+        self.d.front = BROWSER
+        clock = [0.0]
+        saved = C.time.time
+        C.time.time = lambda: clock.__setitem__(0, clock[0] + 1) or clock[0]
+        try:
+            with self.assertRaises(C.FocusLost):
+                C.wait_for_front(patience=30)
+        finally:
+            C.time.time = saved
+
+    def test_a_command_cut_off_by_a_browser_is_wiped_and_typed_again_never_into_the_browser(self):
+        con = C.Console.__new__(C.Console)
+        con.key, con.blind = "grave", None
+
+        def tap_console(name, hold=0.03):
+            C.press(name, False)
+            C.press(name, True)
+            if name == "grave":
+                self.open[0] = not self.open[0]
+        saved_tap = C.tap
+        C.tap = tap_console
+        try:
+            self.d.steal_after = 4
+            self.d.give_back_after = 3
+            con.run("god")
+        finally:
+            C.tap = saved_tap
+        self.assertFalse(any(n.startswith("LEAKED") for n, _ in self.d.sent), self.d.sent)
+        typed = "".join(n for n in self.downs() if len(n) == 1)
+        self.assertTrue(typed.endswith("god"), typed)
+        self.assertIn("backspace", self.downs(), "the half-typed line is wiped before the retry")
+        self.assertEqual(self.downs()[-2:], ["enter", "grave"], "entered, then the console closed")
+
+
+class Clean(unittest.TestCase):
+    class Con:
+        def __init__(self, fail_on=None):
+            self.ran, self.fail_on = [], fail_on
+
+        def run(self, cmd):
+            if cmd == self.fail_on:
+                raise RuntimeError("the scenario broke here")
+            self.ran.append(cmd)
+
+    def script(self, lines, con):
+        saved = (C.Console, C.release_stuck, C.focus_game, C.release_held, C.time.sleep)
+        C.Console = lambda key: con
+        C.release_stuck = C.focus_game = C.release_held = lambda: None
+        C.time.sleep = lambda s: None
+        try:
+            C.run_script(lines, "grave", ".", probe=False)
+        finally:
+            C.Console, C.release_stuck, C.focus_game, C.release_held, C.time.sleep = saved
+
+    def test_clean_then_hud_draws_it_again_once(self):
+        con = self.Con()
+        self.script(["@clean", "god", "@hud"], con)
+        self.assertEqual(con.ran, ["citadel_hud_visible 0;r_drawpanorama 0", "god", "r_drawpanorama 1;citadel_hud_visible 1"])
+
+    def test_a_script_that_ends_or_breaks_under_clean_puts_the_hud_back(self):
+        con = self.Con()
+        self.script(["@clean", "god"], con)
+        self.assertEqual(con.ran[-1], "r_drawpanorama 1")
+        broken = self.Con(fail_on="noclip")
+        with self.assertRaises(RuntimeError):
+            self.script(["@clean", "noclip", "god"], broken)
+        self.assertEqual(broken.ran, ["citadel_hud_visible 0;r_drawpanorama 0", "r_drawpanorama 1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

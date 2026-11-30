@@ -567,6 +567,18 @@ fn m111_floating_shell() {
 }
 
 #[test]
+fn m111_a_piece_of_the_heros_own_skin_is_ground_not_a_floating_part() {
+    let f = run_ours(&with(vec![boxd([12.0, -3.0, 20.0], [14.0, 3.0, 22.0], "models/heroes_wip/lash/materials/lash_body_ext.vmat", 1)]));
+    assert!(!has(&f, "M111", "touches nothing"), "{f:#?}");
+    for skin in ["lash_body", "lash_body_ext", "lash_head", "viscous_face_alt", "haze_skin"] {
+        assert!(crate::mesh::census::is_skin_stem(skin), "{skin}");
+    }
+    for not in ["lash_bodysuit", "body_glove", "lash_gear", "warmups"] {
+        assert!(!crate::mesh::census::is_skin_stem(not), "{not}");
+    }
+}
+
+#[test]
 fn m111_silent_under_a_pixel_and_at_a_hinge() {
     // 5 mm off the body: under one fair-play pixel, as 108 of Valve's own pieces stand (6871)
     let f = run_ours(&with(vec![boxd([10.2, -3.0, 20.0], [12.0, 3.0, 22.0], CLOTH, 1)]));
