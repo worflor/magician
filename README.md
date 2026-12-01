@@ -203,7 +203,7 @@ An agent that drives the CLI itself can load a skill, in the Agent Skills format
 What it leaves to the host:
 
 - **Noticing the update.** Magician reads the installed build. Watching Steam, scheduling the check and sending the message are the scheduler's.
-- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). It can't run as a service with nobody logged in, and on Linux it is not yet proven with the game itself ([Platforms](#platforms)).
+- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). Fedora rehearsals use a private XWayland display in the logged-in Wayland session. See [Platforms](#platforms).
 - **The look.** A pass ends in contact sheets, and something that can see has to read them before a proof is recorded.
 
 ## Lint
@@ -376,9 +376,9 @@ Magician is the same program on Windows and Linux. Deadlock is a Windows game th
 | Writing: `install`, `uninstall`, `prove`, `scene install`, `update` | proven | proven on scratch game folders and toolkits. The game is found in Steam's native, Flatpak and Snap homes |
 | `bundle`, `source` | proven | proven: a bundle of a real release is byte for byte the Windows one, preview images aside (the same pixels, encoded by that system's Pillow) |
 | `build`, `release` | proven | proven under Wine, which runs Valve's compiler: Maid Lash's addon compiles to the same bytes as on Windows in 550 of its 551 files, and the one left differs between any two compiles |
-| The in-game harness and the film kit: `session`, `reprove`, `cinema/` | proven | built on X11 and proven against a test window, under Xvfb and XWayland; not yet run with the game |
+| The in-game harness and the film kit: `session`, `reprove`, `cinema/` | proven | retail launch, console input, game-window capture and shutdown verified with Proton on Fedora. The cinema tools still need a separate Linux run |
 
-What Linux has not met is the game itself. The seat check has read stand-in processes, not a real one under Proton; the harness has typed into and captured a test window, not the game's; the launch through `steam -applaunch` has not run. On a Linux desktop or a Steam Deck with the game installed, `python ingame/prove_harness.py` runs the whole harness once (launch, seat, console, capture, stop) and writes a report.
+On Fedora with Flatpak Steam, Deadlock build 6891 ran on the GTX 1650 through NVK. A dedicated XWayland display let the harness focus the game, read a unique typed command back from the game log and capture the practice map. Steam and the harness must connect to the same display. Install libXRes for sandboxed Steam so the window can be identified by its host PID. Run `python ingame/prove_harness.py` to verify launch, seat, console, capture and shutdown on your own desktop.
 
 ### Staying current
 
