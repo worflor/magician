@@ -5,7 +5,7 @@
     python -I launch.py --extra "+map new_player_basics" [--holder NAME] [--wait [SECS]] [--timeout SECS] [--adopt]
 
 The game starts through Steam (`-applaunch 1422450`; gameos.steam_command says which Steam) with -condebug, which
-writes game/citadel/console.log for console.py to read back. No -dev: on build 6864 it crashes client.dll (null read)
+writes game/citadel/console.log for console.py to read back. Set MAGICIAN_RENDERER=vulkan to request Source 2's Vulkan renderer. No -dev: on build 6864 it crashes client.dll (null read)
 when hero_testing loads.
 
 One user of the game at a time (gamelock.py): the launch takes the game lock for --holder (default
@@ -133,6 +133,8 @@ def main(argv):
         return 4
     w, h = o["size"].lower().split("x")
     args = ["-applaunch", gameos.APP_ID, "-novid", "-console", "-condebug", "-windowed", "-noborder", "-w", w, "-h", h]
+    if os.environ.get("MAGICIAN_RENDERER", "").lower() == "vulkan":
+        args.append("-vulkan")
     args += [x for x in o["extra"].split(" ") if x]
     t0 = time.time()
     gameos.spawn(steam + args)

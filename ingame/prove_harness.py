@@ -25,6 +25,19 @@ import gamelock  # noqa: E402
 import gamepaths  # noqa: E402
 
 
+def frame_has_detail(path):
+    from capture import read_png_rgb
+    w, h, rows = read_png_rgb(path)
+    if not w or not h or not rows:
+        return False
+    solid = rows[0][:3] * w
+    return any(row != solid for row in rows)
+
+
+class LaunchFailed(Exception):
+    """Finish the report after the game and seat have been returned."""
+
+
 def main(argv):
     o = {"out": None, "holder": "prove-harness", "map": "new_player_basics", "timeout": "900"}
     i = 0
@@ -93,27 +106,36 @@ def main(argv):
         t0 = time.time()
         r = tool("launch.py", "--holder", holder, "--timeout", o["timeout"], *(["--extra", " ".join(extra)] if extra else []))
         if not step("launch", r.returncode == 0, f"{last(r)} ({time.time() - t0:.0f} s)"):
-            return report(1)
+            raise LaunchFailed()
         lock = gamelock.read()
         step("seat", bool(lock and lock.get("holder") == holder and lock.get("game_pid")),
              f"held by {lock and lock.get('holder')}, bound to pid {lock and lock.get('game_pid')}")
         w = gameos.display().find_window()
         step("window", bool(w), gameos.display().describe(w) if w else "no game window found")
         # 3. the console: the probe proves typed keys reach it (an unknown command echoed into console.log)
+        ready = True
         if o["map"]:
             import console
-            console.wait_log("ChangeGameState: GameInProgress", 300, 0)
-            time.sleep(3)
-        r = tool("console.py", "--holder", holder, "--out", out, "--script", os.path.join(HERE, "scenarios", "probe.txt"))
-        step("console", r.returncode == 0, last(r))
-        # 4. a capture of the client area
+            ready = console.wait_log("ChangeGameState: GameInProgress", 300, 0)
+            step("map", ready, "GameInProgress" if ready else "the practice map did not enter play")
+        if ready:
+            if o["map"]:
+                time.sleep(3)
+            r = tool("console.py", "--holder", holder, "--out", out, "--script", os.path.join(HERE, "scenarios", "probe.txt"))
+            step("console", r.returncode == 0, last(r))
+        # A client can keep a valid X window and present a solid black frame after device loss.
         shot = os.path.join(out, "frame.png")
         r = tool("capture.py", "shot", shot)
-        step("capture", r.returncode == 0 and os.path.isfile(shot), last(r))
+        captured = r.returncode == 0 and os.path.isfile(shot)
+        detail = frame_has_detail(shot) if captured else False
+        step("capture", captured and detail, "the game returned a solid frame" if captured and not detail else last(r))
         code = 0 if all(x[1] == "ok" for x in rows) else 1
+    except LaunchFailed:
+        code = 1
     finally:
         # 5. the stop, and the seat given back, however the run went
-        if gamelock.game_running():
+        owned = gamelock.read()
+        if owned and owned.get("holder") == holder and owned.get("game_pid") and gamelock.game_running():
             r = tool("stop_game.py", "--holder", holder, timeout=360)
             stopped = r.returncode == 0
             step("stop", stopped, last(r))
