@@ -1,7 +1,7 @@
 """Prove the in-game harness on this machine in one command: what the system offers, then a real game through every
 step a session takes (the seat, launch, the console, a capture, stop, the seat given back), and a report.
 
-    python -I ingame/prove_harness.py [--out DIR] [--holder NAME] [--map new_player_basics | --menu] [--timeout SECS]
+    python -I ingame/prove_harness.py [--out DIR] [--holder NAME] [--map new_player_basics | --menu] [--timeout SECS] [--size WIDTHxHEIGHT]
 
 Nothing is installed: whatever is in the game's addons folder is what runs. The seat is taken under --holder (default
 prove-harness) and handed back however the run ends; a game this run did not start is never touched (launch.py
@@ -39,7 +39,7 @@ class LaunchFailed(Exception):
 
 
 def main(argv):
-    o = {"out": None, "holder": "prove-harness", "map": "new_player_basics", "timeout": "900"}
+    o = {"out": None, "holder": "prove-harness", "map": "new_player_basics", "timeout": "900", "size": "1920x1080"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -104,7 +104,7 @@ def main(argv):
         # 2. the seat and the launch (launch.py takes the seat and binds the game it starts)
         extra = ["+map", o["map"]] if o["map"] else []
         t0 = time.time()
-        r = tool("launch.py", "--holder", holder, "--timeout", o["timeout"], *(["--extra", " ".join(extra)] if extra else []))
+        r = tool("launch.py", "--holder", holder, "--timeout", o["timeout"], "--size", o["size"], *(["--extra", " ".join(extra)] if extra else []))
         if not step("launch", r.returncode == 0, f"{last(r)} ({time.time() - t0:.0f} s)"):
             raise LaunchFailed()
         lock = gamelock.read()
