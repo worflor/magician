@@ -449,14 +449,61 @@ KEYSYM = {"esc": "Escape", "-": "minus", "=": "equal", "backspace": "BackSpace",
           **{f"f{n}": f"F{n}" for n in range(1, 13)}}
 
 # Proton names a game's window class after the app (steam_app_<id>); plain Wine names it after the program. Both are
-# what the harness looks for; neither has been seen with Deadlock itself (README.md, Platforms)
+# what the harness looks for. Retail Deadlock under Flatpak Steam uses steam_app_1422450.
 GAME_WINDOW_CLASSES = (f"steam_app_{APP_ID}", GAME_EXE)
+
+
+def _x11_client_pid(xres, display):
+    """Ask the X server for the host PID of the client that owns a window."""
+    if xres is None or not hasattr(xres, "XResQueryClientIds"):
+        return None
+    import ctypes as ct
+
+    class Spec(ct.Structure):
+        _fields_ = [("client", ct.c_ulong), ("mask", ct.c_uint)]
+
+    class Value(ct.Structure):
+        _fields_ = [("spec", Spec), ("length", ct.c_long), ("value", ct.c_void_p)]
+
+    version = xres.XResQueryVersion
+    version.argtypes = [ct.c_void_p, ct.POINTER(ct.c_int), ct.POINTER(ct.c_int)]
+    version.restype = ct.c_int
+    major, minor = ct.c_int(), ct.c_int()
+    if not version(display, ct.byref(major), ct.byref(minor)) or (major.value, minor.value) < (1, 2):
+        return None
+
+    values = ct.POINTER(Value)
+    query = xres.XResQueryClientIds
+    query.argtypes = [ct.c_void_p, ct.c_long, ct.POINTER(Spec), ct.POINTER(ct.c_long), ct.POINTER(values)]
+    query.restype = ct.c_int
+    get_pid = xres.XResGetClientPid
+    get_pid.argtypes = [ct.POINTER(Value)]
+    get_pid.restype = ct.c_int
+    destroy = xres.XResClientIdsDestroy
+    destroy.argtypes = [ct.c_long, values]
+    destroy.restype = None
+
+    def lookup(window):
+        pid_mask = 1 << 1  # XRES_CLIENT_ID_PID_MASK
+        spec, count, ids = Spec(window, pid_mask), ct.c_long(), values()
+        if query(display, 1, ct.byref(spec), ct.byref(count), ct.byref(ids)) != 0:
+            return 0
+        try:
+            for i in range(count.value):
+                pid = get_pid(ct.byref(ids[i]))
+                if pid > 0:
+                    return pid
+            return 0
+        finally:
+            destroy(count, ids)
+
+    return lookup
 
 
 class _X11:
     name = "x11 (XTest, XGetImage)"
 
-    def __init__(self, x11, xtst):
+    def __init__(self, x11, xtst, xres=None):
         import ctypes as ct
         self.ct = ct
         self.x, self.xt = x11, xtst
@@ -506,6 +553,7 @@ class _X11:
         if not xtst.XTestQueryExtension(self.d, ct.byref(a), ct.byref(b), ct.byref(c), ct.byref(e)):
             raise OSError("the X server has no XTEST extension, so keys can't be sent")
         self.root = x11.XDefaultRootWindow(self.d)
+        self._client_pid = _x11_client_pid(xres, self.d)
         self._atoms = {}
         # One connection, used from several threads (takes.py moves the mouse on one while the frozen-hero watch grabs
         # on another): every call holds the lock, on top of XInitThreads
@@ -615,6 +663,11 @@ class _X11:
         return None
 
     def window_pid(self, w):
+        # Flatpak and Proton can write a sandbox-local PID to _NET_WM_PID.
+        if w and self._client_pid is not None:
+            pid = self._client_pid(w)
+            if pid:
+                return pid
         v = self._longs(w, "_NET_WM_PID") if w else []
         return v[0] if v else 0
 
@@ -785,7 +838,7 @@ def _load_x11():
         return None, "libXtst is not installed, so keys can't be sent (libxtst6 on Debian and Ubuntu)"
     x11.XInitThreads()   # before any other Xlib call
     try:
-        return _X11(x11, xtst), None
+        return _X11(x11, xtst, lib("XRes", "libXRes.so.1")), None
     except OSError as e:
         return None, str(e)
 

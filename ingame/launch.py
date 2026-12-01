@@ -5,7 +5,7 @@
     python -I launch.py --extra "+map new_player_basics" [--holder NAME] [--wait [SECS]] [--timeout SECS] [--adopt]
 
 The game starts through Steam (`-applaunch 1422450`; gameos.steam_command says which Steam) with -condebug, which
-writes game/citadel/console.log for console.py to read back. No -dev: on build 6864 it crashes client.dll (null read)
+writes game/citadel/console.log for console.py to read back. Set MAGICIAN_RENDERER=vulkan to request Source 2's Vulkan renderer. No -dev: on build 6864 it crashes client.dll (null read)
 when hero_testing loads.
 
 One user of the game at a time (gamelock.py): the launch takes the game lock for --holder (default
@@ -38,13 +38,35 @@ def say(msg):
     print(msg, flush=True)
 
 
-def log_tail(path, size=2 << 20):
+def log_mark(path):
+    """Remember the end of the previous log. Steam can append, truncate or replace it."""
+    try:
+        with open(path, "rb") as f:
+            stat = os.fstat(f.fileno())
+            f.seek(max(0, stat.st_size - 128))
+            return stat.st_ino, stat.st_size, f.read(min(128, stat.st_size))
+    except FileNotFoundError:
+        return None
+
+
+def log_offset(f, mark):
+    if mark:
+        inode, size, suffix = mark
+        stat = os.fstat(f.fileno())
+        if stat.st_ino == inode and stat.st_size >= size:
+            f.seek(size - len(suffix))
+            if f.read(len(suffix)) == suffix:
+                return size
+    return 0
+
+
+def log_tail(path, size=2 << 20, *, mark=None):
     """The end of console.log. Long on purpose: a heroless pawn in the sandbox can print 64 'OnPostPredictionError ...
     teleporting' lines a second (2026-11-21); a short tail lost the loaded line between two polls and the launch timed
     out on a loaded game."""
     try:
         with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - size))
+            f.seek(max(log_offset(f, mark), os.fstat(f.fileno()).st_size - size))
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
@@ -133,7 +155,10 @@ def main(argv):
         return 4
     w, h = o["size"].lower().split("x")
     args = ["-applaunch", gameos.APP_ID, "-novid", "-console", "-condebug", "-windowed", "-noborder", "-w", w, "-h", h]
+    if os.environ.get("MAGICIAN_RENDERER", "").lower() == "vulkan":
+        args.append("-vulkan")
     args += [x for x in o["extra"].split(" ") if x]
+    mark = log_mark(log)
     t0 = time.time()
     gameos.spawn(steam + args)
     t = 0
@@ -141,7 +166,7 @@ def main(argv):
         time.sleep(3)
         t += 3
         # only this launch counts: the previous session's console.log can still hold a matching line
-        if os.path.isfile(log) and os.path.getmtime(log) > t0 and LOADED.search(log_tail(log)):
+        if LOADED.search(log_tail(log, mark=mark)):
             pid = started_game(t0, need_window=True)
             if pid:
                 # bind the game this launch started to the seat: from here on only this holder drives it, and only it

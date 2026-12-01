@@ -177,6 +177,32 @@ class X11(unittest.TestCase):
         x, y, width, height = self.g.client_rect(w)
         self.assertEqual((width, height), (self.W, self.H))
 
+    def test_server_pid_takes_precedence_over_the_clients_pid_property(self):
+        if self.g._client_pid is None:
+            self.skipTest("requires X-Resource 1.2 and libXRes")
+        atom = self.x.XInternAtom(self.d, b"_NET_WM_PID", 0)
+        cardinal = self.x.XInternAtom(self.d, b"CARDINAL", 0)
+        try:
+            pid = ctypes.c_long(1)  # A different PID inside a sandbox.
+            self.x.XChangeProperty(self.d, self.win, atom, cardinal, 32, 0,
+                                   ctypes.cast(ctypes.byref(pid), ctypes.c_char_p), 1)
+            self.x.XSync(self.d, 0)
+            self.assertEqual(self.g.window_pid(self.win), os.getpid())
+        finally:
+            pid = ctypes.c_long(os.getpid())
+            self.x.XChangeProperty(self.d, self.win, atom, cardinal, 32, 0,
+                                   ctypes.cast(ctypes.byref(pid), ctypes.c_char_p), 1)
+            self.x.XSync(self.d, 0)
+
+    def test_pid_property_is_used_without_a_server_pid(self):
+        lookup = self.g._client_pid
+        try:
+            for unavailable in (None, lambda window: 0):
+                self.g._client_pid = unavailable
+                self.assertEqual(self.g.window_pid(self.win), os.getpid())
+        finally:
+            self.g._client_pid = lookup
+
     def test_the_capture_returns_the_pixels_drawn(self):
         w = self.g.find_window()
         self.g.bring_forward(w, 1)
