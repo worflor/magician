@@ -9,9 +9,28 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import console
 import gamepaths
+import launch
 
 
 class Console(unittest.TestCase):
+    def test_only_this_launch_can_signal_a_loaded_map(self):
+        marker = b"ChangeGameState: GameInProgress"
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "console.log"
+            self.assertIsNone(launch.log_mark(log))
+            log.write_bytes(marker)
+            mark = launch.log_mark(log)
+            with log.open("ab") as f:
+                f.write(b"\nnew session")
+            self.assertEqual(launch.log_tail(log, mark=mark), "\nnew session")
+            log.write_bytes(b"rewritten header\n" + marker)
+            self.assertIn(marker.decode(), launch.log_tail(log, mark=mark))
+            mark = launch.log_mark(log)
+            replacement = log.with_suffix(".new")
+            replacement.write_bytes(b"fresh")
+            replacement.replace(log)
+            self.assertEqual(launch.log_tail(log, mark=mark), "fresh")
+
     def test_panel_with_an_unreadable_body_still_has_a_title_and_frame(self):
         w, h = 1920, 1048
         px = bytearray(w * h * 4)

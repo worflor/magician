@@ -103,6 +103,8 @@ def main(argv):
     try:
         # 2. the seat and the launch (launch.py takes the seat and binds the game it starts)
         extra = ["+map", o["map"]] if o["map"] else []
+        import launch
+        mark = launch.log_mark(gamepaths.console_log())
         t0 = time.time()
         r = tool("launch.py", "--holder", holder, "--timeout", o["timeout"], "--size", o["size"], *(["--extra", " ".join(extra)] if extra else []))
         if not step("launch", r.returncode == 0, f"{last(r)} ({time.time() - t0:.0f} s)"):
@@ -116,13 +118,13 @@ def main(argv):
         ready = True
         if o["map"]:
             import console
-            ready = console.wait_log("ChangeGameState: GameInProgress", 300, 0)
+            ready = console.wait_for_map(mark)
             step("map", ready, "GameInProgress" if ready else "the practice map did not enter play")
         if ready:
             if o["map"]:
                 time.sleep(3)
             r = tool("console.py", "--holder", holder, "--out", out, "--script", os.path.join(HERE, "scenarios", "probe.txt"))
-            step("console", r.returncode == 0, last(r))
+            step("console", r.returncode == 0, "the game echoed the keyboard probe" if r.returncode == 0 else last(r))
         # A client can keep a valid X window and present a solid black frame after device loss.
         shot = os.path.join(out, "frame.png")
         r = tool("capture.py", "shot", shot)

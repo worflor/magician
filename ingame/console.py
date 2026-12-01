@@ -297,6 +297,16 @@ def wait_log(text, timeout, offset):
     return False
 
 
+def wait_for_map(mark):
+    import launch
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if "ChangeGameState: GameInProgress" in launch.log_tail(LOG, mark=mark):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 class Console:
     # The console is a panorama panel: with r_drawpanorama 0 (the cinema kit's clean frame) it is invisible,
     # so its state can't be read off the screen. After a command that hides panorama the console is driven

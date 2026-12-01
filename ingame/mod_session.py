@@ -381,6 +381,8 @@ def _up(st, o, mod):
     st["build"] = gamepaths.build()
     w, h = (o.get("size") or "1920x1080").lower().split("x")
     st["launched_at"] = time.time()
+    import launch
+    mark = launch.log_mark(gamepaths.console_log())
     save(st)
     say("launching " + " ".join(extra))
     r = tool("launch.py", "--holder", holder, "--timeout", o.get("timeout", 900), "--size", f"{w}x{h}",
@@ -394,15 +396,15 @@ def _up(st, o, mod):
         st["held"] = False
         save(st)
         raise Stop(5, "a game this session did not start is running")
+    lock = gamelock.read()
+    st["game_pid"] = lock.get("game_pid") if lock and lock.get("holder") == holder else None
+    save(st)
     if r.returncode != 0:
         raise Stop(1, f"launch failed (rc {r.returncode})")
-    lock = gamelock.read()
-    st["game_pid"] = lock.get("game_pid") if lock else None
-    save(st)
     ours(st)
     import console as C
     if game_map:
-        if not C.wait_log("ChangeGameState: GameInProgress", 300, 0):
+        if not C.wait_for_map(mark):
             raise Stop(1, "the map never reached GameInProgress")
         time.sleep(3)
     con = C.Console(st["key"])
