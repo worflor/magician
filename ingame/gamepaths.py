@@ -19,6 +19,8 @@ The config file is MAGICIAN_CONFIG, else %APPDATA%/magician/config.txt on Window
 prints the path, or exits 2 with the reason on stderr. Standard library only.
 """
 import os
+from pathlib import Path
+import re
 import sys
 
 
@@ -96,19 +98,40 @@ def _steam_roots():
     return roots
 
 
+def _libraries(steam):
+    yield steam
+    try:
+        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
+            yield from library_paths(f.read())
+    except OSError:
+        pass
+
+
 def _steam_game():
-    for s in _steam_roots():
-        libs = [s]
-        try:
-            with open(os.path.join(s, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
-                libs += library_paths(f.read())
-        except OSError:
-            pass
-        for lib in libs:
-            g = _game_folder(os.path.join(lib, "steamapps", "common", "Deadlock"))
+    for steam in _steam_roots():
+        for library in _libraries(steam):
+            g = _game_folder(os.path.join(library, "steamapps", "common", "Deadlock"))
             if g:
                 return g
     return None
+
+
+def steam_keys(game_dir):
+    """Local bindings for the Steam account that last launched this copy of the game."""
+    steamapps = next((p for p in Path(game_dir).resolve().parents if p.name.lower() == "steamapps"), None)
+    if steamapps is None:
+        return
+    try:
+        manifest = (steamapps / "appmanifest_1422450.acf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    owner = re.search(r'(?im)^\s*"LastOwner"\s+"(\d{1,20})"', manifest)
+    if not owner or not int(owner[1]):
+        return
+    account_id = str(int(owner[1]) & 0xffffffff)
+    for steam in _steam_roots():
+        if any((Path(lib) / "steamapps").resolve() == steamapps for lib in _libraries(steam)):
+            yield Path(steam) / "userdata" / account_id / "1422450/local/cfg/user_keys_0_slot0.vcfg"
 
 
 def game():
