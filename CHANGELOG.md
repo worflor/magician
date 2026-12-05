@@ -4,6 +4,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- A mod that is coming can have its own page. An `upcoming` entry with an `id` and a `page` (its copy, simple HTML like a mod's page) gets a page at `<id>/` with its picture, its tagline, its copy, its links and the button that adds the source; its DMM listing says the same copy, its videos and how its picture was made, and points at that page. Released later under the same id, the mod's own page takes the address over. The front page's card links to it, and the sitemap lists it.
+- A mod's tagline opens its DMM description, once, whether or not its page copy opens with it (DMM has no place for a tagline), and a mod's page no longer says it twice: the header says it and the copy below does not.
 - A pak given where a mod belongs (`magician check pak10_dir.vpk`, and every command that takes a mod's folder or `mod.toml`) is named as a pak, with the folder to give instead and `magician lint` for the pak alone, not reported as a manifest that is not UTF-8.
 - The mod source says how each picture was made. A preview in `bundle.json` takes `made` (`game`, `viewer`, `tools`, `sfm`, `blender`, `render`, `drawn` or `ai`) and `edited`; the pages show it as a small badge on the picture and the card, in its alt text and in the structured data (`caption`, and the IPTC `digitalSourceType`), and the description DMM shows says it in one sentence, since DMM shows pictures without badges. A value outside the list is refused.
 - A mod's video links are a Videos section of its description, so DMM shows them too, not only the page.

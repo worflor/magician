@@ -493,6 +493,74 @@ class Source(unittest.TestCase):
             r = self.run_source(self.source(z, upcoming=[bad]))
             self.assertNotEqual(r.returncode, 0, bad)
 
+    def test_the_tagline_opens_the_description_once_and_the_page_shows_it_once(self):
+        z = self.bundle()
+        copy = os.path.join(self.d, "page.html")
+        for opens_with_it in (True, False):
+            with open(copy, "w", encoding="utf-8") as f:
+                f.write("<h1>Test Skin</h1>\n" + ("<h3><em>Dressed to kill.</em></h3>\n" if opens_with_it else "")
+                        + "<p>He looks good.</p>\n")
+            self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "page": copy,
+                                          "tagline": "Dressed to kill."}]))
+            d = self.doc("mods", "test-skin.json")["description"]
+            self.assertTrue(d.startswith("#### *Dressed to kill.*\n\nHe looks good."), d[:80])
+            self.assertEqual(d.count("Dressed to kill."), 1, "DMM has no tagline field: the description says it once")
+            page = self.text("test-skin", "index.html")
+            self.assertEqual(page.count("Dressed to kill."), 1 + page.count('content="Dressed'),
+                             "the header says the tagline; the copy below does not say it again")
+
+    def test_what_is_coming_can_have_its_own_page_which_its_release_takes_over(self):
+        z = self.bundle()
+        copy = os.path.join(self.d, "coming.html")
+        with open(copy, "w", encoding="utf-8") as f:
+            f.write("<h1>Next Skin</h1>\n<h3><em>Wait for it.</em></h3>\n<blockquote><p><strong>Him:</strong> \"Soon.\"</p>"
+                    "</blockquote>\n<p>Something is <em>coming</em>.</p>\n")
+        coming = {"title": "Next Skin", "id": "next-skin", "hero": "Abrams", "hero_id": "abrams", "author": "me",
+                  "nsfw": False, "note": "Short note.", "page": copy, "tagline": "Wait for it.", "when": "Soon",
+                  "date": "2026-12-05", "in_manager": True, "tags": ["abrams", "skin"],
+                  "links": [{"label": "Teaser", "url": "https://example.com/v", "kind": "video"}]}
+        if Image:
+            img = os.path.join(self.d, "teaser.png")
+            with open(img, "wb") as f:
+                f.write(png((10, 10, 10)))
+            coming.update(image=img, made="blender")
+        self.ok(self.source(z, upcoming=[coming]))
+        listing = self.doc("mods", "next-skin.json")
+        self.assertEqual(listing["homepageUrl"], "https://example.github.io/skins/next-skin/")
+        d = listing["description"]
+        self.assertTrue(d.startswith("#### *Wait for it.*\n\n> **Him:** \"Soon.\"\n\nSomething is *coming*."), d[:120])
+        self.assertNotIn("Short note.", d, "the copy is the description; the note is the card's")
+        self.assertIn("Not released yet", d)
+        self.assertIn("- [Teaser](https://example.com/v)", d)
+        page = self.text("next-skin", "index.html")
+        self.assertIn('<span class="pill">coming</span>', page)
+        self.assertIn("Something is <em>coming</em>.", page)
+        self.assertEqual(page.count("<p class=\"tagline\">Wait for it.</p>"), 1)
+        self.assertNotIn("<h4><em>Wait for it.</em></h4>", page, "the tagline is said once, in the header")
+        self.assertIn("deadlock-mod-manager://sources/add?url=", page, "the way to get it the day it is out")
+        self.assertIn('"creativeWorkStatus": "Upcoming"', page)
+        self.assertNotIn("downloadUrl", page, "nothing to download yet")
+        if Image:
+            self.assertIn("Blender render", page)
+            self.assertIn("1 is a Blender render", d)
+        front = self.text("index.html")
+        self.assertIn('href="next-skin/"', front)
+        self.assertIn("Short note.", front)
+        self.assertIn("<loc>https://example.github.io/skins/next-skin/</loc><lastmod>2026-12-05</lastmod>",
+                      self.text("sitemap.xml"))
+        if CHECK and shutil.which("node"):
+            r = subprocess.run(["node", CHECK, self.out], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        # Released under the same id, the listing installs and the page at the same address is the mod's own.
+        z2 = self.bundle(slug="next-skin", name="Next Skin", hero="Abrams", hero_id="abrams", zip="NextSkin_1.0.0")
+        self.ok(self.source(z2, mods=[{"bundle": "package/bundle.json", "zip": z2}]))
+        self.assertEqual(self.doc("mods", "next-skin.json")["availability"], "available")
+        self.assertIn("Install with Deadlock Mod Manager", self.text("next-skin", "index.html"))
+        # a page needs an address
+        r = self.run_source(self.source(z, upcoming=[{"title": "x", "page": copy}]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("a page needs an id", r.stderr + r.stdout)
+
     def ld(self, *rel):
         """Every schema.org script element of a page, parsed, and the raw text of each."""
         page = self.text(*rel)

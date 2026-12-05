@@ -47,9 +47,12 @@ are HTML files put in <head>, above the content and in the footer of every page;
 the top of the tree, so the same chrome works on the front page and a mod's page. add_source (default on): the
 front page's header carries the button that adds the source to DMM, with a line saying what it does; {label, note}
 change its words, false leaves only the address to add by hand at the bottom.
-upcoming [{title, hero, when, note, image, made, edited}]: cards under "Coming" on the front page. With in_manager (and id, author,
-hero_id, nsfw) one is also a listing DMM shows and cannot install (availability "unavailable": DMM has no "coming
-soon" state, so the description says it). Release the mod later under the same id and that listing turns installable.
+upcoming [{title, hero, when, note, image, made, edited, id, page, tagline, links, author, date, tags}]: cards under
+"Coming" on the front page. With in_manager (and id, author, hero_id, nsfw) one is also a listing DMM shows and cannot
+install (availability "unavailable": DMM has no "coming soon" state, so the description says it). With page (its copy,
+the same simple HTML as a mod's page) and an id it gets its own page at <id>/, and its DMM description is that copy
+rather than the card's note. Release the mod later under the same id and the listing turns installable, and its page
+becomes the mod's page, at the same address.
 Relative paths resolve against the spec's folder; `~/` means the folder that holds this repository.
 
 From each bundle: one listing. Title, author, hero (hero_id), contentType (content_type), tags, isNsfw (nsfw, which
@@ -215,6 +218,20 @@ def load_json(path, what):
         die(f"{what} {path}: {e}")
 
 
+def check_links(links, lid):
+    """A mod's links [{label, url, kind}]: a trailer, the mod on another site."""
+    if not isinstance(links, list):
+        die(f"{lid}: links must be a list of {{label, url}}")
+    for x in links:
+        if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k] for k in ("label", "url")):
+            die(f"{lid}: each link needs a label and a url: {x!r}")
+        if "kind" in x:
+            if x["kind"] not in LINK_KINDS:
+                die(f"{lid}: link {x['label']!r} has kind {x['kind']!r}; a kind is one of {', '.join(LINK_KINDS)}")
+            if urllib.parse.urlsplit(x["url"]).scheme != "https":
+                die(f"{lid}: link {x['label']!r} is the mod elsewhere or a video, so it needs an https address")
+
+
 def read_bundle(entry, base, taxonomy):
     """One bundle.json and its zip: everything a listing needs, checked against each other."""
     if not isinstance(entry, dict) or not isinstance(entry.get("bundle"), str):
@@ -246,17 +263,7 @@ def read_bundle(entry, base, taxonomy):
     badge = entry.get("badge")
     if badge is not None and (not isinstance(badge, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .'-]{0,23}", badge)):
         die(f"{lid}: badge must be a short plain label (up to 24 letters, digits, spaces, . ' -), e.g. \"early\"")
-    links = entry.get("links", [])
-    if not isinstance(links, list):
-        die(f"{lid}: links must be a list of {{label, url}}")
-    for x in links:
-        if not isinstance(x, dict) or not all(isinstance(x.get(k), str) and x[k] for k in ("label", "url")):
-            die(f"{lid}: each link needs a label and a url: {x!r}")
-        if "kind" in x:
-            if x["kind"] not in LINK_KINDS:
-                die(f"{lid}: link {x['label']!r} has kind {x['kind']!r}; a kind is one of {', '.join(LINK_KINDS)}")
-            if urllib.parse.urlsplit(x["url"]).scheme != "https":
-                die(f"{lid}: link {x['label']!r} is the mod elsewhere or a video, so it needs an https address")
+    check_links(entry.get("links", []), lid)
 
     if entry.get("zip"):
         zpath = resolve(base, entry["zip"])
@@ -473,6 +480,26 @@ def page_markdown(html, drop=()):
     return "\n\n".join(out)
 
 
+def tagline_head(tagline):
+    """The tagline as a description's first line: DMM has no place for one, so the description opens with it."""
+    return f"#### *{tagline}*" if "*" not in tagline else f"#### {tagline}"
+
+
+def without_tagline(md, tagline):
+    """The Markdown without a heading at its top that says the tagline (page copy that opens with it): a page shows
+    the tagline in its header, so the copy below must not say it again."""
+    if not tagline:
+        return md
+    flat = lambda t: " ".join(re.sub(r"[#*_]", " ", t).split()).lower()
+    m = re.match(r"\A(#+ [^\n]*)(?:\n+|\Z)", md)
+    return md[m.end():] if m and flat(m.group(1)) == flat(tagline) else md
+
+
+def with_tagline(md, tagline):
+    """The description opened by its tagline, said once, whether or not the page copy opens with it already."""
+    return f"{tagline_head(tagline)}\n\n{without_tagline(md, tagline)}" if tagline else md
+
+
 def description(b, download_url, zip_note):
     spec = b["spec"]
     intro, secs = sections(b["readme"]) if b["readme"] else (spec["description"], {})
@@ -482,7 +509,7 @@ def description(b, download_url, zip_note):
     if b.get("page"):
         # The mod's own page copy is the description; the readme's intro is written for the folder.
         lead = re.sub(r"\A#+ [^\n]*\n+", "", page_markdown(b["page"], b["entry"].get("page_drop", ["Install"])))
-    out = [lead, "", "## What you install", ""]
+    out = [with_tagline(lead, b["entry"].get("tagline")), "", "## What you install", ""]
     optional = {g["componentIds"][0]: g for g in b["groups"]}
     by_slug = {m["slug"]: m for m in spec["mods"]}
     for c in b["components"]:
@@ -802,30 +829,54 @@ def main():
             u["image_rel"] = f"media/{uid}/teaser.jpg" if uid else f"media/upcoming-{n + 1}.jpg"
             if not (media_url + u["image_rel"][len("media/"):]).startswith(base_url):
                 die("an upcoming image is written into the tree, so media_url must be under base_url")
-            tree.put(u["image_rel"], jpeg(open(ip, "rb").read(), 1920, MEDIA_TARGET)[0])
+            jpg, u["image_size"] = jpeg(open(ip, "rb").read(), 1920, MEDIA_TARGET)
+            tree.put(u["image_rel"], jpg)
             media.add(origin(base_url))
+        where = f"upcoming {u['title']!r}"
+        u["links"] = u.get("links", [])
+        check_links(u["links"], where)
+        for k in ("tagline", "note", "hero", "when", "author"):
+            if u.get(k) is not None and (not isinstance(u[k], str) or not u[k].strip()):
+                die(f"{where}: {k} must be words")
+        if u.get("date") is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(u["date"])):
+            die(f"{where}: date {u['date']!r} is not YYYY-MM-DD")
+        # Its copy: the page it will have, cut to what can be said before it is out, or the card's note. With a
+        # page it gets its own page at <id>/, the address its mod's page takes over when it is released.
+        lead = (u.get("note") or "").strip()
+        if u.get("page"):
+            if not uid:
+                die(f"{where}: a page needs an id (its address becomes the mod's own page when it is out)")
+            pp = resolve(base, u["page"])
+            if not os.path.isfile(pp):
+                die(f"{where}: page {pp} does not exist")
+            lead = re.sub(r"\A#+ [^\n]*\n+", "", page_markdown(open(pp, encoding="utf-8").read()))
+            u["page_rel"] = f"{uid}/index.html"
+        u["copy"] = with_tagline(lead, u.get("tagline"))
         if u.get("in_manager"):
             for k in ("id", "author", "hero_id"):
                 if not isinstance(u.get(k), str) or not u[k]:
-                    die(f"upcoming {u['title']!r}: in_manager needs {k}")
+                    die(f"{where}: in_manager needs {k}")
             if not isinstance(u.get("nsfw"), bool):
-                die(f"upcoming {u['title']!r}: in_manager needs nsfw true or false")
+                die(f"{where}: in_manager needs nsfw true or false")
             ctype = u.get("content_type", "skins")
             if ctype not in (taxonomy["contentTypes"] if taxonomy else CONTENT_TYPES):
-                die(f"upcoming {u['title']!r}: content_type {ctype!r} is not a DMM content type")
+                die(f"{where}: content_type {ctype!r} is not a DMM content type")
             if taxonomy and u["hero_id"] not in taxonomy["heroes"]:
-                die(f"upcoming {u['title']!r}: hero_id {u['hero_id']!r} is not in the taxonomy")
+                die(f"{where}: hero_id {u['hero_id']!r} is not in the taxonomy")
             mrel = f"mods/{uid}.json"
-            text = (u.get("note", "").strip() + "\n\n" if u.get("note") else "") + \
-                "**Not released yet.** There is nothing to install here until it is; this listing becomes the download when it is out."
+            words = ([u["copy"], ""] if u["copy"] else []) + [NOT_YET]
+            videos = [x for x in u["links"] if x.get("kind") == "video"]
+            if videos:
+                words += ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos]
+            pics = pictures_line([u["made"]]) if u.get("image_rel") else None
+            if pics:
+                words += ["", pics]
             listing = {"id": uid, "title": u["title"], "availability": "unavailable", "isNsfw": u["nsfw"],
-                       "description": text + "\n", "descriptionFormat": "markdown", "author": u["author"],
-                       "hero": u["hero_id"], "contentType": ctype, "tags": u.get("tags", []),
+                       "description": unwrap("\n".join(words)) + "\n", "descriptionFormat": "markdown",
+                       "author": u["author"], "hero": u["hero_id"], "contentType": ctype, "tags": u.get("tags", []),
                        "images": [rel_url(mrel, u["image_rel"])] if u.get("image_rel") else [],
-                       "homepageUrl": base_url}
+                       "homepageUrl": f"{base_url}{uid}/" if u.get("page_rel") else base_url}
             if u.get("date"):
-                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(u["date"])):
-                    die(f"upcoming {u['title']!r}: date {u['date']!r} is not YYYY-MM-DD")
                 listing["updatedAt"] = f"{u['date']}T12:00:00Z"
             tree.json(mrel, listing)
             listings.append(listing)
@@ -878,8 +929,11 @@ def main():
     tree.put("index.html", landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming))
     for en in entries:
         tree.put(f"{en[1]['id']}/index.html", mod_page(src, base_url, desc_url, en, icon_rel, theme))
+    for u in upcoming:
+        if u.get("page_rel"):
+            tree.put(u["page_rel"], teaser_page(src, base_url, desc_url, u, icon_rel, theme))
     tree.put("feed.xml", atom(src, base_url, entries))
-    tree.put("sitemap.xml", sitemap(base_url, entries))
+    tree.put("sitemap.xml", sitemap(base_url, entries, upcoming))
     check_tree(tree, base_url, descriptor("dmm-source.json"))
 
     # Nothing is written over a file this tool did not write (unless it already holds the same bytes).
@@ -1073,6 +1127,9 @@ RESERVED_DIRS = ("mods", "media", "files")
 # A link's kind: "same" is this mod on another site (its Nexus Mods page), "video" is a video of it (a trailer).
 # Without a kind a link is related material and appears on the page only.
 LINK_KINDS = ("same", "video")
+# What an upcoming listing says under its copy. DMM has no "coming soon" state, so the description says it.
+NOT_YET = ("**Not released yet.** There is nothing to install here until it is; this listing becomes the download "
+           "when it is out.")
 # How a picture was made, so a player can tell what the skin looks like in their game from what it looks like
 # staged: the badge on the picture, the words for one and for several in a sentence, and the IPTC digital source
 # type (http://cv.iptc.org/newscodes/digitalsourcetype/) the page's structured data gives it. A closed list: a new
@@ -1308,6 +1365,25 @@ def buttons(src, desc_url, b, l, dl_href):
             f'<a class="btn" href="{e(dl_href)}" download>Download zip <span class="dim">{b["size"] / 1e6:.0f} MB</span></a>')
 
 
+def add_source_block(page, desc_url, dmm, note=None):
+    """The button that adds the source to DMM, with a line saying what it does, or nothing when the page block
+    turns it off. `note` replaces the default line where a page has its own reason to add the source."""
+    e = html.escape
+    add = page.get("add_source", True)
+    if add is False:
+        return ""
+    words = add if isinstance(add, dict) else {}
+    label = words.get("label") or "Add to Deadlock Mod Manager"
+    note = note or words.get("note") or "One click adds every mod here to the mod manager's store. It flags each update."
+    # A plain link to DMM's own URL scheme: one click, no script. The plus is drawn here, not DMM's artwork.
+    return f"""
+  <div class="add-source">
+    <a class="btn primary add-btn" href="{e(dmm_link('add', url=desc_url))}"><svg class="add-glyph" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/></svg><span>{e(label)}</span></a>
+    <p class="add-note">{md_inline(note)}</p>
+    <p class="add-get"><a href="{e(dmm)}">Get the mod manager</a></p>
+  </div>"""
+
+
 def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
     """The front page: every mod as a card that leads to its own page, what is coming, and how to add the source."""
     e = html.escape
@@ -1334,29 +1410,25 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
     for u in upcoming:
         img = (f'<img src="{e(u["image_rel"])}" alt="" loading="lazy">' + made_badge(u["made"])) if u.get("image_rel") else ""
         bits = " &middot; ".join(e(x) for x in (u.get("hero"), u.get("when")) if x)
+        href = f"{u['id']}/" if u.get("page_rel") else None
+        shot = (f'<a class="card-shot" href="{e(href)}" tabindex="-1" aria-hidden="true">{img}</a>' if href
+                else f'<div class="card-shot">{img}</div>')
+        name = (f'<a class="card-title" href="{e(href)}">{e(u["title"])}</a>' if href
+                else f'<span class="card-title">{e(u["title"])}</span>')
+        more = f'\n    <p class="actions"><a class="more" href="{e(href)}">Details</a></p>' if href else ""
+        anchor = f' id="{e(u["id"])}"' if u.get("id") else ""
         soon.append(f"""
-<article class="card soon">
-  <div class="card-shot">{img}</div>
+<article class="card soon"{anchor}>
+  {shot}
   <div class="card-body">
-    <p class="card-line"><span class="card-title">{e(u['title'])}</span> <span class="meta">{bits}</span> <span class="pill">coming</span></p>
-    <p class="card-text">{md_inline(u.get('note', ''))}</p>
+    <p class="card-line">{name} <span class="meta">{bits}</span> <span class="pill">coming</span></p>
+    <p class="card-text">{md_inline(u.get('note', ''))}</p>{more}
   </div>
 </article>""")
     soon_sec = ('<section class="sec" aria-labelledby="coming"><div class="sec-head"><h2 class="sec-title" id="coming">Coming</h2></div>'
                 + "".join(soon) + "</section>") if soon else ""
     add = page.get("add_source", True)
-    add_cta = ""
-    if add is not False:
-        words = add if isinstance(add, dict) else {}
-        label = words.get("label") or "Add to Deadlock Mod Manager"
-        note = words.get("note") or "One click adds every mod here to the mod manager's store. It flags each update."
-        # A plain link to DMM's own URL scheme: one click, no script. The plus is drawn here, not DMM's artwork.
-        add_cta = f"""
-  <div class="add-source">
-    <a class="btn primary add-btn" href="{e(dmm_link('add', url=desc_url))}"><svg class="add-glyph" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/></svg><span>{e(label)}</span></a>
-    <p class="add-note">{md_inline(note)}</p>
-    <p class="add-get"><a href="{e(dmm)}">Get the mod manager</a></p>
-  </div>"""
+    add_cta = add_source_block(page, desc_url, dmm)
     get = f'<a href="{e(dmm)}">get the mod manager</a>'
     paste = "paste this address into <strong>Settings &gt; Mods &gt; Mod sources</strong>."
     by_hand = (f"If the button does nothing, {get} or update it to 2.4.0 or newer, then {paste}" if add is not False
@@ -1431,7 +1503,7 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
 Without it, download the zip: its README has the steps, by hand or by import.</p>
 {gallery}
 <div class="prose">
-{md_html(l['description'])}
+{md_html(without_tagline(l['description'], b["entry"].get("tagline")))}
 </div>
 <section class="sec" aria-labelledby="releases">
   <div class="sec-head"><h2 class="sec-title" id="releases">Releases</h2></div>
@@ -1447,6 +1519,70 @@ Without it, download the zip: its README has the steps, by hand or by import.</p
     return shell(f"{spec['name']} | {title}", plain_text(blurb_of(b)), f"{base_url}{l['id']}/", og, root, body, theme,
                  icon_rel, b["image_sizes"].get(image_rels[0]) if image_rels else None,
                  ("Deadlock Mod Manager listing", f"mods/{l['id']}.json"), ld)
+
+
+def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
+    """The page of a mod that is not out yet, at the address its own page takes over when it is: its picture, its
+    copy, and the button that adds the source, so it lands in the mod manager the day it is out."""
+    e = html.escape
+    root, uid = "../", u["id"]
+    page = src.get("page") or {}
+    title = page.get("title") or src["name"]
+    url = f"{base_url}{uid}/"
+    author_url = (src.get("authors") or {}).get(u.get("author"))
+    meta = [e(u["hero"])] if u.get("hero") else []
+    if u.get("author"):
+        meta.append("by " + (f'<a href="{e(author_url)}" rel="author">{e(u["author"])}</a>' if author_url else e(u["author"])))
+    if u.get("when"):
+        meta.append(e(u["when"]))
+    figure = ""
+    if u.get("image_rel"):
+        alt = u["title"] + (f", {made_words(u['made'])}" if u["made"] else "")
+        figure = (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(root + u["image_rel"])}">'
+                  f'<img src="{e(root + u["image_rel"])}" alt="{e(alt)}"></a>{made_badge(u["made"])}</div></figure>')
+    links = "".join(f'<a class="more" href="{e(x["url"])}">{e(x["label"])}</a>' for x in u["links"])
+    tagline = f'<p class="tagline">{md_inline(u["tagline"])}</p>' if u.get("tagline") else ""
+    note = ("It is in the mod manager's store already, and installs from there the day it is out." if u.get("in_manager")
+            else "Add the source, and it shows up in the mod manager's store the day it is out.")
+    add = add_source_block(page, desc_url, src.get("dmm_url") or DMM_URL, note)
+    body = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="{root}">&larr; {e(title)}</a></nav>
+<header class="top">
+  <h1 class="page-title">{e(u['title'])}</h1>
+  {tagline}
+  <p class="meta">{' &middot; '.join(meta)} <span class="pill">coming</span></p>{add}
+</header>
+{f'<p class="actions">{links}</p>' if links else ''}
+{figure}
+<div class="prose">
+{md_html(without_tagline(u['copy'], u.get('tagline')))}
+</div>"""
+    blurb = plain_text(u.get("note") or u["copy"])
+    person = dict({"@type": "Person", "name": u["author"]}, **({"url": author_url} if author_url else {})) if u.get("author") else None
+    app = {"@type": "SoftwareApplication", "@id": url + "#mod", "url": url, "name": u["title"], "description": blurb,
+           "creativeWorkStatus": "Upcoming", "applicationCategory": "GameApplication", "softwareRequirements": DEADLOCK,
+           "inLanguage": "en"}
+    if person:
+        app["author"] = person
+    if u.get("tags"):
+        app["keywords"] = ", ".join(u["tags"])
+    if u.get("image_rel"):
+        app["image"] = [dict({"@type": "ImageObject", "contentUrl": base_url + u["image_rel"],
+                              "width": u["image_size"][0], "height": u["image_size"][1]},
+                             **({"caption": made_label(u["made"]), "digitalSourceType": made_source_type(u["made"])}
+                                if u["made"] else {}))]
+    same = [x["url"] for x in u["links"] if x.get("kind") == "same"]
+    if same:
+        app["sameAs"] = same
+    videos = [{"@type": "VideoObject", "name": x["label"], "url": x["url"]} for x in u["links"] if x.get("kind") == "video"]
+    if videos:
+        app["subjectOf"] = videos
+    crumbs = {"@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": title, "item": base_url},
+        {"@type": "ListItem", "position": 2, "name": u["title"], "item": url}]}
+    return shell(f"{u['title']} | {title}", blurb, url, base_url + u["image_rel"] if u.get("image_rel") else None, root,
+                 body, theme, icon_rel, u.get("image_size"),
+                 ("Deadlock Mod Manager listing", f"mods/{uid}.json") if u.get("in_manager") else None,
+                 {"@context": "https://schema.org", "@graph": [app, crumbs]})
 
 
 # Deadlock's own page, the game every listing is for (gameId "deadlock" in the descriptor).
@@ -1507,13 +1643,14 @@ def published_of(spec):
     return f"{spec['date']}T12:00:00Z"
 
 
-def sitemap(base_url, entries):
+def sitemap(base_url, entries, upcoming=()):
     """The landing page and every mod's page, each last modified on its newest release (the landing page on the
-    newest of all), as the sitemaps.org protocol has it. It lists only pages under base_url, which a sitemap there
-    may hold."""
+    newest of all), and the page of each mod that is coming (on its date, when it has one), as the sitemaps.org
+    protocol has it. It lists only pages under base_url, which a sitemap there may hold."""
     x = lambda t: html.escape(t, quote=False)
     pages = [(f"{base_url}{l['id']}/", b["spec"]["date"]) for b, l, *_ in entries]
-    rows = [(base_url, max((d for _, d in pages), default=None))] + pages
+    pages += [(f"{base_url}{u['id']}/", u.get("date")) for u in upcoming if u.get("page_rel")]
+    rows = [(base_url, max((d for _, d in pages if d), default=None))] + pages
     out = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
     for loc, when in rows:
         out.append(f"<url><loc>{x(loc)}</loc>" + (f"<lastmod>{when}</lastmod>" if when else "") + "</url>")

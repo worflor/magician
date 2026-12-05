@@ -116,7 +116,14 @@ that.
 `in_manager` (plus `id`, `author`, `hero_id`, `nsfw`) it is also written as a listing with `availability:
 "unavailable"`: DMM shows the card, picture and description and offers nothing to install. DMM has no "coming soon"
 state, so the description says what it is. When the mod is released under the same `id`, that listing becomes the
-download.
+download. With a `page` (its copy, the same simple HTML as a mod's page) and an `id`, it also gets its own page at
+`<id>/`: the picture with its badge, the `tagline`, the copy, its `links`, and the button that adds the source, since
+that is how a player gets it the day it is out. The listing's description is that copy (the `note` stays the card's
+text), with its videos and how the picture was made, and its `homepageUrl` is the page. On release the mod's own page
+takes the same address, so a link shared before the release keeps working.
+
+A mod's `tagline` opens its DMM description, said once: DMM has no place for a tagline, and page copy that already
+opens with it is not made to say it twice. The page shows it in its header, and the copy below it leaves it out.
 
 ### For search engines and agents
 
