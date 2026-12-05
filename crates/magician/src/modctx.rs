@@ -43,6 +43,13 @@ impl ModCtx {
     /// The mod at `path`: a `mod.toml`, or a folder holding one.
     pub fn load(path: &Path, found: &str) -> Result<ModCtx, String> {
         let toml = if path.is_dir() { path.join(MANIFEST) } else { path.to_path_buf() };
+        if toml.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
+            return Err(format!(
+                "{} is a pak, not a mod: give the mod's folder or its mod.toml (its paks are found from there); to lint the pak on its own, `magician lint {}`",
+                toml.display(),
+                toml.display()
+            ));
+        }
         let text = std::fs::read_to_string(&toml).map_err(|e| format!("{}: {e}{}", toml.display(), if path.is_dir() { " (a mod's folder holds its mod.toml; `magician init` writes one)" } else { "" }))?;
         let toml = std::path::absolute(&toml).unwrap_or(toml);
         let dir = toml.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -462,6 +469,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_pak_given_where_a_mod_belongs_is_named_as_a_pak_not_read_as_a_manifest() {
+        let d = scratch("pak-given");
+        let pak = d.join("pak10_dir.vpk");
+        std::fs::write(&pak, [0x34u8, 0x12, 0xaa, 0x55, 0xff, 0xfe]).unwrap();
+        let e = ModCtx::load(&pak, "given").err().expect("a pak is not a mod");
+        assert!(e.contains("is a pak, not a mod") && e.contains("magician lint"), "{e}");
+        assert!(!e.contains("UTF-8"), "{e}");
     }
 
     #[test]

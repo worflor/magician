@@ -4,6 +4,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- A pak given where a mod belongs (`magician check pak10_dir.vpk`, and every command that takes a mod's folder or `mod.toml`) is named as a pak, with the folder to give instead and `magician lint` for the pak alone, not reported as a manifest that is not UTF-8.
 - The mod source says how each picture was made. A preview in `bundle.json` takes `made` (`game`, `viewer`, `tools`, `sfm`, `blender`, `render`, `drawn` or `ai`) and `edited`; the pages show it as a small badge on the picture and the card, in its alt text and in the structured data (`caption`, and the IPTC `digitalSourceType`), and the description DMM shows says it in one sentence, since DMM shows pictures without badges. A value outside the list is refused.
 - A mod's video links are a Videos section of its description, so DMM shows them too, not only the page.
 - A ranked-safe skin's grade label says `· ranked-safe`, as a freeform one says `· freeform`.
