@@ -4,6 +4,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- The mod source says how each picture was made. A preview in `bundle.json` takes `made` (`game`, `viewer`, `tools`, `sfm`, `blender`, `render`, `drawn` or `ai`) and `edited`; the pages show it as a small badge on the picture and the card, in its alt text and in the structured data (`caption`, and the IPTC `digitalSourceType`), and the description DMM shows says it in one sentence, since DMM shows pictures without badges. A value outside the list is refused.
+- A mod's video links are a Videos section of its description, so DMM shows them too, not only the page.
 - A ranked-safe skin's grade label says `· ranked-safe`, as a freeform one says `· freeform`.
 - `magician bundle --target divine` writes a Divine Skins upload kit from the same `bundle.json`.
 - **Judgement changed in M111 (and every rule that reads the hero's skin).** A material that extends Valve's body material and keeps its name (`lash_body_ext`) is the hero's skin, so a skin's own cut-away shins no longer read as floating parts. Re-run `lint` on skins that add to the body.

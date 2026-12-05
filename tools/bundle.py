@@ -14,8 +14,10 @@ https://docs.deadlockmods.app/developer-docs/mod-interchange) or copy by hand:
 
 Spec keys: name, slug, author, hero, category, description, version, game_build, out, readme (copied as README.md),
 mods [{slug, name, description, order, files [{name, src}], gamebanana_id, optional, category, hero}],
-previews [{src, out, crop [l,t,r,b]}], allowed_overlap [paths that may live in two paks; the lower-order mod wins],
+previews [{src, out, crop [l,t,r,b], made, edited}], allowed_overlap [paths that may live in two paks; the lower-order mod wins],
 warnings [strings], scenes [{src, hero}], bundle_magician (true copies the magician binary into tools/).
+A preview's `made` says how the picture was made (game, viewer, tools, sfm, blender, render, drawn, ai: source.py's
+MADE), and `edited: true` that it was retouched or put together; the mod source shows it as a badge on the picture.
 A mod's own `category` or `hero` overrides the spec's: give an add-on pak (a voice pak beside a skin) its own category,
 e.g. "Voice Lines", or Deadlock Mod Manager sees two skins for one hero and offers to swap one out.
 Community metadata (all optional): release (the public semver, e.g. "1.0.0"; `version` stays the internal build),
@@ -65,6 +67,8 @@ import datetime, hashlib, json, os, re, shutil, subprocess, sys, zipfile, zlib
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
 import gamepaths  # noqa: E402  (the game as magician finds it)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import source  # noqa: E402  (how a picture was made: one list, the mod source's)
 
 GAME_PAK = os.path.join(gamepaths.try_game(), "citadel", "pak01_dir.vpk")
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -176,6 +180,7 @@ def check_spec(spec, base, args, target="dmm"):
     for pv in spec.get("previews", []):
         if not isinstance(pv, dict) or not plain_name(pv.get("out")) or not os.path.isfile(resolve(base, str(pv.get("src", "")))):
             sys.exit(f"each preview needs a src that exists and a plain out name: {pv!r}")
+        source.made_of(pv, f"preview {pv['out']}")
     for k in ("readme", "changelog"):
         if spec.get(k) and not os.path.isfile(resolve(base, spec[k])):
             sys.exit(f"{k} {resolve(base, spec[k])} does not exist")

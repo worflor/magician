@@ -36,7 +36,10 @@ taxonomy (DMM's taxonomy.json, to check hero and content-type ids), dmm_url (the
 Per mod, for the pages: tagline, blurb (the card's text, default the bundle's description; both take inline Markdown),
 badge (a short label shown as a pill beside the version on the card and the page, e.g. "early"; DMM has no place for
 one, so a listing that needs to say it says it in its description too) and links [{label, url, kind}] (a trailer, say): kind "same" says the link is this mod on another site (its Nexus
-Mods page), "video" that it is a video of it, and the pages' structured data says so (sameAs, subjectOf).
+Mods page), "video" that it is a video of it, and the pages' structured data says so (sameAs, subjectOf); video links
+are also a Videos section of the description. A bundle preview's made and edited (bundle.py) put a quiet badge on the
+picture saying how it was made ("In game", "Blender render"), so a player can tell the skin as it looks in their game
+from a staged picture; the description says it in one sentence for DMM, which shows pictures without badges.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
 page {title, intro, css, head, header, footer}: the pages' own look. css is a stylesheet appended to the built-in one
 (which is written on variables: --bg, --ink, --muted, --line, --accent, --font, --width ...), head, header and footer
@@ -44,7 +47,7 @@ are HTML files put in <head>, above the content and in the footer of every page;
 the top of the tree, so the same chrome works on the front page and a mod's page. add_source (default on): the
 front page's header carries the button that adds the source to DMM, with a line saying what it does; {label, note}
 change its words, false leaves only the address to add by hand at the bottom.
-upcoming [{title, hero, when, note, image}]: cards under "Coming" on the front page. With in_manager (and id, author,
+upcoming [{title, hero, when, note, image, made, edited}]: cards under "Coming" on the front page. With in_manager (and id, author,
 hero_id, nsfw) one is also a listing DMM shows and cannot install (availability "unavailable": DMM has no "coming
 soon" state, so the description says it). Release the mod later under the same id and that listing turns installable.
 Relative paths resolve against the spec's folder; `~/` means the folder that holds this repository.
@@ -326,10 +329,11 @@ def read_bundle(entry, base, taxonomy):
 
     readme = member("README.md", "the player readme").decode("utf-8") if f"{top}/README.md" in names else ""
     changelog = member("CHANGELOG.md", "the changelog").decode("utf-8") if f"{top}/CHANGELOG.md" in names else ""
-    previews = []
+    previews, made = [], []
     for p in spec.get("previews", []):
         previews.append((p["out"], member(f"previews/{p['out']}", "a preview bundle.json lists")))
-    return {"id": lid, "spec": spec, "spec_path": spec_path, "zip": zpath, "zip_name": zname, "top": top,
+        made.append(made_of(p, f"{spec_path}: preview {p['out']}"))
+    return {"id": lid, "spec": spec, "spec_path": spec_path, "zip": zpath, "zip_name": zname, "top": top, "made": made,
             "size": os.path.getsize(zpath), "sha256": sha256_file(zpath), "readme": readme, "changelog": changelog,
             "previews": previews, "components": components, "required": required, "groups": groups,
             "scenes": [sc["hero"] for sc in spec.get("scenes", [])], "entry": entry,
@@ -500,7 +504,13 @@ def description(b, download_url, zip_note):
     for name in b["entry"].get("sections", ["Not seen yet"]):
         if name in secs:
             out += ["", f"## {name}", "", secs[name]]
-    tail = f"Version {spec['release']}" + (f", built for Deadlock build {spec['game_build']}" if spec.get("game_build") else "") + "."
+    videos = [x for x in b["entry"].get("links", []) if x.get("kind") == "video"]
+    if videos:
+        out += ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos]
+    pics = pictures_line(b.get("made", []))
+    if pics:
+        out += ["", pics]
+    tail =f"Version {spec['release']}" + (f", built for Deadlock build {spec['game_build']}" if spec.get("game_build") else "") + "."
     if b.get("proven"):
         tail += f" Proven in game on build{'s' if len(b['proven']) > 1 else ''} {join_and(b['proven'])}."
     if spec.get("link") and urllib.parse.urlsplit(spec["link"]).hostname != urllib.parse.urlsplit(download_url).hostname:
@@ -782,6 +792,9 @@ def main():
         uid = u.get("id")
         if uid is not None and (not safe_id(uid) or uid in RESERVED_DIRS or uid in {b["id"] for b in bundles}):
             die(f"upcoming id {uid!r} must be a new listing id (lowercase letters, digits, hyphens)")
+        u["made"] = made_of(u, f"upcoming {u['title']!r}")
+        if u["made"] and not u.get("image"):
+            die(f"upcoming {u['title']!r}: made says how its image was made, and it has no image")
         if u.get("image"):
             ip = resolve(base, u["image"])
             if not os.path.isfile(ip):
@@ -963,7 +976,7 @@ main { padding-block: 2.5rem 4rem; }
 .sec-title { font-size: 0.78rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0; }
 .card { display: flex; flex-wrap: wrap; gap: 1.5rem; padding-block: 1.5rem; }
 .card + .card { border-top: 1px solid var(--line); }
-.card-shot { flex: 0 1 24rem; min-width: min(100%, 16rem); border-radius: var(--radius); overflow: hidden; background: var(--soft);
+.card-shot { position: relative; flex: 0 1 24rem; min-width: min(100%, 16rem); border-radius: var(--radius); overflow: hidden; background: var(--soft);
   aspect-ratio: 16 / 9; }
 .card-shot img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; }
 .card-body { flex: 1 1 18rem; min-width: 0; }
@@ -997,6 +1010,10 @@ a.card-title:hover { text-decoration: underline; }
   font: 0.85rem/1.4 var(--mono); overflow-wrap: anywhere; user-select: all; max-width: var(--prose); }
 code { font: 0.85em var(--mono); background: var(--soft); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
 .gallery { margin: 1.5rem 0 0; }
+.stage { position: relative; }
+.made { position: absolute; left: 0.6rem; bottom: 0.6rem; padding: 0.1rem 0.5rem; border-radius: 999px; pointer-events: none;
+  font-size: 0.72rem; line-height: 1.5; letter-spacing: 0.02em; color: #fff; background: rgb(0 0 0 / 0.5); }
+.made[hidden] { display: none; }
 .shot { display: block; border-radius: var(--radius); overflow: hidden; background: var(--soft); }
 .shot img { width: 100%; max-height: 78vh; object-fit: contain; }
 .thumbs { display: flex; gap: 0.5rem; margin-top: 0.5rem; overflow-x: auto; padding-bottom: 0.25rem; }
@@ -1034,12 +1051,16 @@ code { font: 0.85em var(--mono); background: var(--soft); padding: 1px 5px; bord
 # The gallery without this script is a row of links to the pictures; with it, a thumbnail shows its picture in place.
 GALLERY_JS = """
 document.querySelectorAll('.gallery').forEach(function (g) {
-  var shot = g.querySelector('.shot'), img = shot && shot.querySelector('img');
+  var shot = g.querySelector('.shot'), img = shot && shot.querySelector('img'), made = g.querySelector('.made');
   if (!img) return;
   g.querySelectorAll('.thumbs a').forEach(function (a) {
     a.addEventListener('click', function (ev) {
       ev.preventDefault();
       img.src = a.href; img.alt = a.querySelector('img').alt; shot.href = a.href;
+      if (made) {
+        var label = a.getAttribute('data-made-label');
+        made.textContent = label || ''; made.hidden = !label; made.setAttribute('data-made', a.getAttribute('data-made') || '');
+      }
       g.querySelectorAll('.thumbs a').forEach(function (b) { b.setAttribute('aria-current', b === a ? 'true' : 'false'); });
     });
   });
@@ -1052,12 +1073,87 @@ RESERVED_DIRS = ("mods", "media", "files")
 # A link's kind: "same" is this mod on another site (its Nexus Mods page), "video" is a video of it (a trailer).
 # Without a kind a link is related material and appears on the page only.
 LINK_KINDS = ("same", "video")
+# How a picture was made, so a player can tell what the skin looks like in their game from what it looks like
+# staged: the badge on the picture, the words for one and for several in a sentence, and the IPTC digital source
+# type (http://cv.iptc.org/newscodes/digitalsourcetype/) the page's structured data gives it. A closed list: a new
+# way of making pictures is a new entry here, never free text. "edited" on a picture adds ", edited" (retouched or
+# put together from several); a picture an AI model changed is "ai", whatever it started as.
+MADE = {
+    "game": ("In game", "a screenshot from the game", "screenshots from the game", "screenCapture"),
+    "viewer": ("Source 2 Viewer", "from Source 2 Viewer", "from Source 2 Viewer", "digitalCreation"),
+    "tools": ("Workshop Tools", "from Valve's Workshop Tools", "from Valve's Workshop Tools", "digitalCreation"),
+    "sfm": ("Source Filmmaker", "a Source Filmmaker render", "Source Filmmaker renders", "digitalCreation"),
+    "blender": ("Blender render", "a Blender render", "Blender renders", "digitalCreation"),
+    "render": ("3D render", "a 3D render", "3D renders", "digitalCreation"),
+    "drawn": ("Drawn", "drawn", "drawn", "digitalCreation"),
+    "ai": ("AI-generated", "AI-generated", "AI-generated", "trainedAlgorithmicMedia"),
+}
+IPTC_SOURCE = "http://cv.iptc.org/newscodes/digitalsourcetype/"
+
+
+def made_of(p, where):
+    """A picture's `made` and `edited` as (kind, edited), or None when it does not say."""
+    if p.get("made") is None:
+        if p.get("edited") is not None:
+            die(f"{where}: edited needs made beside it")
+        return None
+    if p["made"] not in MADE:
+        die(f"{where}: made {p['made']!r} is not one of {', '.join(MADE)}")
+    if not isinstance(p.get("edited", False), bool):
+        die(f"{where}: edited is true or false")
+    return (p["made"], bool(p.get("edited")))
+
+
+def made_label(m):
+    return MADE[m[0]][0] + (", edited" if m[1] else "") if m else ""
+
+
+def made_words(m):
+    """One picture's making in a phrase: "a Blender render", "a screenshot from the game, edited"."""
+    return MADE[m[0]][1] + (", edited" if m[1] else "")
+
+
+def made_source_type(m):
+    if m[0] == "game" and m[1]:
+        return IPTC_SOURCE + "compositeCapture"
+    return IPTC_SOURCE + MADE[m[0]][3]
+
+
+def pictures_line(made):
+    """One sentence for the description, which DMM shows beside the pictures with no badge: how each was made, by
+    its number. None when no picture says."""
+    if not any(made):
+        return None
+    groups = {}
+    for i, m in enumerate(made, 1):
+        groups.setdefault(m, []).append(i)
+    parts = []
+    for m, nums in groups.items():
+        runs, start = [], nums[0]
+        for a, b in zip(nums, nums[1:] + [None]):
+            if b != a + 1:
+                runs.append(str(start) if start == a else f"{start} to {a}")
+                start = b
+        many = len(nums) > 1
+        what = "unlabelled" if m is None else MADE[m[0]][2 if many else 1] + (", edited" if m[1] else "")
+        parts.append(f"{join_and(runs)} {'are' if many else 'is'} {what}")
+    return "How the pictures were made: " + "; ".join(parts) + "."
 
 
 def long_date(iso):
     """2026-11-24 (or a timestamp that starts with it) as 24 November 2026."""
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})", iso or "")
     return f"{int(m.group(3))} {MONTHS[int(m.group(2)) - 1]} {m.group(1)}" if m else (iso or "")
+
+
+def md_text(t):
+    """Words for a Markdown link's text: brackets would end it early."""
+    return t.replace("[", "(").replace("]", ")")
+
+
+def md_url(u):
+    """An address for a Markdown link: a space or a bracket would end it early."""
+    return u.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
 
 
 def md_inline(t):
@@ -1193,6 +1289,14 @@ def badge_html(b):
     return f' <span class="pill badge">{html.escape(badge)}</span>' if badge else ""
 
 
+def made_badge(m, hidden=False):
+    """The quiet label on a picture saying how it was made. aria-hidden: the picture's alt text says the same."""
+    if not m and not hidden:
+        return ""
+    kind = f' data-made="{m[0]}"' if m else ""
+    return f'<span class="made"{kind} aria-hidden="true"{" hidden" if not m else ""}>{html.escape(made_label(m))}</span>'
+
+
 def blurb_of(b):
     return b["entry"].get("blurb") or b["spec"]["description"]
 
@@ -1215,7 +1319,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
     cards = []
     for b, l, dl_url, image_rels, hero_name, history in entries:
         spec = b["spec"]
-        img = f'<img src="{e(image_rels[0])}" alt="" loading="lazy">' if image_rels else ""
+        img = (f'<img src="{e(image_rels[0])}" alt="" loading="lazy">' + made_badge(b["made"][0])) if image_rels else ""
         cards.append(f"""
 <article class="card" id="{e(l['id'])}">
   <a class="card-shot" href="{e(l['id'])}/" tabindex="-1" aria-hidden="true">{img}</a>
@@ -1228,7 +1332,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
 </article>""")
     soon = []
     for u in upcoming:
-        img = f'<img src="{e(u["image_rel"])}" alt="" loading="lazy">' if u.get("image_rel") else ""
+        img = (f'<img src="{e(u["image_rel"])}" alt="" loading="lazy">' + made_badge(u["made"])) if u.get("image_rel") else ""
         bits = " &middot; ".join(e(x) for x in (u.get("hero"), u.get("when")) if x)
         soon.append(f"""
 <article class="card soon">
@@ -1291,11 +1395,15 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
     title = (src.get("page") or {}).get("title") or src["name"]
     gallery = ""
     if image_rels:
+        made = b["made"]
+        alt = lambda i: f'{spec["name"]}, picture {i + 1}' + (f", {made_words(made[i])}" if made[i] else "")
+        tip = lambda i: (f' data-made="{made[i][0]}" data-made-label="{e(made_label(made[i]))}" title="{e(made_label(made[i]))}"'
+                         if made[i] else "")
         thumbs = "".join(
-            f'<a href="{e(up(r))}" aria-current="{"true" if i == 0 else "false"}"><img src="{e(up(r))}" '
-            f'alt="{e(spec["name"])}, picture {i + 1}" loading="lazy"></a>' for i, r in enumerate(image_rels))
-        gallery = (f'<figure class="gallery"><a class="shot" href="{e(up(image_rels[0]))}"><img src="{e(up(image_rels[0]))}" '
-                   f'alt="{e(spec["name"])}, picture 1"></a>'
+            f'<a href="{e(up(r))}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}><img src="{e(up(r))}" '
+            f'alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(image_rels))
+        gallery = (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(up(image_rels[0]))}">'
+                   f'<img src="{e(up(image_rels[0]))}" alt="{e(alt(0))}"></a>{made_badge(made[0], hidden=any(made))}</div>'
                    + (f'<div class="thumbs">{thumbs}</div>' if len(image_rels) > 1 else "") + "</figure>")
     links = "".join(f'<a class="more" href="{e(x["url"])}">{e(x["label"])}</a>' for x in b["entry"].get("links", []))
     tagline = f'<p class="tagline">{md_inline(b["entry"]["tagline"])}</p>' if b["entry"].get("tagline") else ""
@@ -1370,8 +1478,9 @@ def mod_ld(src, base_url, desc_url, entry, site_title, author_url):
         app["keywords"] = ", ".join(spec["tags"])
     if image_rels:
         app["image"] = [dict({"@type": "ImageObject", "contentUrl": base_url + r},
-                             **({"width": b["image_sizes"][r][0], "height": b["image_sizes"][r][1]} if r in b["image_sizes"] else {}))
-                        for r in image_rels]
+                             **({"width": b["image_sizes"][r][0], "height": b["image_sizes"][r][1]} if r in b["image_sizes"] else {}),
+                             **({"caption": made_label(m), "digitalSourceType": made_source_type(m)} if m else {}))
+                        for r, m in zip(image_rels, b["made"])]
     app["downloadUrl"] = b["download_url"]
     app["fileSize"] = f"{b['size'] / 1e6:.1f} MB"
     app["encoding"] = {"@type": "MediaObject", "name": b["zip_name"], "contentUrl": b["download_url"],

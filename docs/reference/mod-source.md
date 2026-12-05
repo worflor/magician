@@ -96,6 +96,15 @@ site they are served from. Per mod, `tagline`, `blurb` and `links` (a trailer) f
 `badge` (a short label such as `early`) is a pill beside the version on both. DMM has no badge, so a listing that must
 say it is early says so in its description too.
 
+Every picture can say how it was made. A preview in `bundle.json` takes `made`, one of a closed list (`game` In game,
+`viewer` Source 2 Viewer, `tools` Workshop Tools, `sfm` Source Filmmaker, `blender` Blender render, `render` 3D
+render, `drawn` Drawn, `ai` AI-generated), and `edited: true` when it was retouched or put together from several. A
+picture an AI model changed is `ai`, whatever it started as. The pages show it as a small badge in the corner of the
+big picture and the card's cover (the gallery's script changes it with the picture), in each picture's alt text, and
+in the data. DMM shows the pictures with nothing on them, so the description carries one sentence: "How the pictures
+were made: 1 and 2 are Blender renders; 3 to 8 are screenshots from the game." The point is trust: a player can tell
+the skin as it will look in their game from a staged picture of it. An upcoming card's image takes `made` too.
+
 The button is a plain link to `deadlock-mod-manager://sources/add?url=<descriptor>`: one click, no script, keyboard
 reachable, full width on a phone, with a plus drawn inline (none of DMM's artwork). It is on unless the page block says
 `"add_source": false`; `"add_source": {"label": "...", "note": "..."}` changes its words (plain text; the note takes
@@ -116,12 +125,16 @@ or an agent reads the mod's name, author, version, dates, pictures, download and
 is a `SoftwareApplication` with its `downloadUrl`, `fileSize`, `softwareVersion`, `releaseNotes` and `installUrl`
 (the Install with DMM link); the game is its `softwareRequirements`, and the zip a `MediaObject` under `encoding`,
 the type that has a `sha256`. `datePublished` is the first release's date, `dateModified` the current one's. The
-front page is a `CollectionPage` listing every mod's page. The builds a mod was proven on are on the page and not in
-the data: schema.org has no property for "tested on", and `softwareRequirements` would say the mod needs that build.
+front page is a `CollectionPage` listing every mod's page. A picture that says how it was made is an `ImageObject`
+with that as its `caption` and its IPTC digital source type (`screenCapture` for in game, `compositeCapture` for in
+game and edited, `digitalCreation` for a render or a drawing, `trainedAlgorithmicMedia` for AI) as
+`digitalSourceType`. The builds a mod was proven on are on the page and not in the data: schema.org has no property
+for "tested on", and `softwareRequirements` would say the mod needs that build.
 
 A link says what it is with `kind`. `"same"` is the mod itself on another site (its Nexus Mods page) and becomes
 `sameAs`, which is how a search engine learns the pages are one work; `"video"` is a video of it (a trailer), a
-`VideoObject` the mod is the `subjectOf`. A link without a kind is related material. All three are plain anchors on
+`VideoObject` the mod is the `subjectOf`, and a Videos section of the description, so DMM lists it too. A link
+without a kind is related material. All three are plain anchors on
 the page with the label as their text, so give it the words a reader needs. The bundle's own `link`, when it points
 off the store, is `sameAs` too.
 

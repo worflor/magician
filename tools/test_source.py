@@ -10,6 +10,8 @@ import hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, z
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.environ.get("DMM_SOURCE_CHECK")
+sys.path.insert(0, TOOLS)
+import source  # noqa: E402  (its pure helpers; the tool itself runs as a process)
 try:
     from PIL import Image
 except ImportError:
@@ -314,6 +316,51 @@ class Source(unittest.TestCase):
                                                                   "zip": os.path.join(self.d, "TestSkin_1.0.0.zip")}]))
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("badge must be a short plain label", r.stderr + r.stdout)
+
+    @unittest.skipUnless(Image, "previews need Pillow")
+    def test_each_picture_says_how_it_was_made_on_the_page_in_the_data_and_in_the_description(self):
+        z = self.bundle(previews=[{"src": "x", "out": "cover.jpg", "made": "blender"},
+                                  {"src": "x", "out": "back.png", "made": "game", "edited": True}])
+        self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z,
+                                      "links": [{"label": "The [making] of", "url": "https://example.com/v(1)", "kind": "video"}]}]))
+        page = self.text("test-skin", "index.html")
+        self.assertIn('<span class="made" data-made="blender" aria-hidden="true">Blender render</span>', page)
+        self.assertIn('data-made="game" data-made-label="In game, edited" title="In game, edited"', page)
+        self.assertIn('alt="Test Skin, picture 1, a Blender render"', page)
+        self.assertIn('alt="Test Skin, picture 2, a screenshot from the game, edited"', page)
+        self.assertIn('Blender render</span>', self.text("index.html"), "the card's cover carries its badge too")
+        app = self.ld("test-skin", "index.html")[0][0]["@graph"][0]
+        self.assertEqual([(i.get("caption"), i.get("digitalSourceType")) for i in app["image"]],
+                         [("Blender render", "http://cv.iptc.org/newscodes/digitalsourcetype/digitalCreation"),
+                          ("In game, edited", "http://cv.iptc.org/newscodes/digitalsourcetype/compositeCapture")])
+        desc = self.doc("mods", "test-skin.json")["description"]
+        self.assertIn("How the pictures were made: 1 is a Blender render; 2 is a screenshot from the game, edited.", desc,
+                      "DMM shows the pictures without a badge, so the description says it")
+        self.assertIn("## Videos\n\n- [The (making) of](https://example.com/v%281%29)", desc)
+        self.assertIn('<a href="https://example.com/v%281%29">The (making) of</a>', page)
+
+    def test_pictures_that_do_not_say_get_no_badge_and_a_number_run_reads_as_one(self):
+        self.assertEqual(source.pictures_line([("blender", False), ("game", False), ("game", False), ("game", False),
+                                               ("blender", False)]),
+                         "How the pictures were made: 1 and 5 are Blender renders; 2 to 4 are screenshots from the game.")
+        self.assertIsNone(source.pictures_line([None, None]))
+        if Image:
+            z = self.bundle()
+            self.ok(self.source(z))
+            self.assertNotIn('class="made"', self.text("test-skin", "index.html"))
+            self.assertNotIn("How the pictures were made", self.doc("mods", "test-skin.json")["description"])
+            z = self.bundle(previews=[{"src": "x", "out": "cover.jpg"}, {"src": "x", "out": "back.png", "made": "sfm"}])
+            self.ok(self.source(z))
+            self.assertIn('<span class="made" aria-hidden="true" hidden></span>', self.text("test-skin", "index.html"),
+                          "an empty badge the script fills when a picture that says is shown")
+
+    def test_how_a_picture_was_made_is_one_of_a_closed_list(self):
+        for bad in ({"made": "photoshop"}, {"made": "Game"}, {"edited": True}, {"made": "game", "edited": "yes"}):
+            pv = [dict({"src": "x", "out": "cover.jpg"}, **bad)]
+            r = self.run_source(self.source(self.bundle(previews=pv)))
+            self.assertNotEqual(r.returncode, 0, bad)
+        r = self.run_source(self.source(self.bundle(), upcoming=[{"title": "Next", "made": "game"}]))
+        self.assertIn("has no image", r.stderr + r.stdout)
 
     def proofs(self, *proofs):
         """A proof ledger beside the mod.toml, as `magician prove` writes it: (build, [(owner, bytes)]) per proof."""
