@@ -44,7 +44,7 @@ fn clean() -> Vec<ModFile> {
 /// Codes every fixture below proves. Checked against RULES so a rule can't be added without one.
 const PROVEN: &[&str] = &[
     "M001", "M002", "M010", "M011", "M012", "M020", "M021", "M030", "M031", "M040", "M041", "M050", "M061", "M070", "M071", "M051", "M052", "M060",
-    "M013", "M032", "M033", "M042", "M062", "M063", "M064", "M065", "M072", "M073", "M081", "M082", "M083", "M084", "M090", "M091", "M092",
+    "M013", "M032", "M033", "M042", "M062", "M063", "M064", "M065", "M072", "M073", "M074", "M081", "M082", "M083", "M084", "M090", "M091", "M092",
     // the mesh family: fixtures in mesh_fixtures.rs
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
@@ -1950,4 +1950,40 @@ fn m030_in_a_file_the_game_never_reads_is_a_warning() {
     // a file the game reads directly keeps its error
     let f = run(vec![file(MODEL, res(&["models/heroes_wip/lash/gone.vmat"]))], Some(&g), None);
     assert!(f.iter().any(|x| x.code == "M030" && x.severity == Severity::Error), "{f:?}");
+}
+
+/// A compiled Panorama vector image: the DATA block is a checksum, two zero bytes and the SVG text.
+fn vsvg(d: &str) -> Vec<u8> {
+    let mut data = vec![0xde, 0xad, 0xbe, 0xef, 0, 0];
+    data.extend_from_slice(format!(r#"<svg width="10" height="10" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="{d}" fill="white"/></svg>"#).as_bytes());
+    resource::synth_with(&[], &[(*b"DATA", data)])
+}
+
+#[test]
+fn m074_a_vector_image_draws_arcs() {
+    // Seen on 6897: Loops Viscous 1.0.0's name logo drew its umlaut rings with arcs, and the game printed
+    // 'Error parsing SVG' and 'Unable to parse SVG' and showed no logo
+    const LOGO: &str = "panorama/images/heroes/hero_names/viscous.vsvg_c";
+    const LOCK: &str = "panorama/images/upgrades/lock_icon.vsvg_c";
+    let mut g = game();
+    with(&mut g, &[LOGO, LOCK]);
+    let mut fake = Fake::default();
+    fake.files.insert(LOGO.into(), vsvg("M0,0 C1,1 2,2 3,3 Z"));
+    fake.files.insert(LOCK.into(), vsvg("M0,0 A5,5 0 1 1 10,0 Z"));
+    let rings = "M2,5 A3,3 0 1 1 8,5 A3,3 0 1 1 2,5 Z";
+    let f = run_game(vec![file(LOGO, vsvg(rings))], &g, &fake);
+    let m: Vec<&Finding> = f.iter().filter(|x| x.code == "M074").collect();
+    assert!(m.len() == 1 && m[0].severity == Severity::Error && m[0].message.starts_with("2 elliptical arc command(s)") && m[0].message.contains("Unable to parse SVG"), "{f:?}");
+    // the same rings as cubic curves: nothing
+    let cubic = "M2,5 C2,3.3 3.3,2 5,2 C6.7,2 8,3.3 8,5 C8,6.7 6.7,8 5,8 C3.3,8 2,6.7 2,5 Z";
+    assert!(run_game(vec![file(LOGO, vsvg(cubic))], &g, &fake).iter().all(|x| x.code != "M074"));
+    // a quadratic curve loads but is not drawn: a warning
+    let f = run_game(vec![file(LOGO, vsvg("M0,0 Q5,5 10,0 T20,0 Z"))], &g, &fake);
+    let m: Vec<&Finding> = f.iter().filter(|x| x.code == "M074").collect();
+    assert!(m.len() == 1 && m[0].severity == Severity::Warn && m[0].message.starts_with("2 quadratic curve command(s)"), "{f:?}");
+    // Valve's lock icon has an arc of its own: a replacement with arcs does no worse than what the game ships
+    assert!(run_game(vec![file(LOCK, vsvg("M0,0 a5 5 0 1 1 10 0 Z"))], &g, &fake).iter().all(|x| x.code != "M074"));
+    // a new image the mod adds is judged on its own
+    let f = run_game(vec![file("panorama/images/mine.vsvg_c", vsvg(rings))], &g, &fake);
+    assert!(f.iter().any(|x| x.code == "M074" && x.severity == Severity::Error), "{f:?}");
 }

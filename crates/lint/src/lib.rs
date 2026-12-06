@@ -25,6 +25,7 @@ pub mod policy;
 pub mod reach;
 pub mod report;
 pub mod sources;
+pub mod svg;
 pub mod mesh;
 pub mod par;
 pub use baseline::{Baseline, FileInfo};
@@ -124,6 +125,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A light cookie (gobo) the engine can't add to its light texture set, so the light renders without its pattern. The set takes BGRA8888 only ('Unable to AddTextureToSet(...): wrong format DXT1 - expected BGRA8888!') and copies a 512x512 mip ('... has no mip levels of size 512x512'). Valve's 15 cookies are all 512x512 BGRA8888: set m_outputFormat \"BGRA8888\" and author at 512." },
     Rule { code: "M073", name: "texture-not-pow2", severity: Severity::Warn,
         in_game: "A model or effect texture whose sides aren't powers of two. Valve ships none under models/ (4 of 12,598 outside panorama and UI, all particle sheets); the compiler refuses non-power-of-two roughness outright ('Cannot filter non-power-of-two texture 74x74'), and other slots lose mips and filter badly at distance." },
+    Rule { code: "M074", name: "svg-path-unsupported", severity: Severity::Error,
+        in_game: "A Panorama vector image (.vsvg_c, a hero's name logo, an icon) whose path data draws an elliptical arc (A/a). The game's SVG reader checks an arc's flags against an error number that earlier code left behind and never clears, so the whole image fails to load on some builds and not others: 'Error parsing SVG' and 'Unable to parse SVG' in the console, and no image (seen on 6897, a name logo whose umlaut rings were arcs, which loaded on 6875). Where it loads, the renderer skips every arc and says so in the console, 'Don't yet support elliptical arc rendering' (seen on 6875, twice for each of that logo's 16 arcs): what the arcs drew is missing. Quadratic curves (Q/q/T/t) load but the renderer skips them the same way ('Don't yet support quadratic bezier rendering', read from panorama.dll, UNVERIFIED in game): a warning. Draw curves as cubic Beziers (C): a circle is four. Valve's own image at the same path with the same commands is not judged (one of Valve's 655 has an arc, none a quadratic curve, 6897)." },
     Rule { code: "M081", name: "particle-energy", severity: Severity::Warn,
         in_game: "A replaced particle is much brighter (colour x alpha x overbright) or larger than Valve's original. Bigger, brighter effects cover more of the screen and of the hero: Maid Lash's first pass hid him behind a dive streak with 3.4x the coverage and fired a 9x brighter muzzle flash." },
     Rule { code: "M082", name: "particle-light-caps", severity: Severity::Error,
@@ -1226,6 +1229,22 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                             x.severity = deep::contract_severity(m);
                         }
                         out.push(x);
+                    }
+                }
+            }
+            "vsvg_c" => {
+                // M074: path commands the game's SVG reader cannot use. Valve's own image at this path with the same
+                // commands is what the game ships: not the mod's doing.
+                if let Some(u) = svg::text(&f.data).map(svg::unsupported) {
+                    let valve = game_read(p).as_deref().and_then(svg::text).map(svg::unsupported).unwrap_or_default();
+                    if u.arcs > 0 && valve.arcs == 0 {
+                        out.push(finding("M074", Some(p), format!("{} elliptical arc command(s) (A/a) in its path data: the game's SVG reader checks an arc's flags against a stale error number, so the whole image can fail to load ('Error parsing SVG', 'Unable to parse SVG', seen on 6897), and where it loads the arcs are not drawn ('Don't yet support elliptical arc rendering', seen on 6875); draw them as cubic curves (C), a circle as four", u.arcs)));
+                    }
+                    if u.quadratics > 0 && valve.quadratics == 0 {
+                        out.push(Finding {
+                            severity: Severity::Warn,
+                            ..finding("M074", Some(p), format!("{} quadratic curve command(s) (Q/q/T/t) in its path data: the game reads them but does not draw them ('Don't yet support quadratic bezier rendering'), so that part of the outline is missing (UNVERIFIED on screen); draw them as cubic curves (C)", u.quadratics))
+                        });
                     }
                 }
             }
