@@ -370,6 +370,33 @@ class Source(unittest.TestCase):
         self.assertIn("media/test-skin/p5.jpg", page)
         self.assertNotIn("How the pictures were made", page, "each picture on the page has its badge")
 
+    def test_a_listing_can_hold_its_own_pictures_and_the_release_stays_the_same(self):
+        if not Image:
+            self.skipTest("needs Pillow")
+        z = self.bundle(previews=[{"src": "x", "out": "dev-still.jpg", "made": "game"}])
+        self.ok(self.source(z))
+        before = self.doc("mods", "test-skin.json")
+        for name, color in (("hero.png", "red"), ("detail.png", "blue")):
+            with open(os.path.join(self.d, name), "wb") as f:
+                f.write(png(color))
+        pics = [{"image": "hero.png", "made": "blender"}, {"image": "detail.png", "made": "blender", "edited": True}]
+        self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "pictures": pics}]))
+        after = self.doc("mods", "test-skin.json")
+        self.assertEqual([u.rsplit("/", 1)[1] for u in after["images"]], ["hero.jpg", "detail.jpg"])
+        self.assertEqual(after["release"], before["release"], "a new picture is no new release: DMM offers no update")
+        self.assertIn("How the pictures were made: 1 is a Blender render; 2 is a Blender render, edited.",
+                      after["description"])
+        page = self.text("test-skin", "index.html")
+        self.assertIn("media/test-skin/hero.jpg", page)
+        self.assertNotIn("dev-still", page, "the listing's pictures stand in for the zip's")
+        for bad in ([], [{"image": "missing.png", "made": "blender"}], [{"image": "hero.png", "made": "photoshop"}],
+                    [{"image": "hero.png"}, {"image": "hero.jpg"}], [{"made": "blender"}]):
+            if bad and bad[-1].get("image") == "hero.jpg":
+                with open(os.path.join(self.d, "hero.jpg"), "wb") as f:
+                    f.write(png("green"))
+            r = self.run_source(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "pictures": bad}]))
+            self.assertNotEqual(r.returncode, 0, bad)
+
     def test_pictures_that_do_not_say_get_no_badge_and_a_number_run_reads_as_one(self):
         self.assertEqual(source.pictures_line([("blender", False), ("game", False), ("game", False), ("game", False),
                                                ("blender", False)]),

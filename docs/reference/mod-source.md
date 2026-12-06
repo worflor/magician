@@ -33,7 +33,9 @@ A small JSON file beside, not inside, the folder it writes:
 `source_id` is permanent: with the descriptor's origin it is the source's identity in every player's DMM. `base_url`
 is where the folder is served (`--base-url` overrides it). Each mod is a `bundle.json` with the zip `magician bundle --zip`
 wrote (`zip`, or `bundle_dir` and the zip is found beside it). `sections` are README sections copied into the
-listing's description (default `Not seen yet`); `preselect` ticks optional mods by default. Optional keys:
+listing's description (default `Not seen yet`); `preselect` ticks optional mods by default; `pictures`
+(`[{image, made, edited}]`) are the listing's own pictures, shown on its page and in DMM in place of the bundle's
+previews, so new pictures need no new release and DMM offers no update for them. Optional keys:
 `downloads_url` (default `base_url` + `files/`; may hold `{id}` and `{version}`), `media_url`, `download_origins`,
 `icon`, `description` (one plain line up to 300 characters, which DMM's source directory shows under the name), `homepage`, `taxonomy` (a copy of `https://deadlockmods.app/v1/taxonomy.json`, to check hero and content-type
 ids). The full list is at the top of `tools/source.py`.

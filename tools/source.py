@@ -42,6 +42,9 @@ Mods page), "video" that it is a video of it, and the pages' structured data say
 are also a Videos section of the description. A bundle preview's made and edited (bundle.py) put a quiet badge on the
 picture saying how it was made ("In game", "Blender render"), so a player can tell the skin as it looks in their game
 from a staged picture; the description says it in one sentence for DMM, which shows pictures without badges.
+pictures [{image, made, edited}] (per mod): the listing's own pictures, shown on its page and in DMM in place of the
+bundle's previews, which stay in the zip. A picture belongs to the listing, so changing one needs no new release and
+DMM offers no update for it.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
 page {title, intro, css, head, header, footer}: the pages' own look. css is a stylesheet appended to the built-in one
 (which is written on variables: --bg, --ink, --muted, --line, --accent, --font, --width ...), head, header and footer
@@ -342,6 +345,8 @@ def read_bundle(entry, base, taxonomy):
     for p in spec.get("previews", []):
         previews.append((p["out"], member(f"previews/{p['out']}", "a preview bundle.json lists")))
         made.append(made_of(p, f"{spec_path}: preview {p['out']}"))
+    if "pictures" in entry:
+        previews, made = listing_pictures(entry["pictures"], base, lid)
     return {"id": lid, "spec": spec, "spec_path": spec_path, "zip": zpath, "zip_name": zname, "top": top, "made": made,
             "size": os.path.getsize(zpath), "sha256": sha256_file(zpath), "readme": readme, "changelog": changelog,
             "previews": previews, "components": components, "required": required, "groups": groups,
@@ -1174,6 +1179,34 @@ MADE = {
     "ai": ("AI-generated", "AI-generated", "AI-generated", "trainedAlgorithmicMedia"),
 }
 IPTC_SOURCE = "http://cv.iptc.org/newscodes/digitalsourcetype/"
+
+
+def listing_pictures(pictures, base, lid):
+    """A listing's own pictures, shown on its page and in DMM in place of the bundle's previews, as (name, bytes) and
+    their made. A picture is the listing's, not the release's: a new one needs no new zip, and DMM offers no update for
+    it. The zip keeps its own previews for its README."""
+    if not isinstance(pictures, list) or not pictures:
+        die(f"{lid}: pictures is a list of {{image, made}}, at least one")
+    out, made = [], []
+    for n, p in enumerate(pictures):
+        where = f"{lid}: pictures[{n}]"
+        if not isinstance(p, dict) or not isinstance(p.get("image"), str):
+            die(f"{where} needs an image: a JPEG or PNG file")
+        path = resolve(base, p["image"])
+        name = os.path.basename(path)
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:jpe?g|png)", name, flags=re.I):
+            die(f"{where}: {name!r} needs a plain name (letters, digits, . _ -) ending .jpg or .png")
+        if any(os.path.splitext(name)[0].lower() == os.path.splitext(o)[0].lower() for o, _ in out):
+            die(f"{where}: two pictures would both be media/{lid}/{os.path.splitext(name)[0]}.jpg")
+        if not os.path.isfile(path):
+            die(f"{where}: no {path}")
+        with open(path, "rb") as f:
+            data = f.read()
+        if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n")):
+            die(f"{where}: {name} is not a JPEG or PNG")
+        out.append((name, data))
+        made.append(made_of(p, where))
+    return out, made
 
 
 def made_of(p, where):

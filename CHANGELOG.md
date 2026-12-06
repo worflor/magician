@@ -4,6 +4,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- A mod in a source can carry its own `pictures`, shown on its page and in DMM in place of the bundle's previews. New pictures need no new release, and DMM offers no update for them.
 - A listing gives DMM its first four pictures, the four DMM fetches, and the description's sentence on how the pictures were made numbers those four. The page still shows every picture, each with its badge, and no longer repeats the sentence.
 - Release notes no longer start with a line naming the release: DMM's history shows the version and date above them. Notes already in a published history lose the line on the next run.
 - The content revision covers an optional mod's default (`preselect`), as DMM does: a changed default under the same release and revision would fail every player's refresh.
