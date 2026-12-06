@@ -500,6 +500,12 @@ def with_tagline(md, tagline):
     return f"{tagline_head(tagline)}\n\n{without_tagline(md, tagline)}" if tagline else md
 
 
+def videos_md(links):
+    """A description's Videos section, so DMM shows a mod's videos too, not only its page; nothing without one."""
+    videos = [x for x in links if x.get("kind") == "video"]
+    return ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos] if videos else []
+
+
 def description(b, download_url, zip_note):
     spec = b["spec"]
     intro, secs = sections(b["readme"]) if b["readme"] else (spec["description"], {})
@@ -531,9 +537,7 @@ def description(b, download_url, zip_note):
     for name in b["entry"].get("sections", ["Not seen yet"]):
         if name in secs:
             out += ["", f"## {name}", "", secs[name]]
-    videos = [x for x in b["entry"].get("links", []) if x.get("kind") == "video"]
-    if videos:
-        out += ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos]
+    out += videos_md(b["entry"].get("links", []))
     pics = pictures_line(b.get("made", []))
     if pics:
         out += ["", pics]
@@ -865,9 +869,7 @@ def main():
                 die(f"{where}: hero_id {u['hero_id']!r} is not in the taxonomy")
             mrel = f"mods/{uid}.json"
             words = ([u["copy"], ""] if u["copy"] else []) + [NOT_YET]
-            videos = [x for x in u["links"] if x.get("kind") == "video"]
-            if videos:
-                words += ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos]
+            words += videos_md(u["links"])
             pics = pictures_line([u["made"]]) if u.get("image_rel") else None
             if pics:
                 words += ["", pics]
@@ -1458,6 +1460,36 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
                  ("Deadlock Mod Manager catalog", "catalog.json"), ld)
 
 
+def gallery_html(name, srcs, made):
+    """A page's pictures: the first big with its badge, the rest as thumbnails the gallery script swaps in."""
+    if not srcs:
+        return ""
+    e = html.escape
+    alt = lambda i: name + (f", picture {i + 1}" if len(srcs) > 1 else "") + (f", {made_words(made[i])}" if made[i] else "")
+    tip = lambda i: (f' data-made="{made[i][0]}" data-made-label="{e(made_label(made[i]))}" title="{e(made_label(made[i]))}"'
+                     if made[i] else "")
+    thumbs = "".join(f'<a href="{e(r)}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}><img src="{e(r)}" '
+                     f'alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(srcs))
+    return (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(srcs[0])}">'
+            f'<img src="{e(srcs[0])}" alt="{e(alt(0))}"></a>{made_badge(made[0], hidden=any(made))}</div>'
+            + (f'<div class="thumbs">{thumbs}</div>' if len(srcs) > 1 else "") + "</figure>")
+
+
+def links_html(links):
+    return "".join(f'<a class="more" href="{html.escape(x["url"])}">{html.escape(x["label"])}</a>' for x in links)
+
+
+def tagline_html(tagline):
+    return f'<p class="tagline">{md_inline(tagline)}</p>' if tagline else ""
+
+
+def author_html(src, name):
+    """The author's name, linked to their own site when the spec's authors block names one."""
+    e = html.escape
+    url = (src.get("authors") or {}).get(name)
+    return f'<a href="{e(url)}" rel="author">{e(name)}</a>' if url else e(name)
+
+
 def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
     """A mod's own page: its pictures, the install buttons, the description DMM shows, every release, the checksum."""
     e = html.escape
@@ -1465,22 +1497,10 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
     spec, root = b["spec"], "../"
     up = lambda rel: rel if re.match(r"https?://", rel) else root + rel
     title = (src.get("page") or {}).get("title") or src["name"]
-    gallery = ""
-    if image_rels:
-        made = b["made"]
-        alt = lambda i: f'{spec["name"]}, picture {i + 1}' + (f", {made_words(made[i])}" if made[i] else "")
-        tip = lambda i: (f' data-made="{made[i][0]}" data-made-label="{e(made_label(made[i]))}" title="{e(made_label(made[i]))}"'
-                         if made[i] else "")
-        thumbs = "".join(
-            f'<a href="{e(up(r))}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}><img src="{e(up(r))}" '
-            f'alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(image_rels))
-        gallery = (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(up(image_rels[0]))}">'
-                   f'<img src="{e(up(image_rels[0]))}" alt="{e(alt(0))}"></a>{made_badge(made[0], hidden=any(made))}</div>'
-                   + (f'<div class="thumbs">{thumbs}</div>' if len(image_rels) > 1 else "") + "</figure>")
-    links = "".join(f'<a class="more" href="{e(x["url"])}">{e(x["label"])}</a>' for x in b["entry"].get("links", []))
-    tagline = f'<p class="tagline">{md_inline(b["entry"]["tagline"])}</p>' if b["entry"].get("tagline") else ""
-    author_url = (src.get("authors") or {}).get(spec["author"])
-    author = f'<a href="{e(author_url)}" rel="author">{e(spec["author"])}</a>' if author_url else e(spec["author"])
+    gallery = gallery_html(spec["name"], [up(r) for r in image_rels], b["made"])
+    links = links_html(b["entry"].get("links", []))
+    tagline = tagline_html(b["entry"].get("tagline"))
+    author = author_html(src, spec["author"])
     build = f" &middot; Deadlock build {e(str(spec['game_build']))}" if spec.get("game_build") else ""
     if b.get("proven"):
         build = f" &middot; proven on Deadlock build {e(str(b['proven'][-1]))}"
@@ -1515,7 +1535,7 @@ Without it, download the zip: its README has the steps, by hand or by import.</p
   <dt>SHA-256</dt><dd><code>{e(b['sha256'])}</code></dd></dl>
 </section>"""
     og = base_url + image_rels[0] if image_rels else None
-    ld = mod_ld(src, base_url, desc_url, entry, title, author_url)
+    ld = mod_ld(src, base_url, desc_url, entry)
     return shell(f"{spec['name']} | {title}", plain_text(blurb_of(b)), f"{base_url}{l['id']}/", og, root, body, theme,
                  icon_rel, b["image_sizes"].get(image_rels[0]) if image_rels else None,
                  ("Deadlock Mod Manager listing", f"mods/{l['id']}.json"), ld)
@@ -1529,19 +1549,11 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
     page = src.get("page") or {}
     title = page.get("title") or src["name"]
     url = f"{base_url}{uid}/"
-    author_url = (src.get("authors") or {}).get(u.get("author"))
-    meta = [e(u["hero"])] if u.get("hero") else []
-    if u.get("author"):
-        meta.append("by " + (f'<a href="{e(author_url)}" rel="author">{e(u["author"])}</a>' if author_url else e(u["author"])))
-    if u.get("when"):
-        meta.append(e(u["when"]))
-    figure = ""
-    if u.get("image_rel"):
-        alt = u["title"] + (f", {made_words(u['made'])}" if u["made"] else "")
-        figure = (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(root + u["image_rel"])}">'
-                  f'<img src="{e(root + u["image_rel"])}" alt="{e(alt)}"></a>{made_badge(u["made"])}</div></figure>')
-    links = "".join(f'<a class="more" href="{e(x["url"])}">{e(x["label"])}</a>' for x in u["links"])
-    tagline = f'<p class="tagline">{md_inline(u["tagline"])}</p>' if u.get("tagline") else ""
+    meta = ([e(u["hero"])] if u.get("hero") else []) + (["by " + author_html(src, u["author"])] if u.get("author") else []) \
+        + ([e(u["when"])] if u.get("when") else [])
+    figure = gallery_html(u["title"], [root + u["image_rel"]], [u["made"]]) if u.get("image_rel") else ""
+    links = links_html(u["links"])
+    tagline = tagline_html(u.get("tagline"))
     note = ("It is in the mod manager's store already, and installs from there the day it is out." if u.get("in_manager")
             else "Add the source, and it shows up in the mod manager's store the day it is out.")
     add = add_source_block(page, desc_url, src.get("dmm_url") or DMM_URL, note)
@@ -1557,39 +1569,49 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
 {md_html(without_tagline(u['copy'], u.get('tagline')))}
 </div>"""
     blurb = plain_text(u.get("note") or u["copy"])
-    person = dict({"@type": "Person", "name": u["author"]}, **({"url": author_url} if author_url else {})) if u.get("author") else None
-    app = {"@type": "SoftwareApplication", "@id": url + "#mod", "url": url, "name": u["title"], "description": blurb,
-           "creativeWorkStatus": "Upcoming", "applicationCategory": "GameApplication", "softwareRequirements": DEADLOCK,
-           "inLanguage": "en"}
-    if person:
-        app["author"] = person
-    if u.get("tags"):
-        app["keywords"] = ", ".join(u["tags"])
-    if u.get("image_rel"):
-        app["image"] = [dict({"@type": "ImageObject", "contentUrl": base_url + u["image_rel"],
-                              "width": u["image_size"][0], "height": u["image_size"][1]},
-                             **({"caption": made_label(u["made"]), "digitalSourceType": made_source_type(u["made"])}
-                                if u["made"] else {}))]
-    same = [x["url"] for x in u["links"] if x.get("kind") == "same"]
-    if same:
-        app["sameAs"] = same
-    videos = [{"@type": "VideoObject", "name": x["label"], "url": x["url"]} for x in u["links"] if x.get("kind") == "video"]
-    if videos:
-        app["subjectOf"] = videos
-    crumbs = {"@type": "BreadcrumbList", "itemListElement": [
-        {"@type": "ListItem", "position": 1, "name": title, "item": base_url},
-        {"@type": "ListItem", "position": 2, "name": u["title"], "item": url}]}
+    images = [(u["image_rel"], u["image_size"], u["made"])] if u.get("image_rel") else []
+    ld = page_ld(src, base_url, url, u["title"], blurb, u.get("author"), u.get("tags"), images, u["links"],
+                 creativeWorkStatus="Upcoming")
     return shell(f"{u['title']} | {title}", blurb, url, base_url + u["image_rel"] if u.get("image_rel") else None, root,
                  body, theme, icon_rel, u.get("image_size"),
-                 ("Deadlock Mod Manager listing", f"mods/{uid}.json") if u.get("in_manager") else None,
-                 {"@context": "https://schema.org", "@graph": [app, crumbs]})
+                 ("Deadlock Mod Manager listing", f"mods/{uid}.json") if u.get("in_manager") else None, ld)
 
 
 # Deadlock's own page, the game every listing is for (gameId "deadlock" in the descriptor).
 DEADLOCK = {"@type": "VideoGame", "name": "Deadlock", "url": "https://store.steampowered.com/app/1422450/Deadlock/"}
 
 
-def mod_ld(src, base_url, desc_url, entry, site_title, author_url):
+def page_ld(src, base_url, url, name, description, author, tags, images, links, same=(), **props):
+    """What a mod's page and a coming mod's page say alike, as schema.org structured data: the mod as a
+    SoftwareApplication with its author, keywords, pictures (each [rel, size or None, made]: how it was made is its
+    caption and IPTC digitalSourceType), the mod elsewhere (sameAs) and its videos (subjectOf), then `props`; and the
+    page's breadcrumb."""
+    author_url = (src.get("authors") or {}).get(author)
+    app = {"@type": "SoftwareApplication", "@id": url + "#mod", "url": url, "name": name, "description": description}
+    if author:
+        app["author"] = dict({"@type": "Person", "name": author}, **({"url": author_url} if author_url else {}))
+    app.update(props)
+    app.update({"applicationCategory": "GameApplication", "softwareRequirements": DEADLOCK, "inLanguage": "en"})
+    if tags:
+        app["keywords"] = ", ".join(tags)
+    if images:
+        app["image"] = [dict({"@type": "ImageObject", "contentUrl": base_url + rel},
+                             **({"width": size[0], "height": size[1]} if size else {}),
+                             **({"caption": made_label(m), "digitalSourceType": made_source_type(m)} if m else {}))
+                        for rel, size, m in images]
+    same = [x["url"] for x in links if x.get("kind") == "same"] + [x for x in same if x]
+    if same:
+        app["sameAs"] = list(dict.fromkeys(same))
+    videos = [{"@type": "VideoObject", "name": x["label"], "url": x["url"]} for x in links if x.get("kind") == "video"]
+    if videos:
+        app["subjectOf"] = videos
+    crumbs = {"@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": (src.get("page") or {}).get("title") or src["name"], "item": base_url},
+        {"@type": "ListItem", "position": 2, "name": name, "item": url}]}
+    return {"@context": "https://schema.org", "@graph": [app, crumbs]}
+
+
+def mod_ld(src, base_url, desc_url, entry):
     """A mod page's schema.org structured data, from what the listing already says.
 
     The mod is a SoftwareApplication: the type search engines read for something downloaded and installed, with
@@ -1601,22 +1623,15 @@ def mod_ld(src, base_url, desc_url, entry, site_title, author_url):
     own breadcrumb."""
     b, l, _, image_rels, _, history = entry
     spec = b["spec"]
-    url = f"{base_url}{l['id']}/"
-    person = {"@type": "Person", "name": spec["author"]}
-    if author_url:
-        person["url"] = author_url
-    app = {"@type": "SoftwareApplication", "@id": url + "#mod", "url": url, "name": spec["name"],
-           "description": plain_text(blurb_of(b)), "author": person, "softwareVersion": spec["release"],
-           "datePublished": min(r.get("publishedAt") or published_of(spec) for r in history)[:10],
-           "dateModified": spec["date"], "applicationCategory": "GameApplication", "softwareRequirements": DEADLOCK,
-           "isAccessibleForFree": True, "inLanguage": "en"}
-    if spec.get("tags"):
-        app["keywords"] = ", ".join(spec["tags"])
-    if image_rels:
-        app["image"] = [dict({"@type": "ImageObject", "contentUrl": base_url + r},
-                             **({"width": b["image_sizes"][r][0], "height": b["image_sizes"][r][1]} if r in b["image_sizes"] else {}),
-                             **({"caption": made_label(m), "digitalSourceType": made_source_type(m)} if m else {}))
-                        for r, m in zip(image_rels, b["made"])]
+    links = b["entry"].get("links", [])
+    # the bundle's own link, which the description says the mod is "also on"
+    also = spec["link"] if spec.get("link") and not spec["link"].startswith(base_url) else None
+    ld = page_ld(src, base_url, f"{base_url}{l['id']}/", spec["name"], plain_text(blurb_of(b)), spec["author"],
+                 spec.get("tags"), [(r, b["image_sizes"].get(r), m) for r, m in zip(image_rels, b["made"])], links,
+                 same=[also], softwareVersion=spec["release"],
+                 datePublished=min(r.get("publishedAt") or published_of(spec) for r in history)[:10],
+                 dateModified=spec["date"], isAccessibleForFree=True)
+    app = ld["@graph"][0]
     app["downloadUrl"] = b["download_url"]
     app["fileSize"] = f"{b['size'] / 1e6:.1f} MB"
     app["encoding"] = {"@type": "MediaObject", "name": b["zip_name"], "contentUrl": b["download_url"],
@@ -1624,19 +1639,7 @@ def mod_ld(src, base_url, desc_url, entry, site_title, author_url):
     app["installUrl"] = dmm_link("install", url=desc_url, source=src["source_id"], listing=l["id"])
     if l["release"].get("changelog"):
         app["releaseNotes"] = l["release"]["changelog"]
-    links = b["entry"].get("links", [])
-    same = [x["url"] for x in links if x.get("kind") == "same"]
-    if spec.get("link") and not spec["link"].startswith(base_url) and spec["link"] not in same:
-        same.append(spec["link"])   # the bundle's own link, which the description says the mod is "also on"
-    if same:
-        app["sameAs"] = same
-    videos = [{"@type": "VideoObject", "name": x["label"], "url": x["url"]} for x in links if x.get("kind") == "video"]
-    if videos:
-        app["subjectOf"] = videos
-    crumbs = {"@type": "BreadcrumbList", "itemListElement": [
-        {"@type": "ListItem", "position": 1, "name": site_title, "item": base_url},
-        {"@type": "ListItem", "position": 2, "name": spec["name"], "item": url}]}
-    return {"@context": "https://schema.org", "@graph": [app, crumbs]}
+    return ld
 
 
 def published_of(spec):
