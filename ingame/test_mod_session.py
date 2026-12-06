@@ -228,6 +228,16 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
 
+    def test_another_owners_install_meanwhile_is_said_and_not_blamed_on_the_hand_back(self):
+        st = dict(self.st, owner="example_weapon", owners=["example_weapon"])
+        S.install_for(st, self.paks["new"], "pak40_dir.vpk", "drill", restore=True)
+        # another agent rebuilds its own mod into its own slot while this session's game is down
+        r = subprocess.run([EXE, "install", self.paks["old"], "--as", "pak20_dir.vpk", "--mod", "example_other", "--holder", "other"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        S.restore_installs(st, "drill")   # no Stop: its own slot is free again
+        now = {r[0]: r[2] for r in S.status_rows(S.install_status())}
+        self.assertEqual(now, {"pak12_dir.vpk": "example_skin", "pak06_dir.vpk": "example_voice", "pak20_dir.vpk": "example_other"})
+
     def test_a_vanilla_pass_uninstalls_every_pak_of_the_mod_and_restores_them(self):
         rows = S.status_rows(self.st["installed_before"])
         S.uninstall_mod(self.st, "drill", restore=True)

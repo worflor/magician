@@ -204,6 +204,7 @@ def install_for(st, pak, slot, holder, restore, force=False):
         if not held:
             st.setdefault("added", []).append(slot)
     want = crc_of(pak)
+    st.setdefault("touched", []).append(slot)
     rc, out = magician("install", pak, "--as", slot, "--mod", st["owner"], "--holder", holder, *(["--force"] if force else []))
     say(out.strip().splitlines()[-1] if out.strip() else f"install rc {rc}")
     now = status_rows(install_status())
@@ -240,6 +241,7 @@ def uninstall_mod(st, holder, restore, owners=None):
     if restore:
         keep_copies(st, rows)
     for name, _, _, _ in rows:
+        st.setdefault("touched", []).append(name)
         rc, out = magician("uninstall", name, "--holder", holder)
         say(out.strip().splitlines()[-1] if out.strip() else f"uninstall rc {rc}")
     left = [r for r in status_rows(install_status()) if r[0] in {x[0] for x in rows}]
@@ -262,9 +264,18 @@ def restore_installs(st, holder):
         say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"rc {rc}"))
     want = {(n, c, o) for n, c, o, _ in status_rows(st["installed_before"])}
     have = {(n, c, o) for n, c, o, _ in status_rows(install_status())}
+    # the session answers for the slots it touched; another owner may install into a slot of its own while the game
+    # is down (before the launch, after the close), and that is said, not blamed on this hand-back
+    touched = set(st.get("added", [])) | set(st.get("touched", [])) | {r["name"] for r in st.get("restore", [])}
+    ours = lambda rows: {r for r in rows if r[0] in touched}
+    if ours(want) != ours(have):
+        raise Stop(1, "the install is not as it was: missing " + ", ".join(sorted(f"{n} {c}" for n, c, _ in ours(want) - ours(have)))
+                   + "; extra " + ", ".join(sorted(f"{n} {c}" for n, c, _ in ours(have) - ours(want))))
     if want != have:
-        raise Stop(1, "the install is not as it was: missing " + ", ".join(sorted(f"{n} {c}" for n, c, _ in want - have))
-                   + "; extra " + ", ".join(sorted(f"{n} {c}" for n, c, _ in have - want)))
+        say("restore: this session's slots are as they were; changed meanwhile by others, in slots it never touched: "
+            + ", ".join(sorted(f"{n} {c} ({o})" for n, c, o in have - want)) + "; gone: "
+            + (", ".join(sorted(f"{n} {c} ({o})" for n, c, o in want - have)) or "nothing"))
+        return
     say("restore: the install is exactly as it was before the session")
 
 
@@ -589,8 +600,12 @@ def down_state(st):
         time.sleep(3)
     if gamelock.bound_alive(gamelock.read()):
         raise Stop(1, "GAME STILL RUNNING: the seat is kept; stop it with stop_game.py --holder " + holder)
+    failed = None
     if st.get("restore") or st.get("added"):
-        restore_installs(st, holder)
+        try:
+            restore_installs(st, holder)
+        except Stop as e:
+            failed = e   # said after the seat is released: a failed hand-back must not keep the seat
     if not gamelock.release(holder, say=say):
         raise Stop(1, "the seat was not released (see above)")
     st["held"] = False
@@ -598,6 +613,8 @@ def down_state(st):
     save(st)
     say(f"DOWN: game closed, seat released ({'free' if gamelock.is_stale(gamelock.read(), gamelock.game_running()) else 'taken by another holder'})")
     sheets(st["out"])
+    if failed:
+        raise failed
     return 0
 
 
