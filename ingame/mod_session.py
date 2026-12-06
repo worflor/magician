@@ -3,7 +3,7 @@ select the hero, run scenarios and timed takes, film a SourceTV take from free c
 back, cut contact sheets. Standard library only; no Git Bash.
 
     python -I mod_session.py up     --out DIR [--mod DIR|mod.toml] [--pak FILE [--as pakNN_dir.vpk] [--force]] [--vanilla]
-                                [--restore] [--as-installed] [--holder NAME] [--map NAME | --menu] [--hero HERO | --no-hero] [--no-tv] [--wait SECS]
+                                [--restore] [--without OWNER[,OWNER...]] [--as-installed] [--holder NAME] [--map NAME | --menu] [--hero HERO | --no-hero] [--no-tv] [--wait SECS]
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
     python -I mod_session.py film   --out DIR <shots.txt> [--take FILE.dem] [--marks marks.tsv] [--w0 SECS] [--load]
@@ -35,11 +35,13 @@ session's and the running game the one its launch bound (gamelock.may_drive): if
 vanilla pass, and `--restore` puts back at `down` exactly the paks that were there (copies are kept in <out>/restore/;
 `down` compares `magician install --status` with the one taken before); a --pak put into a slot that was free is
 uninstalled again at `down`. `--force` (only with --pak and --restore) installs a pak that lint refuses, to look at
-what the game does with it; the session still takes it out at the end. Without --pak or --vanilla nothing is
-installed: what is in the addons folder is what is filmed (listed in <out>/installed_before.txt). The mod's own paks
-([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the installed bytes:
-when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing about them.
-`--as-installed` films what is installed anyway, and `up` says so.
+what the game does with it; the session still takes it out at the end. `--without` (only with --restore) takes other
+mods' paks out for the pass, by ledger owner, and puts them back at `down`: a weapon or a recolour filmed over vanilla
+while an outfit for the same hero is installed, then again without it, over that outfit. Without --pak or --vanilla
+nothing is installed: what is in the addons folder is what is filmed (listed in <out>/installed_before.txt). The
+mod's own paks ([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the
+installed bytes: when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing
+about them. `--as-installed` films what is installed anyway, and `up` says so.
 
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
 this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
@@ -222,8 +224,10 @@ def keep_copies(st, rows):
         st.setdefault("restore", []).append({"name": name, "crc": crc, "owner": owner, "copy": dst})
 
 
-def uninstall_mod(st, holder, restore):
-    rows = [r for r in status_rows(st["installed_before"]) if r[2] in st["owners"] and re.fullmatch(r"pak\d\d_dir\.vpk", r[0])]
+def uninstall_mod(st, holder, restore, owners=None):
+    """Take out every pak of `owners` (the mod's own by default) for the pass; with `restore`, keep copies for `down`."""
+    owners = st["owners"] if owners is None else owners
+    rows = [r for r in status_rows(st["installed_before"]) if r[2] in owners and re.fullmatch(r"pak\d\d_dir\.vpk", r[0])]
     if restore:
         keep_copies(st, rows)
     for name, _, _, _ in rows:
@@ -372,6 +376,15 @@ def _up(st, o, mod):
         for p, c, h in stale:
             say(f"AS INSTALLED: {os.path.basename(p)} crc {c} is not installed; filming {', '.join(h) or 'nothing of the mod'}")
         st["stale"] = [{"pak": p, "crc": c, "installed": h} for p, c, h in stale]
+    without = [w for w in (o.get("without") or "").split(",") if w]
+    if without:
+        held = {r[2] for r in rows}
+        missing = [w for w in without if w not in held]
+        if missing:
+            say("WITHOUT: not installed, nothing to take out: " + ", ".join(missing))
+        uninstall_mod(st, holder, True, owners=without)
+        st["without"] = [w for w in without if w in held]
+        say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
     save(st)
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
     game_map = None if o.get("menu") else (o.get("map") or mod["map"] or "new_player_basics")
@@ -638,7 +651,8 @@ def sheets(out):
 def write_index(st, extra=()):
     lines = [f"# In-game session: {st['slug']} ({time.strftime('%Y-%m-%d %H:%M')})", "",
              f"- holder `{st['holder']}`, hero `{st['hero']}`, take `{st.get('take') or 'none'}`",
-             f"- installed: see installed_before.txt" + (" (restored at the end)" if st.get("restore") else ""), ""]
+             f"- installed: see installed_before.txt" + (" (restored at the end)" if st.get("restore") else ""),
+             *([f"- filmed without: {', '.join(st['without'])} (taken out for the pass, put back at the end)"] if st.get("without") else []), ""]
     for r in st.get("runs", []):
         lines.append(f"- {r['name']}: {'ok' if r['rc'] == 0 else 'FROZEN HERO' if r['rc'] == 8 else 'rc %d' % r['rc']}")
     for s in sheets_list(st["out"]):
@@ -727,7 +741,7 @@ def warning_lines(hits, vanilla, have_base, limit=40):
 # ---- the command line ----------------------------------------------------------------------------------------------
 
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
-          "--take", "--marks", "--w0", "--actor", "--fps"}
+          "--take", "--marks", "--w0", "--actor", "--fps", "--without"}
 FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed"}
 VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where")
 
@@ -760,6 +774,8 @@ def parse(argv):
         raise Stop(2, "--pak and --vanilla are two different passes: give one")
     if o.get("force") and not (o.get("pak") and o.get("restore")):
         raise Stop(2, "--force installs a pak lint refuses only for a look: give it with --pak and --restore")
+    if o.get("without") and not o.get("restore"):
+        raise Stop(2, "--without takes other mods' paks out only for the pass: give it with --restore, so they go back")
     return argv[0], o, rest
 
 

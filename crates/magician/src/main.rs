@@ -199,9 +199,13 @@ Every other command:
                                                 frame's (with the probe) or a file fact, and the game's complaints no
                                                 finding predicted are listed; every outcome is added to
                                                 <reference>/<build>/witness.tsv under --pass (default: the log's folder)
-  magician pack <src>... <out/pakNN_dir.vpk>    deterministic single-file VPK from folders laid out at the game's
+  magician pack <src>... <out/pakNN_dir.vpk> [--only PATH]...
+                                                deterministic single-file VPK from folders laid out at the game's
                                                 paths and paks (several: merged; a path two sources hold with
-                                                different bytes is refused, exit 1), then lint it (with lint's options)
+                                                different bytes is refused, exit 1), then lint it (with lint's options);
+                                                --only keeps the files it names (a path, or a folder ending in /) and
+                                                every file they reference that the sources hold, each listed with
+                                                what pulled it in: a smaller mod cut from a bigger one's pak
   magician unpack <vpk> <out_dir> [prefix]      every file of a pak (or those under prefix) into a new or empty folder,
                                                 at its paths: what pack takes back
   magician rules [<rule>...] [--json]           list lint rules and what each means in-game, with each rule's record
@@ -1693,10 +1697,23 @@ fn cmd_pack(args: &[String]) -> R {
             }
         }
     }
+    let only = flags(args, "--only");
+    let mut pulled = Vec::new();
+    if !only.is_empty() {
+        let kept = only_closure(&merged, &only)?;
+        let named = kept.iter().filter(|(_, from)| from.is_none()).count();
+        pulled = kept.iter().filter_map(|(p, from)| from.as_ref().map(|f| (p.clone(), f.clone()))).collect();
+        say!("--only kept {} of {} files: {named} named, {} they reference that the sources hold", kept.len(), merged.len(), pulled.len());
+        merged.retain(|p, _| kept.contains_key(p));
+        clashes.retain(|c| merged.keys().any(|p| c.starts_with(&format!("{p} ("))));
+    }
     if !clashes.is_empty() {
         let n = clashes.len();
         clashes.truncate(10);
         return Err(Stop::Broken(format!("{n} path(s) are in two sources with different bytes, and a pak holds one: {}", clashes.join("; "))));
+    }
+    for (p, from) in &pulled {
+        say!("  + {p}  (referenced by {from})");
     }
     let files: Vec<(String, Vec<u8>)> = merged.into_iter().map(|(k, (b, _))| (k, b)).collect();
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1705,6 +1722,41 @@ fn cmd_pack(args: &[String]) -> R {
     vpk::write(&out, &files).map_err(|e| format!("{}: {e}", out.display()))?;
     say!("packed {} files -> {}", files.len(), out.display());
     lint_vpk(&out, args)
+}
+
+/// The files `pack --only` keeps: each one a spec names (a path, its source name without `_c`, or a folder ending in
+/// `/`), then every file those reference that the sources hold, followed through references to the end. Each kept
+/// file maps to the file that pulled it in, `None` for a named one. A spec that names nothing is a usage error.
+fn only_closure(files: &std::collections::BTreeMap<String, (Vec<u8>, String)>, specs: &[String]) -> Result<std::collections::BTreeMap<String, Option<String>>, Stop> {
+    let mut kept: std::collections::BTreeMap<String, Option<String>> = Default::default();
+    let mut todo = Vec::new();
+    for s in specs {
+        let s = s.replace('\\', "/");
+        let hits: Vec<&String> = if s.ends_with('/') {
+            files.keys().filter(|p| p.starts_with(&s)).collect()
+        } else {
+            files.keys().filter(|p| **p == s || **p == format!("{s}_c")).collect()
+        };
+        if hits.is_empty() {
+            return Err(Stop::Usage(format!("--only {s}: no file of the sources is that path{}", if s.ends_with('/') { " or under it" } else { "" })));
+        }
+        for p in hits {
+            if kept.insert(p.clone(), None).is_none() {
+                todo.push(p.clone());
+            }
+        }
+    }
+    while let Some(p) = todo.pop() {
+        let Ok(r) = resource::parse(&files[&p].0) else { continue };
+        for x in &r.ext_refs {
+            let t = x.compiled_path();
+            if files.contains_key(&t) && !kept.contains_key(&t) {
+                kept.insert(t.clone(), Some(p.clone()));
+                todo.push(t);
+            }
+        }
+    }
+    Ok(kept)
 }
 
 fn cmd_unpack(args: &[String]) -> R {
@@ -2135,6 +2187,8 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         materials_replaced: fp.by_cat(grade::footprint::Cat::Materials).any(|i| paths.contains(&i.path)),
         touches_hero: fp.items.iter().any(|i| paths.contains(&i.path)) || paths.iter().any(|p| fp.tokens.iter().any(|t| grade::footprint::has_token(p, t))),
         other_kind: grade::identity::other_kind(paths.iter()),
+        weapon_declared: grade::manifest::string(t, "mod", "kind").as_deref() == Some("weapon"),
+        beyond_weapon: grade::identity::beyond_weapon(&fp, &paths),
     };
     let identity = grade::identity::decide(&signals, &policy);
     let material_slots = match (identity.kind, &valve_model) {

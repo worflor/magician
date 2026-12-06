@@ -57,7 +57,7 @@ magician grade <pak> --hero <hero> [--light | --findings <file>]   # the file a 
 
 Give every pak of the mod at once (a skin pak and its voice pak grade as one; alone, the skin pak lacks the voice). The label reads `<Kind> (<groups>)[ · broken][ · freeform | · fair play not checked][ · stale(N) | · unproven]`:
 
-- the kind is identity: Echo (a new character), Costume (the same character, a new model), Variant (Valve's mesh, new materials), Kit (no model);
+- the kind is identity: Echo (a new character), Costume (the same character, a new model), Variant (Valve's mesh, new materials), Kit (no model), Weapon (the hero's weapon alone: declared with `[mod] kind = "weapon"`, and held only while the mod changes nothing of the hero beyond the weapon; its groups are the weapon, its card, its fire effects and shot sounds);
 - the groups are what the mod makes its own: look (model, materials, UI art, scenes), effects (ability VFX, animation), sound (kit sound, and voice once treated); `some <group>` when begun, left out while Valve's. It describes the mod, it does not rank it: don't present it as a quality verdict or a score. The report's three lines under the label say what was counted;
 - `broken` is lint errors that are not fair play, the same word `check` uses;
 - `freeform` means a measurement went past a fair-play limit (the skin took liberties with how the hero reads; a skin inside every limit is ranked-safe and has no flag), `fair play not checked` is a check that could not run (a `--light` lint over a model reads `fair play not checked`: grade lints deep by default), and neither ever changes the description;
@@ -173,6 +173,7 @@ One mod, or a pak that is not installed yet:
 ```
 magician session qa --mod <mod folder> --out <dir> [scenario ...]        the mod's [ingame] pass, or the scenarios named
 magician session qa --mod <mod folder> --out <dir> --pak <pak> --restore  a candidate pak over the mod's slot, the old one back at the end
+magician session qa --mod <mod folder> --out <dir> --without OWNER,... --restore   filmed with other mods' paks taken out (a weapon mod over vanilla while its parent skin is installed), put back at down
 magician session up | run | film | down --out <dir> ...                    the same session in parts, steered between
 ```
 

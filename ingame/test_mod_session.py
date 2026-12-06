@@ -235,6 +235,23 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(self.st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
 
+    def test_another_mods_paks_come_out_for_the_pass_and_go_back(self):
+        # a weapon filmed over vanilla while an outfit for its hero is installed: `up --without example_skin --restore`
+        rows = S.status_rows(self.st["installed_before"])
+        st = dict(self.st, owner="example_weapon", owners=["example_weapon"])
+        S.install_for(st, self.paks["new"], "pak40_dir.vpk", "drill", restore=True)
+        S.uninstall_mod(st, "drill", True, owners=["example_skin"])
+        now = {r[0]: r[2] for r in S.status_rows(S.install_status())}
+        self.assertEqual(now, {"pak40_dir.vpk": "example_weapon", "pak06_dir.vpk": "example_voice"}, "only the outfit came out")
+        S.restore_installs(st, "drill")
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the outfit is back and the weapon out")
+
+    def test_without_is_only_for_a_pass_that_puts_them_back(self):
+        with self.assertRaises(S.Stop) as e:
+            S.parse(["up", "--out", "x", "--without", "example_skin"])
+        self.assertEqual(e.exception.code, 2)
+        self.assertEqual(S.parse(["up", "--out", "x", "--without", "a,b", "--restore"])[1]["without"], "a,b")
+
     def test_a_pak_put_into_a_free_slot_is_taken_out_again(self):
         rows = S.status_rows(self.st["installed_before"])
         S.install_for(self.st, self.paks["new"], "pak40_dir.vpk", "drill", restore=True)

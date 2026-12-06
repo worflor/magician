@@ -82,6 +82,7 @@ pub struct Policy {
     pub weights_character: Vec<(String, f64)>,
     pub weights_variant: Vec<(String, f64)>,
     pub weights_kit: Vec<(String, f64)>,
+    pub weights_weapon: Vec<(String, f64)>,
     pub identity: Identity,
     pub coverage: Coverage,
     /// Where each key that a file set came from (`<file> line N`); keys absent here are defaults.
@@ -109,6 +110,7 @@ impl Default for Policy {
             weights_character: owned(rubric::WEIGHTS_CHARACTER),
             weights_variant: owned(rubric::WEIGHTS_VARIANT),
             weights_kit: owned(rubric::WEIGHTS_KIT),
+            weights_weapon: owned(rubric::WEIGHTS_WEAPON),
             identity: Identity {
                 new_character_signals: rubric::NEW_CHARACTER_SIGNALS,
                 voice_identity_weight: rubric::VOICE_IDENTITY_WEIGHT,
@@ -208,6 +210,7 @@ impl Policy {
             Archetype::Character => &self.weights_character,
             Archetype::Variant => &self.weights_variant,
             Archetype::Kit => &self.weights_kit,
+            Archetype::Weapon => &self.weights_weapon,
         }
     }
 
@@ -296,6 +299,7 @@ impl Policy {
                 let list = match a {
                     "character" => &mut self.weights_character,
                     "variant" => &mut self.weights_variant,
+                    "weapon" => &mut self.weights_weapon,
                     _ => &mut self.weights_kit,
                 };
                 match list.iter_mut().find(|(k, _)| k == id) {

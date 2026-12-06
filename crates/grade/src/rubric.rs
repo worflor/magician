@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the grading rules a record was judged by. Raise it when a rule's meaning changes, so an old record
 /// is never read as if today's rules made it.
-pub const RULES_VERSION: &str = "3.1.0";
+pub const RULES_VERSION: &str = "3.2.0";
 
 // ---------------------------------------------------------------------------------------------------- groups
 
@@ -60,6 +60,7 @@ pub struct Criterion {
 pub const CRITERIA: &[Criterion] = &[
     Criterion { id: "model", name: "Hero model", short: "model", group: Group::Look, why: "The silhouette players see all match. A character starts here." },
     Criterion { id: "materials", name: "Materials & textures", short: "materials", group: Group::Look, why: "Its own surfaces (new or replaced materials), not just a reshaped mesh. For a variant: every visible material slot of the hero." },
+    Criterion { id: "weapon", name: "The weapon", short: "the weapon", group: Group::Look, why: "A weapon mod's weapon itself: the hero's model with the weapon swapped, or the weapon's own materials." },
     Criterion { id: "ui", name: "UI art", short: "UI art", group: Group::Look, why: "Hero card, gloat and critical cards, minimap and small icons, name logo, ability icons." },
     Criterion { id: "scenes", name: "Showcase scenes", short: "scenes", group: Group::Look, why: "The hero shop, prefab and postgame portrait scenes." },
     Criterion { id: "vfx", name: "Ability VFX", short: "ability VFX", group: Group::Effects, why: "Every signature ability and the weapon look like *this* character. Measured per ability." },
@@ -83,6 +84,8 @@ pub enum Archetype {
     Variant,
     /// No model: VFX, sound, UI or voice.
     Kit,
+    /// The hero's weapon alone: its look, its fire effects and sounds, its card.
+    Weapon,
 }
 
 impl Archetype {
@@ -91,10 +94,11 @@ impl Archetype {
             Archetype::Character => "character",
             Archetype::Variant => "variant",
             Archetype::Kit => "kit",
+            Archetype::Weapon => "weapon",
         }
     }
-    pub fn all() -> [Archetype; 3] {
-        [Archetype::Character, Archetype::Variant, Archetype::Kit]
+    pub fn all() -> [Archetype; 4] {
+        [Archetype::Character, Archetype::Variant, Archetype::Kit, Archetype::Weapon]
     }
     /// Criteria that always count, and criteria that count once the mod touches them (a sound kit is not described
     /// by the UI it never claimed). A character counts every criterion but its voice, which is extra: a costume's
@@ -104,6 +108,8 @@ impl Archetype {
             Archetype::Character => (&["model", "materials", "ui", "scenes", "vfx", "animation", "sound"], &["voice"]),
             Archetype::Variant => (&["materials"], &["ui", "scenes", "vfx", "animation", "sound", "voice"]),
             Archetype::Kit => (&[], &["ui", "vfx", "animation", "sound", "voice"]),
+            // a weapon is judged on the weapon's own parts: its card, its fire effects and its sounds
+            Archetype::Weapon => (&["weapon"], &["ui", "vfx", "sound"]),
         }
     }
 }
@@ -113,6 +119,7 @@ impl Archetype {
 pub const WEIGHTS_CHARACTER: &[(&str, f64)] = &[("model", 20.0), ("materials", 8.0), ("ui", 10.0), ("scenes", 4.0), ("vfx", 16.0), ("animation", 10.0), ("sound", 12.0), ("voice", 5.0)];
 pub const WEIGHTS_VARIANT: &[(&str, f64)] = &[("materials", 65.0), ("ui", 15.0), ("scenes", 5.0), ("vfx", 16.0), ("animation", 10.0), ("sound", 12.0), ("voice", 5.0)];
 pub const WEIGHTS_KIT: &[(&str, f64)] = &[("ui", 16.0), ("vfx", 26.0), ("animation", 16.0), ("sound", 20.0), ("voice", 12.0)];
+pub const WEIGHTS_WEAPON: &[(&str, f64)] = &[("weapon", 40.0), ("ui", 10.0), ("vfx", 20.0), ("sound", 12.0)];
 
 // ---------------------------------------------------------------------------------------------------- coverage
 
@@ -210,6 +217,8 @@ pub struct Line {
     pub coverage: f64,
     /// Whether the line counts toward its group (an applicable criterion the mod never touched does not).
     pub counted: bool,
+    /// How the group's line names it: the criterion's short name, in the weapon rubric's own terms for a weapon.
+    pub short: &'static str,
     pub detail: String,
     /// What was counted, in the game's terms, for a group's line when the criterion is only partly covered.
     pub fact: String,
@@ -229,7 +238,7 @@ impl Line {
         }
     }
     fn name_short(&self) -> &'static str {
-        criterion(self.id).short
+        self.short
     }
 }
 
@@ -401,17 +410,26 @@ fn touched(coverage: f64) -> bool {
 fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<Line> {
     let cv = &p.coverage;
     let token = |path: &str| fp.tokens.iter().any(|t| crate::footprint::has_token(path, t));
+    // a weapon mod is measured on the weapon's own parts: its fire effects and sounds, its card
+    let weapon_only = archetype == Archetype::Weapon;
     let signature: BTreeSet<String> = fp
         .abilities
         .iter()
-        .filter(|(slot, _)| slot.starts_with("Signature") || slot.starts_with("Weapon"))
+        .filter(|(slot, _)| !weapon_only && (slot.starts_with("Signature") || slot.starts_with("Weapon")))
         .map(|(_, a)| a.clone())
         .chain(["weapon".to_string()])
         .collect();
     let mut out = Vec::new();
     let mut push = |id: &'static str, coverage: f64, detail: String, fact: String, missing: Vec<String>| {
         let c = criterion(id);
-        out.push(Line { id, name: c.name, group: c.group, weight: 0.0, coverage: coverage.clamp(0.0, 1.0), counted: true, detail, fact, missing });
+        // a weapon's effects, sounds and card are the weapon's, not the kit's
+        let short = match (weapon_only, id) {
+            (true, "vfx") => "weapon VFX",
+            (true, "sound") => "weapon sound",
+            (true, "ui") => "weapon card",
+            _ => c.short,
+        };
+        out.push(Line { id, name: c.name, group: c.group, weight: 0.0, coverage: coverage.clamp(0.0, 1.0), counted: true, short, detail, fact, missing });
     };
 
     // Model
@@ -441,15 +459,28 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
         }
     }
 
-    // UI art: hero art (70%) + ability icons (30%).
-    let hero_art: Vec<&String> = fp.by_cat(Cat::UiArt).filter(|i| i.group == "ui").map(|i| &i.path).collect();
-    let icons: Vec<&String> = fp.by_cat(Cat::UiArt).filter(|i| i.group != "ui").map(|i| &i.path).collect();
+    // The weapon: the hero's model with the weapon swapped, or the hero's own materials (the weapon's, for a mod
+    // identity found to be a weapon).
+    let hero_mats = m.paths.iter().filter(|q| q.ends_with(".vmat_c") && (fp.cat_of(q) == Some(Cat::Materials) || m.model_materials.contains(*q))).count();
+    push(
+        "weapon",
+        if has_model || hero_mats > 0 { 1.0 } else { 0.0 },
+        if has_model { "the hero's model, the weapon swapped".into() } else { format!("{hero_mats} material(s) of the hero's") },
+        if has_model { "the weapon's model".into() } else { plural(hero_mats, "weapon material", "weapon materials") },
+        if has_model || hero_mats > 0 { vec![] } else { vec!["the weapon's model or materials".into()] },
+    );
+
+    // UI art: hero art (70%) + ability icons (30%); for a weapon, its card alone.
+    let is_card = |p: &str| p.contains("/guns/");
+    let hero_art: Vec<&String> = fp.by_cat(Cat::UiArt).filter(|i| i.group == "ui" && (!weapon_only || is_card(&i.path))).map(|i| &i.path).collect();
+    let icons: Vec<&String> = fp.by_cat(Cat::UiArt).filter(|i| i.group != "ui" && !weapon_only).map(|i| &i.path).collect();
     let ha = hero_art.iter().filter(|q| m.paths.contains(**q)).count();
     let ic = icons.iter().filter(|q| m.paths.contains(**q)).count();
     // a hero with no ability icons (or no hero art) in its footprint is judged on the part it has
     let parts = [(0.7, hero_art.len(), (ha as f64) / (hero_art.len() as f64 * cv.ui_hero_art_share)), (0.3, icons.len(), (ic as f64) / (icons.len() as f64))];
     let (got, of) = parts.iter().filter(|p| p.1 > 0).fold((0.0, 0.0), |(g, o), &(w, _, c)| (g + w * c.min(1.0), o + w));
     let ui = if of > 0.0 { got / of } else { 0.0 };
+    let ui = if weapon_only { if hero_art.is_empty() { 0.0 } else { ha as f64 / hero_art.len() as f64 } } else { ui };
     let ui_missing: Vec<String> = hero_art.iter().chain(icons.iter()).filter(|q| !m.paths.contains(**q)).map(|q| q.to_string()).collect();
     push("ui", ui, format!("hero art {ha}/{}, ability icons {ic}/{}", hero_art.len(), icons.len()), format!("UI art {} of {}", ha + ic, hero_art.len() + icons.len()), ui_missing);
 
@@ -509,8 +540,8 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
         anim_missing,
     );
 
-    // Kit sound: signature abilities, weapon, melee, movement. New sound files count too.
-    let s = grouped_line(fp, m, Cat::Sound, cv.group_share, |g| signature.contains(g) || g == "melee" || g == "movement");
+    // Kit sound: signature abilities, weapon, melee, movement (a weapon's: its own). New sound files count too.
+    let s = grouped_line(fp, m, Cat::Sound, cv.group_share, |g| signature.contains(g) || (!weapon_only && (g == "melee" || g == "movement")));
     let new_sounds = m.paths.iter().filter(|q| q.ends_with(".vsnd_c") && fp.cat_of(q).is_none() && token(q)).count();
     let events_replaced = m.paths.iter().any(|q| q.starts_with("soundevents/hero/") && token(q));
     let custom = if events_replaced { (new_sounds as f64 / cv.new_sounds_full).min(1.0) * 0.85 } else { 0.0 };
@@ -848,5 +879,33 @@ mod tests {
         // a recolour that also reskins an ability's particles says so
         f.paths.extend((0..2).map(|i| format!("particles/abilities/lash/strike_{i}.vpcf_c")));
         assert_eq!(grade(&fp(), &f, Archetype::Variant, &policy()).description(), "some look, some effects");
+    }
+
+    #[test]
+    fn a_weapon_is_measured_on_the_weapon_s_own_parts() {
+        let mut f = fp();
+        let mut add = |cat, g: &str, p: &str| f.items.push(Item { cat, group: g.into(), path: p.into() });
+        for i in 0..4 {
+            add(Cat::AbilityVfx, "weapon", &format!("particles/weapon_fx/lash/shot_{i}.vpcf_c"));
+            add(Cat::Sound, "weapon", &format!("sounds/weapons/lash/shot_{i}.vsnd_c"));
+        }
+        add(Cat::UiArt, "ui", "panorama/images/heroes/guns/lash_gun_psd.vtex_c");
+        add(Cat::Materials, "core", MATS[0]);
+        // the gauntlet's material alone: the weapon, nothing else measured against it
+        let r = grade(&f, &facts(&[MATS[0]]), Archetype::Weapon, &policy());
+        assert_eq!(r.description(), "look");
+        assert_eq!(group(&r, Group::Look).counted, "the weapon, Valve's weapon card");
+        // the fire effects, the shot sounds and the gun card: all of the weapon, in its own words
+        let mut paths: Vec<String> = f.items.iter().filter(|i| i.group == "weapon" || i.path.contains("/guns/")).map(|i| i.path.clone()).collect();
+        paths.push("models/heroes_wip/lash/lash.vmdl_c".into());
+        let r = grade(&f, &ModFacts { paths: paths.iter().cloned().collect(), ..Default::default() }, Archetype::Weapon, &policy());
+        assert_eq!(r.description(), "look, effects, sound");
+        assert_eq!(group(&r, Group::Effects).counted, "weapon VFX");
+        assert_eq!(group(&r, Group::Sound).counted, "weapon sound");
+        // the kit is not the weapon's: a strike reskin and the hero's card do not count toward it
+        paths = vec![MATS[0].into(), "panorama/images/heroes/lash_card_psd.vtex_c".into()];
+        paths.extend((0..8).map(|i| format!("particles/abilities/lash/strike_{i}.vpcf_c")));
+        let r = grade(&f, &ModFacts { paths: paths.into_iter().collect(), ..Default::default() }, Archetype::Weapon, &policy());
+        assert_eq!(r.description(), "look");
     }
 }

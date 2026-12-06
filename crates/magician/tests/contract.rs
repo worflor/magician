@@ -1426,6 +1426,45 @@ fn pack_merges_paks_and_unpack_gives_back_the_same_files() {
 }
 
 #[test]
+fn pack_only_cuts_a_smaller_mod_out_of_a_pak_with_what_it_references() {
+    // a weapon skin cut from a full skin's pak: the weapon's effect, its child, the material it draws with and that
+    // material's texture come along; the body, its own material and a clash outside the cut stay behind
+    let d = scratch("only");
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let skin = d.join("pak10_dir.vpk");
+    vpk::write(
+        &skin,
+        &[
+            ("particles/weapon_fx/x/muzzle.vpcf_c".into(), resource::synth(&["particles/skin/muzzle_glint.vpcf", "materials/particle/glow.vtex"])),
+            ("particles/skin/muzzle_glint.vpcf_c".into(), resource::synth(&["materials/skin/glint.vmat"])),
+            ("materials/skin/glint.vmat_c".into(), resource::synth(&["materials/skin/glint_color.vtex"])),
+            ("materials/skin/glint_color.vtex_c".into(), b"texture".to_vec()),
+            ("models/heroes/x/x.vmdl_c".into(), resource::synth(&["materials/skin/body.vmat"])),
+            ("materials/skin/body.vmat_c".into(), resource::synth(&[])),
+            ("sounds/weapons/x/shoot_01.vsnd_c".into(), b"shot".to_vec()),
+        ],
+    )
+    .unwrap();
+    let other = d.join("pak11_dir.vpk");
+    vpk::write(&other, &[("models/heroes/x/x.vmdl_c".into(), resource::synth(&[]))]).unwrap();
+    let out = d.join("cut").join("pak05_dir.vpk");
+    let o = magician(&d, &["pack", &s(&skin), &s(&other), &s(&out), "--only", "particles/weapon_fx/x/muzzle.vpcf", "--only", "sounds/weapons/x/"]);
+    assert!(text(&o).contains("--only kept 5 of 7 files: 2 named, 3 they reference that the sources hold"), "{}", text(&o));
+    assert!(text(&o).contains("+ materials/skin/glint_color.vtex_c  (referenced by materials/skin/glint.vmat_c)"), "{}", text(&o));
+    let v = vpk::Vpk::open(&out).unwrap();
+    let mut got: Vec<String> = v.entries.iter().map(|e| e.path.clone()).collect();
+    got.sort();
+    assert_eq!(got, ["materials/skin/glint.vmat_c", "materials/skin/glint_color.vtex_c", "particles/skin/muzzle_glint.vpcf_c", "particles/weapon_fx/x/muzzle.vpcf_c", "sounds/weapons/x/shoot_01.vsnd_c"]);
+    // the model both paks hold with different bytes is outside the cut, so it is no clash; inside it, it is
+    let o = magician(&d, &["pack", &s(&skin), &s(&other), &s(&d.join("bad_dir.vpk")), "--only", "models/heroes/x/x.vmdl_c"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let o = magician(&d, &["pack", &s(&skin), &s(&d.join("none_dir.vpk")), "--only", "particles/nothing/"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("--only particles/nothing/: no file of the sources is that path or under it"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_file_or_folder_that_is_not_what_was_asked_for_is_named() {
     // seen dogfooding: "io: failed to fill whole buffer" for an empty pak, an `os error 3` with no path from pack, and
     // a mistyped --fairplay view refused only after the whole mesh report
