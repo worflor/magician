@@ -4,6 +4,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- `magician dump` checks `.vtex_c` before reading a texture header, so a compiled vector image (`.vsvg_c`) prints its SVG and a plain-text resource (`.vcss_c`, `.vjs_c`) prints as text.
+- `source.py` keeps a listing's replaced bundle previews served at their original URLs so `--previous` checks stay green when switching to curated `pictures`.
+- `publish.py` keeps the first bullet of a release's changelog section after `source.changelog_section` began stripping the version heading.
 - **New lint rule M074 svg-path-unsupported (error).** A Panorama vector image whose path data draws an elliptical arc can fail to load on one build and not the next (the game checks the arc's flags against a stale error number: `Unable to parse SVG`, seen on 6897), and where it loads the arc is not drawn. Quadratic curves load but are not drawn either: a warning. Re-run `lint` on mods that ship `.vsvg_c` images.
 - **Judgement changed in the grading rubric (rules 3.2.0).** A new kind, Weapon: a mod declared `[mod] kind = "weapon"` that changes nothing of the hero beyond his weapon is graded on the weapon's own parts (the weapon, its card, its fire effects, its shot sounds), not as a Costume or a Variant. A declared weapon that ships more is graded by what it ships, and the evidence names what.
 - `magician pack --only PATH` cuts a smaller mod out of a bigger one's pak: the files named, and everything they reference that the pak holds.

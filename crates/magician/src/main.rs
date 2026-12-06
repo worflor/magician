@@ -154,7 +154,7 @@ Every other command:
   magician refs <vpk> <path>                    what a compiled resource depends on, and whether each resolves (a path
                                                 in a pak, here and for dump, mesh and cloth, can be given as its source:
                                                 models/x.vmdl for models/x.vmdl_c)
-  magician dump <vpk> <path> [--block TAG]      a compiled file's KV3 (DATA by default) as text, or a texture header
+  magician dump <vpk> <path> [--block TAG]      a compiled file's KV3 or text block (DATA by default), or a texture header
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
   magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
   magician corpus [--game DIR] [--out FILE]     calibrate the rules on Valve's own content: how often each calibrated
@@ -967,7 +967,7 @@ fn cmd_refs(args: &[String]) -> R {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Print a compiled resource's KV3 block as text (decoded natively), or a texture's header.
+/// Print a compiled resource's KV3 or plain-text block, or a texture's header.
 fn cmd_dump(args: &[String]) -> R {
     if let Some(t) = flag(args, "--text") {
         // Re-print a KV3 text file (e.g. Source 2 Viewer's decompile) in magician's form, to diff against a decode.
@@ -981,16 +981,29 @@ fn cmd_dump(args: &[String]) -> R {
     let path = &pak_path(&|x| v.find(x).is_some(), p.get(1).ok_or("dump <vpk> <path> [--block TAG]")?);
     let e = v.find(path).ok_or_else(|| not_in(path, vp))?;
     let data = v.read(e).map_err(|e| e.to_string())?;
-    if let Some(t) = resource::texture::info(&data) {
-        say!("{path}: {}x{}x{} {} (format {}, {} mips, flags {:#x}, {} bytes)", t.width, t.height, t.depth, t.format_name(), t.format, t.mips, t.flags, data.len());
-        return Ok(ExitCode::SUCCESS);
+    if path.ends_with(".vtex_c") {
+        if let Some(t) = resource::texture::info(&data) {
+            say!("{path}: {}x{}x{} {} (format {}, {} mips, flags {:#x}, {} bytes)", t.width, t.height, t.depth, t.format_name(), t.format, t.mips, t.flags, data.len());
+            return Ok(ExitCode::SUCCESS);
+        }
     }
     let tag = flag(args, "--block").unwrap_or("DATA".into());
     let tag: [u8; 4] = tag.as_bytes().try_into().map_err(|_| "--block takes a 4-letter tag")?;
     match resource::kv3_block(&data, &tag) {
         Some(Ok(kv)) => out!("{}", kv.to_text()),
         Some(Err(e)) => return Err(e.into()),
-        None => return Err(format!("{path} has no KV3 {} block", String::from_utf8_lossy(&tag)).into()),
+        None => {
+            let bytes = if path.ends_with(".vsvg_c") && &tag == b"DATA" {
+                lint::svg::text(&data)
+            } else {
+                resource::parse(&data).ok().and_then(|r| r.block(&tag).map(|b| resource::block_bytes(&data, b)))
+            };
+            let text = bytes.and_then(|b| std::str::from_utf8(b).ok()).map(|s| s.trim_end_matches('\0'));
+            let Some(text) = text.filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'))) else {
+                return Err(format!("{path} has no KV3 or text {} block", String::from_utf8_lossy(&tag)).into());
+            };
+            out!("{text}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

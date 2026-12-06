@@ -43,7 +43,7 @@ are also a Videos section of the description. A bundle preview's made and edited
 picture saying how it was made ("In game", "Blender render"), so a player can tell the skin as it looks in their game
 from a staged picture; the description says it in one sentence for DMM, which shows pictures without badges.
 pictures [{image, made, edited}] (per mod): the listing's own pictures, shown on its page and in DMM in place of the
-bundle's previews, which stay in the zip. A picture belongs to the listing, so changing one needs no new release and
+bundle's previews, which stay in the zip and remain served at their original URLs. Changing listing pictures needs no new release and
 DMM offers no update for it.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
 page {title, intro, css, head, header, footer}: the pages' own look. css is a stylesheet appended to the built-in one
@@ -345,11 +345,14 @@ def read_bundle(entry, base, taxonomy):
     for p in spec.get("previews", []):
         previews.append((p["out"], member(f"previews/{p['out']}", "a preview bundle.json lists")))
         made.append(made_of(p, f"{spec_path}: preview {p['out']}"))
+    legacy_previews = []
     if "pictures" in entry:
+        legacy_previews = previews
         previews, made = listing_pictures(entry["pictures"], base, lid)
     return {"id": lid, "spec": spec, "spec_path": spec_path, "zip": zpath, "zip_name": zname, "top": top, "made": made,
             "size": os.path.getsize(zpath), "sha256": sha256_file(zpath), "readme": readme, "changelog": changelog,
-            "previews": previews, "components": components, "required": required, "groups": groups,
+            "previews": previews, "legacy_previews": legacy_previews,
+            "components": components, "required": required, "groups": groups,
             "scenes": [sc["hero"] for sc in spec.get("scenes", [])], "entry": entry,
             "proven": proven_builds(entry, base, sbase, pak_shas),
             "page": open(resolve(base, entry["page"]), encoding="utf-8").read() if entry.get("page") else None}
@@ -773,18 +776,24 @@ def main():
 
         images, image_rels = [], []
         b["download_url"], b["image_sizes"] = dl_url, {}
-        for name, data in b["previews"]:
+        # Keep the bundle previews addressable when a listing switches to a curated gallery.
+        listed_previews = [(name, data, True) for name, data in b["previews"]]
+        legacy_previews = [(name, data, False) for name, data in b["legacy_previews"]]
+        for name, data, listed in listed_previews + legacy_previews:
             stem = os.path.splitext(name)[0]
             target = media_url + f"{b['id']}/{stem}.jpg"
             if not re.fullmatch(r"[A-Za-z0-9._-]+", stem):
                 die(f"{b['id']}: preview {name!r} needs a plain name (letters, digits, . _ -)")
-            jpg, size = jpeg(data, 1920, MEDIA_TARGET)
             if target.startswith(base_url):
                 rel = target[len(base_url):]
+                if not listed and rel in tree.files:
+                    continue
+                jpg, size = jpeg(data, 1920, MEDIA_TARGET)
                 tree.put(rel, jpg)
-                image_rels.append(rel)
-                b["image_sizes"][rel] = size
-                images.append(rel_url(mrel, rel))
+                if listed:
+                    image_rels.append(rel)
+                    b["image_sizes"][rel] = size
+                    images.append(rel_url(mrel, rel))
             else:
                 die(f"media_url {media_url} is not under base_url {base_url}: media is written into the tree, so "
                     "it must be served from it")

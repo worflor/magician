@@ -376,6 +376,9 @@ class Source(unittest.TestCase):
         z = self.bundle(previews=[{"src": "x", "out": "dev-still.jpg", "made": "game"}])
         self.ok(self.source(z))
         before = self.doc("mods", "test-skin.json")
+        legacy = "media/test-skin/dev-still.jpg"
+        with open(os.path.join(self.out, legacy), "rb") as f:
+            legacy_bytes = f.read()
         for name, color in (("hero.png", "red"), ("detail.png", "blue")):
             with open(os.path.join(self.d, name), "wb") as f:
                 f.write(png(color))
@@ -389,6 +392,9 @@ class Source(unittest.TestCase):
         page = self.text("test-skin", "index.html")
         self.assertIn("media/test-skin/hero.jpg", page)
         self.assertNotIn("dev-still", page, "the listing's pictures stand in for the zip's")
+        self.assertIn(legacy, self.text(source.MANIFEST).splitlines())
+        with open(os.path.join(self.out, legacy), "rb") as f:
+            self.assertEqual(f.read(), legacy_bytes)
         for bad in ([], [{"image": "missing.png", "made": "blender"}], [{"image": "hero.png", "made": "photoshop"}],
                     [{"image": "hero.png"}, {"image": "hero.jpg"}], [{"made": "blender"}]):
             if bad and bad[-1].get("image") == "hero.jpg":

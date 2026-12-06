@@ -190,7 +190,7 @@ def read_bundle(spec_path, zip_arg):
     if f"{top}/CHANGELOG.md" in names:
         section = source.changelog_section(z.read(f"{top}/CHANGELOG.md").decode("utf-8"), spec["release"])
         if section:
-            lines = [re.sub(r"^[-*+]\s+", "", l).strip() for l in section.splitlines()[1:]]
+            lines = [re.sub(r"^[-*+]\s+", "", l).strip() for l in section.splitlines()]
             changelog = "\n".join(l for l in lines if l) or None
     return {"spec": spec, "spec_path": spec_path, "base": base, "zip": zpath, "zip_obj": z, "top": top, "paks": paks,
             "size": os.path.getsize(zpath), "sha256": source.sha256_file(zpath), "changelog": changelog}

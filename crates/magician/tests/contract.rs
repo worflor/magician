@@ -54,6 +54,31 @@ fn help_prints_usage_and_does_nothing_else() {
 }
 
 #[test]
+fn dump_distinguishes_texture_headers_from_vector_and_text_blocks() {
+    let d = scratch("dump-blocks");
+    let pak = d.join("pak01_dir.vpk");
+    let svg = b"<svg><path d=\"M0 0\"/></svg>";
+    let mut vector = vec![0xDE, 0xAD, 0xBE, 0xEF, 0, 0];
+    vector.extend_from_slice(svg);
+    vector.push(0);
+    vpk::write(&pak, &[
+        ("panorama/demo.vsvg_c".into(), resource::synth_with(&[], &[(*b"DATA", vector)])),
+        ("panorama/demo.vcss_c".into(), resource::synth_with(&[], &[(*b"DATA", b".demo { color: white; }\n".to_vec())])),
+        ("materials/demo.vtex_c".into(), resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(32, 64, 1))])),
+    ]).unwrap();
+    let call = |path| magician(&d, &["dump", pak.to_str().unwrap(), path]);
+    let vector = call("panorama/demo.vsvg_c");
+    assert!(vector.status.success(), "{}", text(&vector));
+    assert_eq!(vector.stdout, svg);
+    let css = call("panorama/demo.vcss_c");
+    assert!(css.status.success(), "{}", text(&css));
+    assert_eq!(css.stdout, b".demo { color: white; }\n");
+    let texture = call("materials/demo.vtex_c");
+    assert!(texture.status.success() && text(&texture).contains("32x64x1"), "{}", text(&texture));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn version_names_the_toolchain() {
     let d = scratch("version");
     let o = magician(&d, &["--version"]);

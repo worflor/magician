@@ -476,7 +476,7 @@ mod tests {
         let d = scratch("pak-given");
         let pak = d.join("pak10_dir.vpk");
         std::fs::write(&pak, [0x34u8, 0x12, 0xaa, 0x55, 0xff, 0xfe]).unwrap();
-        let e = ModCtx::load(&pak, "given").err().expect("a pak is not a mod");
+        let e = ModCtx::load(&pak, "given").expect_err("a pak is not a mod");
         assert!(e.contains("is a pak, not a mod") && e.contains("magician lint"), "{e}");
         assert!(!e.contains("UTF-8"), "{e}");
     }
