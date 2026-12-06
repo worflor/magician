@@ -32,6 +32,8 @@ re-prove after a game update shows without a new release; [proven] builds, which
 Optional: homepage (default base_url), downloads_url (default base_url + "files/"; may hold {id} and {version}, e.g.
 https://github.com/<user>/<repo>/releases/download/{id}-{version}/), media_url (default base_url + "media/"),
 download_origins (more origins artifacts may come from or redirect to), icon (an image; a 256 px square JPEG),
+description (one plain sentence about the source, up to 300 characters: DMM's source directory shows it under the
+name, clamped to two lines),
 taxonomy (DMM's taxonomy.json, to check hero and content-type ids), dmm_url (the Get DMM link).
 Per mod, for the pages: tagline, blurb (the card's text, default the bundle's description; both take inline Markdown),
 badge (a short label shown as a pill beside the version on the card and the page, e.g. "early"; DMM has no place for
@@ -423,7 +425,16 @@ def site_name(url):
 
 def changelog_section(md, release):
     m = re.search(rf"^##\s+v?{re.escape(release)}\b.*?(?=^##\s|\Z)", md, flags=re.M | re.S)
-    return plain_text(unwrap(m.group(0))) if m else None
+    return without_heading(plain_text(unwrap(m.group(0))), release) if m else None
+
+
+def without_heading(notes, release):
+    """A release's notes without the line that names it: DMM's history shows the version and date above them, and
+    the page beside the zip. Notes from before this rule (in a history already published) lose it the same way."""
+    lines = notes.strip().split("\n")
+    if lines and re.match(rf"v?{re.escape(release)}\b", lines[0]):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
 
 
 def page_markdown(html, drop=()):
@@ -506,7 +517,14 @@ def videos_md(links):
     return ["", "## Videos", ""] + [f"- [{md_text(x['label'])}]({md_url(x['url'])})" for x in videos] if videos else []
 
 
-def description(b, download_url, zip_note):
+# DMM fetches a listing's first four pictures and no more; the page shows them all.
+DMM_PICTURES = 4
+
+
+def description(b, download_url, zip_note, pictures=DMM_PICTURES):
+    """A mod's words: its README's intro and sections as Markdown, what it installs, and a closing line. DMM shows
+    `pictures` of its pictures with no badge, so the description says how those were made; the page badges each
+    one and passes 0."""
     spec = b["spec"]
     intro, secs = sections(b["readme"]) if b["readme"] else (spec["description"], {})
     # The folder's own pointers (previews/, files/) mean nothing in DMM: it shows the images itself.
@@ -538,10 +556,10 @@ def description(b, download_url, zip_note):
         if name in secs:
             out += ["", f"## {name}", "", secs[name]]
     out += videos_md(b["entry"].get("links", []))
-    pics = pictures_line(b.get("made", []))
+    pics = pictures_line(b.get("made", [])[:pictures]) if pictures else None
     if pics:
         out += ["", pics]
-    tail =f"Version {spec['release']}" + (f", built for Deadlock build {spec['game_build']}" if spec.get("game_build") else "") + "."
+    tail = f"Version {spec['release']}" + (f", built for Deadlock build {spec['game_build']}" if spec.get("game_build") else "") + "."
     if b.get("proven"):
         tail += f" Proven in game on build{'s' if len(b['proven']) > 1 else ''} {join_and(b['proven'])}."
     if spec.get("link") and urllib.parse.urlsplit(spec["link"]).hostname != urllib.parse.urlsplit(download_url).hostname:
@@ -551,11 +569,13 @@ def description(b, download_url, zip_note):
 
 
 def revision(artifacts, installation):
-    """What gets installed, and nothing else: the artifacts' bytes and the plan's ids and paths. Labels, defaults
-    and URLs are not part of it (DMM: a description edit or a moved URL is not a new version)."""
+    """What gets installed, and nothing else: the artifacts' bytes and the plan's ids, paths, order and defaults,
+    which is what DMM holds a release and revision to (a changed plan under the same pair fails its refresh). Labels
+    and URLs are not part of it: a description edit or a moved URL is not a new version."""
     plan = {"components": [{"id": c["id"], "files": c["files"]} for c in installation["components"]],
             "required": installation["requiredComponents"],
-            "groups": [{k: g[k] for k in ("id", "minSelections", "maxSelections", "componentIds")} for g in installation["choiceGroups"]]}
+            "groups": [{k: g[k] for k in ("id", "minSelections", "maxSelections", "componentIds", "defaultComponentIds")}
+                       for g in installation["choiceGroups"]]}
     evidence = [dict({k: a[k] for k in ("id", "filename", "format", "size")}, sha256=a["hashes"]["sha256"]) for a in artifacts]
     blob = json.dumps({"artifacts": evidence, "installation": plan}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode()).hexdigest()[:32]
@@ -667,6 +687,10 @@ def main():
         die(f"source_id {src['source_id']!r}: lowercase letters, digits, '.', '_' and '-' (and never change it)")
     if len(src["name"].encode()) > 256:
         die("name is over 256 bytes")
+    if "description" in src and not (isinstance(src["description"], str) and src["description"].strip()
+                                     and "\n" not in src["description"] and len(src["description"]) <= 300
+                                     and not re.search(r"[<*_`\[]", src["description"])):
+        die("description is one line of plain text up to 300 characters: DMM's directory shows it as it is")
     if not isinstance(src.get("mods"), list) or not src["mods"]:
         die("the source spec needs mods: [...]")
     out = flag("--out") or src.get("out")
@@ -791,6 +815,8 @@ def main():
             for r in earlier:
                 if r.get("id") == history[0]["id"]:
                     continue
+                if isinstance(r.get("changelog"), str) and isinstance(r.get("version"), str):
+                    r["changelog"] = without_heading(r["changelog"], r["version"])
                 if r.get("version") == spec["release"]:
                     notes.append(f"{b['id']}: release {spec['release']} was published before with other bytes "
                                  f"({r.get('contentRevision')}); give a new build a new release number")
@@ -804,11 +830,12 @@ def main():
             "id": b["id"], "title": spec["name"], "availability": "available", "isNsfw": spec["nsfw"],
             "description": description(b, dl_url, dl_note), "descriptionFormat": "markdown",
             "author": spec["author"], "hero": spec["hero_id"], "contentType": spec["content_type"],
-            "tags": spec.get("tags", []), "images": images,
+            "tags": spec.get("tags", []), "images": images[:DMM_PICTURES],
             "homepageUrl": b["entry"].get("homepage") or f"{base_url}{b['id']}/",
             "updatedAt": published, "release": release_doc(mrel), "releaseHistoryUrl": rel_url(mrel, hrel),
         }
         tree.json(mrel, listing)
+        b["prose"] = description(b, dl_url, dl_note, pictures=0)
         listings.append(listing)
         entries.append((b, listing, page_dl, image_rels, hero_name, history))
 
@@ -904,7 +931,7 @@ def main():
 
     def descriptor(at):
         d = {"format": "dmm-source", "protocolVersion": "1.0", "sourceId": src["source_id"], "name": src["name"],
-             "gameId": "deadlock", "catalog": {"kind": "static", "indexUrl": rel_url(at, "catalog.json")},
+             **({"description": src["description"].strip()} if src.get("description") else {}), "gameId": "deadlock", "catalog": {"kind": "static", "indexUrl": rel_url(at, "catalog.json")},
              "networkOrigins": {"api": [api_origin], "downloads": sorted(downloads), "media": sorted(media)},
              "homepageUrl": homepage}
         if icon_rel:
@@ -1258,9 +1285,9 @@ def md_html(md):
 
 
 def changelog_html(text):
-    """A release's plain-text changelog (a heading line, then '- ' items) as a list; other lines as paragraphs."""
+    """A release's plain-text notes: '- ' items as a list, other lines as paragraphs."""
     items, paras = [], []
-    for line in (text or "").splitlines()[1:]:
+    for line in (text or "").splitlines():
         line = line.strip()
         if line.startswith("- "):
             items.append(line[2:])
@@ -1522,7 +1549,7 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
 Without it, download the zip: its README has the steps, by hand or by import.</p>
 {gallery}
 <div class="prose">
-{md_html(without_tagline(l['description'], b["entry"].get("tagline")))}
+{md_html(without_tagline(b["prose"], b["entry"].get("tagline")))}
 </div>
 <section class="sec" aria-labelledby="releases">
   <div class="sec-head"><h2 class="sec-title" id="releases">Releases</h2></div>

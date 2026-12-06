@@ -60,8 +60,8 @@ class Source(unittest.TestCase):
         members["CHANGELOG.md"] = (f"# Changelog\n\n## {release} (2026-11-22)\n\n- **New** `thing`\n  wrapped.\n\n"
                                    "## 0.9.0\n\n- Old.\n").encode()
         if Image:
-            members["previews/cover.jpg"] = png((200, 40, 40))
-            members["previews/back.png"] = png((40, 40, 200))
+            for i, p in enumerate(spec.get("previews", [])):
+                members[f"previews/{p['out']}"] = png((200 - 30 * i, 40, 40 + 30 * i))
         os.makedirs(os.path.join(self.d, "package"), exist_ok=True)
         zpath = os.path.join(self.d, top + ".zip")
         with zipfile.ZipFile(zpath, "w") as z:
@@ -130,7 +130,7 @@ class Source(unittest.TestCase):
         self.assertEqual(inst["components"][1]["files"][0]["path"], "TestSkin_1.0.0/files/0001-voice/pak11_dir.vpk")
         self.assertEqual(inst["choiceGroups"], [{"id": "optional-voice", "label": "Test Skin, voice", "minSelections": 0,
                                                  "maxSelections": 1, "componentIds": ["voice"], "defaultComponentIds": []}])
-        self.assertEqual(rel["changelog"], "1.0.0 (2026-11-22)\n\n- New thing wrapped.")
+        self.assertEqual(rel["changelog"], "- New thing wrapped.", "DMM shows the version and date above it")
         self.assertIn("install-scene.cmd", listing["description"], "the scene can't come through DMM; say how")
         self.assertIn("Intro line one wrapped here.", listing["description"])
         self.assertNotIn("previews/", listing["description"])
@@ -176,6 +176,12 @@ class Source(unittest.TestCase):
         spec = self.source(self.bundle())
         self.ok(spec)
         old_id = self.doc("mods", "test-skin.json")["release"]["id"]
+        hist = os.path.join(self.out, "mods", "test-skin", "releases.json")
+        with open(hist, encoding="utf-8") as f:
+            doc = json.load(f)
+        doc["items"][0]["changelog"] = "1.0.0 (2026-11-22)" + chr(10) * 2 + doc["items"][0]["changelog"]
+        with open(hist, "w", encoding="utf-8") as f:
+            json.dump(doc, f)   # as a history published before notes lost their heading
         self.skin = b"new skin pak bytes"
         z2 = self.bundle(release="1.1.0")
         spec = self.source(z2)
@@ -184,7 +190,7 @@ class Source(unittest.TestCase):
         items = self.doc("mods", "test-skin", "releases.json")["items"]
         self.assertEqual([i["version"] for i in items], ["1.1.0", "1.0.0"])
         self.assertEqual(items[1]["id"], old_id)
-        self.assertEqual(items[1]["changelog"], "1.0.0 (2026-11-22)\n\n- New thing wrapped.")
+        self.assertEqual(items[1]["changelog"], "- New thing wrapped.")
         self.ok(spec, "--prune")
         self.assertFalse(os.path.exists(os.path.join(self.out, "files", "TestSkin_1.0.0.zip")))
         self.assertTrue(os.path.exists(os.path.join(self.out, "files", "TestSkin_1.1.0.zip")))
@@ -338,6 +344,31 @@ class Source(unittest.TestCase):
                       "DMM shows the pictures without a badge, so the description says it")
         self.assertIn("## Videos\n\n- [The (making) of](https://example.com/v%281%29)", desc)
         self.assertIn('<a href="https://example.com/v%281%29">The (making) of</a>', page)
+
+    def test_the_source_can_say_what_it_is_in_one_plain_line(self):
+        z = self.bundle()
+        self.ok(self.source(z, description="Hero skins for Deadlock."))
+        self.assertEqual(self.doc("dmm-source.json")["description"], "Hero skins for Deadlock.")
+        self.ok(self.source(z))
+        self.assertNotIn("description", self.doc("dmm-source.json"))
+        for bad in ("Two\nlines", "**Bold**", "x" * 301, "  "):
+            r = self.run_source(self.source(z, description=bad))
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("description is one line", r.stderr + r.stdout)
+
+    def test_dmm_gets_the_first_four_pictures_and_the_page_every_one(self):
+        if not Image:
+            self.skipTest("needs Pillow")
+        outs = [f"p{i}.jpg" for i in range(6)]
+        self.ok(self.source(self.bundle(previews=[{"src": "x", "out": o, "made": "game" if i < 5 else "blender"}
+                                                  for i, o in enumerate(outs)])))
+        listing = self.doc("mods", "test-skin.json")
+        self.assertEqual([u.rsplit("/", 1)[1] for u in listing["images"]], outs[:4], "DMM fetches four and no more")
+        self.assertIn("How the pictures were made: 1 to 4 are screenshots from the game.", listing["description"],
+                      "the line is about the pictures DMM shows")
+        page = self.text("test-skin", "index.html")
+        self.assertIn("media/test-skin/p5.jpg", page)
+        self.assertNotIn("How the pictures were made", page, "each picture on the page has its badge")
 
     def test_pictures_that_do_not_say_get_no_badge_and_a_number_run_reads_as_one(self):
         self.assertEqual(source.pictures_line([("blender", False), ("game", False), ("game", False), ("game", False),
@@ -589,7 +620,7 @@ class Source(unittest.TestCase):
         self.assertEqual((app["encoding"]["sha256"], app["encoding"]["contentUrl"]), (sha, app["downloadUrl"]))
         self.assertEqual(app["sameAs"], ["https://www.nexusmods.com/deadlock/mods/1"], "a plain link is not the same work")
         self.assertEqual(app["subjectOf"], [{"@type": "VideoObject", "name": "Trailer", "url": "https://www.youtube.com/watch?v=x"}])
-        self.assertEqual(app["releaseNotes"], "1.0.0 (2026-11-22)\n\n- New thing wrapped.")
+        self.assertEqual(app["releaseNotes"], "- New thing wrapped.")
         self.assertIn("listing=test-skin", app["installUrl"])
         self.assertNotIn("6864", json.dumps(doc), "the build it was made for is no proof, and is not said here")
         self.assertEqual([i["item"] for i in crumbs["itemListElement"]],

@@ -4,6 +4,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- A listing gives DMM its first four pictures, the four DMM fetches, and the description's sentence on how the pictures were made numbers those four. The page still shows every picture, each with its badge, and no longer repeats the sentence.
+- Release notes no longer start with a line naming the release: DMM's history shows the version and date above them. Notes already in a published history lose the line on the next run.
+- The content revision covers an optional mod's default (`preselect`), as DMM does: a changed default under the same release and revision would fail every player's refresh.
+- A source spec can carry `description`, one plain line up to 300 characters, which DMM's source directory shows under the source's name.
 - A mod that is coming can have its own page. An `upcoming` entry with an `id` and a `page` (its copy, simple HTML like a mod's page) gets a page at `<id>/` with its picture, its tagline, its copy, its links and the button that adds the source; its DMM listing says the same copy, its videos and how its picture was made, and points at that page. Released later under the same id, the mod's own page takes the address over. The front page's card links to it, and the sitemap lists it.
 - A mod's tagline opens its DMM description, once, whether or not its page copy opens with it (DMM has no place for a tagline), and a mod's page no longer says it twice: the header says it and the copy below does not.
 - A pak given where a mod belongs (`magician check pak10_dir.vpk`, and every command that takes a mod's folder or `mod.toml`) is named as a pak, with the folder to give instead and `magician lint` for the pak alone, not reported as a manifest that is not UTF-8.

@@ -35,7 +35,7 @@ is where the folder is served (`--base-url` overrides it). Each mod is a `bundle
 wrote (`zip`, or `bundle_dir` and the zip is found beside it). `sections` are README sections copied into the
 listing's description (default `Not seen yet`); `preselect` ticks optional mods by default. Optional keys:
 `downloads_url` (default `base_url` + `files/`; may hold `{id}` and `{version}`), `media_url`, `download_origins`,
-`icon`, `homepage`, `taxonomy` (a copy of `https://deadlockmods.app/v1/taxonomy.json`, to check hero and content-type
+`icon`, `description` (one plain line up to 300 characters, which DMM's source directory shows under the name), `homepage`, `taxonomy` (a copy of `https://deadlockmods.app/v1/taxonomy.json`, to check hero and content-type
 ids). The full list is at the top of `tools/source.py`.
 
 From `bundle.json` a listing needs `release`, `date`, `hero_id`, `content_type` and an explicit `nsfw` (DMM hides an
