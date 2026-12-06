@@ -1422,7 +1422,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
 <article class="card soon"{anchor}>
   {shot}
   <div class="card-body">
-    <p class="card-line">{name} <span class="meta">{bits}</span> <span class="pill">coming</span></p>
+    <p class="card-line">{name} <span class="meta">{bits}</span></p>
     <p class="card-text">{md_inline(u.get('note', ''))}</p>{more}
   </div>
 </article>""")
@@ -1560,7 +1560,7 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
 <header class="top">
   <h1 class="page-title">{e(u['title'])}</h1>
   {tagline}
-  <p class="meta">{' &middot; '.join(meta)} <span class="pill">coming</span></p>{add}
+  <p class="meta">{' &middot; '.join(meta)}{'' if u.get('when') else ' <span class="pill">coming</span>'}</p>{add}
 </header>
 {f'<p class="actions">{links}</p>' if links else ''}
 {figure}
