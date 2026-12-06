@@ -246,6 +246,10 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the outfit is back and the weapon out")
 
+    def test_without_takes_out_paks_and_leaves_a_scene_map_alone(self):
+        rows = [("pak12_dir.vpk", "aa", "example_skin", "installed"), ("maps/ui/hero_prefabs/x.vpk", "bb", "example_scene", "installed")]
+        self.assertEqual(S.sort_without(rows, ["example_skin", "example_scene", "gone"]), (["example_skin"], ["example_scene"], ["gone"]))
+
     def test_without_is_only_for_a_pass_that_puts_them_back(self):
         with self.assertRaises(S.Stop) as e:
             S.parse(["up", "--out", "x", "--without", "example_skin"])

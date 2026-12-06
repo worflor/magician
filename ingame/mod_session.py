@@ -224,6 +224,15 @@ def keep_copies(st, rows):
         st.setdefault("restore", []).append({"name": name, "crc": crc, "owner": owner, "copy": dst})
 
 
+def sort_without(rows, without):
+    """`--without` owners, in order: those with a pak installed (taken out), those holding only a UI scene map (left:
+    no pass films the hero page), those not installed at all."""
+    paks = {r[2] for r in rows if re.fullmatch(r"pak\d\d_dir\.vpk", r[0])}
+    held = {r[2] for r in rows}
+    return ([w for w in without if w in paks], [w for w in without if w in held and w not in paks],
+            [w for w in without if w not in held])
+
+
 def uninstall_mod(st, holder, restore, owners=None):
     """Take out every pak of `owners` (the mod's own by default) for the pass; with `restore`, keep copies for `down`."""
     owners = st["owners"] if owners is None else owners
@@ -378,12 +387,13 @@ def _up(st, o, mod):
         st["stale"] = [{"pak": p, "crc": c, "installed": h} for p, c, h in stale]
     without = [w for w in (o.get("without") or "").split(",") if w]
     if without:
-        held = {r[2] for r in rows}
-        missing = [w for w in without if w not in held]
+        taken, unpaked, missing = sort_without(rows, without)
         if missing:
             say("WITHOUT: not installed, nothing to take out: " + ", ".join(missing))
-        uninstall_mod(st, holder, True, owners=without)
-        st["without"] = [w for w in without if w in held]
+        if unpaked:
+            say("WITHOUT: no pak to take out, left as they are: " + ", ".join(unpaked) + " (a UI scene map: the passes never film the hero page)")
+        uninstall_mod(st, holder, True, owners=taken)
+        st["without"] = taken
         say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
     save(st)
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
