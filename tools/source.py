@@ -1130,8 +1130,7 @@ RESERVED_DIRS = ("mods", "media", "files")
 # Without a kind a link is related material and appears on the page only.
 LINK_KINDS = ("same", "video")
 # What an upcoming listing says under its copy. DMM has no "coming soon" state, so the description says it.
-NOT_YET = ("**Not released yet.** There is nothing to install here until it is; this listing becomes the download "
-           "when it is out.")
+NOT_YET = "**Not out yet.** This listing becomes the download when it is."
 # How a picture was made, so a player can tell what the skin looks like in their game from what it looks like
 # staged: the badge on the picture, the words for one and for several in a sentence, and the IPTC digital source
 # type (http://cv.iptc.org/newscodes/digitalsourcetype/) the page's structured data gives it. A closed list: a new

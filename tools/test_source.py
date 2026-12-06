@@ -485,7 +485,7 @@ class Source(unittest.TestCase):
                          [("test-skin", "available"), ("next-skin", "unavailable")])
         coming = self.doc("mods", "next-skin.json")
         self.assertNotIn("release", coming, "DMM refuses an unavailable listing that pretends to install")
-        self.assertIn("Not released yet", coming["description"])
+        self.assertIn("Not out yet", coming["description"])
         if CHECK and shutil.which("node"):
             r = subprocess.run(["node", CHECK, self.out], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -530,7 +530,7 @@ class Source(unittest.TestCase):
         d = listing["description"]
         self.assertTrue(d.startswith("#### *Wait for it.*\n\n> **Him:** \"Soon.\"\n\nSomething is *coming*."), d[:120])
         self.assertNotIn("Short note.", d, "the copy is the description; the note is the card's")
-        self.assertIn("Not released yet", d)
+        self.assertIn("Not out yet", d)
         self.assertIn("- [Teaser](https://example.com/v)", d)
         page = self.text("next-skin", "index.html")
         self.assertIn('<span class="pill">coming</span>', page)
