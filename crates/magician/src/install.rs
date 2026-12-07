@@ -396,7 +396,7 @@ pub enum Slot {
     Same,
     /// Our install, for this mod, older content: replace it.
     Update,
-    /// Another mod's install (or one whose owner we don't know) with different content.
+    /// Another mod's claim on this slot (or an install whose owner we don't know).
     OtherMod { owner: String, crc: String },
     /// A file we didn't install, or one that changed since we did.
     Foreign { why: String },
@@ -411,11 +411,8 @@ pub fn check_slot(ledger: &[Installed], rel: &str, new_crc: &str, owner: &str, o
     if row.crc != disk {
         return Slot::Foreign { why: format!("it changed since magician installed it (ledger crc {}, file crc {disk})", row.crc) };
     }
-    if disk == new_crc {
-        return Slot::Same;
-    }
     if row.owner != UNKNOWN_OWNER && row.owner == owner {
-        return Slot::Update;
+        return if disk == new_crc { Slot::Same } else { Slot::Update };
     }
     Slot::OtherMod { owner: row.owner.clone(), crc: row.crc.clone() }
 }
@@ -451,13 +448,54 @@ pub struct Done {
 /// backup, then the copy and the ledger. `force` overrides a refusal and says so.
 /// A slot that belongs to another mod, or a file Magician did not install, is a refusal (`Stop::Refused`, exit 3).
 pub fn install_vpk(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &str, force: bool) -> Result<Done, Stop> {
+    let _held = lock_ledger(ip)?;
+    install_locked(ip, build, src, route, owner, force)
+}
+
+/// A split project is installed under one ledger lock. Roll back the slots and metadata if any write fails.
+pub fn install_group(ip: &Paths, build: &str, plan: &[(PathBuf, Route, String)], force: bool) -> Result<Vec<Done>, Stop> {
+    let _held = lock_ledger(ip)?;
+    let mut destinations = std::collections::BTreeSet::new();
+    for (_, route, owner) in plan {
+        check_owner(owner)?;
+        if !destinations.insert(ip.addons().join(route.rel())) {
+            return Err(Stop::Usage(format!("two archives target the same installed slot {}", route.rel())));
+        }
+    }
+    destinations.extend([ip.gameinfo(), ip.ledger(), ip.backup(build)]);
+    let before = destinations.into_iter().map(|p| {
+        match std::fs::read(&p) {
+            Ok(data) => Ok((p, Some(data))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((p, None)),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    }).collect::<Result<Vec<_>, _>>()?;
+    let result: Result<Vec<_>, _> = plan.iter().map(|(src, route, owner)| install_locked(ip, build, src, route, owner, force)).collect();
+    if result.is_err() {
+        let mut failures = Vec::new();
+        for (path, data) in before {
+            let restored = match data {
+                Some(data) if std::fs::read(&path).is_ok_and(|current| current == data) => Ok(()),
+                Some(data) => write_atomic(&path, &data),
+                None if path.exists() => std::fs::remove_file(&path),
+                None => Ok(()),
+            };
+            if let Err(e) = restored { failures.push(format!("{}: {e}", path.display())); }
+        }
+        if !failures.is_empty() {
+            return Err(Stop::Broken(format!("install failed and rollback also failed: {}", failures.join("; "))));
+        }
+    }
+    result
+}
+
+fn install_locked(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &str, force: bool) -> Result<Done, Stop> {
     check_owner(owner)?;
     let mut notes = Vec::new();
     let rel = route.rel();
     let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let new_crc = format!("{:08x}", vpk::crc32(&bytes));
     let dst = ip.addons().join(&rel);
-    let _held = lock_ledger(ip)?;
     let mut ledger = read_installed(&ip.ledger());
     let moved = reconcile(&mut ledger, &ip.addons());
     for (old, new) in &moved {
@@ -525,7 +563,9 @@ pub fn install_vpk(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &s
     if let Some(d) = dst.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    write_atomic(&dst, &bytes).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+    if on_disk.as_deref() != Some(new_crc.as_str()) || std::fs::read(&dst).map_err(|e| format!("{}: {e}", dst.display()))? != bytes {
+        write_atomic(&dst, &bytes).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
+    }
     ledger.retain(|r| r.name != rel);
     ledger.push(Installed { name: rel, crc: new_crc.clone(), owner: owner.to_string() });
     write_installed(&ip.ledger(), &ledger).map_err(|e| e.to_string())?;
@@ -1006,7 +1046,8 @@ mod tests {
         let row = |n: &str, c: &str, o: &str| Installed { name: n.into(), crc: c.into(), owner: o.into() };
         let led = vec![row("pak10_dir.vpk", "aaaa", "maid_lash")];
         assert_eq!(check_slot(&led, "pak10_dir.vpk", "bbbb", "x", None), Slot::Free);
-        assert_eq!(check_slot(&led, "pak10_dir.vpk", "aaaa", "example", Some("aaaa")), Slot::Same);
+        assert_eq!(check_slot(&led, "pak10_dir.vpk", "aaaa", "maid_lash", Some("aaaa")), Slot::Same);
+        assert_eq!(check_slot(&led, "pak10_dir.vpk", "aaaa", "example", Some("aaaa")), Slot::OtherMod { owner: "maid_lash".into(), crc: "aaaa".into() });
         assert_eq!(check_slot(&led, "pak10_dir.vpk", "bbbb", "maid_lash", Some("aaaa")), Slot::Update);
         assert_eq!(check_slot(&led, "pak10_dir.vpk", "bbbb", "example", Some("aaaa")), Slot::OtherMod { owner: "maid_lash".into(), crc: "aaaa".into() });
         assert!(matches!(check_slot(&led, "pak10_dir.vpk", "bbbb", "maid_lash", Some("cccc")), Slot::Foreign { .. }), "changed on disk since we installed it");

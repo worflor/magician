@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -217,6 +218,25 @@ class InstallAndRestore(unittest.TestCase):
         self.assertIn(("pak12_dir.vpk", S.crc_of(self.paks["new"]), "example_skin", "installed"), now)
         S.restore_installs(self.st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the same bytes in the same slots (ledger order aside)")
+
+    def test_refuses_to_remove_a_pak_the_installer_would_not_restore(self):
+        before = S.install_status()
+        with patch.object(S, "magician", return_value=(1, "synthetic lint failure")) as preflight:
+            with self.assertRaisesRegex(S.Stop, r"cannot reinstall pak12_dir\.vpk"):
+                S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+            preflight.assert_called_once_with("lint", os.path.join(self.st["out"], "restore", "pak12_dir.vpk"))
+        self.assertEqual(S.install_status(), before)
+        self.assertFalse(self.st.get("restore"))
+        self.assertFalse(self.st.get("touched"))
+
+    def test_index_reports_a_failed_hand_back(self):
+        st = dict(self.st, slug="example", holder="drill", hero="hero_lash",
+                  restore=[{"name": "pak12_dir.vpk"}], restore_error="pak12_dir.vpk is missing")
+        S.write_index(st)
+        with open(os.path.join(st["out"], "index.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("restoration failed: pak12_dir.vpk is missing", text)
+        self.assertNotIn("restoration verified", text)
 
     def test_a_test_pak_put_over_another_mods_slot_comes_out_and_that_mod_goes_back(self):
         # a scratch mod's session (owner verify_drill) puts a test build over the skin's slot, as `up --pak --as

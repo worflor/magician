@@ -325,7 +325,7 @@ def read_bundle(entry, base, taxonomy):
             if h.hexdigest() != f["sha256"] or z.getinfo(data).file_size != f["size"]:
                 die(f"{zpath}: {data} does not match the sha256 and size in its mod-interchange.json")
             if data.lower().endswith(".vpk"):
-                pak_shas.append(f["sha256"])
+                pak_shas.append((f["path"], f["sha256"]))
             files.append({"artifactId": "release-zip", "path": data})
         components.append({"id": m["slug"], "label": m["name"], "files": files})
         if m.get("optional"):
@@ -369,6 +369,27 @@ def proof_id(build, pairs):
     return h.hexdigest()[:16]
 
 
+def mount_order(files):
+    def mount(file):
+        leaf = file.rsplit("/", 1)[-1].lower()
+        if re.fullmatch(r"pak(?!00)\d{2}_dir\.vpk", leaf):
+            return leaf, "pak"
+        if "maps/ui/" in file:
+            location = file[file.index("maps/ui/"):]
+            return location, location
+        return leaf, leaf
+    return [(location, sha) for _, location, sha in sorted((*mount(file), sha) for file, sha in files)]
+
+
+def mounted_proof_id(build, files, effective=None):
+    h = hashlib.sha256(f"magician.proofs/2\n{build}".encode())
+    for location, sha in mount_order(files):
+        h.update(f"\n{location}\t{sha}".encode())
+    if effective is not None:
+        h.update(f"\nresources\t{effective}".encode())
+    return h.hexdigest()[:16]
+
+
 def proven_builds(entry, base, bundle_dir, shas):
     """The game builds the bytes being published were proven on in game. A proof belongs to bytes: the mod's proof
     ledger (`proofs.tsv` beside its mod.toml, the entry's mod_toml, else the mod.toml beside the bundle's folder,
@@ -387,14 +408,25 @@ def proven_builds(entry, base, bundle_dir, shas):
     proofs = {}
     for line in open(ledger, encoding="utf-8"):
         c = line.rstrip("\r\n").split("\t")
-        if line.startswith("#") or len(c) != PROOF_COLUMNS or not c[0].isdigit():
+        if line.startswith("#") or len(c) not in (PROOF_COLUMNS, PROOF_COLUMNS + 1) or not c[0].isdigit():
+            continue
+        effective = c[9] if len(c) > PROOF_COLUMNS else None
+        if effective is not None and not re.fullmatch(r"[a-f0-9]{64}", effective):
             continue
         p = proofs.setdefault((c[0], c[2]), set())
-        p.add((c[3], c[6]))
+        p.add((c[3], c[4], c[6], effective))
     builds = set()
-    for (build, pid), pairs in proofs.items():
+    for (build, pid), rows in proofs.items():
         # a proof that lost a row in a merge no longer adds up to its id, and counts for nothing
-        if proof_id(build, pairs) == pid and set(shas) <= {s for _, s in pairs}:
+        files = [(file, sha) for _, file, sha, _ in rows]
+        fingerprints = {effective for _, _, _, effective in rows}
+        if len(fingerprints) != 1:
+            continue
+        effective = fingerprints.pop()
+        completed = mounted_proof_id(build, files, effective) == pid
+        if effective is None:
+            completed |= proof_id(build, [(owner, sha) for owner, _, sha, _ in rows]) == pid
+        if completed and mount_order(shas) == mount_order(files):
             builds.add(int(build))
     return sorted(builds)
 

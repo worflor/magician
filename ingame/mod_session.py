@@ -101,20 +101,17 @@ def read_mod(path):
     import tomllib
     with open(path, "rb") as f:
         d = tomllib.load(f)
-    m = d.get("mod", {})
-    slug = m.get("slug") or os.path.basename(os.path.dirname(os.path.abspath(path)))
     ing = d.get("ingame", {}) if isinstance(d.get("ingame"), dict) else {}
     passes = ing.get("pass", [])
     here = os.path.dirname(os.path.abspath(path))
-    listed = m.get("paks")
-    if isinstance(listed, str):
-        listed = [listed]
-    paks = ([os.path.normpath(os.path.join(here, p)) for p in listed] if listed
-            else sorted(glob.glob(os.path.join(here, "pak[0-9][0-9]_dir.vpk"))))
-    return {"toml": os.path.abspath(path), "dir": here, "slug": slug,
-            "owner": slug.replace("-", "_"), "owners": [slug.replace("-", "_")] + list(m.get("owners", [])),
-            "hero": m.get("hero") or None, "holder": ing.get("holder"), "map": ing.get("map"),
-            "pass": [passes] if isinstance(passes, str) else list(passes), "paks": paks}
+    result = subprocess.run([gamepaths.magician(), "project", "--mod", os.path.abspath(path), "--json"],
+                            capture_output=True, text=True, encoding="utf-8")
+    project = json.loads(result.stdout)
+    if result.returncode != 0:
+        raise ValueError(f"{path}: {project.get('error', result.stderr.strip())}")
+    project["paks"] = [os.path.normpath(p) for p in project["paks"]]
+    return dict(project, toml=os.path.abspath(path), dir=here, holder=ing.get("holder"), map=ing.get("map"),
+                **{"pass": [passes] if isinstance(passes, str) else list(passes)})
 
 
 def resolve_item(name, mod_dir=None):
@@ -213,16 +210,24 @@ def install_for(st, pak, slot, holder, restore, force=False):
 
 
 def keep_copies(st, rows):
-    """Copy the installed paks in `rows` to <out>/restore/ and remember them for `down`."""
+    """Keep exact copies and check that the normal installer will accept them at hand-back."""
     d = os.path.join(st["out"], "restore")
     os.makedirs(d, exist_ok=True)
+    kept = []
     for name, crc, owner, _ in rows:
         src = os.path.join(addons_dir(), name.replace("/", os.sep))
         dst = os.path.join(d, name.replace("/", "__"))
         shutil.copy2(src, dst)
         if crc_of(dst) != crc:
             raise Stop(4, f"the copy of {name} kept for --restore does not match its ledger crc {crc}")
-        st.setdefault("restore", []).append({"name": name, "crc": crc, "owner": owner, "copy": dst})
+        rc, output = magician("lint", dst)
+        if rc:
+            lines = output.strip().splitlines()
+            errors = [line for line in lines if line.startswith("error ")]
+            reason = "\n".join((errors or lines)[-4:])
+            raise Stop(4, f"--restore cannot reinstall {name} ({owner}). Left the installed pak in place.\n{reason}")
+        kept.append({"name": name, "crc": crc, "owner": owner, "copy": dst})
+    st.setdefault("restore", []).extend(kept)
 
 
 def sort_without(rows, without):
@@ -604,8 +609,10 @@ def down_state(st):
     if st.get("restore") or st.get("added"):
         try:
             restore_installs(st, holder)
+            st["restore_verified"] = True
         except Stop as e:
             failed = e   # said after the seat is released: a failed hand-back must not keep the seat
+            st["restore_error"] = str(e)
     if not gamelock.release(holder, say=say):
         raise Stop(1, "the seat was not released (see above)")
     st["held"] = False
@@ -676,10 +683,12 @@ def sheets(out):
 
 
 def write_index(st, extra=()):
+    restored = st.get("restore_verified", False)
     lines = [f"# In-game session: {st['slug']} ({time.strftime('%Y-%m-%d %H:%M')})", "",
              f"- holder `{st['holder']}`, hero `{st['hero']}`, take `{st.get('take') or 'none'}`",
-             f"- installed: see installed_before.txt" + (" (restored at the end)" if st.get("restore") else ""),
-             *([f"- filmed without: {', '.join(st['without'])} (taken out for the pass, put back at the end)"] if st.get("without") else []), ""]
+             "- installed: see installed_before.txt" + (" (restoration verified)" if restored else ""),
+             *([f"- filmed without: {', '.join(st['without'])}"] if st.get("without") else []),
+             *([f"- restoration failed: {st['restore_error']}"] if st.get("restore_error") else []), ""]
     for r in st.get("runs", []):
         lines.append(f"- {r['name']}: {'ok' if r['rc'] == 0 else 'FROZEN HERO' if r['rc'] == 8 else 'rc %d' % r['rc']}")
     for s in sheets_list(st["out"]):

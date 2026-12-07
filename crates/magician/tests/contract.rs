@@ -125,6 +125,38 @@ fn rules_print_their_catalogue_as_json() {
 }
 
 #[test]
+fn the_same_split_hud_lints_checks_and_installs_together() {
+    let d = scratch("split-hud");
+    let root = "panorama/styles/root.vcss";
+    let child = "panorama/styles/child.vcss";
+    let css = |refs: &[&str]| resource::synth_with(refs, &[(*b"DATA", b".example { color: white; }".to_vec())]);
+    let game = fake_game(&d, &[]);
+    vpk::write(game.join("citadel/pak01_dir.vpk"), &[(format!("{root}_c"), css(&[]))]).unwrap();
+    std::fs::create_dir_all(game.join("core")).unwrap();
+    vpk::write(game.join("core/pak01_dir.vpk"), &[("shaders/example.vcs".into(), b"core".to_vec())]).unwrap();
+    std::fs::write(game.join("citadel/gameinfo.gi"), "GameInfo\n{\nFileSystem\n{\nSearchPaths\n{\nGame citadel\nGame core\n}\n}\n}\n").unwrap();
+    let a = d.join("pak10_dir.vpk");
+    let b = d.join("pak20_dir.vpk");
+    vpk::write(&a, &[(format!("{root}_c"), css(&[child]))]).unwrap();
+    vpk::write(&b, &[(format!("{child}_c"), css(&[]))]).unwrap();
+    std::fs::write(d.join("mod.toml"), "[mod]\nslug = \"split-hud\"\npaks = [\n'pak20_dir.vpk',\n'pak10_dir.vpk',\n]\n").unwrap();
+    let game = game.to_str().unwrap();
+    let baseline = magician(&d, &["baseline", "--game", game]);
+    assert!(baseline.status.success(), "{}", text(&baseline));
+    let bad = magician(&d, &["lint", a.to_str().unwrap(), "--game", game, "--json"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
+    assert!(text(&bad).contains("M030"), "{}", text(&bad));
+    let check = magician(&d, &["check", d.to_str().unwrap(), "--game", game, "--light", "--json"]);
+    assert_eq!(check.status.code(), Some(4), "{}", text(&check));
+    assert!(!text(&check).contains("M030") && !text(&check).contains("M031"), "{}", text(&check));
+    let install = magician(&d, &["install", a.to_str().unwrap(), b.to_str().unwrap(), "--game", game, "--mod", "split_hud"]);
+    assert!(install.status.success(), "{}", text(&install));
+    let ledger = std::fs::read_to_string(Path::new(game).join("citadel/addons/.magician-installed.tsv")).unwrap();
+    assert_eq!(ledger.matches("split_hud").count(), 2);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn usage_errors_exit_2() {
     let d = scratch("usage");
     for args in [&["lint", "x.vpk", "--deeep"][..], &["ls", "x.vpk", "--json"], &["no-such-command"], &["ls", "missing.vpk"], &[], &["lint", "x.vpk", "--game"], &["install", "x.vpk", "--as"], &["lint", "x.vpk", "--game", "a", "--game", "b"]] {
@@ -506,11 +538,10 @@ fn check_doc(d: &Path, ts: &str, game: &str) -> (Option<i32>, String) {
     (o.status.code(), doc)
 }
 
-/// A bone the mod's model uses is renamed in the new build. Only drift across the two builds sees it: lint and the
-/// scene stay clean. Broken (exit 1) is resolved only by new bytes, so a proof of these bytes on the new build must
-/// not make it go away; a re-prove (exit 4) is resolved by the proof.
+/// The mod names the skeleton. The fixture establishes a changed dependency, but carries no evidence that the
+/// removed name is used, or that the new name is its replacement.
 #[test]
-fn a_break_only_drift_sees_survives_a_proof_of_the_same_bytes_on_the_new_build() {
+fn a_skeleton_dependency_change_is_reviewable_and_can_be_reproven() {
     let d = scratch("drift-break");
     let toml = d.join("mod.toml");
     let ts = toml.to_string_lossy().into_owned();
@@ -518,51 +549,24 @@ fn a_break_only_drift_sees_survives_a_proof_of_the_same_bytes_on_the_new_build()
     let game = fake_rig_install(&d, "6864", &["pelvis", "spine_1", "head"], b"valve clip").to_string_lossy().into_owned();
     assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
     assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-20"]).status.code(), Some(0));
-    // Valve renames spine_1 in 6865; nothing else the mod touches changes
+    // In 6865 one name disappears and a different name appears.
     fake_rig_install(&d, "6865", &["pelvis", "spine_1_renamed", "head"], b"valve clip");
     assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
     let o = magician(&d, &["lint", &PathBuf::from(&game).join("citadel").join("addons").join("pak10_dir.vpk").to_string_lossy(), "--game", &game, "--json"]);
     assert_eq!(o.status.code(), Some(0), "lint alone sees nothing broken: {}", text(&o));
-    // before any proof on 6865: broken since 6864
     let (code, doc) = check_doc(&d, &ts, &game);
-    assert_eq!(code, Some(1), "{doc}");
-    assert!(doc.contains("\"verdict\":\"broken\"") && doc.contains("{\"step\":\"drift\",\"state\":\"broken\",\"from\":\"6864\",\"to\":\"6865\",\"problems\":1,"), "{doc}");
-    // prove refuses a proof of these bytes on 6865: no look in game fixes a break, and a proof would move the next
-    // drift past it. Nothing is written.
-    let (ledger, manifest) = (std::fs::read_to_string(d.join("proofs.tsv")).unwrap(), std::fs::read_to_string(&toml).unwrap());
+    assert_eq!(code, Some(4), "{doc}");
+    assert!(doc.contains("\"verdict\":\"re-prove\"") && doc.contains("\"problems\":0,\"changed\":0,\"rig\":1,\"dependencies\":1"), "{doc}");
+    let pak = PathBuf::from(&game).join("citadel/addons/pak10_dir.vpk");
+    let drift = magician(&d, &["drift", &pak.to_string_lossy(), "--from", "6864", "--game", &game, "--json"]);
+    let drift_text = text(&drift);
+    assert_eq!(drift.status.code(), Some(4), "{drift_text}");
+    assert!(drift_text.contains("bone 'spine_1' absent") && drift_text.contains("\"consumers\":[\"models/heroes/x/x.vmdl_c\"]"), "{drift_text}");
     let o = magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-26"]);
-    println!("prove, exit {:?}:\n{}\n", o.status.code(), String::from_utf8_lossy(&o.stderr).trim_end().replace(&*d.to_string_lossy(), "<scratch>"));
-    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
-    assert!(text(&o).contains("mod-a: these bytes were proven on 6864, and their contract broke between 6864 and 6865: models/heroes/x/x.vnmskel_c: bone 'spine_1' is now 'spine_1_renamed' (renamed)"), "{}", text(&o));
-    assert!(text(&o).contains("a break is fixed only by new bytes") && text(&o).contains("Nothing was recorded"), "{}", text(&o));
-    assert_eq!(std::fs::read_to_string(d.join("proofs.tsv")).unwrap(), ledger, "the ledger is unchanged");
-    assert_eq!(std::fs::read_to_string(&toml).unwrap(), manifest, "[proven] builds is unchanged");
-    let o = magician(&d, &["prove", &ts, "--game", &game, "--json"]);
-    assert!(o.status.code() == Some(3) && String::from_utf8_lossy(&o.stdout).starts_with("{\"schema\":\"magician.error/1\""), "{}", text(&o));
-    // a proof of the same bytes on 6865 made where 6864's baseline is not on record (another machine, an older
-    // Magician), merged in: prove says it could not compare, and the proof is real; the break is still there
-    let elsewhere = Command::new(env!("CARGO_BIN_EXE_magician"))
-        .args(["prove", &ts, "--game", &game, "--date", "2026-11-26"])
-        .env("MAGICIAN_REFERENCE", d.join("elsewhere"))
-        .env("MAGICIAN_CONFIG", d.join("config.txt"))
-        .env("MAGICIAN_NO_CACHE", "1")
-        .env_remove("MAGICIAN_POLICY")
-        .output()
-        .unwrap();
-    assert_eq!(elsewhere.status.code(), Some(0), "{}", text(&elsewhere));
-    assert!(text(&elsewhere).contains("note: not compared with 6864, the build these bytes were proven on before: no baseline for build 6864"), "{}", text(&elsewhere));
-    assert_ne!(std::fs::read_to_string(d.join("proofs.tsv")).unwrap(), ledger);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     let (code, doc) = check_doc(&d, &ts, &game);
-    assert_eq!(code, Some(1), "{doc}");
+    assert_eq!(code, Some(0), "{doc}");
     assert!(doc.contains("\"step\":\"proof\",\"state\":\"current\",\"proven\":[\"6864\",\"6865\"]"), "{doc}");
-    assert!(doc.contains("{\"step\":\"drift\",\"state\":\"broken\",\"from\":\"6864\",\"to\":\"6865\",\"proven_here\":true,\"compared\":\"broken\",\"problems\":1,"), "{doc}");
-    let o = magician(&d, &["check", &ts, "--game", &game, "--light"]);
-    assert!(String::from_utf8_lossy(&o.stdout).contains("BROKEN since 6864: these bytes are proven on 6865, but their contract broke since 6864, and only new bytes fix that: models/heroes/x/x.vnmskel_c: bone 'spine_1' is now 'spine_1_renamed' (renamed)"), "{}", text(&o));
-    // patch day reads the same: proven on 6865, compared from 6864, broken
-    let o = magician(&d, &["patchday", "--game", &game, "--mod", &ts, "--json"]);
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
-    assert!(out.contains("\"owner\":\"mod_a\",\"state\":\"broken\",\"from\":\"6864\",\"note\":null,\"proven_here\":true"), "{out}");
     let _ = std::fs::remove_dir_all(&d);
 
     // A re-prove and nothing else (Valve changed the clip the mod replaces): exit 4, and the proof answers it.

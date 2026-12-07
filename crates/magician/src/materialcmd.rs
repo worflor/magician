@@ -280,14 +280,36 @@ fn inspect(args: &[String]) -> crate::R {
 
 /// A material in the compiled material's terms, for a diff: every name with its value as text, and each slot with
 /// what fills it (an engine default, a generated colour, a texture with its header).
-fn terms(l: &Loaded) -> Vec<(String, String)> {
-    let m = if l.m.compiled { l.m.clone() } else { as_compiled_names(&l.m) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffMode {
+    Authored,
+    Layout,
+    Pixels,
+}
+
+fn terms(l: &Loaded, mode: DiffMode) -> Result<Vec<(String, String)>, String> {
+    let m = if l.m.compiled || mode == DiffMode::Authored { l.m.clone() } else { as_compiled_names(&l.m) };
+    let number = |v: f64| if mode == DiffMode::Authored { v.to_string() } else { num(v) };
     let mut out = vec![("shader".to_string(), m.shader.to_ascii_lowercase())];
     out.extend(m.ints.iter().map(|(k, v)| (k.clone(), if k.starts_with("F_") { v.to_string() } else { format!("int {v}") })));
-    out.extend(m.floats.iter().map(|(k, v)| (k.clone(), format!("float {}", num(*v)))));
-    out.extend(m.vectors.iter().map(|(k, v)| (k.clone(), fmt4(v))));
+    out.extend(m.floats.iter().map(|(k, v)| (k.clone(), format!("float {}", number(*v)))));
+    out.extend(m.vectors.iter().map(|(k, v)| (k.clone(), format!("[{}]", v.iter().map(|n| number(*n)).collect::<Vec<_>>().join(" ")))));
     for (slot, tex) in &m.textures {
-        let v = if !l.m.compiled {
+        let v = if mode == DiffMode::Authored {
+            tex.clone()
+        } else if mode == DiffMode::Pixels {
+            let path = format!("{tex}_c");
+            let data = l.read(&path).ok_or_else(|| format!("{}: {slot} references {path}, which could not be read", l.label))?;
+            let (header, _) = tex_desc(&data).ok_or_else(|| format!("{path}: no texture header"))?;
+            let mut hash = grade::sha256::Sha256::new();
+            for mip in 0..u32::from(header.mips) {
+                let (width, height, rgba) = mark::addon::decode_mip(&data, mip).ok_or_else(|| format!("{path}: cannot decode mip {mip}"))?;
+                hash.update(&(width as u64).to_le_bytes());
+                hash.update(&(height as u64).to_le_bytes());
+                hash.update(&rgba);
+            }
+            format!("{} decoded mip(s), sha256 {}", header.mips, hash.hex())
+        } else if !l.m.compiled {
             "from the source's inputs".to_string()
         } else if is_default(tex) {
             format!("engine default {}", tex.trim_start_matches("materials/default/"))
@@ -298,9 +320,9 @@ fn terms(l: &Loaded) -> Vec<(String, String)> {
         };
         out.push((slot.clone(), v));
     }
-    out.extend(m.dynamic.iter().map(|(k, _)| (format!("dynamic {k}"), "set".to_string())));
+    out.extend(m.dynamic.iter().map(|(k, v)| (format!("dynamic {k}"), v.clone())));
     out.sort_by_key(|(k, _)| k.to_ascii_lowercase());
-    out
+    Ok(out)
 }
 
 fn diff(args: &[String]) -> crate::R {
@@ -319,7 +341,18 @@ fn diff(args: &[String]) -> crate::R {
         (None, Some(other)) => return Err(crate::Stop::Usage(format!("--against {other}: the only material diff compares against by name is valve; give a second material instead"))),
         _ => return Err(crate::Stop::Usage("material diff takes a second material or --against valve".into())),
     };
-    let (ta, tb) = (terms(&la), terms(&lb));
+    let both_source = !la.m.compiled && !lb.m.compiled;
+    let mode = match crate::flag(args, "--mode").as_deref() {
+        None if both_source => DiffMode::Authored,
+        Some("authored") if both_source => DiffMode::Authored,
+        Some("authored") => return Err("--mode authored requires two source materials".into()),
+        None | Some("layout") => DiffMode::Layout,
+        Some("pixels") if la.m.compiled && lb.m.compiled => DiffMode::Pixels,
+        Some("pixels") => return Err("--mode pixels requires two compiled materials".into()),
+        Some(mode) => return Err(format!("--mode {mode}: expected authored, layout or pixels").into()),
+    };
+    let mode_name = match mode { DiffMode::Authored => "authored", DiffMode::Layout => "layout", DiffMode::Pixels => "pixels" };
+    let (ta, tb) = (terms(&la, mode)?, terms(&lb, mode)?);
     let get = |t: &[(String, String)], k: &str| t.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
     let mut keys: Vec<String> = ta.iter().chain(tb.iter()).map(|(k, _)| k.clone()).collect();
     keys.sort_by_key(|k| k.to_ascii_lowercase());
@@ -352,6 +385,7 @@ fn diff(args: &[String]) -> crate::R {
                 .str("schema", "magician.material-diff/1")
                 .str("a", &la.label)
                 .str("b", &lb.label)
+                .str("mode", mode_name)
                 .int("differ", differ as i64)
                 .int("same_number_other_kind", retyped as i64)
                 .raw("rows", arr(rows.iter().map(|(k, s, x, y)| Obj::new().str("name", k).str("state", s).opt_str("a", x.as_deref()).opt_str("b", y.as_deref()).build())))
@@ -937,7 +971,7 @@ mod tests {
         assert_eq!(back.dynamic, [("g_vSheenColorTint1".to_string(), "v0 = 1;\nreturn float3(1,1,1)*v0;".to_string())]);
         // the same setup, every name in the compiled material's terms
         let l2 = Loaded { m: back, path: "materials/b/silk.vmat".into(), label: "b".into(), srcs: vec![] };
-        let names = |l: &Loaded| terms(l).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        let names = |l: &Loaded| terms(l, DiffMode::Layout).unwrap().into_iter().map(|(k, _)| k).collect::<Vec<_>>();
         assert_eq!(names(&l), names(&l2));
         assert!(from_preset("nope", "materials/x.vmat").is_err());
         assert!(from_preset(&format!("{PRESET_HEAD}\nbogus\tline\n"), "materials/x.vmat").is_err());

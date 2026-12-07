@@ -119,7 +119,8 @@ fn mod_manifests_as_discovery_and_init_read_and_write_them() {
     let nowhere = std::env::temp_dir().join("magician-fuzz-no-such-mod");
     fuzz::run_text("mod-context", fuzz::DEFAULT_CASES, &[toml, "# a draft\n[mod]\nname = \"Velvet\"\n"], move |t| {
         // what discovery reads from a mod.toml someone wrote
-        let ctx = ModCtx { toml: nowhere.join("mod.toml"), dir: nowhere.clone(), text: t.to_string(), found: "fuzz".into() };
+        let Ok(paks) = grade::manifest::string_list(t, "mod", "paks") else { return };
+        let ctx = ModCtx { toml: nowhere.join("mod.toml"), dir: nowhere.clone(), text: t.to_string(), found: "fuzz".into(), paks };
         let _ = (ctx.label(), ctx.hero(), ctx.owners(), ctx.proven(), ctx.with_addons(), ctx.addon(None), ctx.unclaimed_kin(None));
         for f in ctx.own_paks().into_iter().chain(ctx.scenes()).chain(ctx.paks(None)) {
             assert!(!f.source.is_empty());

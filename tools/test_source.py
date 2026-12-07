@@ -435,7 +435,8 @@ class Source(unittest.TestCase):
             for o, s in pairs:
                 h.update(f"\n{o}\t{s}".encode())
             for o, s in pairs:
-                rows.append(f"{build}\t2026-11-24\t{h.hexdigest()[:16]}\t{o}\tpak.vpk\t00000000\t{s}\t-\t-")
+                slot = "pak10_dir.vpk" if o == "test_skin" else "pak11_dir.vpk"
+                rows.append(f"{build}\t2026-11-24\t{h.hexdigest()[:16]}\t{o}\t{slot}\t00000000\t{s}\t-\t-")
         with open(os.path.join(self.d, "proofs.tsv"), "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + "\n")
 

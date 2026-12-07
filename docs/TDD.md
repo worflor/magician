@@ -63,7 +63,11 @@ A command that is not told which mod it is for takes the nearest `mod.toml` at o
 | its scenes | `[mod] scenes`, else folders with `scene-patch.txt` at `scene/` or `package/scene/`, or one level inside them |
 | from which build drift compares | the last build a recorded proof holds the mod's paks on (`proofs.tsv`), else the newest baseline older than the installed build, said so |
 
-`modctx::fill` turns a bare verb into the command line it stands for (several, when a mod has several paks to lint or install), so every command still runs exactly as if it had been typed in full. Nothing is filled in by guessing: an owner in the ledger that merely looks like the mod's (`example_voice` beside `example-skin`) is reported by `check` and `doctor` as unclaimed, never folded in.
+`modctx::fill` turns a bare verb into the command line it stands for. Lint and install take a project's content packs together. `magician project --json` gives the Python session reader the same package list and identity as the native CLI. A bad explicit `[mod] paks` stops project discovery with a field error. `check` and `doctor` report similar install owners that the manifest has yet to claim.
+
+Grade, lint, drift and rehearsal use the same lower-slot-first resource view. The view retains the provider for each path and archive-level diagnostics. Drift reports each changed stock dependency with the files that reference it. A lost skeleton name needs a verified consumer contract before it can make the mod broken.
+
+Installed proofs record the complete set of companion archives and a digest of winning resource bytes reachable from the mod's paths. A slot change keeps a proof when the same effective resources still win. Legacy rows remain readable and use the original mount order they identify.
 
 The first time a command needs the installed build's baseline and the reference folder has none, it captures it (with the rig sidecar) as `magician baseline` would, and says so on stderr; but only when the game is this machine's own, found through Steam or named in the config file. A game named by `--game` or `DEADLOCK_GAME` is often a drill's copy, and its build number must not seed the real reference folder.
 

@@ -255,6 +255,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A draw call at LOD0 has no material, the engine's error material, or a bare name with no folder that is no material in the mod or the game (a modelling tool's slot exported without one, a .001 duplicate): the game draws its error material there, the solid red or checkered piece the community pages report (UNVERIFIED here). None of Valve's hero models has one (6880); Valve's error and dev materials sit on effect models particles draw with their own material, and a draw Valve's model at the same path makes is not said." },
     Rule { code: "M170", name: "compiled-by", severity: Severity::Info,
         in_game: "Which compiler built the mod's files: a compiled file's edit info names each compiler with a version it raises when what it writes changes, and the game's own files of each kind carry one version on a build (6880: models 3, clips 21, graphs 27, animation skeletons 14, particles 2, layouts 16, styles 11, sound events 11). Files of another version were built by an older compiler or kit, named where its effect is known (CSDK 12 compiles AnimGraph 2 files in an outdated form, the community pages say). A note, not a fault: whether the game reads an older version as it was made is UNVERIFIED." },
+    Rule { code: "M171", name: "finger-hinge-backbend", severity: Severity::Warn,
+        in_game: "A finger's middle joint in a replacement animation clip bends opposite the flexion seen in the stock clip. The stock clip must show a clear bend on the same skeleton. Absolute primary tracks only: additive clips, runtime blending and IK need separate checks. This is a pose-review warning." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -552,25 +554,39 @@ fn compiled_by(input: &Input, out: &mut Vec<Finding>) {
     }
 }
 
-pub fn lint(input: &Input) -> Vec<Finding> {
+pub fn archive_findings(vpk_name: &str, files: &[ModFile]) -> Vec<Finding> {
     let mut out = Vec::new();
 
     // VPK-level shape.
-    let name = input.vpk_name.to_ascii_lowercase();
+    let name = vpk_name.to_ascii_lowercase();
     let ok_name = name.len() == "pak01_dir.vpk".len()
         && name.starts_with("pak")
         && name.ends_with("_dir.vpk")
         && name[3..5].chars().all(|c| c.is_ascii_digit())
         && &name[3..5] != "00";
     if !ok_name {
-        out.push(finding("M050", None, format!("'{}' should be pakNN_dir.vpk with NN in 01..99", input.vpk_name)));
+        out.push(finding("M050", None, format!("'{vpk_name}' should be pakNN_dir.vpk with NN in 01..99")));
     }
-    if input.files.is_empty() {
+    if files.is_empty() {
         out.push(finding("M052", None, "no files".into()));
         return out;
     }
-    if let Some(f) = input.files.iter().find(|f| !f.inline) {
+    if let Some(f) = files.iter().find(|f| !f.inline) {
         out.push(finding("M051", Some(&f.path), "data stored outside the _dir.vpk".into()));
+    }
+    out
+}
+
+pub fn lint(input: &Input) -> Vec<Finding> {
+    let mut out = archive_findings(&input.vpk_name, &input.files);
+    out.extend(lint_resources(input));
+    out
+}
+
+pub fn lint_resources(input: &Input) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if input.files.is_empty() {
+        return out;
     }
 
     let mod_paths: HashSet<&str> = input.files.iter().map(|f| f.path.as_str()).collect();
@@ -1056,6 +1072,15 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         let p = f.path.as_str();
         let ext = ext_of(p).to_ascii_lowercase();
         match ext.as_str() {
+            "vnmclip_c" if replaces(p) => {
+                if let (Some(ours), Some(stock)) = (data_of(&f.data), valve_kv(p)) {
+                    // A replacement skeleton can change the bind pose or track order under the same name.
+                    let unchanged_skeleton = |s: &str| (!by_path.contains_key(s)).then(|| game_read(s)).flatten();
+                    for message in carry::finger_backbends(&ours, &stock, &unchanged_skeleton) {
+                        out.push(finding("M171", Some(p), message));
+                    }
+                }
+            }
             "vpcf_c" => {
                 let Some(kv) = data_of(&f.data) else {
                     if replaces(p) && input.game.is_some() {

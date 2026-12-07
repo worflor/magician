@@ -1,0 +1,147 @@
+//! The effective resource view of mounted add-on archives. Lower numbered slots win.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use lint::ModFile;
+
+pub struct Archive {
+    pub path: PathBuf,
+    pub name: String,
+    pub len: usize,
+    pub diagnostics: Vec<lint::Finding>,
+}
+
+pub struct View {
+    pub archives: Vec<Archive>,
+    pub files: Vec<ModFile>,
+    pub providers: BTreeMap<String, usize>,
+    pub shadowed: Vec<String>,
+}
+
+/// What the game can load from the add-on mount, including files another installer put there.
+pub fn mounted_paks(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut paths = Vec::new();
+            for entry in entries {
+                let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+                if slot(&path) < 100 && path.is_file() { paths.push(path); }
+            }
+            paths.sort();
+            Ok(paths)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
+}
+
+/// Digest the winning bytes reachable from the project's resources. Unrelated mounts contribute nothing.
+/// The build binds stock bytes. Add-on overrides contribute exact contents, even when a stock file was expected.
+pub fn effective_digest(roots: &[PathBuf], overlays: &[PathBuf]) -> Result<String, String> {
+    effective_digest_with(roots, overlays, None, &|_| Vec::new())
+}
+
+pub fn effective_digest_with(roots: &[PathBuf], overlays: &[PathBuf], anchor: Option<String>, stock_refs: &dyn Fn(&str) -> Vec<String>) -> Result<String, String> {
+    let root_view = View::open(roots)?;
+    let working = root_view.providers.keys().cloned().chain(anchor).collect();
+    let combined = if roots == overlays { root_view } else { View::open(overlays)? };
+    Ok(hash_reachable(&combined, working, stock_refs))
+}
+
+fn hash_reachable(view: &View, mut pending: BTreeSet<String>, stock_refs: &dyn Fn(&str) -> Vec<String>) -> String {
+    let by_path: BTreeMap<_, _> = view.files.iter().map(|f| (f.path.as_str(), &f.data)).collect();
+    let mut seen = BTreeMap::new();
+    while let Some(path) = pending.pop_first() {
+        if seen.contains_key(&path) { continue; }
+        let sha = by_path.get(path.as_str()).map(|data| {
+            if let Ok(r) = resource::parse(data) { pending.extend(lint::ref_targets(&r)); }
+            grade::sha256::hex(data)
+        });
+        if sha.is_none() { pending.extend(stock_refs(&path)); }
+        seen.insert(path, sha);
+    }
+    let mut digest = grade::sha256::Sha256::new();
+    digest.update(b"magician.effective/2\0");
+    for (path, sha) in seen {
+        digest.update(&(path.len() as u64).to_le_bytes());
+        digest.update(path.as_bytes());
+        digest.update(sha.as_deref().unwrap_or("stock").as_bytes());
+    }
+    digest.hex()
+}
+
+pub fn slot(path: &Path) -> u32 {
+    let name = super::name_for_json(path).to_ascii_lowercase();
+    if super::install::is_pak_name(&name) { name[3..5].parse().unwrap_or(100) } else { 100 }
+}
+
+impl View {
+    pub fn open(paks: &[PathBuf]) -> Result<Self, String> {
+        let (view, unread) = Self::open_report(paks);
+        if let Some((_, error)) = unread.into_iter().next() { return Err(error); }
+        Ok(view)
+    }
+
+    pub fn open_report(paks: &[PathBuf]) -> (Self, Vec<(PathBuf, String)>) {
+        let mut ordered = paks.to_vec();
+        ordered.sort_by_key(|path| slot(path));
+        let mut view = Self { archives: Vec::new(), files: Vec::new(), providers: BTreeMap::new(), shadowed: Vec::new() };
+        let mut unread = Vec::new();
+        for path in ordered {
+            let files = match super::open(&path).and_then(|pak| ModFile::from_vpk(&pak).map_err(|e| format!("{}: {e}", path.display()))) {
+                Ok(files) => files,
+                Err(e) => { unread.push((path, e)); continue; }
+            };
+            let name = super::name_for_json(&path);
+            let new = view.archives.len();
+            let len = files.len();
+            let diagnostics = lint::archive_findings(&name, &files);
+            for f in files {
+                match view.providers.entry(f.path.clone()) {
+                    std::collections::btree_map::Entry::Occupied(winner) => {
+                        view.shadowed.push(format!("{} ({} wins over {name})", f.path, view.archives[*winner.get()].name));
+                    }
+                    std::collections::btree_map::Entry::Vacant(provider) => {
+                        provider.insert(new);
+                        view.files.push(f);
+                    }
+                }
+            }
+            view.archives.push(Archive { path, name, len, diagnostics });
+        }
+        (view, unread)
+    }
+
+    pub fn into_groups(mut self) -> (Vec<Archive>, Vec<Vec<ModFile>>, BTreeMap<String, usize>) {
+        let mut groups = vec![Vec::new(); self.archives.len()];
+        for file in self.files.drain(..) { groups[self.providers[&file.path]].push(file); }
+        (self.archives, groups, self.providers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_identity_follows_winners_and_ignores_unrelated_mounts() {
+        let root = std::env::temp_dir().join(format!("magician-resource-order-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let stock = "panorama/styles/stock.vcss_c".to_string();
+        let (first, second, extra) = (root.join("pak10_dir.vpk"), root.join("pak20_dir.vpk"), root.join("pak30_dir.vpk"));
+        vpk::write(&first, &[(stock.clone(), b"one".to_vec())]).unwrap();
+        vpk::write(&second, &[(stock.clone(), b"two".to_vec())]).unwrap();
+        vpk::write(&extra, &[("panorama/styles/unrelated.vcss_c".into(), b"three".to_vec())]).unwrap();
+        let roots = [second.clone(), first.clone()];
+        let view = View::open(&roots).unwrap();
+        assert_eq!(view.files[0].data, b"one");
+        assert_eq!(view.shadowed, ["panorama/styles/stock.vcss_c (pak10_dir.vpk wins over pak20_dir.vpk)"]);
+        let a = effective_digest(&roots, &roots).unwrap();
+        assert_eq!(effective_digest(&roots, &[first.clone(), second.clone(), extra]).unwrap(), a);
+        vpk::write(&first, &[(stock.clone(), b"two".to_vec())]).unwrap();
+        vpk::write(&second, &[(stock, b"one".to_vec())]).unwrap();
+        assert_ne!(effective_digest(&roots, &roots).unwrap(), a);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

@@ -2,6 +2,10 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+- **New deep lint rule M171.** Warns when a finger's middle joint bends backward beyond the matching stock clip. Reports the joint and frame for review.
+
 ## 0.5.0 (2026-12-06)
 
 - `magician dump` checks `.vtex_c` before reading a texture header, so a compiled vector image (`.vsvg_c`) prints its SVG and a plain-text resource (`.vcss_c`, `.vjs_c`) prints as text.

@@ -51,6 +51,7 @@ pub struct Row {
     pub id: FileId,
     pub evidence: String,
     pub evidence_sha256: String,
+    effective: Option<String>,
 }
 
 /// The rows of one proof (one build, one id), gathered.
@@ -64,12 +65,43 @@ pub struct Proof {
     pub evidence: BTreeSet<(String, String)>,
     /// Whether the rows add up to the id (a proof that lost a row in a merge does not, and counts for nothing).
     pub complete: bool,
+    pub effective: Option<String>,
 }
 
 impl Proof {
     pub fn holds(&self, sha: &str) -> bool {
         self.files.iter().any(|f| f.sha256 == sha)
     }
+
+    /// Compare the entire mount set. Keep the relative order of content packs and exact map names.
+    /// Renumbering that preserves precedence retains the proof.
+    pub fn holds_files(&self, files: &[FileId]) -> bool {
+        !files.is_empty() && self.files.len() == files.len() && mount_order(&self.files) == mount_order(files)
+    }
+
+    fn holds_effective(&self, files: &[FileId], effective: Option<&str>) -> bool {
+        if let Some(expected) = &self.effective {
+            let mut shas: Vec<_> = self.files.iter().map(|f| &f.sha256).collect();
+            let mut given: Vec<_> = files.iter().map(|f| &f.sha256).collect();
+            shas.sort_unstable();
+            given.sort_unstable();
+            let maps = |set: &[FileId]| -> BTreeSet<(String, String)> {
+                set.iter().filter(|f| !crate::install::is_pak_name(&f.file.to_ascii_lowercase()))
+                    .map(|f| (f.file.clone(), f.sha256.clone())).collect()
+            };
+            return effective == Some(expected) && shas == given && maps(&self.files) == maps(files);
+        }
+        self.holds_files(files)
+    }
+}
+
+fn mount_order(files: &[FileId]) -> Vec<(&str, &str)> {
+    let mut ordered: Vec<_> = files.iter().collect();
+    ordered.sort_by(|a, b| a.file.cmp(&b.file).then(a.sha256.cmp(&b.sha256)));
+    ordered.into_iter().map(|f| {
+        let location = if crate::install::is_pak_name(&f.file.to_ascii_lowercase()) { "pak" } else { &f.file };
+        (location, f.sha256.as_str())
+    }).collect()
 }
 
 /// The id of a proof: the build and its (owner, sha256) pairs, sorted, hashed.
@@ -80,6 +112,16 @@ pub fn proof_id(build: &str, files: &[FileId]) -> String {
     for (o, s) in &pairs {
         h.update(format!("\n{o}\t{s}").as_bytes());
     }
+    h.hex()[..16].to_string()
+}
+
+fn mounted_proof_id(build: &str, files: &[FileId], effective: Option<&str>) -> String {
+    let mut h = grade::sha256::Sha256::new();
+    h.update(format!("magician.proofs/2\n{build}").as_bytes());
+    for (location, sha) in mount_order(files) {
+        h.update(format!("\n{location}\t{sha}").as_bytes());
+    }
+    if let Some(effective) = effective { h.update(format!("\nresources\t{effective}").as_bytes()); }
     h.hex()[..16].to_string()
 }
 
@@ -114,8 +156,8 @@ impl Ledger {
                 continue;
             }
             let c: Vec<&str> = line.split('\t').collect();
-            let why = if c.len() != 9 {
-                Some(format!("{} field(s), not 9", c.len()))
+            let why = if !matches!(c.len(), 9 | 10) {
+                Some(format!("{} field(s), expected 9 or 10", c.len()))
             } else if c[0].is_empty() || !c[0].bytes().all(|b| b.is_ascii_digit()) {
                 Some(format!("build '{}' is not a build number", c[0]))
             } else if !is_date(c[1]) {
@@ -128,6 +170,8 @@ impl Ledger {
                 Some("crc32 must be 8 and sha256 64 lowercase hex digits".to_string())
             } else if c[8] != "-" && !is_hex(c[8], 64) {
                 Some(format!("evidence_sha256 '{}' is neither `-` nor a sha256", c[8]))
+            } else if c.get(9).is_some_and(|s| !is_hex(s, 64)) {
+                Some("effective resource identity must be a lowercase sha256".into())
             } else {
                 None
             };
@@ -142,6 +186,7 @@ impl Ledger {
                         id: FileId { owner: c[3].to_string(), file: c[4].to_string(), crc: c[5].to_string(), sha256: c[6].to_string() },
                         evidence: c[7].to_string(),
                         evidence_sha256: c[8].to_string(),
+                        effective: c.get(9).map(|s| s.to_string()),
                     });
                 }
             }
@@ -165,7 +210,9 @@ impl Ledger {
     pub fn text(&self) -> String {
         let mut s = format!("{HEADER}\n{COLUMNS}\n");
         for r in &self.rows {
-            s += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.build, r.date, r.proof, r.id.owner, r.id.file, r.id.crc, r.id.sha256, r.evidence, r.evidence_sha256);
+            s += &format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.build, r.date, r.proof, r.id.owner, r.id.file, r.id.crc, r.id.sha256, r.evidence, r.evidence_sha256);
+            if let Some(digest) = &r.effective { s.push('\t'); s.push_str(digest); }
+            s.push('\n');
         }
         s
     }
@@ -178,7 +225,12 @@ impl Ledger {
     /// Record a proof: `files` seen working in game on `build` on `date`, with the session it was seen in. Returns
     /// the proof's id. Refuses a ledger with lines that do not read (rewriting it would lose them) and a field that
     /// would not stay one field.
+    #[cfg(test)]
     pub fn add(&mut self, build: &str, date: &str, files: &[FileId], evidence: Option<(&str, Option<&str>)>) -> Result<String, String> {
+        self.add_effective(build, date, files, evidence, None)
+    }
+
+    pub fn add_effective(&mut self, build: &str, date: &str, files: &[FileId], evidence: Option<(&str, Option<&str>)>, effective: Option<&str>) -> Result<String, String> {
         if let Some(p) = self.problems.first() {
             return Err(format!("{} has {} line(s) that do not read (first: {p}); fix them by hand before recording another proof", self.path.as_ref().map_or(FILE.to_string(), |p| p.display().to_string()), self.problems.len()));
         }
@@ -203,9 +255,9 @@ impl Ledger {
         if !plain(&ev) || (ev_sha != "-" && !is_hex(&ev_sha, 64)) {
             return Err(format!("evidence '{ev}' can't be written as one field (a tab or a line break in it)"));
         }
-        let id = proof_id(build, files);
+        let id = mounted_proof_id(build, files, effective);
         for f in files {
-            self.rows.insert(Row { build_n: build.parse().unwrap_or(0), build: build.to_string(), date: date.to_string(), proof: id.clone(), id: f.clone(), evidence: ev.clone(), evidence_sha256: ev_sha.clone() });
+            self.rows.insert(Row { build_n: build.parse().unwrap_or(0), build: build.to_string(), date: date.to_string(), proof: id.clone(), id: f.clone(), evidence: ev.clone(), evidence_sha256: ev_sha.clone(), effective: effective.map(String::from) });
         }
         Ok(id)
     }
@@ -214,7 +266,7 @@ impl Ledger {
     pub fn proofs(&self) -> Vec<Proof> {
         let mut by: BTreeMap<(u64, String, String), Proof> = BTreeMap::new();
         for r in &self.rows {
-            let p = by.entry((r.build_n, r.build.clone(), r.proof.clone())).or_insert_with(|| Proof { build: r.build.clone(), id: r.proof.clone(), dates: BTreeSet::new(), files: Vec::new(), evidence: BTreeSet::new(), complete: false });
+            let p = by.entry((r.build_n, r.build.clone(), r.proof.clone())).or_insert_with(|| Proof { build: r.build.clone(), id: r.proof.clone(), dates: BTreeSet::new(), files: Vec::new(), evidence: BTreeSet::new(), complete: false, effective: r.effective.clone() });
             p.dates.insert(r.date.clone());
             if r.evidence != "-" {
                 p.evidence.insert((r.evidence.clone(), r.evidence_sha256.clone()));
@@ -225,7 +277,7 @@ impl Ledger {
         }
         by.into_values()
             .map(|mut p| {
-                p.complete = proof_id(&p.build, &p.files) == p.id;
+                p.complete = mounted_proof_id(&p.build, &p.files, p.effective.as_deref()) == p.id || (p.effective.is_none() && proof_id(&p.build, &p.files) == p.id);
                 p
             })
             .collect()
@@ -256,6 +308,16 @@ impl Ledger {
         v
     }
 
+    pub fn has_effective(&self) -> bool {
+        self.rows.iter().any(|r| r.effective.is_some())
+    }
+
+    pub fn artifact_history(&self, files: &[FileId]) -> Vec<String> {
+        let mut builds: Vec<_> = self.proofs().into_iter().filter(|p| p.complete && p.holds_files(files)).map(|p| p.build).collect();
+        by_number(&mut builds);
+        builds
+    }
+
     /// Proofs that do not add up to their own id (a row lost in a merge): `(build, id)`.
     pub fn incomplete(&self) -> Vec<(String, String)> {
         self.proofs().into_iter().filter(|p| !p.complete).map(|p| (p.build, p.id)).collect()
@@ -279,8 +341,17 @@ fn by_number(v: &mut Vec<String>) {
 }
 
 impl Binding {
+    pub fn for_effective(ledger: &Ledger, claimed: &[String], files: &[FileId], effective: Option<&str>) -> Binding {
+        let mut bound: Vec<_> = ledger.proofs().into_iter().filter(|p| p.complete && p.holds_effective(files, effective)).map(|p| p.build).collect();
+        by_number(&mut bound);
+        Self::with_builds(ledger, claimed, bound)
+    }
+
     pub fn of(ledger: &Ledger, claimed: &[String], shas: &[String]) -> Binding {
-        let bound = ledger.bound(shas);
+        Self::with_builds(ledger, claimed, ledger.bound(shas))
+    }
+
+    fn with_builds(ledger: &Ledger, claimed: &[String], bound: Vec<String>) -> Binding {
         let recorded = ledger.recorded();
         let mut other_bytes: Vec<String> = recorded.iter().filter(|b| !bound.contains(b)).cloned().collect();
         let mut unrecorded: Vec<String> = claimed.iter().filter(|b| !recorded.contains(b)).cloned().collect();
@@ -317,16 +388,48 @@ impl Binding {
     }
 }
 
+pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&str>) -> Result<String, String> {
+    let mut inputs: Vec<_> = paks.iter().filter(|p| crate::resources::slot(p) < 100).cloned().collect();
+    inputs.sort();
+    let mut mounted = match game {
+        Some(g) => crate::resources::mounted_paks(&g.join("citadel/addons"))?,
+        None => Vec::new(),
+    };
+    mounted.retain(|path| !inputs.iter().any(|p| crate::resources::slot(p) == crate::resources::slot(path)));
+    mounted.extend(inputs.iter().cloned());
+    mounted.sort();
+    let Some(game) = game else { return crate::resources::effective_digest(&inputs, &mounted) };
+    let table = hero.and_then(|_| crate::heroes::Heroes::from_game(game).ok());
+    let anchor = table.as_ref().zip(hero).and_then(|(table, hero)| table.resolve(hero).ok()).filter(|h| !h.model.is_empty())
+        .map(|h| lint::deep::compiled(&h.model));
+    let stock = crate::gamefiles::GameFiles::open(game, None);
+    let stock_refs = |path: &str| {
+        if path.ends_with(".vtex_c") || path.ends_with(".vsnd_c") { return Vec::new(); }
+        stock.paks.iter().find_map(|pak| pak.find(path).map(|entry| {
+            let mut read = |offset, size| pak.read_range(entry, offset, size).ok();
+            resource::refs_by_range(&mut read).into_iter().flatten().filter(|r| !r.name.is_empty() && !r.name.starts_with('_'))
+                .map(|r| r.compiled_path()).filter(|p| !crate::gamefiles::variation_of(path, p)).collect()
+        })).unwrap_or_default()
+    };
+    crate::resources::effective_digest_with(&inputs, &mounted, anchor, &stock_refs)
+}
+
 /// Why the files a proof of `build` holds are not `files`: which of `files` it lacks, by owner, and what the proof has
 /// for that owner instead. Empty when one proof of the build holds them all, or there is no proof of the build at all.
 pub fn differences(ledger: &Ledger, build: &str, files: &[FileId]) -> Vec<String> {
     let proofs: Vec<Proof> = ledger.proofs().into_iter().filter(|p| p.build == build && p.complete).collect();
-    if proofs.is_empty() || proofs.iter().any(|p| files.iter().all(|f| p.holds(&f.sha256))) {
+    if proofs.is_empty() || proofs.iter().any(|p| p.holds_files(files)) {
         return Vec::new();
     }
     // the proof that holds the most of them is the one to explain against
     let best = proofs.iter().max_by_key(|p| files.iter().filter(|f| p.holds(&f.sha256)).count()).unwrap_or(&proofs[0]);
     let mut out = Vec::new();
+    if files.iter().all(|f| best.holds(&f.sha256)) {
+        out.push(format!("the archive set or its mount order differs from proof {} on {build}", best.id));
+    }
+    for f in best.files.iter().filter(|f| !files.iter().any(|x| x.sha256 == f.sha256)) {
+        out.push(format!("{}: companion archive from proof {} is absent", f.file, best.id));
+    }
     for f in files.iter().filter(|f| !best.holds(&f.sha256)) {
         match best.files.iter().find(|x| x.owner == f.owner) {
             Some(x) => out.push(format!("{} ({}): crc {} is not the bytes proven on {build} (crc {}, {})", f.file, f.owner, f.crc, x.crc, x.file)),
@@ -383,7 +486,8 @@ pub fn mod_bytes(ctx: &crate::modctx::ModCtx, game: Option<&Path>) -> Result<Vec
     }
 }
 
-pub fn shas(files: &[FileId]) -> Vec<String> {
+#[cfg(test)]
+fn shas(files: &[FileId]) -> Vec<String> {
     files.iter().map(|f| f.sha256.clone()).collect()
 }
 
@@ -406,7 +510,7 @@ mod tests {
         let mut l = Ledger::default();
         let (skin, scene) = (f("x_skin", "pak10_dir.vpk", "b43"), f("x_scene", "maps/ui/hero_prefabs/x.vpk", "scene1"));
         let id = l.add("6866", "2026-11-24", &[skin.clone(), scene.clone()], Some(("D:\\work\\patchday-6866\\x", Some(&"a".repeat(64))))).unwrap();
-        assert_eq!(id, proof_id("6866", &[scene.clone(), skin.clone()]), "the id does not depend on the order of the files");
+        assert_eq!(id, mounted_proof_id("6866", &[scene.clone(), skin.clone()], None), "the id depends on mount order");
         assert_eq!(l.bound(&shas(&[skin.clone(), scene.clone()])), names(&["6866"]));
         assert_eq!(l.bound(&shas(std::slice::from_ref(&skin))), names(&["6866"]), "a proof holds each of its files");
         assert!(l.bound(&[]).is_empty(), "nothing judged is proven nowhere");
@@ -417,6 +521,23 @@ mod tests {
         assert_eq!(back.text(), text, "the canonical form reads back to itself");
         let p = &back.proofs()[0];
         assert!(p.complete && p.evidence.len() == 1 && p.dates.len() == 1 && p.files.len() == 2, "{p:?}");
+    }
+
+    #[test]
+    fn mounted_proofs_require_companions_and_the_same_effective_resources() {
+        let a = f("one", "pak07_dir.vpk", "one");
+        let b = f("two", "pak13_dir.vpk", "two");
+        let original = [a.clone(), b.clone()];
+        let mut moved = original.clone();
+        moved[0].file = "pak14_dir.vpk".into();
+        let mut ledger = Ledger::default();
+        let digest = "9".repeat(64);
+        ledger.add_effective("6866", "2026-11-24", &original, None, Some(&digest)).unwrap();
+        let ledger = Ledger::parse(&ledger.text());
+        let check = |files: &[FileId], value: &str| Binding::for_effective(&ledger, &[], files, Some(value)).holds("6866");
+        assert!(check(&moved, &digest), "the same winning bytes can be proved even after renumbering");
+        assert!(!check(&moved, &"8".repeat(64)));
+        assert!(!check(&[a], &digest));
     }
 
     #[test]
@@ -459,8 +580,8 @@ mod tests {
         let voice2 = f("x_voice", "pak06_dir.vpk", "voice2");
         assert!(l.bound(&shas(&[skin.clone(), voice2.clone()])).is_empty());
         let d = differences(&l, "6866", &[skin.clone(), voice2.clone()]);
-        assert_eq!(d.len(), 1, "{d:?}");
-        assert!(d[0].starts_with(&format!("pak06_dir.vpk (x_voice): crc {} is not the bytes proven on 6866 (crc {}", voice2.crc, voice.crc)), "{}", d[0]);
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert!(d.iter().any(|line| line.starts_with(&format!("pak06_dir.vpk (x_voice): crc {} is not the bytes proven on 6866 (crc {}", voice2.crc, voice.crc))), "{d:?}");
         // a file of an owner the proof never had
         let extra = f("x_scene", "maps/ui/hero_prefabs/x.vpk", "s");
         assert!(differences(&l, "6866", &[skin.clone(), voice.clone(), extra])[0].contains("no file of x_scene was in the proof of 6866"));

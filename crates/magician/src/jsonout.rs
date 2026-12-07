@@ -91,6 +91,9 @@ pub fn drift(vpk: &str, files: usize, d: &crate::patchday::Drift, from: &str, to
         .strs("removed", &d.removed)
         .strs("broken", &crate::patchday::group_broken(&d.broken))
         .strs("deps_changed", &deps)
+        .raw("dependency_consumers", arr(d.consumers.iter().map(|(p, consumers)| {
+            Obj::new().str("path", p).strs("consumers", &consumers.iter().collect::<Vec<_>>()).str("action", "review").build()
+        })))
         .strs("rig_deps_changed", &d.rig_deps())
         .strs("bones_lost", &d.skeleton)
         .strs("params_lost", &d.params)
@@ -167,7 +170,7 @@ mod tests {
         let mut d = crate::patchday::Drift::default();
         d.changed.push("a.vnmclip_c".into());
         let j = drift("pak10_dir.vpk", 3, &d, "6861", "6864");
-        assert!(j.starts_with("{\"vpk\":\"pak10_dir.vpk\",\"files\":3,\"state\":\"re-prove\",\"verdict\":\"loads on 6864"), "{j}");
+        assert!(j.starts_with("{\"vpk\":\"pak10_dir.vpk\",\"files\":3,\"state\":\"re-prove\",\"verdict\":\"review on 6864"), "{j}");
         assert!(j.contains("\"changed\":[\"a.vnmclip_c\"]") && j.contains("\"contract_checked\":false"), "{j}");
     }
 

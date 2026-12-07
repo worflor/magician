@@ -79,7 +79,7 @@ pub fn apply(findings: Vec<Finding>, allowances: &[Allowance], deep: bool, shipp
     let stale = allowances
         .iter()
         .zip(used)
-        .filter(|(a, u)| !u && (deep || !crate::mesh::deep_only(&a.code)) && (a.path == "*" || shipped.is_none_or(|s| s.contains(a.path.as_str()))))
+        .filter(|(a, u)| !u && (deep || (a.code != "M171" && !crate::mesh::deep_only(&a.code))) && (a.path == "*" || shipped.is_none_or(|s| s.contains(a.path.as_str()))))
         .map(|(a, _)| a.clone())
         .collect();
     Applied { kept, allowed, stale }

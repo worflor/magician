@@ -16,13 +16,13 @@
 
 use grade::footprint::compiled;
 use resource::kv3::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 /// The users index format. An index without this revision in its header was built before base graphs stopped
 /// lending their variations' owners (and before the target dummy was left out): it names owners that do not use
 /// the file, so it is not read, and lint says so (M091).
-pub const INDEX_REV: u32 = 2;
+pub const INDEX_REV: u32 = grade::footprint::ATTRIBUTION_REV;
 
 pub struct GameFiles {
     pub paks: Vec<std::sync::Arc<vpk::Vpk>>,
@@ -258,7 +258,7 @@ pub fn index_rev(text: &str) -> u32 {
 
 /// Whether `target` is one of `from`'s variations: a base graph `a/x.vnmgraph_c` lists `a/x.vnmgraph+hero.vnmgraph_c`
 /// for every hero that varies it, which is not a use of them.
-fn variation_of(from: &str, target: &str) -> bool {
+pub(crate) fn variation_of(from: &str, target: &str) -> bool {
     from.strip_suffix("_c").is_some_and(|base| base.ends_with(".vnmgraph") && !base.contains('+') && target.strip_prefix(base).is_some_and(|rest| rest.starts_with('+')))
 }
 
@@ -315,6 +315,24 @@ pub struct IndexStats {
     pub entry_owners: HashMap<String, BTreeSet<String>>,
     /// The users of every file that has any, as written to the index.
     pub owners_of: HashMap<String, BTreeSet<String>>,
+}
+
+type OwnerSets = HashMap<String, BTreeSet<String>>;
+type OwnerSteps = BTreeMap<(String, String), Option<String>>;
+
+/// Each (resource, owner) pair reaches the work queue once. The first predecessor is a deterministic witness.
+fn propagate_owners(mut owners: OwnerSets, edges: &BTreeMap<String, BTreeSet<String>>) -> (OwnerSets, OwnerSteps) {
+    let mut steps: OwnerSteps = owners.iter().flat_map(|(path, names)| names.iter().map(move |name| ((path.clone(), name.clone()), None))).collect();
+    let mut work: VecDeque<_> = steps.keys().cloned().collect();
+    while let Some((source, owner)) = work.pop_front() {
+        for target in edges.get(&source).into_iter().flatten() {
+            if owners.entry(target.clone()).or_default().insert(owner.clone()) {
+                steps.insert((target.clone(), owner.clone()), Some(source.clone()));
+                work.push_back((target.clone(), owner.clone()));
+            }
+        }
+    }
+    (owners, steps)
 }
 
 /// Build the users index for the installed build: reverse references over every compiled file, owners from
@@ -384,6 +402,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
     let abilities = read("scripts/abilities.vdata_c")?;
     let ability_keys: HashSet<&str> = abilities.members().iter().map(|(k, _)| k.as_str()).collect();
     let mut direct: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut declared_by = BTreeMap::new();
     let mut token_owner: Vec<(String, String)> = Vec::new();
     let mut ability_hero: HashMap<String, BTreeSet<String>> = HashMap::new();
     let mut dead_abilities: HashSet<String> = HashSet::new();
@@ -414,6 +433,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
             continue;
         }
         for f in named_files(h) {
+            declared_by.insert((f.clone(), key.clone()), format!("scripts/heroes.vdata_c:{key}"));
             direct.entry(f).or_default().insert(key.clone());
         }
         entry_owners.insert(format!("scripts/heroes.vdata_c:{key}"), BTreeSet::from([key.clone()]));
@@ -434,24 +454,10 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
         }
     }
     // Abilities a hero's abilities name (sub-abilities: a clone's turret, a curse's projectile) are the hero's too.
-    for _ in 0..3 {
-        let mut add: Vec<(String, BTreeSet<String>)> = Vec::new();
-        for (key, a) in abilities.members() {
-            if let Some(h) = ability_hero.get(key) {
-                for s in a.strings() {
-                    if ability_keys.contains(s) && s != key && !ability_hero.contains_key(s) {
-                        add.push((s.to_string(), h.clone()));
-                    }
-                }
-            }
-        }
-        if add.is_empty() {
-            break;
-        }
-        for (k, h) in add {
-            ability_hero.entry(k).or_default().extend(h);
-        }
-    }
+    let ability_edges: BTreeMap<_, _> = abilities.members().iter().map(|(key, a)| {
+        (key.clone(), a.strings().into_iter().filter(|s| ability_keys.contains(s) && *s != key).map(String::from).collect())
+    }).collect();
+    let (ability_hero, ability_steps) = propagate_owners(ability_hero, &ability_edges);
     for (key, a) in abilities.members() {
         let owners: BTreeSet<String> = match ability_hero.get(key) {
             Some(h) => h.clone(),
@@ -465,6 +471,9 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
             },
         };
         for f in named_files(a) {
+            for owner in &owners {
+                declared_by.entry((f.clone(), owner.clone())).or_insert_with(|| format!("scripts/abilities.vdata_c:{key}"));
+            }
             direct.entry(f).or_default().extend(owners.iter().cloned());
         }
         entry_owners.insert(format!("scripts/abilities.vdata_c:{key}"), owners);
@@ -477,65 +486,43 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
         let stem = e.path.trim_start_matches("scripts/").trim_end_matches(".vdata_c").to_string();
         for (key, x) in v.members() {
             for f in named_files(x) {
-                direct.entry(f).or_default().insert(format!("{stem}:{key}"));
+                let owner = format!("{stem}:{key}");
+                declared_by.insert((f.clone(), owner.clone()), format!("{}:{key}", e.path));
+                direct.entry(f).or_default().insert(owner);
             }
             entry_owners.insert(format!("{}:{key}", e.path), BTreeSet::from([format!("{stem}:{key}")]));
         }
     }
 
-    // Transitive owners over the reverse graph.
-    fn owners_of(
-        t: &str,
-        rev: &HashMap<String, Vec<u32>>,
-        names: &[String],
-        direct: &HashMap<String, BTreeSet<String>>,
-        tokens: &[(String, String)],
-        memo: &mut HashMap<String, BTreeSet<String>>,
-        busy: &mut HashSet<String>,
-        depth: usize,
-    ) -> BTreeSet<String> {
-        if let Some(m) = memo.get(t) {
-            return m.clone();
-        }
-        if depth > 24 || !busy.insert(t.to_string()) {
-            return BTreeSet::new();
-        }
-        let mut o = direct.get(t).cloned().unwrap_or_default();
-        if let Some(h) = owner_by_token(t, tokens) {
-            o.insert(h.clone());
-        }
-        if let Some(fr) = rev.get(t) {
-            for &f in fr {
-                let from = &names[f as usize];
-                // A sound file is played by the events that name it, and an event file's events belong to the
-                // hero it is named for, whoever else loads the file (Doorman's data names lash.vsndevts).
-                if from.ends_with(".vsndevts_c") {
-                    if let Some(h) = owner_by_token(from, tokens) {
-                        o.insert(h.clone());
-                        continue;
-                    }
+    let mut forward: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut seeds = direct.clone();
+    for (target, refs) in &rev {
+        for &id in refs {
+            let source = &names[id as usize];
+            // Loading an event bank does not itself play every event in the bank.
+            if source.ends_with(".vsndevts_c") {
+                if let Some(owner) = owner_by_token(source, &token_owner) {
+                    seeds.entry(target.clone()).or_default().insert(owner.clone());
+                    continue;
                 }
-                let up = owners_of(from, rev, names, direct, tokens, memo, busy, depth + 1);
-                o.extend(up);
             }
+            forward.entry(source.clone()).or_default().insert(target.clone());
         }
-        busy.remove(t);
-        memo.insert(t.to_string(), o.clone());
-        o
     }
-    let mut memo = HashMap::new();
-    let mut busy = HashSet::new();
+    let (mut owners_by_file, chains) = propagate_owners(seeds, &forward);
     let mut all: BTreeSet<String> = pak.entries.iter().filter(|e| e.path.ends_with("_c")).map(|e| e.path.clone()).collect();
     all.extend(direct.keys().cloned());
     let mut lines = Vec::new();
     let mut owner_set = BTreeSet::new();
-    let mut owners_by_file: HashMap<String, BTreeSet<String>> = HashMap::new();
     for t in &all {
-        let o = owners_of(t, &rev, &names, &direct, &token_owner, &mut memo, &mut busy, 0);
-        if !o.is_empty() {
+        if !owners_by_file.contains_key(t) {
+            if let Some(h) = owner_by_token(t, &token_owner) {
+                owners_by_file.insert(t.clone(), BTreeSet::from([h.clone()]));
+            }
+        }
+        if let Some(o) = owners_by_file.get(t) {
             owner_set.extend(o.iter().cloned());
-            owners_by_file.insert(t.clone(), o.clone());
-            lines.push(format!("{t}\t{}", o.into_iter().collect::<Vec<_>>().join(",")));
+            lines.push(format!("{t}\t{}", o.iter().cloned().collect::<Vec<_>>().join(",")));
         }
     }
     if let Some(d) = out.parent() {
@@ -545,6 +532,22 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
     text.push_str(&lines.join("\n"));
     text.push('\n');
     std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    let evidence = out.with_file_name("user_edges.tsv");
+    let mut chain_text = format!("# magician users evidence build={build} rev={INDEX_REV}\npath\towner\tvia\n");
+    let evidence_order: BTreeMap<_, _> = owners_by_file.iter().collect();
+    for (path, owners) in evidence_order {
+        for owner in owners {
+            let key = (path.clone(), owner.clone());
+            let via = chains.get(&key).map(|v| v.as_deref().or_else(|| declared_by.get(&key).map(String::as_str)).unwrap_or("[game data]"))
+                .unwrap_or("[path token]");
+            chain_text.push_str(&format!("{path}\t{owner}\t{via}\n"));
+        }
+    }
+    for ((ability, owner), parent) in ability_steps {
+        let via = parent.as_ref().map_or_else(|| format!("scripts/heroes.vdata_c:{owner}"), |key| format!("scripts/abilities.vdata_c:{key}"));
+        chain_text.push_str(&format!("scripts/abilities.vdata_c:{ability}\t{owner}\t{via}\n"));
+    }
+    std::fs::write(&evidence, chain_text).map_err(|e| format!("{}: {e}", evidence.display()))?;
 
     // The particles nothing in the game names, for M084: no reference from any compiled file (a model, a clip, another
     // particle), no string of any vdata (`direct`), of a Panorama layout or of a map's entities and world, and not the
@@ -844,3 +847,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+    #[test]
+    fn owners_arriving_on_different_length_paths_survive_a_cycle() {
+        let sets: OwnerSets = [("short".into(), BTreeSet::from(["one".into()])), ("long".into(), BTreeSet::from(["two".into()]))].into_iter().collect();
+        let graph: BTreeMap<_, _> = [("short", "target"), ("long", "middle"), ("middle", "target"), ("target", "middle")]
+            .into_iter().map(|(a, b)| (a.into(), BTreeSet::from([b.into()]))).collect();
+        let (owners, links) = propagate_owners(sets, &graph);
+        assert_eq!(owners["target"], BTreeSet::from(["one".into(), "two".into()]));
+        assert_eq!(links[&("target".into(), "two".into())], Some("middle".into()));
+    }

@@ -1905,10 +1905,10 @@ impl Census {
             };
             let lo: V3 = [0, 1, 2].map(|k| h.min[k].min(h.max[k]) as f64);
             let hi: V3 = [0, 1, 2].map(|k| h.min[k].max(h.max[k]) as f64);
-            let shape = match h.shape {
-                0 => HitShape::Box { rot, org, lo, hi },
-                1 => HitShape::Capsule(xf(h.min), xf(h.min), h.radius as f64),
-                _ => HitShape::Capsule(xf(h.min), xf(h.max), h.radius as f64),
+            let shape = match h.kind() {
+                mesh::model::HitboxKind::Box => HitShape::Box { rot, org, lo, hi },
+                mesh::model::HitboxKind::Sphere => HitShape::Capsule(xf(h.min), xf(h.min), h.radius as f64),
+                mesh::model::HitboxKind::Capsule => HitShape::Capsule(xf(h.min), xf(h.max), h.radius as f64),
             };
             caps.push((h.name.clone(), shape));
         }

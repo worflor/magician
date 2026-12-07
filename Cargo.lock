@@ -36,6 +36,7 @@ name = "magician-grade"
 version = "0.5.0"
 dependencies = [
  "magician-fuzz",
+ "magician-geom",
  "magician-lint",
  "magician-mesh",
  "magician-resource",

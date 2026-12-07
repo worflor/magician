@@ -7,11 +7,12 @@
 //! walked to reach materials, textures, skeleton, anim graphs and clips. Sound-event files keep their
 //! `.vsnd` references inside the KV3 data block, so they're read from the decompiled text.
 //!
-//! "Owned" means the path carries one of the hero's tokens (`lash`, `vampirebat`, ...). Shared files
-//! such as `particles/generic/*` belong to everyone, and a hero overhaul isn't graded on them.
+//! Paths in the hero and ability data establish use even when their filenames are generic.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+
+pub const ATTRIBUTION_REV: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cat {
@@ -73,6 +74,8 @@ pub struct Footprint {
     /// The hero's own model, compiled path, as heroes.vdata names it. The "core" group holds more models than this
     /// one (an effect model the hero's own materials pull in, a sword it always carries), so it is kept by itself.
     pub model: String,
+    /// One predecessor per resource for the hero, from the build's reference index.
+    pub attribution: BTreeMap<String, String>,
 }
 
 impl Footprint {
@@ -271,7 +274,10 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
     // Tokens: hero key suffix, model folder and stem.
     let mut tokens: BTreeSet<String> = BTreeSet::new();
     tokens.insert(key.trim_start_matches("hero_").to_string());
-    let model_src = strings.iter().find(|s| s.ends_with(".vmdl")).cloned().ok_or("hero has no model")?;
+    let model_src = block.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once('=')?;
+        (key.trim() == "m_strModelName").then(|| quoted(value).into_iter().next()).flatten()
+    }).ok_or("hero has no model")?;
     let mp = Path::new(&model_src);
     if let Some(stem) = mp.file_stem() {
         tokens.insert(stem.to_string_lossy().into_owned());
@@ -328,14 +334,20 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
     let mut event_group: HashMap<String, String> = HashMap::new();
     for (slot, ab) in &fp.abilities {
         let group = if slot.starts_with("Weapon") { "weapon".to_string() } else { ab.clone() };
-        if let Some(ab_block) = top_level_block(&abilities, ab) {
+        let mut pending = VecDeque::from([ab.clone()]);
+        let mut visited = BTreeSet::new();
+        while let Some(ability) = pending.pop_front() {
+            if !visited.insert(ability.clone()) { continue; }
+            let Some(ab_block) = top_level_block(&abilities, &ability) else { continue; };
             for s in quoted(ab_block) {
-                if s.ends_with(".vpcf") && owned(&s) {
+                if s.ends_with(".vpcf") {
                     add(&mut items, Cat::AbilityVfx, &group, compiled(&s));
-                } else if s.ends_with(".vmdl") && owned(&s) {
+                } else if s.ends_with(".vmdl") {
                     add(&mut items, Cat::Model, &group, compiled(&s));
-                } else if s.starts_with("file://{images}/") && owned(&s) {
+                } else if s.starts_with("file://{images}/") {
                     add(&mut items, Cat::UiArt, &group, compiled(&s));
+                } else if top_level_block(&abilities, &s).is_some() {
+                    pending.push_back(s);
                 } else if s.contains('.') && !s.contains('/') && !s.contains(' ') && s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                     event_group.insert(s.clone(), group.clone());
                 }
@@ -343,31 +355,39 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
         }
     }
 
-    // Walk compiled dependencies from the model and the ability particles (owned files only).
+    // Explicit model and ability use is stronger evidence than any filename token.
     let vpk = vpk::Vpk::open(src.vpk()).map_err(|e| e.to_string())?;
     let core = vpk::Vpk::open(src.game.join("core").join("pak01_dir.vpk")).ok();
     let mut queue: VecDeque<(String, String)> = VecDeque::new();
     fp.model = compiled(&model_src);
     queue.push_back((compiled(&model_src), "core".into()));
-    let vfx_roots: Vec<Item> = items.iter().filter(|i| i.cat == Cat::AbilityVfx).cloned().collect();
+    let vfx_roots: Vec<Item> = items.iter().filter(|i| matches!(i.cat, Cat::AbilityVfx | Cat::Model)).cloned().collect();
     for it in &vfx_roots {
         queue.push_back((it.path.clone(), it.group.clone()));
     }
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while let Some((path, group)) = queue.pop_front() {
-        if !seen.insert(path.clone()) {
+        if !seen.insert((path.clone(), group.clone())) {
             continue;
         }
         let entry = vpk.find(&path).map(|e| (&vpk, e)).or_else(|| core.as_ref().and_then(|c| c.find(&path).map(|e| (c, e))));
         let Some((pak, e)) = entry else { continue };
-        if let Some(cat) = classify(&path) {
+        if let Some(mut cat) = classify(&path) {
+            if group == "core" && (path.ends_with(".vmat_c") || path.ends_with(".vtex_c")) {
+                cat = Cat::Materials;
+            }
             let g = if cat == Cat::Animation { clip_group(&path) } else { group.clone() };
             add(&mut items, cat, &g, path.clone());
         }
         if let Ok(data) = pak.read(e) {
             if let Ok(r) = resource::parse(&data) {
                 for t in lint::ref_targets(&r) {
-                    if owned(&t) {
+                    // A base graph listing another hero's variation is not a use. Compiled materials on a
+                    // model (including generically named ones) are actual dependencies of the draw.
+                    let authored = path.ends_with(".vmdl_c") && t.ends_with(".vmat_c")
+                        || path.ends_with(".vmat_c") && t.ends_with(".vtex_c") && !t.starts_with("materials/default/")
+                        || !group.eq("core") && t.ends_with(".vpcf_c");
+                    if owned(&t) || authored {
                         queue.push_back((t, group.clone()));
                     }
                 }
@@ -397,8 +417,46 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
         }
     }
 
+    if let Ok(evidence) = std::fs::read_to_string(src.decompiled.with_file_name("user_edges.tsv")) {
+        let version = format!("rev={ATTRIBUTION_REV}");
+        let valid = evidence.lines().next().is_some_and(|header| header.starts_with("# magician users evidence ") && header.split_whitespace().any(|word| word == version));
+        for line in evidence.lines().skip(2).filter(|_| valid) {
+            let mut cells = line.splitn(3, '\t');
+            if let (Some(path), Some(owner), Some(via)) = (cells.next(), cells.next(), cells.next()) {
+                if owner == key && via != "[path token]" {
+                    fp.attribution.insert(path.into(), via.into());
+                }
+            }
+        }
+        let present: BTreeSet<_> = items.iter().map(|i| i.path.clone()).collect();
+        for path in fp.attribution.keys().filter(|p| !present.contains(*p) && !p.starts_with("materials/default/")) {
+            let group = attribution_group(&fp, path);
+            match (classify(path), group) {
+                (Some(Cat::AbilityVfx), Some(group)) if group == "core" && (path.ends_with(".vmat_c") || path.ends_with(".vtex_c")) => add(&mut items, Cat::Materials, &group, path.clone()),
+                (Some(cat @ (Cat::AbilityVfx | Cat::Materials | Cat::Model)), Some(group)) => {
+                    add(&mut items, cat, &group, path.clone());
+                }
+                _ => {}
+            }
+        }
+    }
     fp.items = items.into_iter().collect();
     Ok(fp)
+}
+
+fn attribution_group(fp: &Footprint, path: &str) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let mut at = path;
+    while seen.insert(at) {
+        if at == fp.model || at.starts_with("scripts/heroes.vdata_c:") { return Some("core".into()); }
+        if let Some(ability) = at.strip_prefix("scripts/abilities.vdata_c:") {
+            if let Some((slot, _)) = fp.abilities.iter().find(|(_, a)| a == ability) {
+                return Some(if slot.starts_with("Weapon") { "weapon".into() } else { ability.into() });
+            }
+        }
+        at = fp.attribution.get(at)?;
+    }
+    None
 }
 
 /// Group for sound events no ability claims, by their own naming ("Lash.Wpn.Fire" → weapon).

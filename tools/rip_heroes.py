@@ -16,11 +16,14 @@ found as the magician CLI finds them (ingame/gamepaths.py). Valve's assets: refe
 redistribute these files. Standard library only; runs wherever Source 2 Viewer's CLI does (Windows, Linux, macOS).
 tools/rip-heroes.ps1 is the same with PowerShell's options.
 """
+import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
 import gamepaths  # noqa: E402
@@ -30,16 +33,6 @@ PLACEHOLDER = "models/heroes_wip/gen_man/gen_man.vmdl"
 
 def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
-
-
-def hero_models(vdata):
-    """hero key -> model path, from a decompiled heroes.vdata."""
-    return dict(re.findall(r'(?ms)^\t(hero_[a-z0-9_]+)\s*=\s*\r?\n\t\{.*?m_strModelName\s*=\s*resource_name:"([^"]+)"', vdata))
-
-
-def hero_names(loc_text):
-    """hero key -> display name, from the English hero-names localization file."""
-    return dict(re.findall(r'(?m)^\s*"(hero_[a-z0-9_]+):n"\s+"([^"]+)"', loc_text))
 
 
 def groups(models, names):
@@ -67,8 +60,20 @@ def groups(models, names):
     return out
 
 
-def wanted(keys, names, want):
-    return any(k in want or k[len("hero_"):] in want or names.get(k, "").lower() in want for k in keys)
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def glb_features(path):
+    with open(path, "rb") as f:
+        head = f.read(20)
+        if len(head) != 20 or head[:4] != b"glTF" or head[16:20] != b"JSON":
+            raise ValueError(f"invalid GLB header in {path}")
+        data = json.loads(f.read(int.from_bytes(head[12:16], "little")))
+    if not data.get("meshes"):
+        raise ValueError(f"no meshes in {path}")
+    return len(data.get("animations", []))
 
 
 def main(argv):
@@ -101,54 +106,72 @@ def main(argv):
         if not os.path.isfile(p):
             print(f"rip_heroes: missing: {p}", file=sys.stderr)
             return 2
-    with open(os.path.join(game, "steam.inf"), encoding="utf-8", errors="replace") as f:
-        build = re.search(r"(?m)^ClientVersion=(\d+)", f.read()).group(1)
-    out, cache = os.path.join(root, build, "heroes"), os.path.join(root, build, "decompiled")
+    game, cli = os.path.abspath(game), os.path.abspath(cli)
+    vpk = os.path.join(game, "pak01_dir.vpk")
+    want = [h.strip() for h in o["hero"].split(",")] if o["hero"] else []
+    table = subprocess.run([gamepaths.magician(), "heroes", *want, "--game", os.path.dirname(game), "--json"],
+                           capture_output=True, text=True, encoding="utf-8")
+    if table.returncode:
+        print(table.stderr.strip(), file=sys.stderr)
+        return table.returncode
+    record = json.loads(table.stdout)
+    build = record["build"]
+    for hero in record["heroes"]:
+        if want and not hero["model"]:
+            print(f"rip_heroes: {hero['name']} has no model path on build {build}", file=sys.stderr)
+            return 2
+    models = {h["key"]: h["model"] for h in record["heroes"] if h["model"]}
+    names = {h["key"]: h["name"] for h in record["heroes"]}
+    out = os.path.join(root, build, "heroes")
     os.makedirs(out, exist_ok=True)
-    os.makedirs(cache, exist_ok=True)
-
-    hv = os.path.join(cache, "scripts", "heroes.vdata")
-    if not os.path.isfile(hv):
-        subprocess.run([cli, "-i", vpk, "-f", "scripts/heroes.vdata_c", "-d", "-o", cache, "--quiet"],
-                       stdout=subprocess.DEVNULL, cwd=cache)
-    with open(hv, encoding="utf-8", errors="replace") as f:
-        models = hero_models(f.read())
-    loc = os.path.join(game, "resource", "localization", "citadel_gc_hero_names", "citadel_gc_hero_names_english.txt")
-    with open(loc, encoding="utf-8", errors="replace") as f:
-        names = hero_names(f.read())
-    want = [h.strip().lower() for h in o["hero"].split(",")] if o["hero"] else None
+    identity = {"build": build, "exporter_sha256": digest(cli), "archive_index_sha256": digest(vpk),
+                "script_sha256": digest(__file__)}
 
     rows = []
+    failed = False
     for model, keys, display, sl in groups(models, names):
-        if want and not wanted(keys, names, want):
-            continue
         dest = os.path.join(out, sl)
         glb_name = os.path.splitext(os.path.basename(model))[0] + ".glb"
         glb = os.path.join(dest, glb_name)
-        if os.path.isfile(glb) and not o["force"]:
-            print(f"skip  {display} (exists)")
+        sidecar = glb + ".json"
+        inputs = dict(identity, model=model)
+        try:
+            with open(sidecar, encoding="utf-8") as f:
+                prior = json.load(f)
+            reuse = prior["inputs"] == inputs and prior["sha256"] == digest(glb) and (not o["animations"] or prior["animations"] > 0)
+        except (OSError, ValueError, KeyError):
+            reuse = False
+        if reuse and not o["force"]:
+            print(f"skip  {display} (verified matching export)")
         else:
-            tmp = os.path.join(dest, "_export")
             os.makedirs(dest, exist_ok=True)
-            args = [cli, "-i", vpk, "-f", model + "_c", "-o", tmp, "--gltf_export_format", "glb",
-                    "--gltf_export_materials", "--gltf_textures_adapt", "--quiet"]
-            if o["animations"]:
-                args.append("--gltf_export_animations")
-            rc = subprocess.run(args, stdout=subprocess.DEVNULL, cwd=dest).returncode
-            if rc != 0:
-                print(f"FAIL  {display} ({model}) exit {rc}")
-                continue
-            files = [os.path.join(dp, n) for dp, _, fs in os.walk(tmp) for n in fs] if os.path.isdir(tmp) else []
-            # an unreleased hero can name a model this build's VPK doesn't ship: the CLI exits 0 with "no files
-            # matched", so the output is what is checked, not the exit code
-            if not files:
-                shutil.rmtree(dest, ignore_errors=True)
-                print(f"absent {display:<27} {model} (named in heroes.vdata, not in this build's VPK)")
-                rows.append((display, ", ".join(keys), model, "(not shipped)", "-"))
-                continue
-            for p in files:
-                os.replace(p, os.path.join(dest, os.path.basename(p)))
-            shutil.rmtree(tmp, ignore_errors=True)
+            with tempfile.TemporaryDirectory(prefix="export-", dir=dest) as tmp:
+                args = [cli, "-i", vpk, "-f", model + "_c", "-o", tmp, "--gltf_export_format", "glb",
+                        "--gltf_export_materials", "--gltf_textures_adapt", "--quiet"]
+                if o["animations"]:
+                    args.append("--gltf_export_animations")
+                rc = subprocess.run(args, stdout=subprocess.DEVNULL, cwd=tmp).returncode
+                candidate = os.path.join(tmp, *model.split("/")[:-1], glb_name)
+                try:
+                    if rc:
+                        raise ValueError(f"exporter exited {rc}")
+                    animations = glb_features(candidate)
+                    if o["animations"] and not animations:
+                        raise ValueError("the exporter produced no animation clips for this model")
+                except (OSError, ValueError) as e:
+                    print(f"{display} ({model}): {e}", file=sys.stderr)
+                    rows.append((display, ", ".join(keys), model, "(no export)", "-"))
+                    failed |= bool(want) or bool(rc) or o["animations"]
+                    continue
+                for name in os.listdir(os.path.dirname(candidate)):
+                    p = os.path.join(os.path.dirname(candidate), name)
+                    if os.path.isfile(p):
+                        os.replace(p, os.path.join(dest, name))
+                saved = os.path.join(tmp, "reference.json")
+                with open(saved, "w", encoding="utf-8") as f:
+                    json.dump({"inputs": inputs, "sha256": digest(glb), "animations": animations,
+                               "requested": {"animations": o["animations"], "materials": True}}, f, indent=2)
+                os.replace(saved, sidecar)
             print(f"rip   {display:<28} {model}")
         size = f"{os.path.getsize(glb) / (1 << 20):,.0f} MB" if os.path.isfile(glb) else "?"
         rows.append((display, ", ".join(keys), model, f"{sl}/{glb_name}", size))
@@ -161,7 +184,7 @@ def main(argv):
         with open(os.path.join(out, "INDEX.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(md) + "\n")
         print(f"index {os.path.join(out, 'INDEX.md')}")
-    return 0
+    return int(failed)
 
 
 if __name__ == "__main__":

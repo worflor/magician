@@ -49,7 +49,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M160", "M170",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M160", "M170", "M171",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -97,6 +97,31 @@ fn m001_uppercase_path() {
     // a capitalised file beside the fonts that the mod names is still looked up: an error
     let f = run(vec![file(MODEL, res(&["panorama/fonts/Named.vtex"])), file("panorama/fonts/Named.vtex_c", res(&[]))], Some(&g), None);
     assert_eq!(m001(&f).severity, Severity::Error, "{f:?}");
+}
+
+#[test]
+fn m171_finds_a_reversed_finger_hinge_on_either_axis_sign() {
+    use ::mesh::synth::{nm_clip, nm_skeleton};
+    const CLIP: &str = "test/idle.vnmclip_c";
+    const SKEL: &str = "test/hand.vnmskel";
+    let binding = [0.0, 0.0, 0.0, 1.0];
+    let rig = nm_skeleton(SKEL, &[("finger_index_1_L", -1, [0.0; 3], binding)]);
+    let clip = |degrees: f32, additive| {
+        let h = degrees.to_radians() / 2.0;
+        nm_clip(SKEL, &[vec![(binding, [0.0; 3])], vec![([0.0, h.sin(), 0.0, h.cos()], [0.0; 3])]], additive)
+    };
+    let g = base("6861", &[(CLIP, 1), ("test/hand.vnmskel_c", 2)]);
+    for sign in [-1.0, 1.0] {
+        let stock = clip(sign * 60.0, false);
+        let fake = Fake { files: HashMap::from([(CLIP.into(), stock.clone()), ("test/hand.vnmskel_c".into(), rig.clone())]), ..Default::default() };
+        let check = |data| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, data)], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT });
+        let bad = check(clip(-sign * 40.0, false));
+        let warnings: Vec<_> = bad.iter().filter(|f| f.code == "M171").collect();
+        assert_eq!(warnings.len(), 1, "{bad:?}");
+        assert!(warnings[0].severity == Severity::Warn && warnings[0].message.contains("'finger_index_1_L'") && warnings[0].message.contains("frame 1"));
+        assert!(!check(stock).iter().any(|f| f.code == "M171"));
+        assert!(!check(clip(-sign * 40.0, true)).iter().any(|f| f.code == "M171"));
+    }
 }
 
 #[test]

@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(key_in_toml("[mod]\nauthor = \"Jane\"\n[mark]\nkey = \"jx\"\n"), Some(("jx".to_string(), "[mark] key")));
         assert_eq!(key_in_toml("[mod]\nauthor = \"  \"\n[mark]\nkey = \"\"\n"), None, "blank is no key");
         assert_eq!(key_in_toml("[mod]\nslug = \"x\"\n"), None);
-        let ctx = ModCtx { toml: PathBuf::from("m/mod.toml"), dir: PathBuf::from("m"), text: "[mod]\nauthor = \"Jane\"\n".into(), found: "t".into() };
+        let ctx = ModCtx { toml: PathBuf::from("m/mod.toml"), dir: PathBuf::from("m"), text: "[mod]\nauthor = \"Jane\"\n".into(), found: "t".into(), paks: None };
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(mark_key(&args(&["--key", "given"]), Some(&ctx), None).unwrap().0, "given");
         assert_eq!(mark_key(&args(&[]), Some(&ctx), Some(("old".into(), "manifest".into()))).unwrap().0, "Jane", "the mod.toml before the old manifest");
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_decoded_mod_is_named_from_the_mod_and_the_names_given() {
-        let ctx = ModCtx { toml: PathBuf::from("m/mod.toml"), dir: PathBuf::from("m"), text: "[mod]\nslug = \"example-skin\"\nowners = [\"example_voice\"]\n".into(), found: "t".into() };
+        let ctx = ModCtx { toml: PathBuf::from("m/mod.toml"), dir: PathBuf::from("m"), text: "[mod]\nslug = \"example-skin\"\nowners = [\"example_voice\"]\n".into(), found: "t".into(), paks: None };
         let names = known_mods(Some(&ctx), &["other".to_string()]);
         assert_eq!(mod_name_of(scheme::mod_id("example_skin"), &names), "example_skin");
         assert_eq!(mod_name_of(scheme::mod_id("example_voice"), &names), "example_voice");

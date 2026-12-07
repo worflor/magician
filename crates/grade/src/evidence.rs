@@ -147,10 +147,15 @@ pub struct Geometry {
     pub head: usize,
     pub head_on_valve: usize,
     pub valve_head: usize,
+    /// Sampled area fractions on the opposite surface, ours to stock and stock to ours.
+    pub surface: Option<[f64; 2]>,
 }
 
 impl Geometry {
     pub fn mesh_share(&self) -> f64 {
+        if let Some([ours, stock]) = self.surface {
+            return ours.min(stock);
+        }
         if self.vertices == 0 { 0.0 } else { self.on_valve as f64 / self.vertices as f64 }
     }
     pub fn head_share(&self) -> f64 {
@@ -159,8 +164,7 @@ impl Geometry {
 }
 
 /// LOD0 vertex positions of a model, each with whether its strongest influence is the head or a bone below it.
-fn vertices(data: &[u8]) -> Result<Vec<([f32; 3], bool)>, String> {
-    let m = mesh::parse(data)?;
+fn vertices(m: &mesh::Model, surfaces: &[mesh::Surface]) -> Vec<([f32; 3], bool)> {
     let sk = &m.skeleton;
     let head = sk.index("head");
     let below_head = |mut b: usize| -> bool {
@@ -175,9 +179,8 @@ fn vertices(data: &[u8]) -> Result<Vec<([f32; 3], bool)>, String> {
         }
         false
     };
-    let (surfaces, _) = m.surfaces(0);
     let mut out = Vec::new();
-    for s in &surfaces {
+    for s in surfaces {
         for (i, p) in s.positions.iter().enumerate() {
             let strongest = s.joints.get(i).zip(s.weights.get(i)).and_then(|(j, w)| {
                 (0..8).filter(|&k| j[k] != u16::MAX && w[k] > 0.0).max_by(|&a, &b| w[a].partial_cmp(&w[b]).unwrap_or(std::cmp::Ordering::Equal).then(b.cmp(&a))).map(|k| j[k] as usize)
@@ -185,7 +188,7 @@ fn vertices(data: &[u8]) -> Result<Vec<([f32; 3], bool)>, String> {
             out.push((*p, strongest.is_some_and(below_head)));
         }
     }
-    Ok(out)
+    out
 }
 
 /// A grid of positions for "is there one of these within `SAME_VERTEX`?".
@@ -224,8 +227,12 @@ impl Grid {
 /// Our model's LOD0 geometry against Valve's model at the same path: the whole mesh, and the head on its own. Both
 /// are read with the native mesh decoder; a model that does not decode is an error, never a guess.
 pub fn compare_models(ours: &[u8], valve: &[u8]) -> Result<Geometry, String> {
-    let o = vertices(ours).map_err(|e| format!("our model: {e}"))?;
-    let v = vertices(valve).map_err(|e| format!("Valve's model: {e}"))?;
+    let om = mesh::parse(ours).map_err(|e| format!("our model: {e}"))?;
+    let vm = mesh::parse(valve).map_err(|e| format!("Valve's model: {e}"))?;
+    let (os, _) = om.surfaces(0);
+    let (vs, _) = vm.surfaces(0);
+    let o = vertices(&om, &os);
+    let v = vertices(&vm, &vs);
     let all = Grid::new(v.iter().map(|x| &x.0));
     let head = Grid::new(v.iter().filter(|x| x.1).map(|x| &x.0));
     let mut g = Geometry { vertices: o.len(), valve_head: v.iter().filter(|x| x.1).count(), ..Default::default() };
@@ -240,7 +247,46 @@ pub fn compare_models(ours: &[u8], valve: &[u8]) -> Result<Geometry, String> {
             }
         }
     }
+    let ot: Vec<_> = os.iter().flat_map(triangles).collect();
+    let vt: Vec<_> = vs.iter().flat_map(triangles).collect();
+    g.surface = surface_agreement(&ot, &vt);
     Ok(g)
+}
+
+type Triangle = [geom::v3::V3; 3];
+
+fn triangles(surface: &mesh::Surface) -> impl Iterator<Item = Triangle> + '_ {
+    surface.tris.iter().filter_map(|tri| {
+        let [a, b, c] = tri.map(|i| surface.positions.get(i as usize).map(|p| p.map(f64::from)));
+        let t = [a?, b?, c?];
+        (geom::v3::tri_area(t[0], t[1], t[2]) > 0.0).then_some(t)
+    })
+}
+
+fn surface_agreement(a: &[Triangle], b: &[Triangle]) -> Option<[f64; 2]> {
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    Some([covered_area(a, b), covered_area(b, a)])
+}
+
+fn covered_area(source: &[Triangle], target: &[Triangle]) -> f64 {
+    let bvh = geom::bvh::Bvh::new(target.to_vec());
+    let mut area = 0.0;
+    let mut covered = 0.0;
+    for [a, b, c] in source {
+        let weight = geom::v3::tri_area(*a, *b, *c);
+        area += weight;
+        // Equal-area subtriangle centroids sample the interior, including near the edges.
+        for weights in [[4.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0], [1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0],
+                        [1.0 / 6.0, 1.0 / 6.0, 4.0 / 6.0], [1.0 / 3.0; 3]] {
+            let p = [0, 1, 2].map(|i| a[i] * weights[0] + b[i] * weights[1] + c[i] * weights[2]);
+            if bvh.nearest(p, SAME_VERTEX, &|_| true).is_some() {
+                covered += weight / 4.0;
+            }
+        }
+    }
+    (covered / area).clamp(0.0, 1.0)
 }
 
 /// Valve's visible material slots on the hero model (the distinct materials its LOD0 draws), each covered when the mod
@@ -259,7 +305,17 @@ pub fn material_slots(valve: &[u8], ours: Option<&[u8]>, shipped: &BTreeSet<Stri
     let mut slots: BTreeMap<String, bool> = BTreeMap::new();
     for s in &vs {
         let mat = compiled(&s.material);
-        let mine = ours.as_ref().and_then(|o| o.iter().find(|x| x.mesh == s.mesh && x.draw == s.draw)).map(|x| compiled(&x.material));
+        let mine = ours.as_ref().and_then(|o| {
+            let stock: Vec<_> = triangles(s).collect();
+            let matching: BTreeSet<_> = o.iter().filter(|x| {
+                if x.positions.len() == s.positions.len() && x.positions == s.positions && !x.positions.is_empty() {
+                    return true;
+                }
+                let new: Vec<_> = triangles(x).collect();
+                surface_agreement(&stock, &new).is_some_and(|[a, b]| a >= 0.95 && b >= 0.95)
+            }).map(|x| compiled(&x.material)).collect();
+            (matching.len() == 1).then(|| matching.into_iter().next()).flatten()
+        });
         let covered = shipped.contains(&mat) || mine.is_some_and(|m| shipped.contains(&m));
         *slots.entry(mat).or_insert(false) |= covered;
     }
@@ -339,8 +395,19 @@ mod geometry_tests {
         let ours = mesh::synth::model(&hero(70.0, "materials/x/body.vmat"));
         let g = compare_models(&ours, &valve).unwrap();
         assert_eq!((g.head, g.head_on_valve), (8, 0), "{g:?}");
-        assert_eq!(g.mesh_share(), 0.5, "the body is still Valve's");
+        assert_eq!(g.on_valve * 2, g.vertices, "the body is half the vertex count");
+        assert!((0.85..0.88).contains(&g.mesh_share()), "the body covers most of the actual area: {g:?}");
         assert!(compare_models(b"not a model", &valve).unwrap_err().starts_with("our model"));
+    }
+
+    #[test]
+    fn subdivision_keeps_the_same_surface_and_removing_a_region_does_not() {
+        let (a, b, c, shared) = ([0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [4.0, 4.0, 0.0]);
+        let half = [a, b, shared];
+        assert_eq!(surface_agreement(&[[a, b, c]], &[half, [a, shared, c]]), Some([1.0, 1.0]));
+        let [from_whole, from_half] = surface_agreement(&[[a, b, c]], &[half]).unwrap();
+        assert!(from_whole < 1.0);
+        assert_eq!(from_half, 1.0);
     }
 
     #[test]

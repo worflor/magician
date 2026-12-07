@@ -13,6 +13,7 @@ magician-vpk = { path = "../vpk" }
 magician-resource = { path = "../resource" }
 magician-lint = { path = "../lint" }
 magician-mesh = { path = "../mesh" }
+magician-geom = { path = "../geom" }
 
 [lints]
 workspace = true

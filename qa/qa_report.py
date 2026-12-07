@@ -20,6 +20,8 @@ The bars: poke >= 3 mm deep and >= 20 px; contact >= 2 cm and >= 40 px; float >=
 """
 import sys, os, json, glob, datetime
 from PIL import Image, ImageDraw, ImageFont
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from qa_observation import SEVERITY, frame_key, grade, key, metric, same_stock_site, witnesses
 
 run = sys.argv[1]
 cfg = json.load(open(sys.argv[sys.argv.index("--hero-cfg") + 1]))
@@ -76,10 +78,6 @@ mo = {w: jload(os.path.join(run, "motion", w, "motion.json")) for w in ("ours", 
 meta = jload(os.path.join(run, "run.json")) or {}
 replaced = set(meta.get("replaced_clips", []))
 
-def metric(e):
-    return {"poke": ("depth_mm", "mm"), "contact": ("length_cm", "cm"), "stretch": ("ratio", "x"), "crush": ("ratio", "x"),
-            "spike": ("dev_cm", "cm"), "float": ("gap_mm", "mm")}[e["kind"]]   # contact "cm": extent of the crossing (a sheet passing through a sheet counts its area's span)
-
 COMP = {w: jload(os.path.join(run, "geo", w, "components.json")) for w in ("ours", "valve")}
 
 def relabel(events, who):
@@ -100,10 +98,11 @@ for w in ("ours", "valve", "ours_valveclips"):
 def aggregate(events):
     agg = {}
     for e in events:
-        k = (e["kind"], e["a"], e["b"])
+        k = key(e)
         f = agg.setdefault(k, {"kind": e["kind"], "a": e["a"], "b": e["b"], "a_cls": e["a_cls"], "b_cls": e["b_cls"],
                                "frames": 0, "clips": {}, "worst": None, "size": None, "cloth": 0.0, "regions": {}})
         f["frames"] += 1
+        f.setdefault("observations", []).append(e)
         f["clips"][e["clip"]] = f["clips"].get(e["clip"], 0) + 1
         f["regions"][e["region"]] = f["regions"].get(e["region"], 0) + 1
         f["cloth"] = max(f["cloth"], e["cloth"])
@@ -122,34 +121,43 @@ if mo["ours"]:
     v_idx = {}
     if mo["valve"]:
         for e in mo["valve"]["events"]:
-            v_idx.setdefault((e["kind"], e["a_cls"], e["b_cls"], e["clip"]), set()).add(e["region"])
+            v_idx.setdefault(frame_key(e), []).append(e)
     vc_idx = set()
     if mo["ours_valveclips"]:
-        for e in mo["ours_valveclips"]["events"] + []:
-            vc_idx.add((e["kind"], e["a"], e["b"], e["clip"].replace("@src", "")))
+        for e in mo["ours_valveclips"]["events"]:
+            vc_idx.add((*key(e), e["clip"].removesuffix("@src"), e["frame"], e["region"]))
+    frames_sampled = {(clip.removesuffix("@src"), frame)
+                      for clip, clip_info in (mo["ours_valveclips"] or {}).get("clips", {}).items()
+                      for frame in clip_info["frames"]}
     for f in agg.values():
-        w = f["worst"]
+        events = f.pop("observations")
+        f["grade"] = max((grade(e) for e in events), key=SEVERITY.get)
+        decisive = [e for e in events if grade(e) == f["grade"]]
+        check = witnesses(events)
+        witness = max(decisive, key=lambda e: e["vis_px"])
+        field, unit = metric(witness)
+        keys = ("clip", "frame", "vis_px", "vis_frac", "region", "centroid", field)
+        def location(e):
+            if e is None:
+                return None
+            result = {k: e[k] for k in keys if k in e}
+            if e.get("image"):
+                result["frame_image"] = f"motion/ours/top/{e['image']}_gameplay.png"
+            return result
+        f["worst"] = location(witness)
+        f["witnesses"] = {name: location(e) for name, e in check.items()}
         valve_parts = {f["a_cls"], f["b_cls"]} <= {"skin", "gear", ""}
-        same_in_valve = [c for c in f["clips"] if (f["kind"], f["a_cls"], f["b_cls"], c) in v_idx and
-                         set(f["regions"]) & v_idx[(f["kind"], f["a_cls"], f["b_cls"], c)]]
+        stock_matches = [e for e in decisive if any(same_stock_site(e, s) for s in v_idx.get(frame_key(e), []))]
         rep = [c for c in f["clips"] if c in replaced]
-        if valve_parts and same_in_valve:
+        if valve_parts and len(stock_matches) == len(decisive):
             owner = "valve-own"
-        elif rep and mo["ours_valveclips"] and all((f["kind"], f["a"], f["b"], c) not in vc_idx for c in rep) and set(f["clips"]) <= replaced:
+        elif all(e["clip"] in replaced and (e["clip"], e["frame"]) in frames_sampled and
+                 (*key(e), e["clip"], e["frame"], e["region"]) not in vc_idx for e in decisive):
             owner = "clip"
         else:
             owner = "mesh"
-        size = f["size"] or 0
-        k = f["kind"]
-        big = {"poke": size >= 3, "contact": size >= 2, "stretch": size >= 2.0, "crush": size <= 0.35, "spike": True, "float": size >= 15}[k]
-        bar = {"poke": 20, "contact": 40, "stretch": 150, "crush": 150, "spike": 1, "float": 20}[k]
-        grade = "hidden" if w["vis_px"] <= 0 else ("defect" if big and w["vis_px"] >= bar else "minor")
-        # an edge-length change is a measurement, not a picture: on a plain dark satin a 4x stretch is invisible,
-        # on lace or a stripe it is a smear. Never graded past "review"; the sheet decides
-        if k in ("stretch", "crush") and grade == "defect":
-            grade = "review"
-        f.update({"owner": owner, "grade": grade, "replaced_clips_hit": rep, "valve_same_clips": same_in_valve[:6],
-                  "cloth_driven": f["cloth"] > 0.5, "unit": metric({"kind": k})[1]})
+        f.update({"owner": owner, "replaced_clips_hit": rep, "valve_same_clips": sorted({e["clip"] for e in stock_matches}),
+                  "cloth_driven": f["cloth"] > 0.5, "unit": unit})
         findings.append(f)
 findings.sort(key=lambda f: (-{"defect": 3, "review": 2, "minor": 1, "hidden": 0}[f["grade"]], -f["worst"]["vis_px"]))
 
@@ -173,8 +181,8 @@ for f in findings:
     r["owners"][f["owner"]] = r["owners"].get(f["owner"], 0) + 1
     for c, n in f["clips"].items():
         r["clips"][c] = r["clips"].get(c, 0) + n
-    if len(r["worst"]) < 5 and f["grade"] == "defect":
-        r["worst"].append("%s %s%s %s %s, %s f%d (%.0f px)" % (f["kind"], f["a"], " | " + f["b"] if f["b"] else "", f["size"], f["unit"],
+        if len(r["worst"]) < 5 and f["grade"] == "defect":
+            r["worst"].append("%s %s%s %s %s, %s f%d (%.0f px)" % (f["kind"], f["a"], " | " + f["b"] if f["b"] else "", f["worst"].get(metric(f)[0]), f["unit"],
                                                             f["worst"]["clip"], f["worst"]["frame"], f["worst"]["vis_px"]))
 
 # ------------------------------------------------------------------------------------------- holes
@@ -189,19 +197,29 @@ if holes["ours"]:
         vkey[k] = max(vkey.get(k, 0), e["px"])
     agg = {}
     for e in holes["ours"]["events"]:
-        excess = e["px"] - e["rest_px"]
         k = (e["cam"], e.get("kind", "hole"), e["label"])
         f = agg.setdefault(k, {"cam": e["cam"], "kind": e.get("kind", "hole"), "label": e["label"], "cls": e["cls"], "frames": 0, "clips": {}, "worst": None,
                                "rest_px": e["rest_px"], "valve_px_same_frame": 0})
         f["frames"] += 1
         f["clips"][e["clip"]] = f["clips"].get(e["clip"], 0) + 1
+        if f["kind"] == "lining":
+            f.setdefault("observations", []).append({k: e[k] for k in ("clip", "frame", "px")})
         if f["worst"] is None or e["px"] > f["worst"]["px"]:
             f["worst"] = {"clip": e["clip"], "frame": e["frame"], "px": e["px"]}
             f["valve_px_same_frame"] = vkey.get((e["clip"], e["frame"], e["cam"], f["kind"], generic(e["label"])), 0)
     for f in agg.values():
         valve_parts = f["cls"] in ("skin", "gear")
         f["owner"] = "valve-own" if valve_parts and f["valve_px_same_frame"] >= 0.5 * f["worst"]["px"] else "mesh"
-        f["grade"] = "defect" if f["worst"]["px"] >= 150 else ("minor" if f["worst"]["px"] >= 30 else "hidden")
+        if f["kind"] == "lining":
+            constraints = [c for c in cfg.get("lining_coverage", []) if c["piece"] == f["label"] and c["camera"] == f["cam"]]
+            violations = [e for e in f["observations"] if any(
+                e["clip"] in c["clips"] and e["px"] > c["max_px"] for c in constraints)]
+            f["grade"] = "defect" if violations else "visible"
+            if violations:
+                f["constraint_violations"] = violations
+                f["worst"] = max(violations, key=lambda e: e["px"])
+        else:
+            f["grade"] = "defect" if f["worst"]["px"] >= 150 else ("minor" if f["worst"]["px"] >= 30 else "hidden")
         hole_findings.append(f)
     hole_findings.sort(key=lambda f: -f["worst"]["px"] * (1.5 if f["cam"] == "gameplay" else 1))
 
@@ -297,12 +315,18 @@ if findings:
           "%d findings over %d clips: %d defect, %d minor, %d hidden. Owners: %s." % (
               len(findings), len(mo["ours"]["clips"]), n["defect"], n["minor"], n["hidden"],
               ", ".join("%s %d" % (o, sum(1 for f in findings if f["owner"] == o)) for o in ("mesh", "clip", "valve-own"))),
-          "", "| # | grade | owner | detector | piece | against | worst | px | clip f | frames | clips | cloth |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "", "| # | grade | owner | detector | piece | against | size | px | observed clip and frame | witnesses | frames | clips | cloth |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for i, f in enumerate([f for f in findings if f["grade"] != "hidden"][:80], 1):
         w = f["worst"]
-        L.append("| %d | %s | %s | %s | %s | %s | %s %s | %.0f | %s f%s | %d | %d | %s |" % (
-            i, f["grade"], f["owner"], f["kind"], f["a"], f["b"] or "-", f["size"], f["unit"], w["vis_px"], w["clip"], w["frame"],
+        frames = []
+        for role, label in (("largest", "largest"), ("most_visible", "most visible"), ("first_failing", "first defect")):
+            when = f["witnesses"][role]
+            if when:
+                caption_text = f"{label} ({when['clip']} f{when['frame']})"
+                frames.append(f"[{caption_text}]({when['frame_image']})" if "frame_image" in when else caption_text)
+        L.append("| %d | %s | %s | %s | %s | %s | %s %s | %.0f | %s f%s | %s | %d | %d | %s |" % (
+            i, f["grade"], f["owner"], f["kind"], f["a"], f["b"] or "-", w.get(metric(f)[0], f["size"]), f["unit"], w["vis_px"], w["clip"], w["frame"], ", ".join(frames),
             f["frames"], len(f["clips"]), "yes" if f["cloth_driven"] else ""))
     L += ["", "### By family (defects, then the worst of each)", ""]
     for k, r in sorted(fam_rows.items(), key=lambda kv: -kv[1]["defect"]):

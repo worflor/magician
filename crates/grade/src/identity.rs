@@ -187,7 +187,7 @@ pub fn decide(s: &Signals, p: &Policy) -> Identity {
         evidence.push((
             "weapon",
             if weapon {
-                "declared in mod.toml ([mod] kind = \"weapon\"), and it changes nothing of the hero beyond the weapon".to_string()
+                "declared in mod.toml ([mod] kind = \"weapon\"); changed surfaces and groups are reported separately".to_string()
             } else if beyond.is_empty() {
                 "declared in mod.toml ([mod] kind = \"weapon\"), but it changes nothing of the hero".to_string()
             } else {
@@ -214,7 +214,12 @@ pub fn decide(s: &Signals, p: &Policy) -> Identity {
     };
     if let Some(Ok(g)) = &s.geometry {
         let verdict = if mesh_kept { format!("Valve's mesh kept: {:.0}% or more", 100.0 * ip.valve_mesh_share) } else { format!("a new mesh: under {:.0}%", 100.0 * ip.valve_mesh_share) };
-        evidence.push(("valve_mesh", format!("{:.1}% of our {} vertices sit on Valve's mesh ({verdict})", 100.0 * g.mesh_share(), g.vertices)));
+        let exact = format!("{}/{} vertices match Valve's", g.on_valve, g.vertices);
+        let reason = match g.surface {
+            Some([ours, stock]) => format!("{:.1}% of our surface matches Valve's, {:.1}% of Valve's matches ours; {exact} ({verdict})", ours * 100.0, stock * 100.0),
+            None => format!("{exact}; triangle coverage unavailable ({verdict})"),
+        };
+        evidence.push(("valve_mesh", reason));
     }
     Identity { kind, signals, score, required: ip.new_character_signals, evidence, not_graded }
 }
@@ -299,7 +304,7 @@ mod tests {
     use super::*;
 
     fn geometry(head: usize, head_on: usize, verts: usize, on: usize) -> Option<Result<Geometry, String>> {
-        Some(Ok(Geometry { vertices: verts, on_valve: on, head, head_on_valve: head_on, valve_head: head }))
+        Some(Ok(Geometry { vertices: verts, on_valve: on, head, head_on_valve: head_on, valve_head: head, surface: None }))
     }
 
     fn p() -> Policy {
@@ -370,7 +375,7 @@ mod tests {
         let s = Signals { materials_replaced: true, weapon_declared: true, ..Default::default() };
         let id = decide(&s, &p());
         assert_eq!((id.kind, word(id.kind), id.kind.archetype()), (Kind::Weapon, "Weapon", Some(Archetype::Weapon)));
-        assert!(id.evidence.iter().any(|(k, v)| *k == "weapon" && v.contains("nothing of the hero beyond the weapon")), "{:?}", id.evidence);
+        assert!(id.evidence.iter().any(|(k, v)| *k == "weapon" && v.contains("declared in mod.toml")), "{:?}", id.evidence);
         // a new model with Valve's head kept and a new mesh (the weapon is part of the model): still a weapon
         let s = Signals { model_replaced: true, geometry: geometry(3000, 3000, 30000, 22000), weapon_declared: true, ..Default::default() };
         assert_eq!(decide(&s, &p()).kind, Kind::Weapon);

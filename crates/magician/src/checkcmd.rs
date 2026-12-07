@@ -118,7 +118,7 @@ pub fn cmd_check(args: &[String]) -> R {
     let ctx = match pos.first().map(|p| p.as_str()).or(flag(args, "--mod").as_deref().map(|_| "")) {
         Some("") => ModCtx::load(Path::new(&flag(args, "--mod").unwrap_or_default()), "--mod")?,
         Some(p) => ModCtx::load(Path::new(p), "given")?,
-        None => ModCtx::discover().ok_or_else(|| {
+        None => ModCtx::discover_checked()?.ok_or_else(|| {
             Stop::Usage("no mod.toml in this folder or above it: run `magician check` from a mod's folder, give one (`magician check <folder or mod.toml>`), or write one with `magician init <pak>`".into())
         })?,
     };
@@ -208,31 +208,25 @@ pub fn cmd_check(args: &[String]) -> R {
             kept = g.kept;
         }
         other => {
-            // No grade (no hero named, or the grade could not run: most often no Source 2 Viewer): lint each pak.
+            // Lint the same effective combination when grading is unavailable.
             let why = match other {
                 Some(Err(e)) => e.text().to_string(),
                 _ => no_hero_why(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>()),
             };
-            let (mut errors, mut warnings, mut allowed) = (0, 0, 0);
-            for p in &paks {
-                let mut a: Vec<String> = vec![p.path.to_string_lossy().into_owned()];
-                if !light {
-                    a.push("--deep".into());
-                }
-                for f in &allow {
-                    a.extend(["--allow".into(), f.to_string_lossy().into_owned()]);
-                }
-                // lint takes neither the CSDK nor the viewer: leave out each of those flags with its value
-                a.extend(common.chunks(2).filter(|kv| kv[0] != "--csdk" && kv[0] != "--vrf").flatten().cloned());
-                let hint = progress::start(&format!("linting {}", p.path.display()));
-                let o = lint_run(&p.path, &a);
-                drop(hint);
-                let o = o.inspect_err(|_| QUIET.store(false, Ordering::Relaxed))?;
-                errors += o.errors();
-                warnings += o.warnings();
-                allowed += o.r.allowed.len();
-                kept.extend(o.r.kept);
+            let mut a = Vec::new();
+            if !light {
+                a.push("--deep".into());
             }
+            for f in &allow {
+                a.extend(["--allow".into(), f.to_string_lossy().into_owned()]);
+            }
+            a.extend(common.chunks(2).filter(|kv| kv[0] != "--csdk" && kv[0] != "--vrf").flatten().cloned());
+            let hint = progress::start(&format!("linting {}", ctx.label()));
+            let o = lint_group(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), &a);
+            drop(hint);
+            let o = o.inspect_err(|_| QUIET.store(false, Ordering::Relaxed))?;
+            let (errors, warnings, allowed) = (o.errors(), o.warnings(), o.r.allowed.len());
+            kept.extend(o.r.kept);
             broken |= errors > 0;
             let state = if errors > 0 { "broken" } else if warnings > 0 { "warn" } else { "ok" };
             items.push(Item {
@@ -259,7 +253,8 @@ pub fn cmd_check(args: &[String]) -> R {
         Err(e) => (Vec::new(), Some(e)),
     };
     let ledger = proofs::Ledger::for_toml(&ctx.toml)?;
-    let binding = proofs::Binding::of(&ledger, &ctx.proven(), &proofs::shas(&bytes));
+    let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), Some(&game.path), ctx.hero().as_deref()));
+    let binding = proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_ref().and_then(|r| r.as_deref().ok()));
     let mut reprove = !binding.holds(&build);
     let unbound = binding.unbound_note();
     let mut proof_lines: Vec<String> = Vec::new();
@@ -268,6 +263,11 @@ pub fn cmd_check(args: &[String]) -> R {
     }
     if reprove {
         proof_lines.extend(proofs::differences(&ledger, &build, &bytes));
+        if let Some(Err(e)) = &effective {
+            proof_lines.push(format!("could not resolve the effective mounted resources: {e}"));
+        } else if ledger.has_effective() && ledger.proofs().iter().any(|p| p.build == build && p.complete && p.holds_files(&bytes)) {
+            proof_lines.push("the effective resource digest differs from the recorded pass".into());
+        }
     }
     proof_lines.extend(ledger.problems.iter().map(|p| format!("{}: {p} (the line counts for nothing)", proofs::FILE)));
     proof_lines.extend(ledger.incomplete().into_iter().map(|(b, id)| format!("{}: proof {id} of build {b} lost a row (a merge?) and counts for nothing", proofs::FILE)));
@@ -288,6 +288,7 @@ pub fn cmd_check(args: &[String]) -> R {
             .strs("proven", &binding.bound)
             .strs("unbound", &binding.unbound())
             .strs("notes", &proof_lines)
+            .opt_str("effective_sha256", effective.as_ref().and_then(|r| r.as_deref().ok()))
             .raw("files", jsonout::arr(bytes.iter().map(|f| jsonout::Obj::new().str("owner", &f.owner).str("file", &f.file).str("crc", &f.crc).str("sha256", &f.sha256).build())))
             .build(),
     });
@@ -295,7 +296,8 @@ pub fn cmd_check(args: &[String]) -> R {
     // compared from the one proven before it: the proof here answers a re-prove (someone looked), never a break, which
     // only new bytes fix. With no earlier proof of these bytes there is nothing to compare.
     let mut drift_text = String::new();
-    let drift_from: Option<&String> = if reprove { binding.last() } else { proven_before(&binding.bound, &build) };
+    let artifact_history = ledger.artifact_history(&bytes);
+    let drift_from = proven_before(&artifact_history, &build).or_else(|| if reprove { binding.last() } else { None });
     match drift_from {
         // nothing is wrong here, there is only nothing yet to compare: the proof line above carries the warning
         None if reprove => items.push(Item { what: "drift", state: "skip", text: "nothing to compare yet: drift starts from the first build these bytes are proven on".into(), json: jsonout::Obj::new().str("state", "unproven").build() }),
@@ -318,7 +320,7 @@ pub fn cmd_check(args: &[String]) -> R {
                 }),
                 Err(e) => items.push(Item { what: "drift", state: "skip", text: format!("not compared from {from}: {e}"), json: jsonout::Obj::new().str("state", "unknown").str("from", from).str("to", &build).str("why", &e).build() }),
                 Ok(md) => {
-                    let (bad, changed, rig) = (md.bad(), md.changed(), md.rig());
+                    let (bad, changed, deps) = (md.bad(), md.changed(), md.dependencies());
                     let compared = md.state();
                     broken |= bad > 0;
                     // proven here: a re-prove or a clean comparison is answered by that proof, and reads as current
@@ -326,8 +328,8 @@ pub fn cmd_check(args: &[String]) -> R {
                     let text = match (compared, here) {
                         ("broken", false) => format!("BROKEN since {from}: {}", md.broken_text(3)),
                         ("broken", true) => format!("BROKEN since {from}: these bytes are proven on {build}, but their contract broke since {from}, and only new bytes fix that: {}", md.broken_text(3)),
-                        ("re-prove", false) => format!("{from} -> {build}: loads; {changed} replaced original(s) and {rig} rig file(s) changed under it"),
-                        ("re-prove", true) => format!("proven on {build}, the installed build; {from} -> {build}: {changed} replaced original(s) and {rig} rig file(s) changed under it, which that proof answers"),
+                        ("re-prove", false) => format!("{from} -> {build}: review {changed} changed original(s) and {deps} changed stock dependency file(s)"),
+                        ("re-prove", true) => format!("proven on {build}, the installed build; {from} -> {build}: {changed} original(s) and {deps} stock dependency file(s) changed"),
                         (_, false) => format!("{from} -> {build}: nothing under it changed"),
                         (_, true) => format!("proven on {build}, the installed build; {from} -> {build}: nothing under it changed"),
                     };
@@ -342,7 +344,7 @@ pub fn cmd_check(args: &[String]) -> R {
                         what: "drift",
                         state: match state { "broken" => "broken", "re-prove" => "warn", _ => "ok" },
                         text,
-                        json: j.int("problems", bad as i64).int("changed", changed as i64).int("rig", rig as i64).build(),
+                        json: j.int("problems", bad as i64).int("changed", changed as i64).int("rig", md.rig() as i64).int("dependencies", deps as i64).build(),
                     });
                 }
             }

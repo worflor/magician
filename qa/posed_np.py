@@ -238,10 +238,10 @@ class Model:
         self.tri_obj = np.concatenate(tri_obj)
         self.tri_mat = np.concatenate(tri_mat)
         self.nv = len(self.rest)
-        q = np.round(self.rest / weld_tol).astype(np.int64)
-        key = np.concatenate([q, self.vert_obj[:, None]], 1)
-        _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-        self.weld = inv.reshape(-1)
+        from qa_weld import weld
+        def binding(i):
+            return tuple(sorted((j, w) for j, w in zip(self.J[i], self.Wt[i]) if w > 0))
+        self.bind_first, self.bind_weld, first, self.weld = weld(self.rest, self.vert_obj, binding, weld_tol)
         self.wfirst = first
         self.nw = len(first)
         self.tris = self.weld[self.tris_raw]

@@ -59,7 +59,7 @@ impl Plan {
 
     /// Every file of the scaffold: (path relative to the mod folder, text).
     pub fn files(&self, csdk: Option<&Path>) -> Vec<(String, String)> {
-        let q = |v: &str| format!("\"{}\"", clean(v));
+        let q = |v: &str| crate::jsonout::s(&clean(v));
         let (name, hero, short, addon) = (clean(&self.name), clean(&self.hero.name), self.short.clone(), self.addon());
         let mut v: Vec<(String, String)> = Vec::new();
 
@@ -84,6 +84,7 @@ impl Plan {
         t += "\n[proven]\nbuilds = []   # the summary `magician prove` keeps after an in-game pass was looked at; the proofs are in proofs.tsv\n";
         t += "\n[rights]\nstate = \"unreviewed\"   # unreviewed | cleared | denied: your call on what the mod ships\nnotes = \"\"\n";
         t += "\n[fair_play]\nnotes = \"\"   # anything that changes the outline (a skirt, a hat), and why it earns its place\n";
+        t += "\n[authoring]\n# List local paths relative to this file and installed resources as stock:<game path>.\n# tools = [\"blender\"]\n# inputs = [\"source/original.blend\"]\n# steps = [\"source/export.py\"]\n# outputs = [\"source/generated/mesh.glb\"]\n# pins = [\"source/vendor/export.py#<sha256>\"]\n";
         t += &format!("\n[ingame]\n# the in-game session (ingame/mod_session.py): the game-seat holder, and the scenarios `qa` runs\nholder = {}\npass   = [\"{short}_angles\"]\n", q(&self.slug));
         v.push(("mod.toml".into(), t));
 
@@ -105,7 +106,7 @@ impl Plan {
 
         v.push((
             ".gitignore".into(),
-            "# never committed: working files, exports, compiled output, paks and bundles\n__pycache__/\n*.pyc\n*.blend\n*.blend1\n*.fbx\n*.dmx\n*.glb\n*_c\n*.vpk\ndist/\n".into(),
+            "# Generated exports and Valve references belong in these directories.\n__pycache__/\n*.pyc\n*.blend[0-9]\n*.dmx\n*_c\n*.vpk\ndist/\nsource/generated/\nsource/reference/\n".into(),
         ));
 
         // the addon

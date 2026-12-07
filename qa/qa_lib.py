@@ -148,10 +148,13 @@ class Model:
 
         # rest positions (armature at REST, evaluated: exactly what the skin produces with no clip)
         self.rest = self.posed(rest=True)
-        q = np.round(self.rest / weld_tol).astype(np.int64)
-        key = np.concatenate([q, self.vert_obj[:, None]], 1)
-        _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-        self.weld = inv.reshape(-1)                         # raw vertex -> welded id
+        from qa_weld import weld
+        def binding(index):
+            oi = int(self.vert_obj[index])
+            obj = meshes[oi]
+            vertex = obj.data.vertices[index - self.obj_off[oi]]
+            return tuple(sorted((g.group, g.weight) for g in vertex.groups if g.weight > 0))
+        self.bind_first, self.bind_weld, first, self.weld = weld(self.rest, self.vert_obj, binding, weld_tol)
         self.wfirst = first                                 # welded id -> one raw vertex
         self.nw = len(first)
         self.tris = self.weld[self.tris_raw]               # welded triangles

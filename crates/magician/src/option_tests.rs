@@ -156,6 +156,7 @@ const NOT_OPTIONS: &[&str] = &[
     "--connect-timeout", "--fail", "--location", "--max-redirs", "--max-time", "--noproxy", "--output", "--proto", "--proto-redir", "--show-error",
     "--silent", "--speed-limit", "--speed-time", "--user-agent", "--abbrev-ref", "--count", "--ff-only", "--hard", "--left-right", "--porcelain",
     "--quiet", "--release", "--short", "--symbolic-full-name",
+    "--poses-from", "--steps", "--vpk", "--who", "--work", // passed to the offline QA runner by rehearse
 ];
 
 #[test]

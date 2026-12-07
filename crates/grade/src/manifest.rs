@@ -22,12 +22,102 @@
 
 /// A quoted string value of `key` in `[section]`.
 pub fn string(toml: &str, section: &str, key: &str) -> Option<String> {
-    value(toml, section, key).and_then(|v| v.trim().strip_prefix('"').and_then(|x| x.split('"').next()).map(String::from))
+    let (value, tail) = quoted(array_start(toml, section, key)?.trim_start()).ok()?;
+    let tail = tail.lines().next().unwrap_or("").trim();
+    (tail.is_empty() || tail.starts_with('#')).then_some(value)
 }
 
-/// A one-line array of quoted strings (`key = ["a", "b"]  # note`) in `[section]`.
+/// An array of quoted strings in `[section]` (including multiline arrays).
 pub fn list(toml: &str, section: &str, key: &str) -> Vec<String> {
-    value(toml, section, key).map(|v| v.split('#').next().unwrap_or("").split('"').skip(1).step_by(2).map(String::from).collect()).unwrap_or_default()
+    string_list(toml, section, key).ok().flatten().unwrap_or_default()
+}
+
+/// Preserve the distinction between an absent field, a bad field, and an explicit list.
+pub fn string_list(toml: &str, section: &str, key: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(mut rest) = array_start(toml, section, key) else { return Ok(None) };
+    let error = |why: &str| format!("[{section}] {key}: {why}");
+    rest = rest.trim_start().strip_prefix('[').ok_or_else(|| error("expected an array of strings"))?;
+    let mut values = Vec::new();
+    loop {
+        rest = whitespace(rest);
+        if let Some(tail) = rest.strip_prefix(']') {
+            let end = tail.lines().next().unwrap_or("").trim();
+            if !end.starts_with('#') && !end.is_empty() {
+                return Err(error("unexpected text after the array"));
+            }
+            return Ok(Some(values));
+        }
+        let (item, tail) = quoted(rest).map_err(error)?;
+        values.push(item);
+        rest = whitespace(tail);
+        if rest.starts_with(']') {
+            continue;
+        }
+        rest = rest.strip_prefix(',').ok_or_else(|| error("expected a comma or closing bracket"))?;
+    }
+}
+
+fn whitespace(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        match s.strip_prefix('#') {
+            Some(comment) => s = comment.split_once('\n').map_or("", |(_, next)| next),
+            None => return s,
+        }
+    }
+}
+
+fn quoted(s: &str) -> Result<(String, &str), &'static str> {
+    let quote = s.chars().next().filter(|q| matches!(q, '\'' | '"')).ok_or("expected a quoted string")?;
+    let mut chars = s[1..].char_indices();
+    let mut out = String::new();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            ch if ch == quote => return Ok((out, &s[i + 2..])),
+            '\\' if quote == '"' => match chars.next().map(|(_, c)| c) {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('b') => out.push('\u{8}'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('f') => out.push('\u{c}'),
+                Some('r') => out.push('\r'),
+                Some(c @ ('u' | 'U')) => {
+                    let mut code = 0;
+                    for _ in 0..if c == 'u' { 4 } else { 8 } {
+                        code = code * 16 + chars.next().and_then(|(_, d)| d.to_digit(16)).ok_or("invalid Unicode escape")?;
+                    }
+                    out.push(char::from_u32(code).ok_or("invalid Unicode escape")?);
+                }
+                _ => return Err("unsupported escape in array string"),
+            },
+            '\r' | '\n' => return Err("expected a closing quote"),
+            _ => out.push(ch),
+        }
+    }
+    Err("expected a closing quote")
+}
+
+fn array_start<'a>(toml: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut inside = false;
+    let mut tail = toml;
+    while !tail.is_empty() {
+        let line = tail.lines().next()?;
+        let t = line.trim();
+        if t.starts_with('[') {
+            inside = section_of(t) == Some(section);
+        } else if inside {
+            if let Some((k, _)) = line.split_once('=') {
+                let k = k.trim();
+                if k == key || quoted(k).is_ok_and(|(name, tail)| tail.is_empty() && name == key) {
+                    let start = line.find('=')? + 1;
+                    return Some(&tail[start..]);
+                }
+            }
+        }
+        tail = tail.split_once('\n').map_or("", |(_, next)| next);
+    }
+    None
 }
 
 /// The builds a mod was proven on (`[proven] builds = [6861, "6864"]`), ascending, each once.

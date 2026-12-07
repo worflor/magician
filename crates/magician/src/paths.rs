@@ -67,7 +67,7 @@ pub fn config_lookup(text: &str, key: &str) -> Option<String> {
     found
 }
 
-fn config(key: &str) -> Option<String> {
+pub(crate) fn config(key: &str) -> Option<String> {
     let text = std::fs::read_to_string(config_file()?).ok()?;
     config_lookup(&text, key)
 }

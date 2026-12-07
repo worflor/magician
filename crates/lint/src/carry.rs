@@ -535,6 +535,25 @@ fn clip(bytes: &[u8], skeleton: &str, reference: &[Pose]) -> Result<Option<Vec<M
         return Ok(None);
     }
     let additive = d.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false);
+    let mut out = Vec::<Moved>::new();
+    visit_clip_poses(&d, |_, i, p| {
+        let base = if additive { Pose::IDENTITY } else { reference.get(i).copied().unwrap_or(Pose::IDENTITY) };
+        let x = p.from(&base);
+        if i == out.len() {
+            out.push(Moved::default());
+        }
+        let acc = &mut out[i];
+        acc.degrees = acc.degrees.max(x.degrees);
+        acc.units = acc.units.max(x.units);
+        if !additive {
+            acc.scale = acc.scale.max(x.scale);
+        }
+    })?;
+    Ok(Some(out))
+}
+
+/// Walk the primary tracks in skeleton order and report the stored frame number and local transform.
+fn visit_clip_poses(d: &Value, mut visit: impl FnMut(usize, usize, Pose)) -> Result<(), String> {
     let range = |t: &Value, k: &str| {
         let r = t.get(k);
         (r.and_then(|r| r.get("m_flRangeStart")).and_then(Value::as_f64).unwrap_or(0.0), r.and_then(|r| r.get("m_flRangeLength")).and_then(Value::as_f64).unwrap_or(0.0))
@@ -579,21 +598,20 @@ fn clip(bytes: &[u8], skeleton: &str, reference: &[Pose]) -> Result<Option<Vec<M
     let words: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let offsets: Vec<usize> = d.get("m_compressedPoseOffsets").map(Value::numbers).unwrap_or_default().iter().map(|&x| x.max(0.0) as usize).collect();
     let unorm = |u: u16, (start, len): (f64, f64)| start + len * (u as f64 / 65535.0);
-    let mut out = vec![Moved::default(); tracks.len()];
-    let base = |i: usize| if additive { Pose::IDENTITY } else { reference.get(i).copied().unwrap_or(Pose::IDENTITY) };
-    // a clip whose every track is static has one pose, whatever its frame count
-    let frames: Vec<usize> = if offsets.is_empty() { vec![0] } else { offsets };
-    for &at in &frames {
+    // A fully static clip stores one pose regardless of its timeline length.
+    let frames = if offsets.is_empty() { vec![0] } else { offsets };
+    for (frame, at) in frames.into_iter().enumerate() {
         let mut cursor = at;
-        let mut take = |k: usize| -> Result<Vec<u16>, String> {
-            let s = words.get(cursor..cursor + k).ok_or("its pose data ends inside a frame")?.to_vec();
-            cursor += k;
+        let mut take = |k: usize| -> Result<&[u16], String> {
+            let end = cursor.checked_add(k).ok_or("its frame offset is out of range")?;
+            let s = words.get(cursor..end).ok_or("its pose data ends inside a frame")?;
+            cursor = end;
             Ok(s)
         };
         for (i, t) in tracks.iter().enumerate() {
             let mut p = Pose { pos: [t.x.0, t.y.0, t.z.0], rot: t.rot, scale: t.s.0 };
             if !t.rot_static {
-                p.rot = quaternion(&take(3)?);
+                p.rot = quaternion(take(3)?);
             }
             if !t.pos_static {
                 let v = take(3)?;
@@ -602,18 +620,90 @@ fn clip(bytes: &[u8], skeleton: &str, reference: &[Pose]) -> Result<Option<Vec<M
             if !t.scale_static {
                 p.scale = unorm(take(1)?[0], t.s);
             }
-            let mut x = p.from(&base(i));
-            if additive {
-                x.scale = 0.0;
-            }
-            if let Some(acc) = out.get_mut(i) {
-                acc.degrees = acc.degrees.max(x.degrees);
-                acc.units = acc.units.max(x.units);
-                acc.scale = acc.scale.max(x.scale);
-            }
+            visit(frame, i, p);
         }
     }
-    Ok(Some(out))
+    Ok(())
+}
+
+/// Shortest rotation from the bind orientation, written as a local axis times degrees.
+/// q and -q encode the same orientation.
+fn rotation_delta(bind: Pose, pose: Pose) -> V {
+    let [x, y, z, w] = bind.rot;
+    let q = qmul([-x, -y, -z, w], pose.rot);
+    let axis = [q[0], q[1], q[2]];
+    let length = norm(axis);
+    let degrees = 2.0 * length.atan2(q[3].abs()).to_degrees();
+    axis.map(|v| v * degrees.copysign(q[3]) / length.max(f64::EPSILON))
+}
+
+/// Compare the middle hinges of fingers with flexion actually observed in the stock clip.
+/// A modest stock curl is needed to infer the bend direction. Additive clips have no absolute pose.
+pub(super) fn finger_backbends(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    // Screening thresholds, in degrees. Require enough movement to identify a flexion direction
+    // and leave room for a different pose past the stock clip's greatest extension.
+    const MIN_STOCK_FLEXION: f64 = 20.0;
+    const EXTENSION_MARGIN: f64 = 10.0;
+
+    let analyze = || -> Option<Vec<String>> {
+        let skeleton = ours.get("m_skeleton")?.as_str()?;
+        if stock.get("m_skeleton")?.as_str()? != skeleton
+            || [ours, stock].iter().any(|clip| clip.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false))
+        {
+            return None;
+        }
+        let skel = read(&super::deep::compiled(skeleton))?;
+        let data = resource::kv3_block(&skel, b"DATA")?.ok()?;
+        let names = data.get("m_boneIDs")?.as_array();
+        let bind = data.get("m_parentSpaceReferencePose")?.as_array();
+        if names.len() != bind.len() || [ours, stock].iter().any(|clip| clip.get("m_trackCompressionSettings").map(Value::as_array).unwrap_or(&[]).len() != names.len()) {
+            return None;
+        }
+        let mut hinges: Vec<_> = names.iter().zip(bind).map(|(name, transform)| {
+            let name = name.as_str()?;
+            let mut parts = name.split('_');
+            if parts.next()? != "finger" || !matches!(parts.next()?, "index" | "middle" | "ring" | "pinky")
+                || parts.next()? != "1" || !matches!(parts.next()?, "L" | "R" | "l" | "r") || parts.next().is_some()
+            {
+                return None;
+            }
+            let transform = transform.numbers();
+            (transform.len() == 8).then(|| (name, Pose::from_reference(&transform), Vec::<V>::new()))
+        }).collect();
+        visit_clip_poses(stock, |_, i, pose| {
+            if let Some(Some((_, bind, samples))) = hinges.get_mut(i) {
+                samples.push(rotation_delta(*bind, pose));
+            }
+        }).ok()?;
+        let mut limits: Vec<_> = hinges.iter().map(|hinge| {
+            let (name, bind, samples) = hinge.as_ref()?;
+            let peak = samples.iter().max_by(|a, b| norm(**a).total_cmp(&norm(**b)))?;
+            let extent = norm(*peak);
+            if extent < MIN_STOCK_FLEXION {
+                return None;
+            }
+            let axis = peak.map(|v| v / extent);
+            let lower = samples.iter().map(|v| project(*v, axis)).fold(0.0, f64::min);
+            (lower > -extent / 3.0).then_some((*name, *bind, axis, lower, None::<(usize, f64)>))
+        }).collect();
+        visit_clip_poses(ours, |frame, i, pose| {
+            if let Some(Some((_, bind, axis, floor, worst))) = limits.get_mut(i) {
+                let degrees = project(rotation_delta(*bind, pose), *axis);
+                if degrees < *floor - EXTENSION_MARGIN && worst.is_none_or(|(_, prev)| degrees < prev) {
+                    *worst = Some((frame, degrees));
+                }
+            }
+        }).ok()?;
+        Some(limits.into_iter().flatten().filter_map(|(name, _, _, floor, worst)| {
+            let (frame, degrees) = worst?;
+            Some(format!("'{name}' extends {:.1} degrees beyond the stock clip's range at frame {frame} (zero-based); check for a backward bend", floor - degrees))
+        }).collect())
+    };
+    analyze().unwrap_or_default()
+}
+
+fn project(delta: V, axis: V) -> f64 {
+    delta.iter().zip(axis).map(|(d, a)| d * a).sum()
 }
 
 /// A quaternion stored in three 16-bit words: the three smaller components in 15 bits over ±1/√2, the index of the
@@ -977,3 +1067,7 @@ mod tests {
         assert!(motion(&model, &|_: &str| None).unwrap_err().contains("is not in the game"));
     }
 }
+
+#[cfg(test)]
+#[path = "motion_research.rs"]
+mod motion_research;

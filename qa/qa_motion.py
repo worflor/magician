@@ -36,6 +36,7 @@ import bpy, sys, os, json, math, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qa_lib as L
+from qa_observation import key, witnesses
 from mathutils import Vector
 
 O = L.Opts(L.args())
@@ -220,6 +221,9 @@ events = []
 per_clip = {}
 cam = L.place_camera(sc, "gameplay", lo_b, hi_b, res=720)
 sc.render.resolution_x, sc.render.resolution_y = 720, 1080
+surface_materials = {}
+for component, material in zip(PIECE[M.tri_comp], M.tri_mat):
+    surface_materials.setdefault(int(component), set()).add(M.mat_names[material])
 
 def describe(kind, a, b, W, tris, extra, clip, fr, tree_all, idx_all, wverts):
     area, vfrac = visibility(W, tree_all, idx_all, tris, cam)
@@ -230,6 +234,7 @@ def describe(kind, a, b, W, tris, extra, clip, fr, tree_all, idx_all, wverts):
           "b_comp": int(b) if b is not None else -1, "region": M.region(wverts) if len(wverts) else "?",
           "vis_px": round(area, 1), "vis_frac": round(vfrac, 3), "cloth": round(cl, 2),
           "centroid": [round(float(x), 4) for x in cen], "ntris": int(len(tris))}
+    ev["surface_materials"] = [sorted(surface_materials.get(c, ())) for c in (a, b)]
     ev.update(extra)
     ev["_tris"] = tris[:6000]
     return ev
@@ -393,6 +398,17 @@ if RERENDER:
             e = dict(e); e["_tris"] = n["_tris"]; e["centroid"] = n["centroid"]
             top.append(e)
     log("rerender: %d of %d top events found again" % (len(top), len(RR_TOP)))
+elif TOP > 0:
+    # Preserve all three measurements for the piece pairs with images in the report.
+    groups = {}
+    for e in events:
+        groups.setdefault(key(e), []).append(e)
+    included = {id(e) for e in top}
+    for group in dict.fromkeys(key(e) for e in top):
+        for e in witnesses(groups[group]).values():
+            if e is not None and id(e) not in included:
+                top.append(e)
+                included.add(id(e))
 L.workbench(sc, "TEXTURE", res=RES)
 sc.render.resolution_x, sc.render.resolution_y = RES, int(RES * 1.5)
 

@@ -52,6 +52,9 @@ def find_binary():
     env = os.environ.get("MAGICIAN_BIN")
     if env:
         return env
+    shipped = os.path.join(REPO, EXE)
+    if os.path.isfile(shipped):
+        return shipped
     cands = [os.path.join(REPO, "target", "release", EXE), os.path.join(REPO, "target", "mcp-build", "release", EXE)]
     if os.environ.get("CARGO_TARGET_DIR"):   # a build outside the checkout, where cargo put it
         cands.append(os.path.join(os.environ["CARGO_TARGET_DIR"], "release", EXE))

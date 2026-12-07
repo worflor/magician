@@ -32,12 +32,11 @@ VRF = gamepaths.vrf()
 BLENDER = os.environ.get("BLENDER") or gamepaths.config("blender") or "blender"
 # piece_index.py runs under the 4.5 series (BLENDER_45 or the config's blender_45; else the same Blender)
 BLENDER_45 = os.environ.get("BLENDER_45") or gamepaths.config("blender_45") or BLENDER
-GAME = "steam:1422450/game/citadel"
-GAME_PAK = GAME + "/pak01_dir.vpk"
 GAMEINFO = os.path.join(gamepaths.try_game(), "citadel", "gameinfo.gi")
-MAGICIAN = os.path.join(HERE, "..", "target", "release", "magician.exe" if os.name == "nt" else "magician")
+MAGICIAN = gamepaths.magician()
 REFROOT = gamepaths.work()
 ALL_STEPS = ["stage", "export", "cache", "index", "geo", "motion", "holes", "sequences", "views", "profile", "cloth", "report"]
+OPTIONAL_STEPS = ALL_STEPS + ["part"]
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--hero", required=True)
@@ -54,7 +53,14 @@ ap.add_argument("--full", action="store_true", help="full-quality pictures and r
 ap.add_argument("--who", default="both", help="ours, valve or both: Valve's side depends only on the game build, so a "
                 "re-run for a new mod build can take it from --valve-from")
 ap.add_argument("--valve-from", default=None, help="an earlier report folder to copy Valve's results from")
+ap.add_argument("--poses-from", default=None, help="reuse the exact clip and frame of a prior part report")
 A = ap.parse_args()
+steps = ALL_STEPS if A.steps == "all" else [step.strip() for step in A.steps.split(",")]
+unknown = sorted(set(steps) - set(OPTIONAL_STEPS))
+if unknown:
+    ap.error(f"unknown QA step(s) {', '.join(repr(step) for step in unknown)}. Choose from {', '.join(OPTIONAL_STEPS)}")
+if A.who not in ("ours", "valve", "both"):
+    ap.error("--who must be ours, valve or both")
 # Draft mode: half-size renders, minimal samples (the holes step's ray grid is unchanged: halving it saved no time). Detection on geometry
 # (geo, motion detectors, profile, cloth) is identical in both modes. The Blender steps read DEADLOCK_DRAFT.
 DRAFT = (not A.full) and os.environ.get("DEADLOCK_DRAFT", "1") != "0"
@@ -71,7 +77,6 @@ cfg = json.load(open(HERO_CFG, encoding="utf-8"))
 WORK = A.work or os.path.join(REFROOT, cfg.get("mod", A.hero), "qa")
 CACHE = os.path.join(WORK, "cache")
 OUT = A.out or os.path.join(WORK, datetime.datetime.now().strftime("%Y-%m-%d_%H%M"))
-steps = ALL_STEPS if A.steps == "all" else A.steps.split(",")
 os.makedirs(OUT, exist_ok=True)
 os.makedirs(CACHE, exist_ok=True)
 LOG = open(os.path.join(OUT, "run.log"), "a", encoding="utf-8")
@@ -87,20 +92,38 @@ def run(cmd, log=None, check=True):
     with open(log or os.devnull, "a", encoding="utf-8", errors="replace") as lf:
         low = os.path.basename(cmd[0]).lower().startswith("blender")      # every Blender launch at below-normal priority
         p = subprocess.run(cmd, stdout=lf if log else subprocess.DEVNULL, stderr=subprocess.STDOUT,
-                           creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if low else 0)
+                           creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if low else 0)
     if check and p.returncode != 0:
         raise SystemExit("step failed (%d): %s; see %s" % (p.returncode, cmd[0], log))
     return p.returncode
 
 def blender(script, args, log):
-    return run([BLENDER, "--background", "--factory-startup", "--python", os.path.join(HERE, script), "--"] + args, log)
+    return run([BLENDER, "--background", "--factory-startup", "--python-exit-code", "1",
+                "--python", os.path.join(HERE, script), "--"] + args, log)
 
 def vpk_listing(vpk):
-    out = subprocess.run([MAGICIAN, "ls", vpk], capture_output=True, text=True).stdout
+    result = subprocess.run([MAGICIAN, "ls", vpk], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise SystemExit(f"could not read {vpk}: {result.stderr.strip()}")
+    out = result.stdout
     return [l.split("\t") for l in out.splitlines() if l.count("\t") == 2]
 
 def game_args():
-    return ["--game", GAME] if os.path.exists(GAMEINFO) else []
+    return ["--game", os.path.dirname(GAMEINFO)] if os.path.exists(GAMEINFO) else []
+
+def file_digest(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def tool_digest(command):
+    path = shutil.which(command) or command
+    return file_digest(path) if os.path.isfile(path) else command
+
+
+def identity(*parts):
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
 
 # ---------------------------------------------------------------- identities
 model = cfg["model"]
@@ -110,22 +133,34 @@ if not ours_rows:
 clip_rows = [r for r in vpk_listing(A.vpk) if r[0].endswith(".vnmclip_c")]      # a release pak carries its clips
 for cv in A.clip_vpk:
     clip_rows += [r for r in vpk_listing(cv) if r[0].endswith(".vnmclip_c")]
-mat_rows = [r for r in vpk_listing(A.vpk) if r[0].endswith((".vmat_c", ".vtex_c"))]          # the staged materials and textures
-key = hashlib.sha1(("|".join(ours_rows[0]) + "".join("|".join(r) for r in sorted(clip_rows + mat_rows))).encode()).hexdigest()[:10]
+stock = os.path.join(gamepaths.citadel(), "pak01_dir.vpk")
+GAME_PAK = stock
+stock_dir = os.path.dirname(stock)
+core = os.path.join(os.path.dirname(stock_dir), "core", "pak01_dir.vpk")
+tools = [tool_digest(tool) for tool in (VRF, BLENDER, MAGICIAN)]
+scripts = [file_digest(os.path.join(HERE, name)) for name in ("run_qa.py", "qa_cache.py", "glb_clips.py")]
+stock_key = identity(model, [file_digest(path) if os.path.isfile(path) else None for path in (stock, core, GAMEINFO)], tools, scripts)
+key = identity(stock_key, [file_digest(path) for path in (A.vpk, *A.clip_vpk)])
 OURS = os.path.join(CACHE, "ours-" + key)
-VALVE = os.path.join(CACHE, "valve")
+VALVE = os.path.join(CACHE, "valve-" + stock_key)
 os.makedirs(OURS, exist_ok=True)
 os.makedirs(VALVE, exist_ok=True)
-meta = {"hero": A.hero, "vpk": A.vpk, "clip_vpks": A.clip_vpk, "model": model, "model_crc": ours_rows[0][1],
+meta = {"hero": A.hero, "vpk": A.vpk, "clip_vpks": A.clip_vpk, "model": model, "model_crc": ours_rows[0][1], "stock_key": stock_key,
         "model_size": int(ours_rows[0][2]), "clips_overlaid": len(clip_rows), "cache_key": key,
         "started": datetime.datetime.now().isoformat(timespec="seconds"), "steps": steps, "draft": DRAFT, "res": A.res}
 json.dump(meta, open(os.path.join(OUT, "run.json"), "w"), indent=1)
 say("hero", A.hero, "model crc", ours_rows[0][1], "clips overlaid", len(clip_rows), "->", OUT)
+say("stock cache", stock_key[:12], "effective mod cache", key[:12])
+say("stock export", "reused" if os.path.isfile(os.path.join(VALVE, "model.blend")) else "needed for this stock model, archive index and tool versions")
+say("mod export", "reused" if os.path.isfile(os.path.join(OURS, "model.blend")) else "needed for this ordered overlay and tool versions")
 
 # ---------------------------------------------------------------- stage + export + cache
 def stage():
+    if not A.clip_vpk:
+        return
     st = os.path.join(OURS, "stage")
     if os.path.exists(os.path.join(OURS, "qa_input.vpk")):
+        say("stage reused: stock, mod, and ordered clip archives match")
         return
     shutil.rmtree(st, ignore_errors=True)
     run([VRF, "-i", A.vpk, "-f", model, "-o", st], os.path.join(OURS, "stage.log"))
@@ -133,7 +168,7 @@ def stage():
     # classes below file the mod's own surfaces under gear (b25's body pass: lash_body_ext). A mod pak holds only what
     # it made, so every material and texture in it is one the model may reference; Valve's own come from the game.
     pak_rows = vpk_listing(A.vpk)
-    for ext in ("vmat_c", "vtex_c"):
+    for ext in ("vmat_c", "vtex_c", "vmesh_c", "vnmskel_c", "vnmgraph_c", "vanim_c", "vagrp_c"):
         if any(r[0].endswith("." + ext) for r in pak_rows):
             run([VRF, "-i", A.vpk, "-e", ext, "-o", st], os.path.join(OURS, "stage.log"))
     if any(r[0].endswith(".vnmclip_c") for r in vpk_listing(A.vpk)):
@@ -178,21 +213,25 @@ def cache_one(dst):
 
 if "stage" in steps:
     stage()
+needs_stock = A.who != "ours" or bool(set(steps) & {"views", "sequences", "motion"})
 if "export" in steps:
-    export_one(os.path.join(OURS, "qa_input.vpk"), OURS)
-    export_one(GAME_PAK, VALVE)
+    export_one(os.path.join(OURS, "qa_input.vpk") if A.clip_vpk else os.path.abspath(A.vpk), OURS)
+    if needs_stock:
+        export_one(GAME_PAK, VALVE)
 if "cache" in steps:
     cache_one(OURS)
-    cache_one(VALVE)
+    if needs_stock:
+        cache_one(VALVE)
 
 # ---------------------------------------------------------------- analysis
-INDEX = os.path.join(CACHE, "pieces.json")
-if "index" in steps and cfg.get("design_blend"):
+INDEX = os.path.join(OURS, "pieces.json")
+if cfg.get("design_blend"):
     db = cfg["design_blend"]
     db = db if os.path.isabs(db) else os.path.join(REFROOT, db)   # relative: under <reference>/work
-    stamp = "%s|%d" % (db, os.path.getmtime(db))
-    if not (os.path.exists(INDEX) and json.load(open(INDEX)).get("stamp") == stamp):
-        run([BLENDER_45, "--background", "--factory-startup", "--python",
+    stamp = identity(file_digest(db), tool_digest(BLENDER_45), file_digest(os.path.join(HERE, "piece_index.py")))
+    INDEX = os.path.join(CACHE, "pieces-" + stamp + ".json")
+    if "index" in steps and not (os.path.exists(INDEX) and json.load(open(INDEX)).get("stamp") == stamp):
+        run([BLENDER_45, "--background", "--factory-startup", "--python-exit-code", "1", "--python",
              os.path.join(HERE, "piece_index.py"), "--", db, INDEX, "--stamp", stamp], os.path.join(CACHE, "index.log"))
 
 clipset = cfg["clip_sets"].get(A.clips, None)
@@ -200,6 +239,11 @@ clips = ",".join(clipset) if clipset else A.clips
 common = ["--hero-cfg", HERO_CFG, "--res", str(A.res)]
 
 if A.valve_from:
+    donor = os.path.join(A.valve_from, "run.json")
+    with open(donor, encoding="utf-8") as f:
+        prior = json.load(f)
+    if prior.get("stock_key") != stock_key or prior.get("res") != A.res or prior.get("draft") != DRAFT:
+        raise SystemExit(f"{donor}: stock geometry, exporter, or render settings changed; rerun the stock analysis")
     for sub in ("geo", "motion", "holes", "sequences", "views"):
         src = os.path.join(A.valve_from, sub, "valve")
         if os.path.isdir(src) and not os.path.exists(os.path.join(OUT, sub, "valve")):
@@ -211,6 +255,10 @@ for who, d in (("ours", OURS), ("valve", VALVE)):
     blend = os.path.join(d, "model.blend")
     # the designer's piece names belong to our compiled model only
     common = [c for c in common if c not in ("--pieces", INDEX)] + (["--pieces", INDEX] if who == "ours" and os.path.exists(INDEX) else [])
+    if "part" in steps:
+        match = ["--poses-from", A.poses_from] if A.poses_from else []
+        blender("qa_part.py", [blend, os.path.join(OUT, "part", who), "--frames", str(A.frames)] + common + match,
+                os.path.join(OUT, "part_%s.log" % who))
     if "geo" in steps:
         blender("qa_geo.py", [blend, os.path.join(OUT, "geo", who), "--who", who] + common, os.path.join(OUT, "geo_%s.log" % who))
     if "motion" in steps:
@@ -254,7 +302,7 @@ if "profile" in steps:
     run([sys.executable, "-I", os.path.join(HERE, "qa_profile.py"), "--hero-cfg", HERO_CFG,
          "--vpk", A.vpk, "--out", os.path.join(OUT, "profile")], os.path.join(OUT, "profile.log"))
 if "cloth" in steps:
-    run([sys.executable, "-I", os.path.join(HERE, "qa_cloth.py"), "--vpk", os.path.join(OURS, "qa_input.vpk"), "--model", model,
+    run([sys.executable, "-I", os.path.join(HERE, "qa_cloth.py"), "--vpk", os.path.join(OURS, "qa_input.vpk") if A.clip_vpk else A.vpk, "--model", model,
          "--out", os.path.join(OUT, "cloth")], os.path.join(OUT, "cloth.log"))
 if "report" in steps:
     run([sys.executable, "-I", os.path.join(HERE, "qa_report.py"), OUT, "--hero-cfg", HERO_CFG],

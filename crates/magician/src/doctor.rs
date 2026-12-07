@@ -238,16 +238,55 @@ pub fn checks(args: &[String]) -> Vec<Check> {
 
     // The mod of this folder.
     let ctx = match flag(args, "--mod") {
-        Some(m) => ModCtx::load(Path::new(&m), "--mod").map(Some).unwrap_or_else(|e| {
-            out.push(c("mod", State::Fail, e, None));
-            None
-        }),
-        None => ModCtx::discover(),
+        Some(m) => ModCtx::load(Path::new(&m), "--mod").map(Some),
+        None => ModCtx::discover_checked(),
     };
     match ctx {
-        None => out.push(c("mod", State::Skip, "no mod.toml in this folder or above it", Some("magician init <pak>   (then run magician from that folder)".into()))),
-        Some(m) => {
+        Err(e) => out.push(c("mod", State::Fail, e, None)),
+        Ok(None) => out.push(c("mod", State::Skip, "no mod.toml in this folder or above it", Some("magician init <pak>   (then run magician from that folder)".into()))),
+        Ok(Some(m)) => {
             out.push(c("mod", State::Ok, format!("{}: {} ({})", m.label(), m.toml.display(), m.found), None));
+            let stock = game.as_ref().ok().map(|g| gamefiles::GameFiles::open(&g.path, None));
+            match m.authoring() {
+                Ok(authoring) => {
+                    for tool in &authoring.tools {
+                        let resolved = paths::on_path(tool).or_else(|| {
+                            let local = m.rel(tool);
+                            local.is_file().then_some(local)
+                        }).or_else(|| paths::config(tool).map(PathBuf::from).filter(|p| p.is_file()));
+                        out.push(c("authoring-tool", if resolved.is_some() { State::Ok } else { State::Fail },
+                            match resolved {
+                                Some(path) => format!("{tool}: {}", path.display()),
+                                None => format!("{tool}: required by [authoring] tools and unavailable"),
+                            }, None));
+                    }
+                    for entry in authoring.inputs.iter().chain(&authoring.steps) {
+                        if let Some(path) = entry.strip_prefix("stock:") {
+                            let compiled = lint::deep::compiled(path);
+                            let state = match &stock {
+                                None => State::Skip,
+                                Some(g) if g.paks.iter().any(|p| p.find(&compiled).is_some()) => State::Ok,
+                                Some(_) => State::Fail,
+                            };
+                            out.push(c("authoring-stock", state, format!("{compiled} on the installed build"), None));
+                        } else {
+                            let path = m.rel(entry);
+                            out.push(c("authoring-input", if path.exists() { State::Ok } else { State::Fail }, path.display().to_string(), None));
+                        }
+                    }
+                    for pin in &authoring.pins {
+                        let check = pin.rsplit_once('#').and_then(|(path, expected)| {
+                            grade::sha256::file(&m.rel(path)).ok().map(|actual| actual == expected)
+                        }).unwrap_or(false);
+                        out.push(c("authoring-revision", if check { State::Ok } else { State::Fail }, pin.clone(), Some("use path#sha256 and restore the expected tool file".into())));
+                    }
+                    for entry in &authoring.outputs {
+                        let path = m.rel(entry);
+                        out.push(c("authoring-output", if path.exists() { State::Ok } else { State::Todo }, path.display().to_string(), None));
+                    }
+                }
+                Err(e) => out.push(c("authoring", State::Fail, e, None)),
+            }
             let table = game.as_ref().ok().and_then(|g| heroes::Heroes::from_game(&g.path).ok());
             match (m.hero(), &table) {
                 (None, _) => out.push(c("hero", State::Todo, "the mod.toml names no hero", Some("add hero = \"<hero>\" under [mod]".into()))),
@@ -285,7 +324,9 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                 (Err(e), _) => out.push(c("proven", State::Fail, e, Some(format!("fix or remove {}", crate::proofs::FILE)))),
                 (_, Err(e)) => out.push(c("proven", State::Todo, format!("the installed files can't be held to a proof: {e}"), Some("magician install --status; reinstall the mod".into()))),
                 (Ok(l), Ok(files)) => {
-                    let b = crate::proofs::Binding::of(&l, &m.proven(), &crate::proofs::shas(&files));
+                    let paks: Vec<_> = m.paks(game_path).into_iter().map(|p| p.path).collect();
+                    let effective = l.has_effective().then(|| crate::proofs::effective_for_paths(&paks, game_path, m.hero().as_deref()).ok()).flatten();
+                    let b = crate::proofs::Binding::for_effective(&l, &m.proven(), &files, effective.as_deref());
                     let note = b.unbound_note();
                     let note = if note.is_empty() { String::new() } else { format!("; {note}") };
                     let bad = if l.problems.is_empty() { String::new() } else { format!("; {} line(s) of {} do not read", l.problems.len(), crate::proofs::FILE) };

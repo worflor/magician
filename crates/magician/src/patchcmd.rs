@@ -268,7 +268,11 @@ pub fn cmd_patchday(args: &[String]) -> R {
             let claimed = patchday::proven_builds(&text);
             let proof_ledger = proofs::Ledger::for_toml(&path).unwrap_or_else(proofs::Ledger::unreadable);
             let files = installed_files(&ledger, &rows, &owners, &sha);
-            let binding = proofs::Binding::of(&proof_ledger, &claimed, &files.as_deref().map(proofs::shas).unwrap_or_default());
+            let effective = proof_ledger.has_effective().then(|| {
+                let paks: Vec<_> = files.as_deref().unwrap_or_default().iter().map(|f| ip.addons().join(&f.file)).collect();
+                proofs::effective_for_paths(&paks, Some(&game), grade::manifest::string(&text, "mod", "hero").as_deref()).ok()
+            }).flatten();
+            let binding = proofs::Binding::for_effective(&proof_ledger, &claimed, files.as_deref().unwrap_or_default(), effective.as_deref());
             Some(Manifest { owners, claimed, ledger: proof_ledger, files, binding, slug, text, path })
         })
         .collect();
@@ -294,7 +298,16 @@ pub fn cmd_patchday(args: &[String]) -> R {
     // Owners whose bytes are proven on the installed build and compared from the build proven before it (as check
     // does): a proof answers their re-prove, never a break.
     let mut proven_here: BTreeSet<String> = BTreeSet::new();
-    for r in ledger.iter().filter(|r| rows.iter().any(|x| x.0 == r.name && x.2.is_some())) {
+    let mounted = resources::mounted_paks(&ip.addons())?;
+    let (view, unread) = resources::View::open_report(&mounted);
+    for (path, e) in unread {
+        say!("  {}: can't be read ({e}); BROKEN: reinstall it", path.display());
+        hard += 1;
+    }
+    let (archives, groups, providers) = view.into_groups();
+    let all_paths = providers.keys().map(String::as_str).collect();
+    let lookup: BTreeMap<_, _> = archives.iter().zip(&groups).map(|(a, f)| (a.name.as_str(), (a.len, f))).collect();
+    for r in ledger.iter().filter(|r| lookup.contains_key(r.name.as_str())) {
         let era = owner_era
             .entry(r.owner.clone())
             .or_insert_with(|| match &forced {
@@ -318,16 +331,9 @@ pub fn cmd_patchday(args: &[String]) -> R {
         if !eras.contains_key(&era) {
             eras.insert(era.clone(), load_eras(&era, &installed)?);
         }
-        let p = ip.addons().join(&r.name);
-        // one pak that does not read (damaged, or not a pak) is a problem in the report, not the end of the check
-        let read = drift_vpk(&p, &eras[&era], Some(&gf)).and_then(|d| Ok((open(&p)?.entries.len(), d)));
-        match read {
-            Ok((n, d)) => by_owner.entry(r.owner.clone()).or_default().push((r.name.clone(), n, d)),
-            Err(e) => {
-                say!("  {}: can't be read ({e}); BROKEN: reinstall it", r.name);
-                hard += 1;
-            }
-        }
+        let (n, files) = lookup[r.name.as_str()];
+        let d = drift_files(files, &all_paths, &eras[&era], Some(&gf));
+        by_owner.entry(r.owner.clone()).or_default().push((r.name.clone(), n, d));
     }
     // Per era: did the engine change too, or only the data? It decides how hard to look in game, never the verdict.
     let mut era_list: Vec<String> = eras.keys().cloned().chain(std::iter::once(previous.clone())).filter(|e| *e != installed).collect();
@@ -626,7 +632,11 @@ pub fn cmd_prove(args: &[String]) -> R {
     let mut ledger = proofs::Ledger::for_toml(&ctx.toml)?;
     let mut drift_json: Option<String> = None;
     let mut drift_note: Option<String> = None;
-    if let Some(from) = proven_before(&ledger.bound(&proofs::shas(&files)), &build).cloned() {
+    let effective = if named.is_empty() {
+        Some(proofs::effective_for_paths(&pak_paths, game.as_deref().ok(), ctx.hero().as_deref())?)
+    } else { None };
+    let history = ledger.artifact_history(&files);
+    if let Some(from) = proven_before(&history, &build).cloned() {
         let here = installed.as_deref() == Some(build.as_str());
         let gf = game.as_ref().ok().filter(|_| here).map(|g| gamefiles::GameFiles::open(g, None));
         let j = jsonout::Obj::new().str("from", &from).str("to", &build);
@@ -661,7 +671,7 @@ pub fn cmd_prove(args: &[String]) -> R {
     // The summary first, so a mod.toml it cannot be written into refuses before anything changes.
     let summary = patchday::add_proven(&text, &build)?;
     let before = ledger.text();
-    let id = ledger.add(&build, &date, &files, evidence.as_ref().map(|(p, s)| (p.as_str(), s.as_deref()))).map_err(Stop::Refused)?;
+    let id = ledger.add_effective(&build, &date, &files, evidence.as_ref().map(|(p, s)| (p.as_str(), s.as_deref())), effective.as_deref()).map_err(Stop::Refused)?;
     let lpath = ctx.toml.with_file_name(proofs::FILE);
     let fresh = ledger.text() != before;
     if fresh {
@@ -671,7 +681,7 @@ pub fn cmd_prove(args: &[String]) -> R {
         install::write_atomic(&ctx.toml, summary.as_bytes()).map_err(|e| format!("{}: {e}", ctx.toml.display()))?;
     }
     let claimed = patchday::proven_builds(&summary);
-    let binding = proofs::Binding::of(&ledger, &claimed, &proofs::shas(&files));
+    let binding = proofs::Binding::for_effective(&ledger, &claimed, &files, effective.as_deref());
     say!("{}: proof {id} of build {build} ({date}) {} {}", ctx.label(), if fresh { "recorded in" } else { "was already in" }, lpath.display());
     for f in &files {
         say!("  {:<20} {:<32} crc {}  sha256 {}", f.owner, f.file, f.crc, f.sha256);
@@ -707,6 +717,7 @@ pub fn cmd_prove(args: &[String]) -> R {
             .raw("files", jsonout::arr(rows))
             .opt_str("evidence", evidence.as_ref().map(|(p, _)| p.as_str()))
             .opt_str("evidence_sha256", evidence.as_ref().and_then(|(_, s)| s.as_deref()))
+            .opt_str("effective_sha256", effective.as_deref())
             .strs("proven", &binding.bound)
             .strs("unbound", &binding.unbound())
             .raw("drift", drift_json.unwrap_or_else(|| "null".into()))

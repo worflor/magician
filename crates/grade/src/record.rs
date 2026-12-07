@@ -623,13 +623,13 @@ mod tests {
             assert_eq!(r.label, "Costume (look, effects, sound) · ranked-safe");
             assert!(r.gate_passes(), "{:?}", r.blockers);
             let j = r.json();
-            assert!(j.starts_with("{\"schema\":\"magician.grade/3\",\"rules_version\":\"3.2.0\",\"toolchain\":\"magician test\",\"deadlock_build\":6864,"), "{j}");
+            assert!(j.starts_with(&format!("{{\"schema\":\"magician.grade/3\",\"rules_version\":\"{}\",\"toolchain\":\"magician test\",\"deadlock_build\":6864,", rubric::RULES_VERSION)), "{j}");
             assert!(j.contains("\"label\":\"Costume (look, effects, sound) · ranked-safe\"}") && j.contains("\"release_gate\":{\"pass\":true,\"blockers\":[],\"warnings\":[]}"), "{j}");
-            assert!(j.contains("\"broken\":false,\"description\":{\"kind\":\"Costume\",\"rubric\":\"character\",\"says\":\"look, effects, sound\",\"groups\":[{\"id\":\"look\",\"state\":\"covered\",\"coverage\":1,\"criteria\":[\"model\",\"materials\",\"ui\",\"scenes\"],\"counted\":\"model, materials, UI art, scenes\"}"), "{j}");
+            assert!(j.contains("\"broken\":false,\"description\":{\"kind\":\"Costume\",\"rubric\":\"character\",\"says\":\"look, effects, sound\",\"groups\":[{\"id\":\"look\",\"state\":\"covered\",\"coverage\":1,\"criteria\":[\"model\",\"materials\",\"ui\"],\"counted\":\"model, materials, UI art\"}"), "{j}");
             assert!(!j.contains("\"letter\"") && !j.contains("\"score\":9") && !j.contains("\"caps\""), "no letter, no overall score: {j}");
             assert_eq!(j, r.json(), "the record is deterministic");
             let t = r.text(&|m| m.to_string());
-            assert!(t.contains("Costume: the same character, a new model (character rubric)\n  look     model, materials, UI art, scenes\n  effects  ability VFX, animation\n  sound    kit sound, voice\n"), "{t}");
+            assert!(t.contains("Costume: the same character, a new model (character rubric)\n  look     model, materials, UI art\n  effects  ability VFX, animation\n  sound    kit sound, voice\n"), "{t}");
         });
     }
 

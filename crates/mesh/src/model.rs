@@ -148,6 +148,23 @@ pub struct Hitbox {
     pub group: i64,
 }
 
+#[derive(Clone, Copy)]
+pub enum HitboxKind {
+    Box,
+    Sphere,
+    Capsule,
+}
+
+impl Hitbox {
+    pub fn kind(&self) -> HitboxKind {
+        match self.shape {
+            0 => HitboxKind::Box,
+            1 => HitboxKind::Sphere,
+            _ => HitboxKind::Capsule,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Model {
     pub name: String,

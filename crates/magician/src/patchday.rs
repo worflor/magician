@@ -89,28 +89,16 @@ impl Rig {
     }
 }
 
-/// What a skeleton's bone list lost or gained between two builds. Added bones are harmless (the engine ignores
-/// bones a clip has no track for); a missing or renamed bone leaves the mod's tracks and weights pointing at nothing.
+/// Record observed removals. A removed and an added name do not establish a rename.
 fn bone_delta(path: &str, then: &[String], now: &[String]) -> Vec<String> {
     let have: HashSet<&String> = now.iter().collect();
-    let had: HashSet<&String> = then.iter().collect();
-    let gone: Vec<&String> = then.iter().filter(|b| !have.contains(b)).collect();
-    let new: Vec<&String> = now.iter().filter(|b| !had.contains(b)).collect();
-    let mut out = Vec::new();
-    if gone.len() == 1 && new.len() == 1 {
-        out.push(format!("{path}: bone '{}' is now '{}' (renamed); the mod's clips and weights still say '{}'", gone[0], new[0], gone[0]));
-    } else {
-        for b in &gone {
-            out.push(format!("{path}: bone '{b}' removed or renamed; the mod's clips and weights still address it"));
-        }
-    }
-    out
+    then.iter().filter(|b| !have.contains(b)).map(|b| format!("{path}: bone '{b}' absent in the new skeleton; consumer impact unverified")).collect()
 }
 
 fn param_delta(path: &str, then: &[String], now: &[String]) -> Vec<String> {
     let have: HashSet<&String> = now.iter().collect();
     let gone: Vec<&String> = then.iter().filter(|p| !have.contains(p)).collect();
-    gone.iter().map(|p| format!("{path}: control parameter '{p}' removed or renamed; anything driving it (an event, a clip selector) goes quiet")).collect()
+    gone.iter().map(|p| format!("{path}: control parameter '{p}' absent in the new graph; consumer impact unverified")).collect()
 }
 
 // ------------------------------------------------------------------------------------------------ engine sidecar
@@ -245,6 +233,7 @@ pub struct Drift {
     pub broken: Vec<String>,
     /// Game files the mod references whose CRC changed.
     pub deps: BTreeSet<String>,
+    pub consumers: BTreeMap<String, BTreeSet<String>>,
     /// Bones removed or renamed in a skeleton the mod depends on (needs the rig sidecar of both builds).
     pub skeleton: Vec<String>,
     /// Control parameters removed or renamed in a graph the mod depends on.
@@ -287,13 +276,13 @@ impl Drift {
     }
     /// Problems that stop the mod loading or working: exit 1.
     pub fn bad(&self) -> usize {
-        self.removed.len() + self.broken.len() + self.contract.len() + self.skeleton.len()
+        self.removed.len() + self.broken.len() + self.contract.len()
     }
     /// `broken`, `re-prove` or `clean`: the same judgement as `verdict`, as a label for scripts.
     pub fn state(&self) -> &'static str {
         if self.bad() > 0 {
             "broken"
-        } else if self.changed.is_empty() && self.rig_deps().is_empty() && self.params.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() {
             "clean"
         } else {
             "re-prove"
@@ -302,10 +291,10 @@ impl Drift {
     pub fn verdict(&self, from: &str, to: &str) -> String {
         if self.bad() > 0 {
             format!("BROKEN on {to}: {} problem(s) above", self.bad())
-        } else if self.changed.is_empty() && self.rig_deps().is_empty() && self.params.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() {
             format!("no drift from {from} to {to}")
         } else {
-            format!("loads on {to}; re-prove the {} changed original(s) and {} changed rig file(s) in game", self.changed.len(), self.rig_deps().len())
+            format!("review on {to}: {} changed original(s), {} changed stock dependency file(s)", self.changed.len(), self.deps.len())
         }
     }
 }
@@ -334,12 +323,17 @@ fn refs_of(f: &ModFile) -> Vec<String> {
 }
 
 /// Compare a mod's files with the two builds' baselines (and, when both exist, their rig sidecars).
+#[cfg(test)]
 pub fn compute(files: &[ModFile], then: &Baseline, now: &Baseline, rigs: Option<(&Rig, &Rig)>) -> Drift {
     let mod_paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    compare(files, &mod_paths, then, now, rigs)
+}
+
+pub fn compare(files: &[ModFile], mod_paths: &HashSet<&str>, then: &Baseline, now: &Baseline, rigs: Option<(&Rig, &Rig)>) -> Drift {
     let mut d = Drift::default();
     for f in files {
         match (then.get(&f.path), now.get(&f.path)) {
-            (Some(a), Some(b)) if a.crc != b.crc => d.changed.push(f.path.clone()),
+            (Some(a), Some(b)) if a.crc != b.crc || a.size != b.size => d.changed.push(f.path.clone()),
             (Some(_), None) => d.removed.push(f.path.clone()),
             _ => {}
         }
@@ -349,7 +343,8 @@ pub fn compute(files: &[ModFile], then: &Baseline, now: &Baseline, rigs: Option<
             }
             match (then.get(&t), now.get(&t)) {
                 (Some(_), None) => d.broken.push(format!("{} -> {t}", f.path)),
-                (Some(a), Some(b)) if a.crc != b.crc => {
+                (Some(a), Some(b)) if a.crc != b.crc || a.size != b.size => {
+                    d.consumers.entry(t.clone()).or_default().insert(f.path.clone());
                     d.deps.insert(t);
                 }
                 _ => {}
@@ -654,7 +649,7 @@ mod tests {
         let d = compute(&files(), &then, &now, None);
         assert_eq!(d.changed, vec![CLIP.to_string()]);
         assert_eq!(d.bad(), 0);
-        assert!(d.verdict("1", "2").starts_with("loads on 2"), "{}", d.verdict("1", "2"));
+        assert!(d.verdict("1", "2").starts_with("review on 2"), "{}", d.verdict("1", "2"));
     }
 
     #[test]
@@ -682,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_bone_in_a_skeleton_the_mod_uses_breaks_it() {
+    fn a_removed_bone_is_observed_without_inventing_a_rename_or_a_break() {
         let then = base("1", &[(CLIP, 1), (SKEL, 3)]);
         let now = base("2", &[(CLIP, 1), (SKEL, 4)]);
         let mut rt = Rig { build: "1".into(), ..Rig::default() };
@@ -691,8 +686,9 @@ mod tests {
         rn.skeletons.insert(SKEL.into(), names(&["root", "pelvis", "spine_a"]));
         let d = compute(&files(), &then, &now, Some((&rt, &rn)));
         assert_eq!(d.skeleton.len(), 1, "{:?}", d.skeleton);
-        assert!(d.skeleton[0].contains("'spine_0' is now 'spine_a'"), "{}", d.skeleton[0]);
-        assert_eq!(d.bad(), 1);
+        assert!(d.skeleton[0].contains("'spine_0' absent"), "{}", d.skeleton[0]);
+        assert_eq!(d.state(), "re-prove");
+        assert_eq!(d.bad(), 0);
         // An added bone alone is harmless.
         rn.skeletons.insert(SKEL.into(), names(&["root", "pelvis", "spine_0", "extra"]));
         assert_eq!(compute(&files(), &then, &now, Some((&rt, &rn))).bad(), 0);
@@ -711,7 +707,7 @@ mod tests {
         assert_eq!(d.params.len(), 1);
         assert!(d.params[0].contains("'crouch_fraction'"));
         assert_eq!(d.bad(), 0);
-        assert!(d.verdict("1", "2").starts_with("loads on 2"));
+        assert!(d.verdict("1", "2").starts_with("review on 2"));
     }
 
     #[test]
@@ -912,6 +908,7 @@ builds = []
         assert_eq!(d.state(), "broken");
         let mut p = Drift::default();
         p.params.push("x".into());
+        p.deps.insert(GRAPH.into());
         assert_eq!(p.state(), "re-prove", "a lost graph parameter is a warning: re-prove, not broken");
     }
 

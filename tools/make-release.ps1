@@ -6,7 +6,7 @@
   A release is a few files at one location: one asset per platform (magician-windows-x64.zip,
   magician-linux-x64.tar.gz), SHA256SUMS and VERSION. This script builds the release executable, writes
   VERSION from what the built program says about itself (`magician update --describe`), packs the toolkit folder
-  from the files git tracks (the executable, ingame\, tools\, mcp\, skills\, docs\, README.md, CHANGELOG.md,
+  from the files git tracks (the executable, ingame\, cinema\, qa\, tools\, mcp\, skills\, docs\, README.md, CHANGELOG.md,
   LICENSE; no target\, no .git, no logs or caches), and writes SHA256SUMS over every asset in the folder and VERSION.
   Nothing is uploaded and nothing is tagged: attaching the files to a release is the workflow's step (or yours).
 
@@ -80,14 +80,14 @@ try {
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("magician-release-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item $exe (Join-Path $stage $exeName)
-    $tracked = git ls-files -- ingame tools mcp skills docs README.md CHANGELOG.md LICENSE
+    $tracked = git ls-files -- ingame tools mcp skills docs cinema qa README.md CHANGELOG.md LICENSE
     foreach ($rel in $tracked) {
         if ($rel -match '(^|/)(briefs|__pycache__|logs)/') { continue }
         $dest = Join-Path $stage $rel
         New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
         Copy-Item (Join-Path $root $rel) $dest
     }
-    foreach ($must in @($exeName, "ingame/mod_session.py", "README.md", "CHANGELOG.md", "LICENSE")) {
+    foreach ($must in @($exeName, "ingame/mod_session.py", "mcp/server.py", "cinema/film.py", "qa/run_qa.py", "qa/qa_part.py", "README.md", "CHANGELOG.md", "LICENSE")) {
         if (-not (Test-Path (Join-Path $stage $must))) { throw "the toolkit folder lacks $must" }
     }
 

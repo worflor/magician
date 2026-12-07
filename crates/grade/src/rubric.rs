@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the grading rules a record was judged by. Raise it when a rule's meaning changes, so an old record
 /// is never read as if today's rules made it.
-pub const RULES_VERSION: &str = "3.2.0";
+pub const RULES_VERSION: &str = "3.3.0";
 
 // ---------------------------------------------------------------------------------------------------- groups
 
@@ -207,6 +207,8 @@ pub struct ModFacts {
     pub model_anim_changed: bool,
     /// For a variant: Valve's visible material slots on the hero model, covered and missing (`evidence::material_slots`).
     pub material_slots: Option<(Vec<String>, Vec<String>)>,
+    /// A declared material that changes and is drawn by the hero in this effective model.
+    pub part_material: Option<String>,
 }
 
 pub struct Line {
@@ -341,7 +343,7 @@ struct Grouped {
 fn grouped_line(fp: &Footprint, m: &ModFacts, cat: Cat, share: f64, keep: impl Fn(&str) -> bool) -> Grouped {
     let gs = groups(fp, cat, keep);
     if gs.is_empty() {
-        return Grouped { coverage: 1.0, detail: "nothing to cover".into(), missing: vec![], all: vec![], done: BTreeSet::new(), begun: BTreeSet::new() };
+        return Grouped { coverage: 0.0, detail: "nothing to cover".into(), missing: vec![], all: vec![], done: BTreeSet::new(), begun: BTreeSet::new() };
     }
     let mut sum = 0.0;
     let mut missing = Vec::new();
@@ -461,13 +463,13 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
 
     // The weapon: the hero's model with the weapon swapped, or the hero's own materials (the weapon's, for a mod
     // identity found to be a weapon).
-    let hero_mats = m.paths.iter().filter(|q| q.ends_with(".vmat_c") && (fp.cat_of(q) == Some(Cat::Materials) || m.model_materials.contains(*q))).count();
+    let hero_mats = usize::from(m.part_material.is_some());
     push(
         "weapon",
-        if has_model || hero_mats > 0 { 1.0 } else { 0.0 },
-        if has_model { "the hero's model, the weapon swapped".into() } else { format!("{hero_mats} material(s) of the hero's") },
-        if has_model { "the weapon's model".into() } else { plural(hero_mats, "weapon material", "weapon materials") },
-        if has_model || hero_mats > 0 { vec![] } else { vec!["the weapon's model or materials".into()] },
+        if hero_mats > 0 { 1.0 } else { 0.0 },
+        m.part_material.as_ref().map_or_else(|| "no changed material confirmed on the declared part".into(), |p| format!("changed material {p}")),
+        plural(hero_mats, "material on the declared part", "materials on the declared part"),
+        if hero_mats > 0 { vec![] } else { vec!["a changed material on the declared part".into()] },
     );
 
     // UI art: hero art (70%) + ability icons (30%); for a weapon, its card alone.
@@ -496,7 +498,7 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
     let sc = covered.len();
     push(
         "scenes",
-        if scenes.is_empty() { 1.0 } else { sc as f64 / scenes.len() as f64 },
+        if scenes.is_empty() { 0.0 } else { sc as f64 / scenes.len() as f64 },
         format!("{sc}/{}", scenes.len()),
         format!("scenes {sc} of {}", scenes.len()),
         scenes.iter().filter(|s| !covered.contains(s)).map(|s| s.to_string()).collect(),
@@ -544,7 +546,7 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
     let s = grouped_line(fp, m, Cat::Sound, cv.group_share, |g| signature.contains(g) || (!weapon_only && (g == "melee" || g == "movement")));
     let new_sounds = m.paths.iter().filter(|q| q.ends_with(".vsnd_c") && fp.cat_of(q).is_none() && token(q)).count();
     let events_replaced = m.paths.iter().any(|q| q.starts_with("soundevents/hero/") && token(q));
-    let custom = if events_replaced { (new_sounds as f64 / cv.new_sounds_full).min(1.0) * 0.85 } else { 0.0 };
+    let custom = if events_replaced && !weapon_only { (new_sounds as f64 / cv.new_sounds_full).min(1.0) * 0.85 } else { 0.0 };
     push(
         "sound",
         s.coverage.max(custom),
@@ -567,7 +569,16 @@ fn lines(fp: &Footprint, m: &ModFacts, archetype: Archetype, p: &Policy) -> Vec<
     // Weights and scope for the archetype.
     let (required, applicable) = archetype.surfaces();
     let weights = p.weights(archetype);
-    out.retain(|l| required.contains(&l.id) || applicable.contains(&l.id));
+    out.retain(|l| {
+        let has_surface = match l.id {
+            "scenes" => !scenes.is_empty(),
+            "vfx" => !v.all.is_empty(),
+            "sound" => !s.all.is_empty() || custom > 0.0,
+            "ui" => !hero_art.is_empty() || !icons.is_empty(),
+            _ => true,
+        };
+        has_surface && (required.contains(&l.id) || applicable.contains(&l.id))
+    });
     for l in &mut out {
         l.weight = weights.iter().find(|(id, _)| id == l.id).map_or(0.0, |(_, w)| *w);
         l.counted = required.contains(&l.id) || touched(l.coverage);
@@ -892,20 +903,25 @@ mod tests {
         add(Cat::UiArt, "ui", "panorama/images/heroes/guns/lash_gun_psd.vtex_c");
         add(Cat::Materials, "core", MATS[0]);
         // the gauntlet's material alone: the weapon, nothing else measured against it
-        let r = grade(&f, &facts(&[MATS[0]]), Archetype::Weapon, &policy());
+        let mut target = facts(&[MATS[0]]);
+        let undeclared = grade(&f, &target, Archetype::Weapon, &policy());
+        assert_eq!(undeclared.description(), "nothing measured", "a declared role doesn't identify the draw");
+        target.part_material = Some(MATS[0].into());
+        let r = grade(&f, &target, Archetype::Weapon, &policy());
         assert_eq!(r.description(), "look");
         assert_eq!(group(&r, Group::Look).counted, "the weapon, Valve's weapon card");
         // the fire effects, the shot sounds and the gun card: all of the weapon, in its own words
         let mut paths: Vec<String> = f.items.iter().filter(|i| i.group == "weapon" || i.path.contains("/guns/")).map(|i| i.path.clone()).collect();
         paths.push("models/heroes_wip/lash/lash.vmdl_c".into());
-        let r = grade(&f, &ModFacts { paths: paths.iter().cloned().collect(), ..Default::default() }, Archetype::Weapon, &policy());
+        paths.push(MATS[0].into());
+        let r = grade(&f, &ModFacts { paths: paths.iter().cloned().collect(), part_material: Some(MATS[0].into()), ..Default::default() }, Archetype::Weapon, &policy());
         assert_eq!(r.description(), "look, effects, sound");
         assert_eq!(group(&r, Group::Effects).counted, "weapon VFX");
         assert_eq!(group(&r, Group::Sound).counted, "weapon sound");
         // the kit is not the weapon's: a strike reskin and the hero's card do not count toward it
         paths = vec![MATS[0].into(), "panorama/images/heroes/lash_card_psd.vtex_c".into()];
         paths.extend((0..8).map(|i| format!("particles/abilities/lash/strike_{i}.vpcf_c")));
-        let r = grade(&f, &ModFacts { paths: paths.into_iter().collect(), ..Default::default() }, Archetype::Weapon, &policy());
+        let r = grade(&f, &ModFacts { paths: paths.into_iter().collect(), part_material: Some(MATS[0].into()), ..Default::default() }, Archetype::Weapon, &policy());
         assert_eq!(r.description(), "look");
     }
 }

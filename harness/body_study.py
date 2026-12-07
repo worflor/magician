@@ -1,98 +1,266 @@
-"""Magician body study: strip a hero to the modelled skin and take a seamstress's measurements.
+"""Measure bind-pose mesh sections along the imported skeleton.
 
-  blender --background --factory-startup --python body_study.py -- <hero.glb> <out_dir> [--keep glove]
+blender -b -t 4 --python-exit-code 1 -P body_study.py -- model.glb output
+  [--rig NAME] [--mesh NAME] [--material NAME] [--span FROM TO] [--at FRACTION]
 
-Removes every face whose material isn't the skin material (Valve models skin under clothing on most
-heroes, at least on the torso), keeps any material named in --keep, renders a turnaround, and prints
-circumferences at the landmarks a pattern is drafted from. Circumference is the convex-hull perimeter
-of the skin at that height (what a tape measure reads), in model units and relative to height.
+A .blend may also be used as input. Section planes are normal to joint spans.
+The default spans are the rig's actual parent-child links. Names are identifiers,
+so the same study measures tails, wings and digitigrade legs without a hero profile.
 """
-import bpy, bmesh, sys, math, os
-from mathutils import Vector
+import argparse
+from collections import Counter, defaultdict
+from itertools import product
+import json
+import math
+from pathlib import Path
+import sys
 
-argv = sys.argv[sys.argv.index("--") + 1:]
-src, out = argv[0], argv[1]
-keep = argv[argv.index("--keep") + 1].split(",") if "--keep" in argv else []
-os.makedirs(out, exist_ok=True)
+import bpy
+import numpy as np
 
-bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=src)
-sc = bpy.context.scene
-arm = next(o for o in sc.objects if o.type == "ARMATURE")
-body = max((o for o in sc.objects if o.type == "MESH"), key=lambda o: len(o.data.vertices))
-me = body.data
-mw = body.matrix_world
-H = max((mw @ v.co).z for v in me.vertices) - min((mw @ v.co).z for v in me.vertices)   # full height, before stripping
-skin_slots = {i for i, s in enumerate(body.material_slots) if s.material and ("body" in s.material.name or any(k in s.material.name for k in keep))}
 
-bm = bmesh.new(); bm.from_mesh(me); bm.faces.ensure_lookup_table()
-bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index not in skin_slots], context="FACES")
-bm.to_mesh(me); bm.free()
-for o in list(sc.objects):
-    if o.type == "MESH" and o is not body:
-        bpy.data.objects.remove(o)
+def cross(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
-def bone(n):
-    return arm.matrix_world @ arm.data.bones[n].head_local
 
-V = [mw @ v.co for v in me.vertices]
-print("STUDY skin modelled from z=%.3f to %.3f" % (min(p.z for p in V), max(p.z for p in V)))
+def tape_perimeter(points):
+    """A taut tape follows the convex hull of the selected contour."""
+    points = sorted(set(points))
+    hull = []
+    for ordered in (points, reversed(points)):
+        side = []
+        for p in ordered:
+            while len(side) >= 2 and cross(side[-2], side[-1], p) <= 0:
+                side.pop()
+            side.append(p)
+        hull.extend(side[:-1])
+    return sum(math.dist(a, b) for a, b in zip(hull, hull[1:] + hull[:1]))
 
-def hull_perimeter(pts):
-    pts = sorted(set((round(p[0], 5), round(p[1], 5)) for p in pts))
-    if len(pts) < 3:
-        return 0.0
-    def cross(o, a, b):
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    lo, hi = [], []
-    for p in pts:
-        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0: lo.pop()
-        lo.append(p)
-    for p in reversed(pts):
-        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0: hi.pop()
-        hi.append(p)
-    h = lo[:-1] + hi[:-1]
-    return sum(math.dist(h[i], h[(i + 1) % len(h)]) for i in range(len(h)))
 
-def girth(z, band=0.012, xmax=None, about=None):
-    pts = [(p.x, p.y) for p in V if abs(p.z - z) < band and (xmax is None or abs(p.x - (about.x if about else 0)) < xmax)]
-    return hull_perimeter(pts)
+def contains_origin(points):
+    """Ray parity in the section plane, measured from the joint axis."""
+    inside = False
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        if (ay > 0) != (by > 0) and ax + (bx - ax) * (-ay) / (by - ay) > 0:
+            inside = not inside
+    return inside
 
-def limb_girth(b0, b1, f, radius=0.2):
-    a, b = bone(b0), bone(b1)
-    axis = (b - a).normalized()
-    c = a + (b - a) * f
-    ref = axis.orthogonal().normalized(); ref2 = axis.cross(ref)
-    pts = []
-    for p in V:
-        q = p - c
-        if abs(q.dot(axis)) < 0.012 and (q - axis * q.dot(axis)).length < radius:
-            pts.append((q.dot(ref), q.dot(ref2)))
-    return hull_perimeter(pts)
 
-L = {n: bone(n) for n in ("neck_0", "spine_3", "spine_2", "spine_1", "pelvis", "arm_upper_L", "arm_upper_R", "head")}
-rows = [
-    ("neck", girth(L["neck_0"].z - 0.01, xmax=0.12, about=L["neck_0"])),
-    ("chest (over pecs)", girth(L["spine_3"].z - 0.03, xmax=0.30)),
-    ("underbust", girth(L["spine_2"].z, xmax=0.30)),
-    ("natural waist", girth(1.68, xmax=0.30)),
-    ("high hip", girth(1.55, xmax=0.32)),
-    ("shoulder width (acromion to acromion)", (L["arm_upper_L"] - L["arm_upper_R"]).length),
-    ("bicep", limb_girth("arm_upper_L", "arm_lower_L", 0.45, 0.16)),
-    ("forearm", limb_girth("arm_lower_L", "hand_L", 0.3, 0.14)),
-    ("wrist", limb_girth("arm_lower_L", "hand_L", 0.9, 0.10)),
-    ("head (hat band)", girth(L["head"].z + 0.07, xmax=0.14, about=L["head"])),
-]
-print("STUDY height", round(H, 3))
-for name, v in rows:
-    print("STUDY %-40s %.3f  (%.1f%% of height)" % (name, v, 100 * v / H))
-w, hp = dict(rows)["natural waist"], dict(rows)["high hip"]
-ch, sh = dict(rows)["chest (over pecs)"], dict(rows)["shoulder width (acromion to acromion)"]
-print("STUDY ratio chest/waist %.2f  shoulder width / waist width %.2f" % (ch / max(w, 1e-6), sh / max(w / math.pi, 1e-6)))
+def contours(segments, tolerance):
+    cells = defaultdict(list)
+    points = []
+    neighbors = defaultdict(set)
+    edge_weights = {}
 
-# turnaround, neutral clay so the form reads (texture kept on a second pass)
-import importlib.util
-spec = importlib.util.spec_from_file_location("lookdev", os.path.join(os.path.dirname(__file__), "lookdev_render.py"))
-blend = os.path.join(out, "body_study.blend")
-bpy.ops.wm.save_as_mainfile(filepath=blend)
-print("STUDY_SAVED", blend)
+    def weld(point):
+        key = tuple(math.floor(n / tolerance) for n in point)
+        for dx, dy in product((-1, 0, 1), repeat=2):
+            for index in cells.get((key[0] + dx, key[1] + dy), ()):
+                if math.dist(points[index], point) <= tolerance:
+                    return index
+        index = len(points)
+        points.append(point)
+        cells[key].append(index)
+        return index
+
+    for a, b, weights in segments:
+        u, v = weld(a), weld(b)
+        if u != v:
+            neighbors[u].add(v)
+            neighbors[v].add(u)
+            edge_weights.setdefault(tuple(sorted((u, v))), weights)
+
+    unseen = set(neighbors)
+    closed = []
+    open_count = 0
+    while unseen:
+        first = min(unseen)
+        stack = [first]
+        component = {first}
+        while stack:
+            for n in neighbors[stack.pop()] - component:
+                component.add(n)
+                stack.append(n)
+        unseen -= component
+        if len(component) < 3 or any(len(neighbors[n]) != 2 for n in component):
+            open_count += 1
+            continue
+        order = [first]
+        prev, current = first, min(neighbors[first])
+        while current != first:
+            order.append(current)
+            prev, current = current, next(iter(neighbors[current] - {prev}))
+        influences = Counter()
+        for a, b in zip(order, order[1:] + order[:1]):
+            length = math.dist(points[a], points[b])
+            for name, weight in edge_weights[tuple(sorted((a, b)))].items():
+                influences[name] += length * weight
+        closed.append(([points[i] for i in order], influences))
+    return closed, open_count
+
+
+def measure(vertices, triangles, origin, axis, epsilon, vertex_weights=None):
+    ref = axis.orthogonal().normalized()
+    across = axis.cross(ref)
+    relative = vertices - tuple(origin)
+    heights = np.einsum("ij,j->i", relative, tuple(axis))
+    samples = heights[triangles]
+    # Include actual coplanar edges from adjoining triangles. Faces resting
+    # entirely in the plane have no single intersection segment.
+    crosses = ((samples.min(axis=1) <= epsilon) &
+               (samples.max(axis=1) >= -epsilon) &
+               (np.abs(samples).max(axis=1) > epsilon))
+    segments = []
+    for ids, signed in zip(triangles[crosses], samples[crosses]):
+        hits = [relative[i] for i, z in zip(ids, signed) if abs(z) <= epsilon]
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            za, zb = signed[a], signed[b]
+            if (za < -epsilon and zb > epsilon) or (zb < -epsilon and za > epsilon):
+                start, end = relative[ids[a]], relative[ids[b]]
+                hits.append(start + (end - start) * (za / (za - zb)))
+        if len(hits) == 2:
+            a, b = [tuple(float(p @ v) for v in (ref, across)) for p in hits]
+            weights = Counter()
+            if vertex_weights is not None:
+                for i in ids:
+                    weights.update(vertex_weights[i])
+                weights = {name: weight / 3 for name, weight in weights.items()}
+            segments.append((a, b, weights))
+    closed, open_count = contours(segments, epsilon * 4)
+    enclosing = [(loop, influences) for loop, influences in closed if contains_origin(loop)]
+    report = {"closed_contours": len(closed), "open_contours": open_count,
+              "enclosing_contours": len(enclosing)}
+    if len(enclosing) == 1:
+        loop, influences = enclosing[0]
+        perimeter = sum(math.dist(a, b) for a, b in zip(loop, loop[1:] + loop[:1]))
+        report.update(status="measured", tape_girth=tape_perimeter(loop),
+                      contour_perimeter=perimeter,
+                      skin_weights={name: value / perimeter for name, value in influences.most_common()})
+    elif enclosing:
+        report["status"] = "ambiguous"
+    else:
+        report["status"] = "no_closed_contour_around_axis"
+    return report
+
+
+def read_surface(meshes, materials, deform_joints):
+    vertices, triangles, vertex_weights, used = [], [], [], set()
+    for obj in meshes:
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        names = [slot.material.name if slot.material else None for slot in obj.material_slots]
+        selected = []
+        for tri in mesh.loop_triangles:
+            name = names[tri.material_index] if tri.material_index < len(names) else None
+            if not materials or name in materials:
+                selected.append(tri.vertices[:])
+                if name:
+                    used.add(name)
+        if selected:
+            offset = sum(len(points) for points in vertices)
+            vertices.append(np.asarray([tuple(obj.matrix_world @ v.co) for v in mesh.vertices]))
+            triangles.append(np.asarray(selected) + offset)
+            groups = {g.index: g.name for g in obj.vertex_groups if g.name in deform_joints}
+            for vertex in mesh.vertices:
+                weights = {groups[g.group]: g.weight for g in vertex.groups if g.group in groups and g.weight > 0}
+                total = sum(weights.values())
+                vertex_weights.append({name: value / total for name, value in weights.items()})
+    if not triangles:
+        raise ValueError("no triangles matched the selected meshes and materials")
+    missing = set(materials) - used
+    if missing:
+        raise ValueError(f"materials not found on selected faces: {', '.join(sorted(missing))}")
+    return np.concatenate(vertices), np.concatenate(triangles), vertex_weights, sorted(used)
+
+
+def run(args):
+    if args.model.suffix.lower() == ".blend":
+        bpy.ops.wm.open_mainfile(filepath=str(args.model))
+    else:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=str(args.model))
+    scene = bpy.context.scene
+    rigs = [o for o in scene.objects if o.type == "ARMATURE"]
+    armatures = [o for o in rigs if not args.rig or o.name == args.rig]
+    if len(armatures) != 1:
+        raise ValueError(f"select one armature with --rig. Available: {', '.join(o.name for o in rigs)}")
+    rig = armatures[0]
+    rig.data.pose_position = "REST"
+    bpy.context.view_layer.update()
+    bound = [o for o in scene.objects if o.type == "MESH"
+             and any(m.type == "ARMATURE" and m.object == rig for m in o.modifiers)]
+    meshes = [o for o in bound if o.name in args.mesh] if args.mesh else [o for o in bound if not o.hide_render]
+    missing = set(args.mesh) - {o.name for o in meshes}
+    if missing or not meshes:
+        raise ValueError(f"select rig-bound meshes with --mesh. Available: {', '.join(o.name for o in bound)}")
+    vertices, triangles, weights, materials = read_surface(
+        meshes, args.material, {b.name for b in rig.data.bones if b.use_deform})
+    extent = float(np.linalg.norm(np.ptp(vertices[np.unique(triangles)], axis=0)))
+    if not math.isfinite(extent) or extent == 0:
+        raise ValueError("selected surface has invalid or zero extent")
+    eps = extent * 1e-7
+    joints = {b.name: rig.matrix_world @ b.head_local for b in rig.data.bones}
+    graph = {b.name: b.parent.name if b.parent else None for b in rig.data.bones}
+    spans = args.span or [(parent, child) for child, parent in graph.items() if parent]
+    unknown = {name for a, b in spans for name in (a, b) if name not in joints}
+    if unknown:
+        raise ValueError(f"unknown joints: {', '.join(sorted(unknown))}")
+    sections = []
+    for a, b in spans:
+        direction = joints[b] - joints[a]
+        length = direction.length
+        span = {"from": a, "to": b, "length": length, "samples": []}
+        sections.append(span)
+        if length <= eps:
+            span["status"] = "coincident_joints"
+            continue
+        span["status"] = "sampled"
+        axis = direction.normalized()
+        for f in args.at or (0.25, 0.5, 0.75):
+            point = joints[a] + direction * f
+            sample = measure(vertices, triangles, point, axis, eps, weights)
+            if "skin_weights" in sample:
+                sample["span_weight_fraction"] = sum(sample["skin_weights"].get(n, 0.0) for n in (a, b))
+            span["samples"].append(dict(sample, fraction=f, center=list(point), normal=list(axis)))
+    report = {
+        "schema": "magician.body-study/1",
+        "space": "Blender world units in bind pose",
+        "rig": rig.name,
+        "surface": {"meshes": [m.name for m in meshes], "materials": materials,
+                    "material_filter": args.material},
+        "joints": [{"name": n, "parent": graph[n], "position": list(p)} for n, p in joints.items()],
+        "spans": sections,
+    }
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "body_study.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf8")
+    if args.save_blend:
+        bpy.ops.wm.save_as_mainfile(filepath=str(args.out / "body_study.blend"))
+    print("STUDY_SAVED", args.out / "body_study.json")
+
+
+def fraction(value):
+    f = float(value)
+    if not 0 < f < 1:
+        raise argparse.ArgumentTypeError("fractions must be strictly between zero and one")
+    return f
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=lambda p: Path(p).resolve())
+    parser.add_argument("out", type=lambda p: Path(p).resolve())
+    parser.add_argument("--rig")
+    parser.add_argument("--mesh", action="append", default=[])
+    parser.add_argument("--material", action="append", default=[])
+    parser.add_argument("--span", action="append", nargs=2, metavar=("FROM", "TO"))
+    parser.add_argument("--at", action="append", type=fraction)
+    parser.add_argument("--save-blend", action="store_true", help="save an untrimmed bind-pose reference")
+    args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
+    try:
+        run(args)
+    except ValueError as e:
+        parser.error(str(e))
+
+
+if __name__ == "__main__":
+    main()

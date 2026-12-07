@@ -52,6 +52,22 @@ pub fn write(findings: &[Finding], depth: Depth, build: &str, vpk: &str) -> Stri
     t
 }
 
+pub fn write_bound(findings: &[Finding], depth: Depth, build: &str, vpk: &str, identity: &str) -> String {
+    format!("# magician lint-input/2 build={build} identity={identity}\n{}", write(findings, depth, build, vpk))
+}
+
+pub fn read_bound(text: &str, build: &str, identity: &str) -> Result<(Depth, Vec<Finding>), String> {
+    let header = format!("# magician lint-input/2 build={build} identity={identity}");
+    if text.lines().next() != Some(header.as_str()) {
+        return Err("the findings do not match this artifact, baseline, toolchain, or lint policy and sources; run lint again or omit --findings".into());
+    }
+    let report = text.lines().find_map(|l| l.strip_prefix("# magician findings depth=")).unwrap_or_default();
+    if !["deep", "light"].into_iter().any(|d| report.starts_with(&format!("{d} build={build} vpk="))) {
+        return Err("findings have an invalid depth or build header".into());
+    }
+    read(text)
+}
+
 /// Read a findings file back, each finding at the severity it was written with. A file from before findings carried
 /// one (three columns) reads each at its rule's severity, as that rule judges its message. The name comes from the
 /// rule catalogue; an unknown code or severity is refused (the file is from a newer or different Magician).

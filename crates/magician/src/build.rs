@@ -147,6 +147,56 @@ pub fn image_list(psds: &[String]) -> String {
     t
 }
 
+/// A temporary compiler input in a directory owned by this build, inside the addon's
+/// virtual content root where the CSDK can resolve `{images}`.
+pub struct GeneratedImageList {
+    pub source: PathBuf,
+    output: PathBuf,
+}
+
+impl GeneratedImageList {
+    pub fn create(content: &Path, game: &Path, sources: &Sources) -> std::io::Result<Option<Self>> {
+        let lists: Vec<String> = sources.roots.iter().filter(|r| r.ends_with(".vdata"))
+            .filter_map(|r| std::fs::read_to_string(content.join(native(r))).ok())
+            .filter(|text| text.contains("panorama_image_list")).collect();
+        let missing: Vec<_> = sources.loose_psds.iter().filter(|p| {
+            let entry = format!("\"file://{{images}}/{}\"", p.trim_start_matches("panorama/images/"));
+            !lists.iter().any(|list| list.contains(&entry))
+        }).cloned().collect();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(content.join("panorama"))?;
+        for n in 0.. {
+            let rel = format!("panorama/_magician_build_{n}");
+            let stage = content.join(&rel);
+            let game_stage = game.join(&rel);
+            if game_stage.symlink_metadata().is_ok() {
+                continue;
+            }
+            match std::fs::create_dir(&stage) {
+                Ok(()) => {
+                    let guard = Self { source: stage.join("image_list.vdata"), output: game_stage.join("image_list.vdata_c") };
+                    std::fs::write(&guard.source, image_list(&missing))?;
+                    return Ok(Some(guard));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Drop for GeneratedImageList {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.source);
+        let _ = std::fs::remove_file(&self.output);
+        if let Some(dir) = self.source.parent() { let _ = std::fs::remove_dir(dir); }
+        if let Some(dir) = self.output.parent() { let _ = std::fs::remove_dir(dir); }
+    }
+}
+
 /// The content-tree source a compiled output came from, if it still exists (`lint::sources`, shared with M032).
 pub fn source_of(out: &str, all: &HashSet<String>) -> Option<String> {
     lint::sources::source_of(out, all)
@@ -490,26 +540,81 @@ pub fn state_dir(csdk: &Path, addon: &str) -> PathBuf {
     csdk.join("game").join(STATE_DIR).join(addon)
 }
 
-/// Fingerprint of a file list: each path with its size and modification time, in path order, folded with
-/// `extra` (the compiler's identity). Changing, adding, removing or touching any file changes it.
-pub fn tree_fingerprint(root: &Path, rels: &[String], extra: &str) -> u64 {
+/// Fingerprint the paths and bytes (including the inputs the compiler opens indirectly).
+pub fn tree_fingerprint(root: &Path, rels: &[String], extra: &str) -> std::io::Result<String> {
     let mut sorted: Vec<&String> = rels.iter().collect();
     sorted.sort();
-    let mut h = lint::cache::hash64(extra.as_bytes(), 7);
+    let mut h = grade::sha256::Sha256::new();
+    h.update(b"magician.build/2\0");
+    h.update(extra.as_bytes());
     for r in sorted {
-        let (len, t) = std::fs::metadata(root.join(native(r)))
-            .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())))
-            .unwrap_or((u64::MAX, 0));
-        h = lint::cache::hash64(format!("{r}|{len}|{t}").as_bytes(), h);
+        h.update(&(r.len() as u64).to_le_bytes());
+        h.update(r.as_bytes());
+        h.update(grade::sha256::file(&root.join(native(r)))?.as_bytes());
     }
-    h
+    Ok(h.hex())
 }
 
-/// A file's size and modification time as text (a compiler binary's identity for the stamp).
-pub fn file_id(p: &Path) -> String {
-    match std::fs::metadata(p) {
-        Ok(m) => format!("{}:{}:{}", p.display(), m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())),
-        Err(_) => format!("{}:none", p.display()),
+/// Include the compiler's colocated libraries, since the executable delegates to them.
+pub fn compiler_id(rc: &Path) -> std::io::Result<String> {
+    let dir = rc.parent().unwrap_or_else(|| Path::new("."));
+    let mut inputs = vec![rc.file_name().unwrap_or_default().to_string_lossy().into_owned()];
+    for entry in std::fs::read_dir(dir)? {
+        let p = entry?.path();
+        if p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dll")) && p.is_file() {
+            inputs.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        }
+    }
+    tree_fingerprint(dir, &inputs, &rc.to_string_lossy())
+}
+
+#[cfg(test)]
+mod image_list_regression {
+    use super::*;
+
+    #[test]
+    fn temporary_list_only_names_unlisted_psds_and_never_deletes_an_artist_file() {
+        let area = std::env::temp_dir().join(format!("magician-image-list-test-{}", std::process::id()));
+        let (content, game) = (area.join("content"), area.join("game"));
+        std::fs::create_dir_all(content.join("panorama")).unwrap();
+        std::fs::create_dir_all(game.join("panorama")).unwrap();
+        let artist = "panorama/_magician_image_list.vdata";
+        let first = "panorama/images/first.psd";
+        let second = "panorama/images/second.psd";
+        let orig = image_list(&[first.into()]);
+        std::fs::write(content.join(artist), &orig).unwrap();
+        let outputs = "panorama/_magician_build_0/image_list.vdata_c";
+        std::fs::create_dir_all(game.join("panorama/_magician_build_0")).unwrap();
+        std::fs::write(game.join(outputs), b"unrelated").unwrap();
+        let roots = classify(&[first.into(), second.into(), artist.into()]);
+        let tmp = GeneratedImageList::create(&content, &game, &roots).unwrap().unwrap();
+        let made = std::fs::read_to_string(&tmp.source).unwrap();
+        assert!(!made.contains("first.psd") && made.contains("second.psd"));
+        std::fs::create_dir_all(tmp.output.parent().unwrap()).unwrap();
+        std::fs::write(&tmp.output, b"fixture compiler output").unwrap();
+        let paths = (tmp.source.clone(), tmp.output.clone());
+        drop(tmp);
+        assert!(!paths.0.exists() && !paths.1.exists());
+        assert_eq!(std::fs::read_to_string(content.join(artist)).unwrap(), orig);
+        assert_eq!(std::fs::read(game.join(outputs)).unwrap(), b"unrelated");
+        let _ = std::fs::remove_dir_all(area);
+    }
+
+    #[test]
+    fn equal_size_and_timestamp_edits_change_the_compile_identity() {
+        let area = std::env::temp_dir().join(format!("magician-build-content-test-{}", std::process::id()));
+        std::fs::create_dir_all(&area).unwrap();
+        let leaf = "resourcecompiler.dll".to_string();
+        let file = area.join(&leaf);
+        std::fs::write(&file, b"ab").unwrap();
+        let original = file.metadata().unwrap().modified().unwrap();
+        let before = tree_fingerprint(&area, std::slice::from_ref(&leaf), "").unwrap();
+        std::fs::write(&file, b"cd").unwrap();
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(original)).unwrap();
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), original);
+        assert_ne!(tree_fingerprint(&area, &[leaf], "").unwrap(), before);
+        let _ = std::fs::remove_dir_all(area);
     }
 }
 

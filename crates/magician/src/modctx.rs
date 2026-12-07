@@ -32,11 +32,41 @@ pub struct ModCtx {
     pub text: String,
     /// How the `mod.toml` was found: `--mod`, or `the nearest mod.toml above <folder>`.
     pub found: String,
+    pub(crate) paks: Option<Vec<String>>,
+}
+
+#[derive(Default)]
+pub struct Authoring {
+    pub tools: Vec<String>,
+    pub inputs: Vec<String>,
+    pub steps: Vec<String>,
+    pub outputs: Vec<String>,
+    pub pins: Vec<String>,
 }
 
 /// The nearest `mod.toml` at or above `start`.
 pub fn find_upward(start: &Path) -> Option<PathBuf> {
     start.ancestors().map(|d| d.join(MANIFEST)).find(|p| p.is_file())
+}
+
+pub fn cmd_project(args: &[String]) -> crate::R {
+    use crate::jsonout::Obj;
+    let ctx = match crate::flag(args, "--mod") {
+        Some(path) => ModCtx::load(Path::new(&path), "--mod")?,
+        None => ModCtx::discover_checked()?.ok_or("there is no mod.toml at or above the working directory")?,
+    };
+    let paks: Vec<String> = ctx.own_paks().iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
+    let slug = ctx.label();
+    let owners = ctx.owners();
+    if crate::json_mode() {
+        outln!("{}", Obj::new().str("schema", "magician.project/1").str("slug", &slug)
+            .str("owner", &slug.replace('-', "_")).strs("owners", &owners)
+            .opt_str("hero", ctx.hero().as_deref()).strs("paks", &paks).build());
+    } else {
+        say!("{slug}\t{}", ctx.toml.display());
+        for p in paks { say!("pak\t{p}"); }
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 impl ModCtx {
@@ -51,17 +81,25 @@ impl ModCtx {
             ));
         }
         let text = std::fs::read_to_string(&toml).map_err(|e| format!("{}: {e}{}", toml.display(), if path.is_dir() { " (a mod's folder holds its mod.toml; `magician init` writes one)" } else { "" }))?;
+        let paks = grade::manifest::string_list(&text, "mod", "paks").map_err(|e| format!("{}: {e}", toml.display()))?;
+        if paks.as_ref().is_some_and(|paks| paks.is_empty() || paks.iter().any(|p| p.trim().is_empty() || p.contains(['\0', '\r', '\n']))) {
+            return Err(format!("{}: [mod] paks requires at least one nonempty archive path", toml.display()));
+        }
         let toml = std::path::absolute(&toml).unwrap_or(toml);
         let dir = toml.parent().map(Path::to_path_buf).unwrap_or_default();
-        Ok(ModCtx { toml, dir, text, found: found.to_string() })
+        Ok(ModCtx { toml, dir, text, found: found.to_string(), paks })
     }
 
     /// The mod of the working folder, if there is one.
     pub fn discover() -> Option<ModCtx> {
-        let cwd = std::env::current_dir().ok()?;
-        let toml = find_upward(&cwd)?;
+        Self::discover_checked().ok().flatten()
+    }
+
+    pub fn discover_checked() -> Result<Option<ModCtx>, String> {
+        let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
+        let Some(toml) = find_upward(&cwd) else { return Ok(None) };
         let how = if toml.parent() == Some(cwd.as_path()) { "the mod.toml in this folder".to_string() } else { format!("the nearest mod.toml above {}", cwd.display()) };
-        ModCtx::load(&toml, &how).ok()
+        ModCtx::load(&toml, &how).map(Some)
     }
 
     pub fn slug(&self) -> Option<String> {
@@ -86,8 +124,13 @@ impl ModCtx {
         grade::manifest::proven(&self.text)
     }
 
+    pub fn authoring(&self) -> Result<Authoring, String> {
+        let list = |key| grade::manifest::string_list(&self.text, "authoring", key).map(|v| v.unwrap_or_default());
+        Ok(Authoring { tools: list("tools")?, inputs: list("inputs")?, steps: list("steps")?, outputs: list("outputs")?, pins: list("pins")? })
+    }
+
     /// A path a `mod.toml` names, relative to its folder.
-    fn rel(&self, p: &str) -> PathBuf {
+    pub(crate) fn rel(&self, p: &str) -> PathBuf {
         let p = Path::new(p);
         if p.is_absolute() { p.to_path_buf() } else { self.dir.join(crate::build::native(&p.to_string_lossy().replace('\\', "/"))) }
     }
@@ -95,8 +138,7 @@ impl ModCtx {
     /// The paks the mod itself names or holds: `[mod] paks`, else the `pakNN_dir.vpk` beside its `mod.toml`. A pak
     /// `[mod] paks` names that is not there is listed all the same (the command reading it says so).
     pub fn own_paks(&self) -> Vec<Found> {
-        let listed = grade::manifest::list(&self.text, "mod", "paks");
-        if !listed.is_empty() {
+        if let Some(listed) = &self.paks {
             return listed.iter().map(|p| Found { path: self.rel(p), source: "[mod] paks in mod.toml".into() }).collect();
         }
         let mut here: Vec<PathBuf> = std::fs::read_dir(&self.dir)
@@ -239,7 +281,7 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
     let given_toml = if TOML_MOD.contains(&cmd) { crate::flag(&a, "--mod") } else { None };
     let ctx = match &given_toml {
         Some(t) => Some(ModCtx::load(Path::new(t), "--mod")?),
-        None => ModCtx::discover(),
+        None => ModCtx::discover_checked()?,
     };
     let needs = match cmd {
         "scene" => matches!(pos.first().map(String::as_str), Some("check" | "install")) && pos.len() == 1,
@@ -284,10 +326,6 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
             if paks.is_empty() {
                 return Err(no_pak(false));
             }
-            if paks.len() > 1 && has(&a, "--json") {
-                let names: Vec<String> = paks.iter().map(|p| p.path.display().to_string()).collect();
-                return Err(Stop::Usage(format!("{} has {} paks and --json is one document per lint: name one ({})", ctx.label(), paks.len(), names.join(", "))));
-            }
             let mut extra: Vec<String> = Vec::new();
             if !has(&a, "--allow") && !has(&a, "--addon-root") {
                 for f in crate::paths::mod_allowances(&ctx.toml, &ctx.text, csdk.as_deref()).0 {
@@ -295,16 +333,12 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
                     extra.extend(["--allow".into(), s(&f.path)]);
                 }
             }
-            Ok(paks
-                .iter()
-                .map(|p| {
-                    tell("pak", p);
-                    let mut v = vec![a[0].clone(), s(&p.path)];
-                    v.extend(a[1..].iter().cloned());
-                    v.extend(extra.iter().cloned());
-                    v
-                })
-                .collect())
+            for p in &paks {
+                tell("pak", p);
+            }
+            a.extend(paks.iter().map(|p| s(&p.path)));
+            a.extend(extra);
+            Ok(vec![a])
         }
         "ls" => {
             let paks = ctx.paks(game.as_deref());
@@ -351,7 +385,9 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
                 // other bytes; with none, the newest baseline older than the installed build, as patchday does.
                 let bytes = crate::proofs::mod_bytes(&ctx, game.as_deref()).map_err(Stop::Usage)?;
                 let ledger = crate::proofs::Ledger::for_toml(&ctx.toml).map_err(Stop::Usage)?;
-                let b = crate::proofs::Binding::of(&ledger, &ctx.proven(), &crate::proofs::shas(&bytes));
+                let paks: Vec<_> = ctx.paks(game.as_deref()).into_iter().map(|p| p.path).collect();
+                let effective = ledger.has_effective().then(|| crate::proofs::effective_for_paths(&paks, game.as_deref(), ctx.hero().as_deref()).ok()).flatten();
+                let b = crate::proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_deref());
                 let installed = game.as_deref().and_then(|g| crate::game_build(g).ok());
                 let note = b.unbound_note();
                 let from = match (b.last(), &installed) {
@@ -400,20 +436,10 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
             if paks.is_empty() {
                 return Err(no_pak(true));
             }
-            Ok(paks
-                .iter()
-                .map(|p| {
-                    tell("pak", p);
-                    let mut v = vec![a[0].clone(), s(&p.path)];
-                    v.extend(a[1..].iter().cloned());
-                    if !has(&a, "--mod") {
-                        let owner = ctx.owner_for(&p.path, game.as_deref());
-                        errln!("magician:   for {owner} (its ledger owner)");
-                        v.extend(["--mod".into(), owner]);
-                    }
-                    v
-                })
-                .collect())
+            for p in &paks { tell("pak", p); }
+            if !has(&a, "--project") { a.extend(["--project".into(), s(&ctx.toml)]); }
+            a.extend(paks.iter().map(|p| s(&p.path)));
+            Ok(vec![a])
         }
         "uninstall" => {
             let ledger = game.as_deref().map(|g| install::read_installed(&install::Paths { citadel: g.join("citadel") }.ledger())).unwrap_or_default();

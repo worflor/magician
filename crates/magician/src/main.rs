@@ -69,6 +69,8 @@ mod patchday;
 mod paths;
 mod progress;
 mod proofs;
+mod rehearse;
+mod resources;
 mod scene;
 mod style;
 mod update;
@@ -154,7 +156,8 @@ Every other command:
   magician refs <vpk> <path>                    what a compiled resource depends on, and whether each resolves (a path
                                                 in a pak, here and for dump, mesh and cloth, can be given as its source:
                                                 models/x.vmdl for models/x.vmdl_c)
-  magician dump <vpk> <path> [--block TAG]      a compiled file's KV3 or text block (DATA by default), or a texture header
+  magician dump <vpk> <path> [--block TAG | --hitboxes]
+                                                a compiled resource block, texture header or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
   magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
   magician corpus [--game DIR] [--out FILE]     calibrate the rules on Valve's own content: how often each calibrated
@@ -182,7 +185,7 @@ Every other command:
                                                 Valve's model at the same path
   magician cache [stats|clear]                  the findings cache (MAGICIAN_CACHE, else the platform's cache folder;
                                                 `magician paths` shows it); any command takes --no-cache
-  magician lint <mod.vpk> [--baseline FILE] [--built-against FILE] [--allow FILE]... [--deep] [--timings]
+  magician lint <mod.vpk>... [--baseline FILE] [--built-against FILE] [--allow FILE]... [--deep] [--timings]
                 [--findings-out FILE] [--json-out FILE] [--sources DIR]... [--addon-root DIR] [--users FILE] [--json]
                                                 check a mod against a game build (exit 1 on errors); --findings-out
                                                 writes the run down for a grade to judge (what release does); --json
@@ -214,8 +217,14 @@ Every other command:
                                                 (`rules M062`, `rules floating-shell`) shows only that rule
   magician footprint <hero> [--list]            everything a hero is made of, from the game's own data (needs the
                                                 Source 2 Viewer CLI; the first run on a build decompiles, about 30 s)
+  magician heroes [<hero>...] [--json]           the installed build's hero table and resolved model paths
+  magician project [--mod mod.toml] [--json]     the project's declared identity, owners and local archives
+  magician inspect [--mod mod.toml] [--part NAME] [--over MOD] [--json]
+                                                inspect a material path or a mesh of the effective hero
+  magician rehearse [--mod mod.toml] [--part NAME] [--over MOD]... --out DIR
+                                                render selected parts on stock or with each supplied mod overlay
   magician grade <pak>... [--hero <hero> | --mod <mod.toml>] [--target BUILD] [--light | --findings FILE] [--allow FILE]...
-                [--addon-root DIR]... [--scene-root DIR]... [--gate] [--json] [--record-out FILE] [--baseline FILE]
+                [--sources DIR]... [--addon-root DIR]... [--scene-root DIR]... [--gate] [--json] [--record-out FILE] [--baseline FILE]
                 [--users FILE]                  grade a hero mod (every pak it ships, together; the lower pak number wins
                                                 a shared path): what kind of mod it is and which of the hero's look,
                                                 effects and sound it makes its own, broken (lint errors), fair play
@@ -233,7 +242,7 @@ Every other command:
   magician policy [--policy FILE]               every judgement value in force (fair-play limits, allowance limits,
                                                 gate, weights, group lines, identity, coverage), where each came from, and
                                                 the fingerprint a grade records
-  magician install <pakNN_dir.vpk> [--as pakNN_dir.vpk] [--mod NAME] [--force] [--holder NAME] [--ignore-game]
+  magician install <pakNN_dir.vpk>... [--as pakNN_dir.vpk] [--mod NAME] [--project mod.toml] [--force] [--holder NAME] [--ignore-game]
                                                 lint (with lint's options), back up gameinfo.gi, add the addons search
                                                 path (idempotent), copy the VPK into game/citadel/addons (ledger-tracked,
                                                 with the mod it is for); refuses to replace another mod's pak of the same
@@ -331,9 +340,8 @@ Every other command:
                                                 it compiles to), the images it was compiled from, and the names no Valve
                                                 material of its shader sets (M150). A material is a file (x.vmat,
                                                 x.vmat_c), <pak.vpk>:<path>, or valve:<path> (the installed game's)
-  magician material diff <a> [<b> | --against valve] [--verbose] [--json]
-                                                two materials side by side in the compiled material's terms (a source's
-                                                inputs as the slots they fill), or one against Valve's at its own path;
+  magician material diff <a> [<b> | --against valve] [--mode authored|layout|pixels] [--verbose] [--json]
+                                                compare source values, compiled slots, or decoded texture mips;
                                                 exit 0 when nothing differs, 1 when something does
   magician material export <material> [--out FILE]
                                                 a portable preset of the setup (shader, features, parameters, inputs
@@ -407,7 +415,7 @@ use cli::{Shared, Takers};
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
     "doctor", "new", "init", "check", "baseline", "index", "corpus", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
-    "drift", "patchday", "prove", "paths", "csdk", "material",
+    "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse",
 ];
 
 /// The options several commands take, declared once: the usage text's section on them and every command's help are
@@ -423,7 +431,7 @@ const SHARED: &[Shared] = &[
     },
     Shared { name: "--game", value: "DIR", takers: Takers::Only(GAME_TAKERS), what: "Deadlock's game folder (Locations, below)" },
     Shared { name: "--csdk", value: "DIR", takers: Takers::Only(&["doctor", "new", "check", "lint", "grade", "build", "release", "sign", "paths", "csdk", "material"]), what: "Valve's CSDK, for its addons and its compiler (Locations, below)" },
-    Shared { name: "--vrf", value: "FILE", takers: Takers::Only(&["doctor", "check", "index", "footprint", "grade", "patchday", "paths"]), what: "the Source 2 Viewer CLI (Locations, below)" },
+    Shared { name: "--vrf", value: "FILE", takers: Takers::Only(&["doctor", "check", "index", "footprint", "grade", "patchday", "paths", "rehearse"]), what: "the Source 2 Viewer CLI (Locations, below)" },
     Shared { name: "--source", value: "LOCATION", takers: Takers::Only(&["doctor", "update", "paths"]), what: "where a release is, for the update check (`magician help update`; Locations, below)" },
 ];
 
@@ -521,6 +529,10 @@ fn dispatch(args: &[String]) -> R {
         Some("rules") => cmd_rules(&args[1..]),
         Some("scan") => cmd_scan(&args[1..]),
         Some("footprint") => cmd_footprint(&args[1..]),
+        Some("heroes") => cmd_heroes(&args[1..]),
+        Some("project") => modctx::cmd_project(&args[1..]),
+        Some("inspect") => rehearse::inspect(&args[1..]),
+        Some("rehearse") => rehearse::rehearse(&args[1..]),
         Some("grade") => cmd_grade(&args[1..]),
         Some("rubric") => cmd_rubric(&args[1..]),
         Some("policy") => cmd_policy(&args[1..]),
@@ -653,13 +665,13 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
     "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
-    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
+    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
@@ -769,7 +781,7 @@ fn cmd_paths(args: &[String]) -> R {
     // The mod: --mod, else the one of this folder. Every answer a bare verb would take from it, with its source.
     let ctx = match flag(args, "--mod") {
         Some(m) => Some(modctx::ModCtx::load(Path::new(&m), "--mod")?),
-        None => modctx::ModCtx::discover(),
+        None => modctx::ModCtx::discover_checked()?,
     };
     if let Some(m) = ctx {
         say!("mod\t{}\t{}", m.toml.display(), m.found);
@@ -981,6 +993,22 @@ fn cmd_dump(args: &[String]) -> R {
     let path = &pak_path(&|x| v.find(x).is_some(), p.get(1).ok_or("dump <vpk> <path> [--block TAG]")?);
     let e = v.find(path).ok_or_else(|| not_in(path, vp))?;
     let data = v.read(e).map_err(|e| e.to_string())?;
+    if args.iter().any(|a| a == "--hitboxes") {
+        let model = mesh::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+        let set = if model.hitboxes.iter().any(|h| h.set == "default") { "default" } else {
+            model.hitboxes.first().map_or("", |h| h.set.as_str())
+        };
+        let boxes = model.hitboxes.iter().filter(|h| h.set == set).map(|h| {
+            use mesh::model::HitboxKind;
+            let kind = match h.kind() { HitboxKind::Box => "box", HitboxKind::Sphere => "sphere", HitboxKind::Capsule => "capsule" };
+            let finite = |a: [f32; 3]| jsonout::arr(a.iter().map(|n| if n.is_finite() { n.to_string() } else { "null".into() }));
+            jsonout::Obj::new().str("name", &h.name).str("bone", &h.bone).str("kind", kind)
+                .raw("min", finite(h.min)).raw("max", finite(h.max))
+                .raw("radius", if h.radius.is_finite() { h.radius.to_string() } else { "null".into() }).build()
+        });
+        outln!("{}", jsonout::Obj::new().str("schema", "magician.hitboxes/1").str("model", path).str("set", set).raw("hitboxes", jsonout::arr(boxes)).build());
+        return Ok(ExitCode::SUCCESS);
+    }
     if path.ends_with(".vtex_c") {
         if let Some(t) = resource::texture::info(&data) {
             say!("{path}: {}x{}x{} {} (format {}, {} mips, flags {:#x}, {} bytes)", t.width, t.height, t.depth, t.format_name(), t.format, t.mips, t.flags, data.len());
@@ -1353,7 +1381,7 @@ fn load_base(args: &[String]) -> Result<Baseline, String> {
 /// relative, lowercase paths: what M032 checks compiled files against. `None` when none is given.
 fn content_trees(args: &[String]) -> Result<Option<std::collections::HashSet<String>>, String> {
     let mut dirs: Vec<String> = flags(args, "--sources");
-    dirs.extend(flag(args, "--addon-root"));
+    dirs.extend(flags(args, "--addon-root"));
     if dirs.is_empty() {
         return Ok(None);
     }
@@ -1373,6 +1401,10 @@ fn lint_vpk(path: &Path, args: &[String]) -> R {
 
 /// `lint`'s work, without printing the findings (`--findings-out` and `--json-out` are still written).
 pub(crate) fn lint_run(path: &Path, args: &[String]) -> Result<LintOut, Stop> {
+    lint_group(&[path.to_path_buf()], args)
+}
+
+pub(crate) fn lint_group(paks: &[PathBuf], args: &[String]) -> Result<LintOut, Stop> {
     // The limits the run judges by: read first, so a policy that does not read stops the run before anything else.
     let policy = load_policy(args)?;
     // the whole run, setup included: the total is what a caller waits for
@@ -1391,22 +1423,24 @@ pub(crate) fn lint_run(path: &Path, args: &[String]) -> Result<LintOut, Stop> {
             gf.addon_sources = content_trees(args)?;
             Ok((base, gf))
         },
-        || -> Result<Vec<ModFile>, String> {
-            let v = open(path)?;
-            ModFile::from_vpk(&v).map_err(|e| format!("{}: {e}", path.display()))
-        },
+        || resources::View::open(paks),
     );
     let (base, gf) = game_side?;
-    let files = mod_side?;
+    let view = mod_side?;
+    let files = view.files;
     mark("game side + mod files", &mut setup);
     let then = flag(args, "--built-against").map(Baseline::load).transpose()?;
-    let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    say!("lint {} against build {} ({} files)", path.display(), base.build, files.len());
+    let names = view.archives.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+    say!("lint {names} against build {} ({} effective files)", base.build, files.len());
+    for shadowed in &view.shadowed {
+        say!("  shadowed: {shadowed}");
+    }
     let originals = original_refs(&files, args)?;
     let shipped: std::collections::HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
     mark("originals' references", &mut setup);
     let deep = args.iter().any(|a| a == "--deep");
-    let mut f = lint::lint(&Input { vpk_name: name, files, base: Some(&base), built_against: then.as_ref(), original_refs: &originals, game: Some(&gf), deep, fair_play: &policy.fair_play });
+    let mut f: Vec<_> = view.archives.iter().flat_map(|a| a.diagnostics.iter().cloned()).collect();
+    f.extend(lint::lint_resources(&Input { vpk_name: names.clone(), files, base: Some(&base), built_against: then.as_ref(), original_refs: &originals, game: Some(&gf), deep, fair_play: &policy.fair_play }));
     // Fair play is lenient unless the policy enforces it: its findings are warnings, so lint, build and install don't
     // stop on them alone.
     grade::compliance::set_severities(&mut f, &policy);
@@ -1427,14 +1461,18 @@ pub(crate) fn lint_run(path: &Path, args: &[String]) -> Result<LintOut, Stop> {
         say!("mesh family: cheap checks only (budgets, LODs, materials); `--deep` (run by `magician release`) or `magician mesh` for the geometry");
     }
     if let Some(out) = flag(args, "--findings-out") {
-        let vpk_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let text = lint::report::write(&f, lint::report::Depth::from_flag(deep), &base.build, &vpk_name);
+        let [pak] = paks else { return Err("--findings-out needs one input archive".into()) };
+        if then.is_some() || flag(args, "--users").is_some() {
+            return Err("--findings-out uses the current baseline and its default users index, as grade does".into());
+        }
+        let identity = findings_identity(&base, &policy, pak, gf.addon_sources.as_ref())?;
+        let text = lint::report::write_bound(&f, lint::report::Depth::from_flag(deep), &base.build, &names, &identity);
         write_output("--findings-out", &out, &text)?;
     }
     let default_allow = flag(args, "--addon-root").map(|r| PathBuf::from(r).join("magician.allow"));
     let allowances = load_allowances(args, default_allow)?;
     let json_out = flag(args, "--json-out");
-    apply_allowances(f, &allowances, deep, &shipped, &base.build, &name_for_json(path), json_out.as_deref())
+    apply_allowances(f, &allowances, deep, &shipped, &base.build, &names, json_out.as_deref())
 }
 
 fn name_for_json(path: &Path) -> String {
@@ -1673,7 +1711,10 @@ fn cmd_witness(args: &[String]) -> R {
 
 fn cmd_lint(args: &[String]) -> R {
     let p = positional(args);
-    lint_vpk(Path::new(p.first().ok_or("lint <mod.vpk>")?), args)
+    if p.is_empty() {
+        return Err("lint <mod.vpk>...".into());
+    }
+    print_lint(&lint_group(&p.iter().map(PathBuf::from).collect::<Vec<_>>(), args)?)
 }
 
 fn cmd_pack(args: &[String]) -> R {
@@ -1885,6 +1926,23 @@ fn hero_key(arg: &str, args: &[String]) -> Result<String, Stop> {
     }
 }
 
+fn cmd_heroes(args: &[String]) -> R {
+    let game = game_dir(args)?;
+    let build = game_build(&game)?;
+    let heroes = heroes::Heroes::from_game(&game)?;
+    let requested = positional(args);
+    let rows: Vec<_> = if requested.is_empty() { heroes.list.iter().collect() }
+        else { requested.iter().map(|name| heroes.resolve(name)).collect::<Result<_, _>>()? };
+    if json_mode() {
+        let entries = jsonout::arr(rows.iter().map(|h| jsonout::Obj::new().str("key", &h.key).str("name", &h.name)
+            .str("model", &h.model).bool("playable", h.playable).build()));
+        outln!("{}", jsonout::Obj::new().str("schema", "magician.heroes/1").str("build", &build).raw("heroes", entries).build());
+    } else {
+        for h in rows { say!("{}\t{}\t{}", h.key, h.name, h.model); }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_footprint(args: &[String]) -> R {
     let p = positional(args);
     let hero = hero_key(p.first().ok_or("footprint <hero>")?, args)?;
@@ -1903,7 +1961,8 @@ fn cmd_footprint(args: &[String]) -> R {
     }
     if flag(args, "--list").is_some() || args.iter().any(|a| a == "--list") {
         for i in &fp.items {
-            say!("{}	{}	{}", i.cat.label(), i.group, i.path);
+            let via = fp.attribution.get(&i.path).map(|p| format!("\tvia {p}")).unwrap_or_default();
+            say!("{}	{}	{}{via}", i.cat.label(), i.group, i.path);
         }
     }
     say!("{} files", fp.items.len());
@@ -1979,11 +2038,6 @@ fn cmd_policy(args: &[String]) -> R {
 }
 
 /// A pak's slot number for "the lower pak number wins": pak06 before pak12; any other name after them, in given order.
-fn slot(p: &Path) -> u32 {
-    let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    n.strip_prefix("pak").and_then(|r| r.get(..2)).and_then(|d| d.parse().ok()).unwrap_or(100)
-}
-
 /// The allowances a grade honours: every `--allow FILE` and the `magician.allow` of every `--addon-root DIR`; with
 /// neither, the mod's own files found from its `mod.toml` (`paths::mod_allowances`). Returns the allowances and one
 /// line per file read (name, SHA-256, where it was found) for the record, or one line saying none was found and where
@@ -2044,6 +2098,31 @@ fn baseline_fingerprint(base: &Baseline) -> Result<String, String> {
     Ok(h.hex())
 }
 
+fn findings_identity(base: &Baseline, policy: &grade::Policy, pak: &Path, sources: Option<&std::collections::HashSet<String>>) -> Result<String, String> {
+    let mut h = grade::sha256::Sha256::new();
+    let pak_sha = grade::sha256::file(pak).map_err(|e| format!("{}: {e}", pak.display()))?;
+    let stamp = update::Release::this_build();
+    h.update(format!("{}\n{}\n{}\n{}\n{}\n{}\n", cli::version(), stamp.lint_fingerprint.as_deref().unwrap_or(""), name_for_json(pak), pak_sha, baseline_fingerprint(base)?, policy.fingerprint()).as_bytes());
+    for name in ["users.tsv", "bone_users.tsv", "attachment_users.tsv", "particle_classes.tsv", "material_params.tsv"] {
+        let p = users_index_path(&base.build).with_file_name(name);
+        match grade::sha256::file(&p) {
+            Ok(s) => h.update(s.as_bytes()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => h.update(b"-"),
+            Err(e) => return Err(format!("{}: {e}", p.display())),
+        }
+    }
+    if let Some(sources) = sources {
+        h.update(b"\0sources\0");
+        let mut sorted: Vec<_> = sources.iter().collect();
+        sorted.sort_unstable();
+        for path in sorted {
+            h.update(&(path.len() as u64).to_le_bytes());
+            h.update(path.as_bytes());
+        }
+    }
+    Ok(h.hex())
+}
+
 /// `magician grade`: what one mod (every pak it ships) makes its own of the hero, identity, broken, fair play,
 /// freshness, rights and the release gate, as a label and a record. Exit 0 whatever the grade (it is information); with `--gate`, exit 1 when the
 /// release gate has a blocker.
@@ -2083,7 +2162,7 @@ pub(crate) struct GradeOut {
 pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     let usage = "grade <pak>... [--hero HERO | --mod mod.toml] [--target BUILD] [--light | --findings FILE] [--allow FILE]... [--addon-root DIR]... [--scene-root DIR]... [--gate] [--json]";
     let policy = load_policy(args)?;
-    let mut paks: Vec<PathBuf> = positional(args).iter().map(PathBuf::from).collect();
+    let paks: Vec<PathBuf> = positional(args).iter().map(PathBuf::from).collect();
     if paks.is_empty() {
         return Err(usage.into());
     }
@@ -2105,25 +2184,12 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     let rights = grade::record::Rights::parse(grade::manifest::string(t, "rights", "state").as_deref())?;
 
     // Every pak of the mod as one: where two ship a path, the lower pak number wins, as in game.
-    paks.sort_by_key(|p| slot(p));
-    let mut files: Vec<ModFile> = Vec::new();
-    let mut owner: std::collections::BTreeMap<String, String> = Default::default();
-    let mut shadowed: Vec<String> = Vec::new();
+    let view = resources::View::open(&paks)?;
+    let files = view.files;
+    let shadowed = view.shadowed;
     let mut pak_records = Vec::new();
-    for p in &paks {
-        let v = open(p)?;
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let these = ModFile::from_vpk(&v).map_err(|e| e.to_string())?;
-        pak_records.push(grade::record::Pak { name: name.clone(), sha256: grade::sha256::file(p).map_err(|e| format!("{}: {e}", p.display()))?, files: these.len() });
-        for f in these {
-            match owner.get(&f.path) {
-                Some(w) => shadowed.push(format!("{} ({w} wins over {name})", f.path)),
-                None => {
-                    owner.insert(f.path.clone(), name.clone());
-                    files.push(f);
-                }
-            }
-        }
+    for a in &view.archives {
+        pak_records.push(grade::record::Pak { name: a.name.clone(), sha256: grade::sha256::file(&a.path).map_err(|e| format!("{}: {e}", a.path.display()))?, files: a.len });
     }
     let first_name = pak_records.first().map(|p| p.name.clone()).unwrap_or_default();
     let base = load_base(args)?;
@@ -2140,14 +2206,17 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
                 return Err("--findings is one pak's lint run; to grade several paks, let grade lint them together".into());
             }
             let text = std::fs::read_to_string(&ff).map_err(|e| format!("{ff}: {e}"))?;
-            let (d, f) = lint::report::read(&text).map_err(|e| format!("{ff}: {e}"))?;
+            let identity = findings_identity(&base, &policy, &paks[0], content_trees(args)?.as_ref())?;
+            let (d, f) = lint::report::read_bound(&text, &base.build, &identity).map_err(|e| format!("{ff}: {e}"))?;
             let name = Path::new(&ff).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             (f, d, format!("the release's own run, {name}"))
         }
         None => {
             let deep = !args.iter().any(|a| a == "--light");
-            let gf = game_files(args, &base.build)?;
-            let mut f = lint::lint(&Input { vpk_name: first_name.clone(), files: files.clone(), base: Some(&base), built_against: None, original_refs: &originals, game: Some(&gf), deep, fair_play: &policy.fair_play });
+            let mut gf = game_files(args, &base.build)?;
+            gf.addon_sources = content_trees(args)?;
+            let mut f: Vec<_> = view.archives.iter().flat_map(|a| a.diagnostics.iter().cloned()).collect();
+            f.extend(lint::lint_resources(&Input { vpk_name: first_name.clone(), files: files.clone(), base: Some(&base), built_against: None, original_refs: &originals, game: Some(&gf), deep, fair_play: &policy.fair_play }));
             grade::compliance::set_severities(&mut f, &policy);
             (f, lint::report::Depth::from_flag(deep), "linted here".to_string())
         }
@@ -2181,6 +2250,11 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     let ours_model = by_path.get(core.as_str()).filter(|_| paths.contains(&core)).map(|f| f.data.clone());
     let valve_model = lint::Game::read(&valve_game, &core);
     let model_materials = ours_model.as_deref().map(|m| grade::evidence::model_materials(m, &paths)).unwrap_or_default();
+    let declared_material = grade::manifest::string(t, "target", "material").map(|p| lint::deep::compiled(&p.replace('\\', "/")).to_ascii_lowercase());
+    let effective_model = ours_model.as_deref().or(valve_model.as_deref());
+    let part_material = declared_material.as_ref().filter(|p| paths.contains(*p) && effective_model
+        .and_then(|data| mesh::parse(data).ok()).is_some_and(|model| model.surfaces(0).0.iter()
+            .any(|s| lint::deep::compiled(&s.material).eq_ignore_ascii_case(p)))).cloned();
 
     // Identity: what kind of mod this is.
     let portrait: Vec<&grade::Item> = fp.by_cat(grade::footprint::Cat::UiArt).filter(|i| i.group == "ui" && !i.path.contains("/hero_names/") && !i.path.contains("/guns/")).collect();
@@ -2203,7 +2277,15 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         weapon_declared: grade::manifest::string(t, "mod", "kind").as_deref() == Some("weapon"),
         beyond_weapon: grade::identity::beyond_weapon(&fp, &paths),
     };
-    let identity = grade::identity::decide(&signals, &policy);
+    let mut identity = grade::identity::decide(&signals, &policy);
+    if let Some(part) = &part_material {
+        identity.evidence.push(("declared_part", format!("[target] material {part}: changed and drawn by the effective hero model")));
+    } else if signals.weapon_declared || declared_material.is_some() {
+        identity.evidence.push(("declared_part", match declared_material {
+            Some(part) => format!("[target] material {part}: a change on a visible draw could not be established"),
+            None => "weapon is the declared role; [target] material can identify the draw to verify".into(),
+        }));
+    }
     let material_slots = match (identity.kind, &valve_model) {
         (grade::identity::Kind::SameModel, Some(v)) => grade::evidence::material_slots(v, ours_model.as_deref(), &paths).ok(),
         _ => None,
@@ -2221,6 +2303,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         scene_maps: scene_maps.clone(),
         dropped_deps: lf.dropped_deps,
         material_slots,
+        part_material,
     };
     // Freshness is asked of these paks' bytes: the builds a recorded proof holds every one of them on (proofs.rs).
     let freshness = match &toml_path {
@@ -2229,8 +2312,11 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
             for problem in &ledger.problems {
                 errln!("magician: note: {}: {problem} (the line counts for nothing)", ledger.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
             }
-            let shas: Vec<String> = pak_records.iter().map(|p| p.sha256.clone()).collect();
-            let b = proofs::Binding::of(&ledger, &grade::manifest::proven(t), &shas);
+            let ctx = modctx::ModCtx::load(p, "--mod")?;
+            let ids = paks.iter().map(|path| proofs::named(path, &ctx.owner_for(path, Some(&game))))
+                .collect::<Result<Vec<_>, _>>()?;
+            let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks, Some(&game), Some(&hero))).transpose()?;
+            let b = proofs::Binding::for_effective(&ledger, &grade::manifest::proven(t), &ids, effective.as_deref());
             grade::record::Freshness::bound(&b.bound, &b.unbound(), &target)
         }
         None => grade::record::Freshness::new(&[], &target),
@@ -2425,7 +2511,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         };
         say!("{addon}: {}, {}{}{note}", kit.version.label(), kit.version.base(), kit.game_build.as_ref().map(|b| format!(", game files from build {b}")).unwrap_or_default());
     }
-    let mut sources = build::classify(&rels);
+    let sources = build::classify(&rels);
     // Nothing changed since the last good compile (same sources, same compiler, same outputs): resourcecompiler
     // would spend ~10 s starting up to report "up to date", so it isn't started. `--force-compile` runs it anyway.
     // build's own files live outside the game folder the CSDK launcher packs (build::STATE_DIR); an older build's are cleared
@@ -2434,17 +2520,34 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         let _ = std::fs::remove_file(game_out.join(f));
     }
     let stamp_path = state.join(build::BUILD_STAMP);
-    let in_fp = if compile { build::tree_fingerprint(&content, &rels, &build::file_id(&rc)) } else { 0 };
-    let up_to_date = compile
-        && !args.iter().any(|a| a == "--force-compile")
-        && std::fs::read_to_string(&stamp_path).is_ok_and(|t| {
-            let outs = build::compiled_outputs(&game_out);
-            t.trim() == format!("{in_fp:016x} {:016x}", build::tree_fingerprint(&game_out, &outs, "")) && !outs.is_empty()
-        });
+    let stamp_io = |e: std::io::Error| format!("{addon}: build fingerprint: {e}");
+    let source_fp = if compile { build::tree_fingerprint(&content, &rels, "").map_err(stamp_io)? } else { String::new() };
+    let compiler_fp = if compile { build::compiler_id(&rc).map_err(stamp_io)? } else { String::new() };
+    let stale_reason = if !compile {
+        None
+    } else if args.iter().any(|a| a == "--force-compile") {
+        Some("--force-compile was given")
+    } else if let Ok(stamp) = std::fs::read_to_string(&stamp_path) {
+        let fields: Vec<_> = stamp.split_whitespace().collect();
+        match fields.as_slice() {
+            ["3", previous, _, _] if *previous != source_fp => Some("source content changed"),
+            ["3", _, previous, _] if *previous != compiler_fp => Some("the compiler executable or one of its libraries changed"),
+            ["3", _, _, previous] => {
+                let outs = build::compiled_outputs(&game_out);
+                let intact = !outs.is_empty() && build::tree_fingerprint(&game_out, &outs, "").is_ok_and(|actual| actual == *previous);
+                if intact { None } else { Some("compiled output changed or is missing") }
+            }
+            _ => Some("the cached fingerprint predates content tracking"),
+        }
+    } else {
+        Some("there is no completed build fingerprint")
+    };
+    let up_to_date = compile && stale_reason.is_none();
     if up_to_date {
-        say!("compiled {addon}: up to date, no source changed since the last compile (resourcecompiler not started; --force-compile runs it)");
+        say!("compiled {addon}: up to date, source, compiler and compiled output contents match the last compile (--force-compile runs it)");
     }
     if compile && !up_to_date {
+        if let Some(reason) = stale_reason { say!("{addon}: recompiling because {reason}"); }
         // Valve's compiler is a Windows program: elsewhere it runs under Wine (paths::wine), or the build says what
         // is missing before it starts anything
         let wine = paths::wine().map_err(|e| Stop::Usage(format!("{addon}: {e}")))?.map(|(w, p)| (w.path, p.path));
@@ -2475,17 +2578,9 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
         let log_path = state.join("magician_build.log");
         let mut log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-        // PSDs no image list in the tree names get a temporary list of their own.
-        let has_list = sources.roots.iter().any(|r| {
-            r.ends_with(".vdata") && std::fs::read_to_string(content.join(r)).is_ok_and(|t| t.contains("panorama_image_list"))
-        });
-        let temp_list = "panorama/_magician_image_list.vdata";
-        if !sources.loose_psds.is_empty() && !has_list {
-            std::fs::create_dir_all(content.join("panorama")).map_err(|e| e.to_string())?;
-            std::fs::write(content.join(temp_list), build::image_list(&sources.loose_psds)).map_err(|e| e.to_string())?;
-            sources.roots.push(temp_list.into());
-        }
-        let paths: Vec<PathBuf> = sources.roots.iter().map(|r| content.join(build::native(r))).collect();
+        let generated = build::GeneratedImageList::create(&content, &game_out, &sources).map_err(|e| format!("{addon}: temporary image list: {e}"))?;
+        let paths: Vec<PathBuf> = sources.roots.iter().map(|r| content.join(build::native(r)))
+            .chain(generated.iter().map(|input| input.source.clone())).collect();
         let (skels, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "vnmskel"));
         // model documents with distance fields compile against the gameinfo that allows them (build::distance_field_game)
         let dstf: Vec<PathBuf> = build::needs_distance_fields(&content, &sources.roots).iter().map(|r| content.join(build::native(r))).collect();
@@ -2513,15 +2608,14 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
                 break;
             }
         }
-        // The temporary list and its compiled form exist only for the compile.
-        let _ = std::fs::remove_file(content.join(temp_list));
-        let _ = std::fs::remove_file(game_out.join(format!("{temp_list}_c")));
+        let source_count = sources.roots.len() + usize::from(generated.is_some());
+        drop(generated);
         result?;
         let ignored: Vec<String> = sources.ignored.iter().map(|(e, n)| format!("{n} .{e}")).collect();
         say!(
             "compiled {addon} in {:.0}s: {} source(s) given to resourcecompiler ({} compiled, {} up to date, {} failed); {} input(s) compiled through them; not sources: {}",
             started.elapsed().as_secs_f64(),
-            sources.roots.len(),
+            source_count,
             summary.compiled,
             summary.skipped,
             summary.failed,
@@ -2546,8 +2640,12 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
             return Err(Stop::Broken(format!("{} file(s) failed to compile; log {}", summary.failed.max(1), log_path.display())));
         }
         let outs = build::compiled_outputs(&game_out);
-        let _ = std::fs::write(&stamp_path, format!("{in_fp:016x} {:016x}
-", build::tree_fingerprint(&game_out, &outs, "")));
+        let out_fp = build::tree_fingerprint(&game_out, &outs, "").map_err(stamp_io)?;
+        let current = build::tree_fingerprint(&content, &rels, "").map_err(stamp_io)?;
+        if current != source_fp {
+            return Err(Stop::Refused(format!("{addon}: source content changed during compilation; compile again before packaging")));
+        }
+        install::write_atomic(&stamp_path, format!("3 {source_fp} {compiler_fp} {out_fp}\n").as_bytes()).map_err(stamp_io)?;
     }
     // A live output naming a leftover whose source was deleted fails here, unless the game ships that path
     // (then the reference falls back to Valve's file and the leftover is just left out).
@@ -2779,6 +2877,9 @@ fn cmd_release(args: &[String]) -> R {
         grade_args.extend(["--scene-root".to_string(), r]);
     }
     grade_args.extend(["--addon-root".to_string(), content.to_string_lossy().into_owned()]);
+    for r in &roots {
+        grade_args.extend(["--sources".into(), r.to_string_lossy().into_owned()]);
+    }
     grade_args.extend(["--findings".to_string(), findings_file.to_string_lossy().into_owned()]);
     grade_args.extend(["--record-out".to_string(), grade_json.to_string_lossy().into_owned()]);
     if let Some(m) = flag(args, "--mod") {
@@ -2872,21 +2973,25 @@ fn load_eras(from: &str, to: &str) -> Result<Eras, String> {
     Ok(Eras { from: from.to_string(), to: to.to_string(), then, now, rigs })
 }
 
-/// Drift of one pak against the eras, plus the model-contract check against the installed game (only possible when
-/// `to` is the installed build: it needs Valve's current models).
-fn drift_vpk(vp: &Path, eras: &Eras, gf: Option<&gamefiles::GameFiles>) -> Result<patchday::Drift, String> {
-    let v = open(vp)?;
-    let files = ModFile::from_vpk(&v).map_err(|e| e.to_string())?;
-    let mut d = patchday::compute(&files, &eras.then, &eras.now, eras.rigs.as_ref().map(|(a, b)| (a, b)));
+type ArchiveDrift = (PathBuf, usize, patchday::Drift);
+
+fn drift_archives(paks: &[PathBuf], eras: &Eras, gf: Option<&gamefiles::GameFiles>) -> Result<Vec<ArchiveDrift>, String> {
+    let (archives, groups, providers) = resources::View::open(paks)?.into_groups();
+    let all_paths = providers.keys().map(String::as_str).collect();
+    Ok(archives.into_iter().zip(groups).map(|(a, files)| (a.path, a.len, drift_files(&files, &all_paths, eras, gf))).collect())
+}
+
+fn drift_files(files: &[ModFile], all_paths: &std::collections::HashSet<&str>, eras: &Eras, gf: Option<&gamefiles::GameFiles>) -> patchday::Drift {
+    let mut d = patchday::compare(files, all_paths, &eras.then, &eras.now, eras.rigs.as_ref().map(|(a, b)| (a, b)));
     if let Some(gf) = gf {
-        d.contract_checked = true;
         for f in files.iter().filter(|f| f.path.ends_with(".vmdl_c") && eras.now.contains(&f.path)) {
             let Some(valve) = lint::Game::read(gf, &f.path) else { continue };
             if let (Some(a), Some(b)) = (lint::deep::contract(&f.data), lint::deep::contract(&valve)) {
+                d.contract_checked = true;
                 // a cosmetic move of an attachment on the body, and a bone nothing a player sees moves with, are lint's
                 // warnings, not breaks
                 let read = |q: &str| lint::Game::read(gf, q);
-                let ships = |q: &str| files.iter().any(|x| x.path == q);
+                let ships = |q: &str| all_paths.contains(q);
                 let breaches = lint::carry::judge(lint::deep::contract_breaches(&a, &b), &f.data, &valve, &read, &ships, lint::Game::bone_users(gf));
                 // Drift judges what the patch changed under the mod. When Valve's model is the same bytes on both builds,
                 // every breach is the mod's own choice (a hitbox it reshaped long ago), which lint judges; and a
@@ -2898,7 +3003,7 @@ fn drift_vpk(vp: &Path, eras: &Eras, gf: Option<&gamefiles::GameFiles>) -> Resul
             }
         }
     }
-    Ok(d)
+    d
 }
 
 /// The last build before `build` that a recorded proof holds a mod's bytes on (`bound`, from `proofs::Binding`): the
@@ -2924,13 +3029,16 @@ impl ModDrift {
     fn rig(&self) -> usize {
         self.paks.iter().map(|(_, d)| d.rig_deps().len()).sum()
     }
+    fn dependencies(&self) -> usize {
+        self.paks.iter().flat_map(|(_, d)| &d.deps).collect::<std::collections::BTreeSet<_>>().len()
+    }
     /// `broken`, `re-prove` or `clean`.
     fn state(&self) -> &'static str {
-        if self.bad() > 0 { "broken" } else if self.changed() + self.rig() > 0 { "re-prove" } else { "clean" }
+        if self.bad() > 0 { "broken" } else if self.changed() + self.dependencies() > 0 { "re-prove" } else { "clean" }
     }
     /// What broke, the first `n` and how many more: `Valve removed x; ...; and 2 more`.
     fn broken_text(&self, n: usize) -> String {
-        let mut first: Vec<String> = self.paks.iter().flat_map(|(_, d)| d.removed.iter().map(|x| format!("Valve removed {x}")).chain(patchday::group_broken(&d.broken)).chain(d.skeleton.iter().cloned()).chain(d.contract.iter().cloned())).collect();
+        let mut first: Vec<String> = self.paks.iter().flat_map(|(_, d)| d.removed.iter().map(|x| format!("Valve removed {x}")).chain(patchday::group_broken(&d.broken)).chain(d.contract.iter().cloned())).collect();
         let more = first.len().saturating_sub(n);
         first.truncate(n);
         format!("{}{}", first.join("; "), if more > 0 { format!("; and {more} more") } else { String::new() })
@@ -2940,7 +3048,7 @@ impl ModDrift {
 /// Drift of a mod's paks from `from` to `to`, with the model-contract check when `gf` is the installed game (`to`).
 fn mod_drift(paks: &[PathBuf], from: &str, to: &str, gf: Option<&gamefiles::GameFiles>) -> Result<ModDrift, String> {
     let eras = load_eras(from, to)?;
-    let paks = paks.iter().map(|p| drift_vpk(p, &eras, gf).map(|d| (p.clone(), d))).collect::<Result<Vec<_>, String>>()?;
+    let paks = drift_archives(paks, &eras, gf)?.into_iter().map(|(p, _, d)| (p, d)).collect();
     Ok(ModDrift { paks })
 }
 
@@ -2970,8 +3078,8 @@ fn print_drift(label: &str, nfiles: usize, eras: &Eras, d: &patchday::Drift) {
         say!("    {r}");
     }
     if eras.rigs.is_some() {
-        show("skeleton bones removed or renamed", &d.skeleton);
-        show("anim graph parameters removed or renamed", &d.params);
+        show("skeleton bones absent on the new build", &d.skeleton);
+        show("anim graph parameters absent on the new build", &d.params);
     } else if !d.rig_deps().is_empty() {
         say!("  note: no rig.tsv for {} and/or {} (`magician baseline` writes it), so a changed skeleton or graph can't be said to have lost a bone or parameter", eras.from, eras.to);
     }
@@ -3000,12 +3108,12 @@ fn cmd_drift(args: &[String]) -> R {
     let current_is_installed = to == installed;
     let mut states = Vec::new();
     let mut paks = Vec::new();
-    for vp in &p {
-        let d = drift_vpk(Path::new(vp.as_str()), &eras, current_is_installed.then_some(&gf))?;
-        let n = open(Path::new(vp.as_str()))?.entries.len();
-        print_drift(vp, n, &eras, &d);
+    let inputs: Vec<_> = p.iter().map(PathBuf::from).collect();
+    for (vp, n, d) in drift_archives(&inputs, &eras, current_is_installed.then_some(&gf))? {
+        let vp = vp.to_string_lossy();
+        print_drift(&vp, n, &eras, &d);
         states.push(d.state());
-        paks.push(jsonout::drift(vp, n, &d, &eras.from, &eras.to));
+        paks.push(jsonout::drift(&vp, n, &d, &eras.from, &eras.to));
     }
     let state = if states.contains(&"broken") { "broken" } else if states.contains(&"re-prove") { "re-prove" } else { "clean" };
     if json_mode() {
@@ -3151,11 +3259,39 @@ fn cmd_install(args: &[String]) -> R {
         return Ok(ExitCode::SUCCESS);
     }
     let p = positional(args);
+    if p.len() > 1 {
+        if flag(args, "--as").is_some() { return Err("--as names one slot; install a group at its own slot filenames".into()); }
+        let project = flag(args, "--project").map(|path| modctx::ModCtx::load(Path::new(&path), "--project")).transpose()?;
+        let owner = flag(args, "--mod");
+        let paks: Vec<_> = p.iter().map(PathBuf::from).collect();
+        let plan = paks.iter().map(|src| {
+            let route = install::route_for(src, None)?;
+            let owner = owner.clone().or_else(|| project.as_ref().map(|ctx| ctx.owner_for(src, Some(&game))))
+                .unwrap_or_else(|| install::owner_for(src, None));
+            Ok::<_, String>((src.clone(), route, owner))
+        }).collect::<Result<Vec<_>, _>>()?;
+        game_seat(args)?;
+        let content_paks: Vec<_> = plan.iter().filter(|(_, route, _)| matches!(route, install::Route::Pak(_))).map(|(p, _, _)| p.clone()).collect();
+        let force = args.iter().any(|a| a == "--force");
+        if !content_paks.is_empty() && print_lint(&lint_group(&content_paks, args)?)? != ExitCode::SUCCESS && !force {
+            return Err(Stop::Refused("lint errors: not installing the archive group (use --force to override)".into()));
+        }
+        for (src, route, _) in &plan {
+            if let install::Route::UiScene(file) = route { install::validate_scene(src, file)?; }
+        }
+        for (done, (_, _, owner)) in install::install_group(&ip, &build, &plan, force)?.into_iter().zip(&plan) {
+            for note in &done.notes { say!("{note}"); }
+            say!("installed {} for {owner} (crc {})", done.dst.display(), done.crc);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let src = PathBuf::from(p.first().ok_or("install <pakNN_dir.vpk | maps/ui/hero_prefabs/<hero>.vpk> [--as pakNN_dir.vpk] [--mod NAME] [--force]")?);
     let force = args.iter().any(|a| a == "--force");
     game_seat(args)?;
     let route = install::route_for(&src, flag(args, "--as").as_deref())?;
-    let owner = install::owner_for(&src, flag(args, "--mod").as_deref());
+    let project_owner = flag(args, "--project").map(|path| modctx::ModCtx::load(Path::new(&path), "--project"))
+        .transpose()?.map(|ctx| ctx.owner_for(&src, Some(&game)));
+    let owner = install::owner_for(&src, flag(args, "--mod").or(project_owner).as_deref());
 
     // 1. Lint first: nothing with errors goes into the game. A UI scene map is a map archive, not a pak of
     // resources: it is checked for being the hero's own scene instead.

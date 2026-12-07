@@ -54,7 +54,7 @@ pub(crate) fn clean(v: &str) -> String {
 impl Draft {
     /// The `mod.toml` text, in the shape the reference skins use, every key the readers know commented.
     pub fn render(&self) -> String {
-        let q = |v: &str| format!("\"{}\"", clean(v));
+        let q = |v: &str| crate::jsonout::s(&clean(v));
         let list = |v: &[String]| v.iter().map(|p| q(p)).collect::<Vec<_>>().join(", ");
         let mut s = String::new();
         s += &format!("# {}: read by Magician. Run `magician check` in this folder to lint, grade and drift-check it.\n\n", clean(&self.name));

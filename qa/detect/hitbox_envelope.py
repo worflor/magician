@@ -23,8 +23,15 @@ BANDS = (0, 2, 5, 10, 20)
 
 def parse_hitboxes(path):
     t = open(path, encoding="utf-8", errors="replace").read()
+    if t.lstrip().startswith("{"):
+        data = json.loads(t)
+        if data.get("schema") != "magician.hitboxes/1":
+            raise ValueError(f"{path}: expected magician.hitboxes/1")
+        return [{"name": h["name"], "bone": h["bone"], "a": np.asarray(h["min"]), "b": np.asarray(h["max"]),
+                 "r": h["radius"], "shape": {"box": 0, "sphere": 1, "capsule": 2}[h["kind"]]} for h in data["hitboxes"]]
     i = t.find("m_HitBoxes")
-    j = t.find("]", t.find("m_nHitBoxIndex", i))
+    if i < 0:
+        return []
     out, seen = [], set()
     for m in re.finditer(r'm_name = "([^"]+)"\s*m_sSurfaceProperty = "[^"]*"\s*m_sBoneName = "([^"]+)"\s*'
                          r'm_vMinBounds = \[([^\]]+)\]\s*m_vMaxBounds = \[([^\]]+)\]\s*m_flShapeRadius = ([-\d.e]+)'
@@ -40,16 +47,14 @@ def parse_hitboxes(path):
     return out
 
 
-def capsules_world(hbs, bones):
-    """Capsule end points in glb space (metres) from bone-space Source units."""
+def shapes_in_bone_frames(hbs, bones):
+    """Shape records and the inverse transform into their bone space."""
     caps = []
     for h in hbs:
         M = bones.get(h["bone"])
         if M is None:
             continue
-        a = M[:3, :3] @ (h["a"] * INCH) + M[:3, 3]
-        b = M[:3, :3] @ (h["b"] * INCH) + M[:3, 3]
-        caps.append((h["name"], a, b, h["r"] * INCH))
+        caps.append((h["name"], h, np.linalg.inv(M)))
     return caps
 
 
@@ -57,14 +62,22 @@ def outside(points, caps):
     """Distance (Source units) outside the nearest capsule, and that capsule's index."""
     best = np.full(len(points), np.inf)
     arg = np.zeros(len(points), np.int64)
-    for k, (_, a, b, r) in enumerate(caps):
-        ab = b - a
-        L = float(ab @ ab)
-        t = np.clip(((points - a) @ ab) / L, 0, 1) if L > 1e-12 else np.zeros(len(points))
-        d = np.linalg.norm(points - (a + t[:, None] * ab), axis=1) - r
+    for k, (_, hitbox, inv) in enumerate(caps):
+        a, b = hitbox["a"], hitbox["b"]
+        p = (points @ inv[:3, :3].T + inv[:3, 3]) / INCH
+        shape = hitbox["shape"]
+        if shape == 0:
+            q = np.maximum(np.minimum(a, b) - p, p - np.maximum(a, b))
+            exterior = np.linalg.norm(np.maximum(q, 0), axis=1)
+            d = np.where(exterior > 0, exterior, np.max(q, axis=1))
+        else:
+            delta = b - a if shape != 1 else np.zeros(3)
+            length2 = float(delta @ delta)
+            t = np.clip(((p - a) @ delta) / length2, 0, 1) if length2 > 1e-12 else np.zeros(len(p))
+            d = np.linalg.norm(p - (a + t[:, None] * delta), axis=1) - hitbox["r"]
         better = d < best
         best[better], arg[better] = d[better], k
-    return best / INCH, arg
+    return best, arg
 
 
 def surface(glb_path, lod0_tris=None):
@@ -83,7 +96,9 @@ def surface(glb_path, lod0_tris=None):
 
 def measure(glb_path, mdat_path):
     g, C, A, n = surface(glb_path)
-    caps = capsules_world(parse_hitboxes(mdat_path), g.bones())
+    caps = shapes_in_bone_frames(parse_hitboxes(mdat_path), g.bones())
+    if not caps:
+        raise ValueError(f"{mdat_path}: none of the decoded hitboxes have a matching bone in the GLB")
     d, k = outside(C, caps)
     keep = A > 0
     C, A, d, k = C[keep], A[keep], d[keep], k[keep]

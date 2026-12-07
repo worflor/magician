@@ -196,6 +196,9 @@ def magician():
     drives the same binary that was called), else this toolkit's release build, else `magician` on PATH."""
     if _env("MAGICIAN_EXE") or _env("MAGICIAN_BIN"):   # MAGICIAN_BIN: the name the MCP server and the tests read
         return _env("MAGICIAN_EXE") or _env("MAGICIAN_BIN")
+    shipped = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), EXE)
+    if os.path.isfile(shipped):
+        return shipped
     for built in release_builds():
         if os.path.isfile(built):
             return built
