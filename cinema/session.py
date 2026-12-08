@@ -264,8 +264,13 @@ PAK_AS = os.path.basename(PAK)   # the name pak90 is installed under for this se
 
 def install_name():
     """pak90_dir.vpk, or the slot the last acting build asked for (`<PAK>.install_as`, written by acting.py)."""
+    note = PAK + ".install_as"
     try:
-        name = open(PAK + ".install_as", encoding="utf-8").read().strip().lower()
+        name = open(note, encoding="utf-8").read().strip().lower()
+        # acting.py writes the note just after it replaces the pak; a pak rebuilt since (film.py build) is not the
+        # one the note was written for, and must not go in under a slot another mod may hold by now
+        if os.path.exists(PAK) and os.path.getmtime(PAK) > os.path.getmtime(note) + 1:
+            return os.path.basename(PAK)
     except OSError:
         return os.path.basename(PAK)
     ok = name.startswith("pak") and name.endswith("_dir.vpk") and len(name) == 13 and name[3:5].isdigit()

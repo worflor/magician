@@ -162,6 +162,12 @@ def build(scenes, stills=0):
         raise RuntimeError(f"cinema pak build failed: {r.stdout[-1500:]}{r.stderr[-500:]}")
     with open(PAK + ".built", "w", encoding="utf-8") as f:
         json.dump({"build": gamepaths.build(), "chains": fp}, f)
+    # A fresh pak90 carries no acting files, so the notes an earlier acting build left beside it no longer describe
+    # it: the slot it asked for (session.install_name would otherwise install this pak there, over whatever mod now
+    # holds that slot) and the ledger of the files it added. acting.py writes them again when it builds on this pak.
+    for note in (PAK + ".install_as", PAK + ".acting.json"):
+        if os.path.exists(note):
+            os.remove(note)
     return tail
 
 
