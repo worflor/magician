@@ -82,7 +82,7 @@ What to do with each, briefly (the full table is `docs/PATCH-DAY.md`, "What each
 |---|---|---|
 | `addons search path MISSING` | Steam reset `gameinfo.gi`; mods silently don't load | Report. The fix is `magician install` of any installed pak (idempotent), which is a write: only if asked |
 | `RE-PROVE` | Loads; Valve changed something the mod replaces or uses | Needs an in-game pass. Headless: report as pending |
-| `bone 'a' is now 'b'`, `skeleton bones removed` | BROKEN: the mod's rig names a bone Valve renamed or dropped | Report the bone names; the rig must be rebuilt by the author |
+| `bone 'a' absent in the new skeleton`, `control parameter 'p' absent in the new graph` | RE-PROVE: Valve's skeleton or graph lost a name; whether the mod uses it is unverified | Report the names with the re-prove. If `lint --deep` on the installed build flags it (M062), the rig must be rebuilt by the author |
 | `replaced files Valve removed`, `X is gone; n mod files point at it` | BROKEN: a path moved | Report; `magician ls <game pak> <prefix>` can find the new path |
 | `contract breach(es)` | BROKEN: Valve changed the model between the builds and the mod's replacement no longer fits it (a bone something names, an attachment; M062). The mod's own long-standing choices are `contract_own`, which lint reports | Report; never weaken the rule |
 | `STALE` | Baseline differs from the game under the same build number | Let Steam finish; re-run. Never overwrite a baseline by hand |

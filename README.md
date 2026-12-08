@@ -164,18 +164,18 @@ The case Magician is shaped around: a spare machine that is on anyway, Windows o
      example_voice: ok (compared from 6861): no mod.toml claims this owner
        pak06_dir.vpk: no drift from 6861 to 6864
      maid_lash: RE-PROVE (last proven on 6861)
-       pak10_dir.vpk: loads on 6864; re-prove the 45 changed original(s) and 1 changed rig file(s) in game
+       pak10_dir.vpk: review on 6864: 45 changed original(s), 1 changed stock dependency file(s)
    ...
    verdict
      loads, but re-prove in game: example-skin, maid-lash
    ```
 
-   and exits 4: everything loads, something must be re-proven in game. When Valve renames a bone a skin depends on, the same check says `bone 'spine_1' is now 'spine_1_renamed'`, prints `BROKEN`, and exits 1. A patch that leaves every mod proven on the installed build exits 0. An `engine` line says whether the update changed only data (`data only`) or the code that runs the mods' files too (`engine too`, with the files), and each mod's line says whether anything its hero's data names (model, abilities, sounds, particles) moved. Neither changes the verdict; both say how hard to look. `--json` prints the same report as one document.
+   and exits 4: everything loads, something must be re-proven in game. When Valve removes a file a skin replaces or points at, the same check names it (`lash.vnmskel_c is gone; 95 mod files point at it`), prints `BROKEN`, and exits 1. A bone or anim graph parameter that is no longer there is listed as absent, its effect on the mod unverified: it asks for a re-prove, not a rebuild, since a missing name alone doesn't show the mod broke. A patch that leaves every mod proven on the installed build exits 0. An `engine` line says whether the update changed only data (`data only`) or the code that runs the mods' files too (`engine too`, with the files), and each mod's line says whether anything its hero's data names (model, abilities, sounds, particles) moved. Neither changes the verdict; both say how hard to look. `--json` prints the same report as one document.
 3. Only now does anything wake up an agent, and only for the mods that need one. For a broken mod it reads the full list with `magician drift <pak> --from <old build>`, fixes the sources, rebuilds with `magician release` and swaps the pak with `magician install`, or takes it out with `magician uninstall --mod NAME` if it can't fix it yet.
 4. `magician reprove` plays every mod that needs a re-prove, one after another, and writes one report: each mod `ready`, `look` or `failed`, with its contact sheets. It judges warnings, not pictures, so someone looks at the sheets: a person, or an agent that can read images.
 5. `magician reprove accept <pass folder>` records the proof of the installed bytes on the new build. From then on `patchday` reports that mod current, and a pak rebuilt later is unproven again until its own pass.
 
-What reaches your phone is short and specific: *new Deadlock build; 13 mods checked; 12 load and only need their motion re-filmed; one is broken because Valve renamed a bone in Lash's skeleton.*
+What reaches your phone is short and specific: *new Deadlock build; 13 mods checked; 12 load and only need their motion re-filmed; one is broken because Valve removed a file Lash's skin points at.*
 
 The full runbook, with every failure message and its fix, is [docs/PATCH-DAY.md](docs/PATCH-DAY.md).
 

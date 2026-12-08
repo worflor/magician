@@ -133,7 +133,7 @@ Lead with the verdict, then the evidence, then what needs a person. Keep it to w
 ```
 Deadlock build 6865 (was 6864), data only. 3 mods checked.
 - maid-lash: RE-PROVE. Loads; 45 of Lash's clips and his anim graph changed since 6864. Pass run: ready, no warnings over vanilla; sheets read, cloth follows the new clips. Proof recorded. Grade: Costume (look, effects, sound).
-- example-skin: BROKEN. Valve renamed bone `spine_1` -> `spine_1_renamed` in the hero's skeleton; 95 files reference it. Still installed: the rig needs rebuilding by the author.
+- example-skin: BROKEN. Valve removed `lash.vnmskel_c`; 95 mod files point at it. Still installed: the rig needs rebuilding by the author.
 - another-skin: ok.
 Wrote: baseline and sidecars for 6865, two passes under work/passes (reference folder); maid-lash proofs.tsv and mod.toml (uncommitted).
 ```
