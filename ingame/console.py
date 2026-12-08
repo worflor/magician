@@ -117,23 +117,44 @@ def mouse(button, hold=0.05):
     D().button(n, True)
 
 
+def caps_lock():
+    """Whether Caps Lock is on, as the display backend reads it (off when it cannot say)."""
+    read = getattr(D(), "caps_lock", None)
+    try:
+        return bool(read()) if read else False
+    except OSError:
+        return False
+
+
+def _shifted(base):
+    # Right Shift, never the left one: the game reads keys raw even while the console is open, and in a demo
+    # the roaming spectator flies up on Left Shift ("Fly Up"); every underscore typed with it kicked the free
+    # camera upward and spec_goto keeps the velocity (build 6864, cinema session 2026-11-21: the "drift" of
+    # every typed camera path). Gameplay binds Left Shift too (Lash's dash). The console types the same.
+    press("rshift", False)
+    try:
+        tap(base, 0.01)
+    finally:
+        press("rshift", True)
+
+
 def type_text(text):
+    # Keys go in as scancodes, so Caps Lock flips the case of every letter: with it on, "magician_probe" arrived as
+    # "MAGICIAN_PROBE" and the probe never matched (2026-12-08). A letter is shifted exactly when the case it needs
+    # differs from Caps Lock; digits and symbols do not care.
+    caps = caps_lock()
     for ch in text:
         if ch == " ":
             tap("space", 0.01)
-        elif ch.lower() in SC and len(ch) == 1 and not ch.isupper():
+        elif ch.isascii() and ch.isalpha():
+            if ch.isupper() != caps:
+                _shifted(ch.lower())
+            else:
+                tap(ch.lower(), 0.01)
+        elif ch in SC and len(ch) == 1:
             tap(ch, 0.01)
-        elif ch.isupper() or ch in SHIFTED:
-            # Right Shift, never the left one: the game reads keys raw even while the console is open, and in a demo
-            # the roaming spectator flies up on Left Shift ("Fly Up"); every underscore typed with it kicked the free
-            # camera upward and spec_goto keeps the velocity (build 6864, cinema session 2026-11-21: the "drift" of
-            # every typed camera path). Gameplay binds Left Shift too (Lash's dash). The console types the same.
-            base = ch.lower() if ch.isupper() else SHIFTED[ch]
-            press("rshift", False)
-            try:
-                tap(base, 0.01)
-            finally:
-                press("rshift", True)
+        elif ch in SHIFTED:
+            _shifted(SHIFTED[ch])
         else:
             raise ValueError(f"no scancode for {ch!r}")
 

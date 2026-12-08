@@ -354,7 +354,7 @@ def read_bundle(entry, base, taxonomy):
             "previews": previews, "legacy_previews": legacy_previews,
             "components": components, "required": required, "groups": groups,
             "scenes": [sc["hero"] for sc in spec.get("scenes", [])], "entry": entry,
-            "proven": proven_builds(entry, base, sbase, pak_shas),
+            "proven": proven_builds(entry, base, sbase, pak_shas, [sc["hero"] for sc in spec.get("scenes", [])]),
             "page": open(resolve(base, entry["page"]), encoding="utf-8").read() if entry.get("page") else None}
 
 
@@ -390,13 +390,15 @@ def mounted_proof_id(build, files, effective=None):
     return h.hexdigest()[:16]
 
 
-def proven_builds(entry, base, bundle_dir, shas):
+def proven_builds(entry, base, bundle_dir, shas, scenes=()):
     """The game builds the bytes being published were proven on in game. A proof belongs to bytes: the mod's proof
     ledger (`proofs.tsv` beside its mod.toml, the entry's mod_toml, else the mod.toml beside the bundle's folder,
     written by `magician prove`) holds, per proof, the build and the sha256 of every file seen in game. A build counts
     when one complete proof of it holds every pak in the zip (`shas`). `[proven] builds` in the mod.toml is a summary
     for any bytes and is not read: a rebuilt pak's release says nothing about proofs until it is proven itself. A
-    listing says them, so after a game update and a re-prove the page and DMM show it without a new release."""
+    listing says them, so after a game update and a re-prove the page and DMM show it without a new release. A
+    hero-page scene the bundle declares (`scenes`) is built on the player's machine and is not in the zip, so a proof
+    may also hold that scene's map (maps/ui/hero_prefabs/<hero>.vpk) and still prove the zip's paks."""
     path = resolve(base, entry["mod_toml"]) if entry.get("mod_toml") else os.path.join(os.path.dirname(bundle_dir), "mod.toml")
     if not os.path.isfile(path):
         if entry.get("mod_toml"):
@@ -426,7 +428,9 @@ def proven_builds(entry, base, bundle_dir, shas):
         completed = mounted_proof_id(build, files, effective) == pid
         if effective is None:
             completed |= proof_id(build, [(owner, sha) for owner, _, sha, _ in rows]) == pid
-        if completed and mount_order(shas) == mount_order(files):
+        scene_maps = {f"maps/ui/hero_prefabs/{hero}.vpk" for hero in scenes}
+        held = [(file, sha) for file, sha in files if mount_order([(file, sha)])[0][0] not in scene_maps]
+        if completed and sorted(mount_order(shas)) == sorted(mount_order(held)):
             builds.add(int(build))
     return sorted(builds)
 

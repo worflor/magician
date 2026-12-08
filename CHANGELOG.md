@@ -2,6 +2,13 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## 0.6.1 (2026-12-08)
+
+Lint rules, rubric and policy unchanged.
+
+- `tools/source.py` counts a proof that also holds the bundle's hero-page scene. A scene is built on the player's machine from their own game files, so its map (`maps/ui/hero_prefabs/<hero>.vpk`) is never in the zip; 0.6.0 required a proof to hold exactly the zip's archives, so every listing proven with its scene installed (the pak and the scene map in one proof) lost its "proven on" builds. A proof now counts when it holds exactly the zip's paks, plus only the scene maps of the heroes the bundle's `scenes` declare. Paks are compared as a set, so a renumbered slot does not change the order.
+- In-game sessions type correctly with Caps Lock on. Keys go to the game as scancodes, so Caps Lock flipped the case of every letter: the console probe (`magician_probe_…`) arrived in capitals, never matched, and the session stopped with "the console does not answer". `console.py` reads Caps Lock (`GetKeyState` on Windows, `XkbGetIndicatorState` on X11) and shifts a letter exactly when the case it needs differs from it.
+
 ## 0.6.0 (2026-12-08)
 
 **Judgement changed in the lint rules (93 rules: M171 is new), the grading rubric (rules 3.3.0) and drift. The built-in policy is unchanged.** Run `magician index` once on each build (the users index is now revision 3; until it is rebuilt, lint says the shared-file checks could not run, M091, and grade's footprint leaves out what the index would attribute), then `lint`, `grade` and `check` on every mod.

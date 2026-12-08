@@ -72,6 +72,31 @@ class Focus(unittest.TestCase):
     def downs(self):
         return [n for n, up in self.d.sent if not up]
 
+    def typed(self, text, caps):
+        """What the game's console reads from the keys type_text sends, with Caps Lock on or off."""
+        self.d.caps_lock = lambda: caps
+        self.d.sent.clear()
+        C.type_text(text)
+        unshift = {base: ch for ch, base in C.SHIFTED.items()}
+        out, shift = [], False
+        for name, up in self.d.sent:
+            if name == "rshift":
+                shift = not up
+            elif up:
+                continue
+            elif name == "space":
+                out.append(" ")
+            elif name.isalpha() and len(name) == 1:
+                out.append(name.upper() if shift != caps else name)
+            else:
+                out.append(unshift[name] if shift else name)
+        return "".join(out)
+
+    def test_letters_come_out_in_the_case_asked_for_whatever_caps_lock_is(self):
+        for caps in (False, True):
+            for text in ("magician_probe_23008_16487", "Ab1 setpos 1375 -1360 20", "@shot XOXO/selfie"):
+                self.assertEqual(self.typed(text, caps), text, f"caps lock {'on' if caps else 'off'}")
+
     def test_a_key_down_is_refused_while_another_window_is_in_front_and_a_key_up_still_goes(self):
         self.d.front = BROWSER
         with self.assertRaises(C.FocusLost):

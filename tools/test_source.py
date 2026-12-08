@@ -446,6 +446,25 @@ class Source(unittest.TestCase):
         self.assertEqual(source.proof_id("6866", [("voice", "b" * 64), ("skin", "a" * 64)]), "7b1c92d29e5922d8",
                          "the value crates/magician/src/proofs.rs pins")
 
+    def test_a_proof_with_the_bundles_hero_page_scene_proves_its_paks(self):
+        # Maid Lash's case: the zip ships the pak, the player's machine builds the scene, the proof holds both
+        sys.path.insert(0, TOOLS)
+        import source
+        pak, scene, other = "a" * 64, "b" * 64, "c" * 64
+        rows = ["build\tdate\tproof\towner\tfile\tcrc32\tsha256\tevidence\tevidence_sha256"]
+        for build, files in (("6897", [("skin", "pak10_dir.vpk", pak), ("showcase", "maps/ui/hero_prefabs/lash.vpk", scene)]),
+                             ("6898", [("skin", "pak10_dir.vpk", pak), ("other", "pak11_dir.vpk", other)])):
+            pid = source.mounted_proof_id(build, [(f, s) for _, f, s in files])
+            rows += [f"{build}\t2026-12-08\t{pid}\t{o}\t{f}\t00000000\t{s}\t-\t-" for o, f, s in files]
+        with open(os.path.join(self.d, "proofs.tsv"), "w", encoding="utf-8") as f:
+            f.write("\n".join(rows) + "\n")
+        with open(os.path.join(self.d, "mod.toml"), "w", encoding="utf-8") as f:
+            f.write('[mod]\nslug = "test-skin"\n')
+        entry, shas = {"mod_toml": "mod.toml"}, [("files/0000-skin/pak10_dir.vpk", pak)]
+        self.assertEqual(source.proven_builds(entry, self.d, self.d, shas, ["lash"]), [6897])
+        self.assertEqual(source.proven_builds(entry, self.d, self.d, shas), [], "without the scene, the proof holds more")
+        self.assertEqual(source.proven_builds(entry, self.d, self.d, shas, ["bebop"]), [], "another hero's scene")
+
     def test_the_builds_the_zips_own_paks_were_proven_on_are_said_without_a_new_release(self):
         z = self.bundle()
         self.ok(self.source(z))

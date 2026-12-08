@@ -278,6 +278,7 @@ class _Win:
             fn.restype, fn.argtypes = res, args
         u.GetForegroundWindow.restype = wt.HWND
         u.GetAsyncKeyState.restype = ctypes.c_short
+        u.GetKeyState.restype = ctypes.c_short
 
         class KEYBDINPUT(ctypes.Structure):
             _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD),
@@ -307,6 +308,10 @@ class _Win:
         i = self.INPUT(type=1)
         i.u.ki = self.KEYBDINPUT(0, SC[name], 0x8 | (0x2 if up else 0), 0, 0)   # KEYEVENTF_SCANCODE (| KEYUP)
         return i
+
+    def caps_lock(self):
+        """Whether Caps Lock is on: it flips the case of every letter typed as a scancode."""
+        return bool(self.user32.GetKeyState(0x14) & 1)   # VK_CAPITAL, its toggle bit
 
     def key(self, name, up):
         self._send(self._keyin(name, up))
@@ -486,6 +491,7 @@ class _X11:
         sig(x11, "XStringToKeysym", UL, [ct.c_char_p])
         sig(x11, "XKeysymToKeycode", ct.c_ubyte, [P, UL])
         sig(x11, "XQueryKeymap", I, [P, ct.c_char_p])
+        sig(x11, "XkbGetIndicatorState", I, [P, UI, ct.POINTER(UI)])
         sig(xtst, "XTestFakeKeyEvent", I, [P, UI, I, UL])
         sig(xtst, "XTestFakeButtonEvent", I, [P, UI, I, UL])
         sig(xtst, "XTestFakeRelativeMotionEvent", I, [P, I, I, UL])
@@ -717,6 +723,13 @@ class _X11:
         if not code:
             raise ValueError(f"no X keycode for the key {name!r} (keysym {sym}) in this keyboard map")
         return code
+
+    def caps_lock(self):
+        """Whether Caps Lock is on (indicator bit 0 of the core keyboard): it flips every letter typed as a key."""
+        state = self.ct.c_uint(0)
+        if self.x.XkbGetIndicatorState(self.d, 0x0100, self.ct.byref(state)) != 0:   # XkbUseCoreKbd, Success = 0
+            return False
+        return bool(state.value & 1)
 
     def key(self, name, up):
         self.xt.XTestFakeKeyEvent(self.d, self._keycode(name), 0 if up else 1, 0)
