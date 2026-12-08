@@ -94,7 +94,10 @@ Install with DMM button, the same description DMM shows, every release with its 
 The look is the spec's `page` block: `title` and `intro` for the front page, `css` (a stylesheet appended to the
 built-in one, which is written on a handful of variables), and `head`, `header` and `footer` (HTML files put on every
 page, with `{root}` standing for the way back to the top of the tree). That is enough to make the pages one with the
-site they are served from. Per mod, `tagline`, `blurb` and `links` (a trailer) feed its card and page, and
+site they are served from. `front` is one more HTML file, for the front page only: it goes at the end of the top block,
+under the title, the intro and the Add button (or under the intro when `add_source` is false), for what the source
+wants said before the cards, such as a notice or an offer. Pictures it shows are not copied: the site serves them
+beside the tree. Per mod, `tagline`, `blurb` and `links` (a trailer) feed its card and page, and
 `badge` (a short label such as `early`) is a pill beside the version on both. DMM has no badge, so a listing that must
 say it is early says so in its description too.
 

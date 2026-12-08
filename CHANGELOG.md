@@ -2,6 +2,13 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## 0.6.2 (2026-12-08)
+
+Lint rules, rubric and policy unchanged.
+
+- `tools/source.py` takes `page.front`, an HTML file put on the front page only, at the end of its top block: under the title, the intro and the Add to Deadlock Mod Manager button, or under the intro when `add_source` is false. `{root}` in it works as in `header` and `footer`. A source can say something before the cards (a notice, an offer) without restyling the header. [docs/reference/mod-source.md](docs/reference/mod-source.md#the-pages) has it with the other page files.
+- The film kit installs a rebuilt cinema pak in its own slot. `film.py build` drops an acting build's slot note (`pak90_dir.vpk.install_as`) with the pak it described, and a note older than the pak is ignored, so a render no longer tries to install over the mod that holds that slot now.
+
 ## 0.6.1 (2026-12-08)
 
 Lint rules, rubric and policy unchanged.

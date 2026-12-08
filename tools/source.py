@@ -46,12 +46,14 @@ pictures [{image, made, edited}] (per mod): the listing's own pictures, shown on
 bundle's previews, which stay in the zip and remain served at their original URLs. Changing listing pictures needs no new release and
 DMM offers no update for it.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
-page {title, intro, css, head, header, footer}: the pages' own look. css is a stylesheet appended to the built-in one
-(which is written on variables: --bg, --ink, --muted, --line, --accent, --font, --width ...), head, header and footer
-are HTML files put in <head>, above the content and in the footer of every page; {root} in them is the way back to
-the top of the tree, so the same chrome works on the front page and a mod's page. add_source (default on): the
-front page's header carries the button that adds the source to DMM, with a line saying what it does; {label, note}
-change its words, false leaves only the address to add by hand at the bottom.
+page {title, intro, css, head, header, footer, front}: the pages' own look. css is a stylesheet appended to the built-in
+one (which is written on variables: --bg, --ink, --muted, --line, --accent, --font, --width ...), head, header and
+footer are HTML files put in <head>, above the content and in the footer of every page; {root} in them is the way back
+to the top of the tree, so the same chrome works on the front page and a mod's page. front is an HTML file put on the
+front page only, at the end of its top block, under the title, the intro and the add-source button (a notice, an
+offer, a sign-up). add_source (default on): the front page's header carries the button that adds the source to DMM,
+with a line saying what it does; {label, note} change its words, false leaves only the address to add by hand at the
+bottom.
 upcoming [{title, hero, when, note, image, made, edited, id, page, tagline, links, author, date, tags}]: cards under
 "Coming" on the front page. With in_manager (and id, author, hero_id, nsfw) one is also a listing DMM shows and cannot
 install (availability "unavailable": DMM has no "coming soon" state, so the description says it). With page (its copy,
@@ -996,7 +998,7 @@ def main():
     tree.put(".nojekyll", b"")
     page = src.get("page") or {}
     if not isinstance(page, dict):
-        die("page must be an object: title, intro, css, head, header, footer, add_source")
+        die("page must be an object: title, intro, css, head, header, footer, front, add_source")
     add = page.get("add_source", True)
     if add is not True and add is not False and not (
             isinstance(add, dict) and set(add) <= {"label", "note"}
@@ -1004,7 +1006,7 @@ def main():
             and len(add.get("label", "")) <= 48 and len(add.get("note", "")) <= 200):
         die("page.add_source must be true, false or {label, note}: plain words, a label up to 48 characters, "
             "a note up to 200")
-    theme ={k: fragment(base, page, k) for k in ("css", "head", "header", "footer")}
+    theme = {k: fragment(base, page, k) for k in ("css", "head", "header", "footer", "front")}
     tree.put("index.html", landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming))
     for en in entries:
         tree.put(f"{en[1]['id']}/index.html", mod_page(src, base_url, desc_url, en, icon_rel, theme))
@@ -1535,6 +1537,8 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
                 + "".join(soon) + "</section>") if soon else ""
     add = page.get("add_source", True)
     add_cta = add_source_block(page, desc_url, dmm)
+    # The theme's own block under the button, on this page only; at the top of the tree, {root} is "".
+    front = "\n" + theme["front"].replace("{root}", "") if theme["front"] else ""
     get = f'<a href="{e(dmm)}">get the mod manager</a>'
     paste = "paste this address into <strong>Settings &gt; Mods &gt; Mod sources</strong>."
     by_hand = (f"If the button does nothing, {get} or update it to 2.4.0 or newer, then {paste}" if add is not False
@@ -1542,7 +1546,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
                     f"store.")
     body = f"""<header class="top">
   <h1 class="page-title">{e(title)}</h1>
-  <p class="lede">{md_inline(intro)}</p>{add_cta}
+  <p class="lede">{md_inline(intro)}</p>{add_cta}{front}
 </header>
 <section class="sec" aria-labelledby="released">
   <div class="sec-head"><h2 class="sec-title" id="released">Released</h2></div>{''.join(cards)}

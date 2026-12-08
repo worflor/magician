@@ -522,6 +522,29 @@ class Source(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("page.css", r.stderr)
 
+    def test_the_front_block_goes_under_the_add_source_button_on_the_front_page_only(self):
+        with open(os.path.join(self.d, "front.html"), "w", encoding="utf-8") as f:
+            f.write('\n<aside class="offer"><a href="{root}#offer">Open for commissions</a></aside>\n')
+        z = self.bundle()
+        self.ok(self.source(z, page={"front": "front.html"}))
+        front = self.text("index.html")
+        header = front[front.index('<header class="top">'):front.index("</header>")]
+        self.assertIn('<aside class="offer"><a href="#offer">Open for commissions</a></aside>', header,
+                      "it sits in the front page's top block, {root} filled in")
+        self.assertLess(header.index('class="add-get"'), header.index('class="offer"'), "under the add-source button")
+        self.assertEqual(front.count('class="offer"'), 1)
+        self.assertNotIn('class="offer"', self.text("test-skin", "index.html"), "a mod's page does not carry it")
+
+        self.ok(self.source(z, page={"front": "front.html", "add_source": False}))
+        header = self.text("index.html")[:self.text("index.html").index("</header>")]
+        self.assertLess(header.index('class="lede"'), header.index('class="offer"'), "without the button, under the intro")
+
+        self.ok(self.source(z))
+        self.assertNotIn('class="offer"', self.text("index.html"))
+        r = self.run_source(self.source(z, page={"front": "missing.html"}))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("page.front", r.stderr)
+
     def test_the_add_source_button_leads_the_front_page_and_the_bottom_keeps_the_address(self):
         z = self.bundle()
         self.ok(self.source(z))
