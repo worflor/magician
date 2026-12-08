@@ -46,6 +46,9 @@ class Display:
         for n in names:
             self.key(n, up)
 
+    def button(self, n, up):
+        self.sent.append((f"button{n}", up))
+
 
 class Focus(unittest.TestCase):
     def setUp(self):
@@ -115,6 +118,17 @@ class Focus(unittest.TestCase):
         self.assertTrue(typed.endswith("god"), typed)
         self.assertIn("backspace", self.downs(), "the half-typed line is wiped before the retry")
         self.assertEqual(self.downs()[-2:], ["enter", "grave"], "entered, then the console closed")
+
+
+class HeldButtons(Focus):
+    def test_a_mouse_button_holds_like_a_key_and_is_let_go_when_the_script_ends(self):
+        C.press("mouse1", False)
+        C.HELD.update({"mouse1", "w"})
+        C.release_held()
+        self.assertEqual(self.d.sent, [("button1", False), ("w", True), ("button1", True)])
+        self.assertFalse(C.HELD)
+        with self.assertRaises(ValueError):
+            C.press("mouse9", False)
 
 
 class Clean(unittest.TestCase):

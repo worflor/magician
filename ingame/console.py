@@ -19,7 +19,8 @@ Scenario lines: a console command, or a directive:
     @burst <name> <frames> <fps> [full]   (full: full resolution, for judging detail)
     @key <name> [hold_s]       press a game key outside the console (w, space, q, e, r, f, mouse1, ...; `console`
                                is the console key, so a scenario can open the console without knowing its bind)
-    @down <key[+key]>          game keys down and left down (release with @up): motion for a screen recording
+    @down <key[+key]>          game keys (mouse1, mouse2 too) down and left down (release with @up): motion or a held
+                               trigger for a screen recording
     @up <key[+key]>
     @hold, @mouse, @wheel, @entity, @turntable, @orbit: see ingame/README.md
     # comment
@@ -87,13 +88,19 @@ class FocusLost(RuntimeError):
 _FRONT = {"hwnd": 0}
 
 
+BUTTONS = {"mouse1": 1, "mouse2": 2}
+
+
 def press(name, up):
-    """One key down or up, as hardware sends it."""
-    if name not in SC:
+    """One key or mouse button down or up, as hardware sends it (so `@down mouse1` holds fire like a key)."""
+    if name not in SC and name not in BUTTONS:
         raise ValueError(f"no key named {name!r}")
     if not up and _FRONT["hwnd"] and not D().in_front(_FRONT["hwnd"]):
         raise FocusLost(f"the game is not in front ({_describe(D().foreground())} is); key {name} not sent")
-    D().key(name, up)
+    if name in BUTTONS:
+        D().button(BUTTONS[name], up)
+    else:
+        D().key(name, up)
 
 
 def tap(name, hold=0.03):
@@ -104,7 +111,7 @@ def tap(name, hold=0.03):
 
 
 def mouse(button, hold=0.05):
-    n = 1 if button == "mouse1" else 2
+    n = BUTTONS.get(button, 2)
     D().button(n, False)
     time.sleep(hold)
     D().button(n, True)
@@ -222,7 +229,9 @@ def release_stuck():
 
 
 def release_held():
-    D().keys(sorted(HELD), True)
+    D().keys(sorted(HELD - BUTTONS.keys()), True)
+    for b in sorted(HELD & BUTTONS.keys()):
+        D().button(BUTTONS[b], True)
     HELD.clear()
 
 
