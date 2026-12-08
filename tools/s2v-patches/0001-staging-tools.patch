@@ -1,0 +1,519 @@
+diff --git a/GUI/Automation/McpTools.Staging.cs b/GUI/Automation/McpTools.Staging.cs
+new file mode 100644
+index 0000000..771bef6
+--- /dev/null
++++ b/GUI/Automation/McpTools.Staging.cs
+@@ -0,0 +1,387 @@
++#if DEBUG
++using System.ComponentModel;
++using System.ComponentModel.DataAnnotations;
++using System.Globalization;
++using System.IO;
++using System.Linq;
++using System.Runtime.CompilerServices;
++using System.Threading;
++using System.Threading.Tasks;
++using GUI.Types.GLViewers;
++using ValveKeyValue;
++using ValveResourceFormat.IO;
++using ValveResourceFormat.Renderer;
++using ValveResourceFormat.Renderer.SceneEnvironment;
++using ValveResourceFormat.Renderer.SceneNodes;
++using ValveResourceFormat.ResourceTypes;
++using ValveResourceFormat.Serialization.KeyValues;
++using KVObject = ValveKeyValue.KVObject;
++
++namespace GUI.Automation;
++
++/// <summary>
++/// Tools that stage a shot in a 3D tab: a model posed in the scene and real-time lights, lit and shadowed by
++/// the map as its own props are.
++/// </summary>
++internal sealed partial class McpTools
++{
++    /// <summary>The nodes that place_model and place_light added, the only ones they remove. Only the keys are used.</summary>
++    private readonly ConditionalWeakTable<SceneNode, object?> StagedNodes = [];
++
++    [Tool("Place a model in a 3D tab, such as a hero on a map, posed and lit by the scene as a map prop is: its light probes, cube maps, sun shadow and real-time lights. "
++        + "The tab's files supply it. 'package' first mounts a .vpk ahead of every other file of the tab, as the game layers an addon over its own files, so a mod's version of a model and its materials wins. "
++        + "Resources the tab already loaded stay as they were. To stand it on the ground, trace down onto the spot and pass the hit position. Returns the node id, its bounds and its body groups.", Redraws = true)]
++    private async Task<object> PlaceModel(
++        GLSceneViewer viewer,
++        [Description("Model, such as models/heroes_wip/baba/baba.vmdl.")] string path,
++        [Description("World position of the model origin.")] Vector3? position = null,
++        [Description("Orientation, [pitch, yaw, roll] degrees.")] Vector3? angles = null,
++        [Description("Uniform scale.")][Range(0.001, 1000.0)] float scale = 1f,
++        [Description("Absolute path of a .vpk to mount ahead of the tab's files first, such as a built mod's pak.")] string? package = null,
++        [Description("Animation or sequence to pose it with. Defaults to the model's first.")] string? animation = null,
++        [Description("Point in the animation's cycle, 0 to 1. The pose holds there.")][Range(0.0, 1.0)] float? frame = null,
++        [Description("Body group choices by body group name, as the model tab's sidebar names them, such as {\"hotline_phone\": \"held\"}. A choice is its name or number.")] Dictionary<string, string>? bodyGroups = null,
++        [Description("Material group (skin) to draw with.")] string? materialGroup = null,
++        CancellationToken cancellationToken = default)
++    {
++        var scene = viewer.Renderer.Scene;
++        var fileName = path.EndsWith(GameFileLoader.CompiledFileSuffix, StringComparison.Ordinal) ? path[..^GameFileLoader.CompiledFileSuffix.Length] : path;
++
++        if (package != null)
++        {
++            if (!File.Exists(package))
++            {
++                throw new ToolException($"No package at '{package}'.");
++            }
++
++            var mounted = viewer.GuiContext.MountOverridePackage(package);
++            viewer.GuiContext.ForgetCachedResources(mounted);
++        }
++
++        // Read before taking the GL context, which would stop rendering for the whole read
++        var resource = await Task.Run(() => scene.RendererContext.FileLoader.LoadFileCompiled(fileName), cancellationToken).ConfigureAwait(false);
++
++        if (resource?.DataBlock is not Model model)
++        {
++            throw new ToolException($"This tab could not load '{path}' as a model. get_log may say why.");
++        }
++
++        var node = await WithGl(viewer, () =>
++        {
++            var placed = new ModelSceneNode(scene, model)
++            {
++                Name = fileName,
++                Transform = Matrix4x4.CreateScale(scale) * EntityTransformHelper.ToRigidTransformationMatrix(angles ?? Vector3.Zero, position ?? Vector3.Zero),
++            };
++
++            Pose(placed, animation, frame, bodyGroups, materialGroup);
++
++            scene.Add(placed, true);
++            StagedNodes.Add(placed, null);
++
++            return placed;
++        }, cancellationToken).ConfigureAwait(false);
++
++        return DescribeStagedModel(node);
++    }
++
++    [Tool("Change the pose of a model node in a 3D tab: its animation, the point in its cycle, body groups, material group or placement. Works on a node from place_model, a map prop from pick, or the model of a model tab.", Redraws = true)]
++    private async Task<object> PoseModel(
++        GLSceneViewer viewer,
++        [Description("Model node id from place_model, pick or get_entity. Defaults to the model of a model tab.")] int? node = null,
++        [Description("Animation or sequence to play.")] string? animation = null,
++        [Description("Point in the animation's cycle, 0 to 1. The pose holds there.")][Range(0.0, 1.0)] float? frame = null,
++        [Description("Body group choices by body group name, such as {\"hotline_phone\": \"held\"}. A choice is its name or number.")] Dictionary<string, string>? bodyGroups = null,
++        [Description("Material group (skin) to draw with.")] string? materialGroup = null,
++        [Description("New world position of the model origin.")] Vector3? position = null,
++        [Description("New orientation, [pitch, yaw, roll] degrees. Needs 'position'.")] Vector3? angles = null,
++        [Description("New uniform scale. Needs 'position'.")][Range(0.001, 1000.0)] float? scale = null,
++        CancellationToken cancellationToken = default)
++    {
++        var modelNode = node != null
++            ? NodeById(viewer, node.Value) as ModelSceneNode ?? throw new ToolException($"Node {node} is not a model.")
++            : (viewer as GLModelViewer)?.modelSceneNode ?? throw new ToolException("This tab shows no model of its own. Pass a model 'node'.");
++
++        if (position == null && (angles != null || scale != null))
++        {
++            throw new ToolException("'angles' and 'scale' place the model anew, so they need 'position'.");
++        }
++
++        await WithGl(viewer, () =>
++        {
++            Pose(modelNode, animation, frame, bodyGroups, materialGroup);
++
++            if (position != null)
++            {
++                modelNode.Transform = Matrix4x4.CreateScale(scale ?? 1f) * EntityTransformHelper.ToRigidTransformationMatrix(angles ?? Vector3.Zero, position.Value);
++            }
++        }, cancellationToken).ConfigureAwait(false);
++
++        return DescribeStagedModel(modelNode);
++    }
++
++    [Tool("Add a real-time light to a 3D tab, as a map's light entity of that class with these keyvalues would be: it lights and shadows every model in reach, the map's props included. "
++        + "Its keyvalues are the entity's, such as brightness (an exposure value: each +1 doubles it; a map's lamp is about 0 to 2 at a few hundred units), color (\"255 200 160\"), range, castshadows, shadowmapsize, fog. "
++        + "A barn light's beam is its size_params, the tangents of its half-angles (\"0.4 0.4 1\"), with soft_x, soft_y and shape; without them, outerconeangle (a half-angle, 45 by default) sets a soft round beam. "
++        + "A barn light shines along its forward direction, which 'look_at' sets. Returns the node id.", Redraws = true)]
++    private async Task<object> PlaceLight(
++        GLSceneViewer viewer,
++        [Description("World position of the light.")] Vector3 position,
++        [Description("light_barn (a spot), light_omni2 (a point) or light_rect (an area).")] string classname = "light_barn",
++        [Description("World point the light faces. Overrides 'angles'.")] Vector3? lookAt = null,
++        [Description("Orientation, [pitch, yaw, roll] degrees.")] Vector3? angles = null,
++        [Description("The light entity's keyvalues, such as {\"brightness\": \"4\", \"color\": \"255 190 150\", \"range\": \"400\", \"outerconeangle\": \"40\"}.")] Dictionary<string, string>? keyvalues = null,
++        CancellationToken cancellationToken = default)
++    {
++        var (accepted, type) = SceneLight.IsAccepted(classname);
++
++        if (!accepted || type is not (SceneLight.EntityType.Barn or SceneLight.EntityType.Omni2 or SceneLight.EntityType.Rect))
++        {
++            throw new ToolException($"'{classname}' is not a real-time light. Use light_barn, light_omni2 or light_rect.");
++        }
++
++        var lump = (viewer as GLWorldViewer)?.LoadedWorld?.Entities.FirstOrDefault()?.ParentLump
++            ?? throw new ToolException("This tab has no map to light.");
++
++        var data = new EntityLump.Entity { ParentLump = lump };
++        data.Add("classname", (KVObject)classname);
++
++        foreach (var (key, value) in keyvalues ?? [])
++        {
++            data.Add(key.ToLowerInvariant(), KeyValueOf(key, value));
++        }
++
++        // A barn light's frustum is its size_params, the tangents of its half-angles. Without them it lights nothing,
++        // so a cone angle stands in for them, with the soft round falloff the maps use.
++        if (type == SceneLight.EntityType.Barn && !data.ContainsKey("size_params"))
++        {
++            var halfAngle = Math.Clamp(data.GetFloatProperty("outerconeangle", 45f), 1f, 85f);
++            var tangent = MathF.Tan(float.DegreesToRadians(halfAngle));
++
++            data.Add("size_params", (KVObject)string.Create(CultureInfo.InvariantCulture, $"{tangent} {tangent} 1"));
++
++            foreach (var (key, value) in new[] { ("shape", 1d), ("soft_x", 0.6), ("soft_y", 0.6), ("skirt", 0.5) })
++            {
++                if (!data.ContainsKey(key))
++                {
++                    data.Add(key, value);
++                }
++            }
++        }
++
++        var orientation = lookAt is { } target
++            ? EntityTransformHelper.ForwardDirectionToEulerAngles(Vector3.Normalize(target - position))
++            : angles ?? Vector3.Zero;
++
++        var scene = viewer.Renderer.Scene;
++
++        var light = await WithGl(viewer, () =>
++        {
++            var placed = SceneLight.FromEntityProperties(scene, type, data, classname);
++            placed.Flags |= ValveResourceFormat.ObjectTypeFlags.NoShadows;
++            placed.Enabled = true;
++            placed.PlaceAt(EntityTransformHelper.ToRigidTransformationMatrix(orientation, position));
++            placed.IsDirty = true;
++
++            scene.Add(placed, true);
++            StagedNodes.Add(placed, null);
++            RestoreLights(scene);
++
++            return placed;
++        }, cancellationToken).ConfigureAwait(false);
++
++        return new
++        {
++            Node = NodeIds.IdOf(light),
++            Classname = classname,
++            light.Position,
++            light.Direction,
++            Angles = orientation,
++            light.Range,
++            light.LinearBrightness,
++            Shadows = light.CastShadows != 0,
++        };
++    }
++
++    [Tool("Remove nodes that place_model or place_light added to a 3D tab, or all of them.", Redraws = true)]
++    private async Task<object> RemoveStaged(
++        GLSceneViewer viewer,
++        [Description("Node ids from place_model or place_light. Without them, removes every one in the tab.")] int[]? nodes = null,
++        CancellationToken cancellationToken = default)
++    {
++        var targets = new List<SceneNode>();
++
++        if (nodes != null)
++        {
++            foreach (var id in nodes)
++            {
++                var node = NodeById(viewer, id);
++
++                if (!StagedNodes.TryGetValue(node, out _))
++                {
++                    throw new ToolException($"Node {id} was not added by place_model or place_light.");
++                }
++
++                targets.Add(node);
++            }
++        }
++        else
++        {
++            targets.AddRange(AllNodes(viewer).Where(node => StagedNodes.TryGetValue(node, out _)));
++        }
++
++        await WithGl(viewer, () =>
++        {
++            foreach (var node in targets)
++            {
++                node.Scene.Remove(node, true);
++                StagedNodes.Remove(node);
++                node.Delete();
++            }
++
++            foreach (var scene in targets.OfType<SceneLight>().Select(static light => light.Scene).Distinct())
++            {
++                RestoreLights(scene);
++            }
++        }, cancellationToken).ConfigureAwait(false);
++
++        return new { Removed = targets.Count };
++    }
++
++    /// <summary>
++    /// Stores the lights of a scene again, as loading a map does once its entities spawned, so a light added or
++    /// removed afterwards is binned or dropped. Call with the GL context.
++    /// </summary>
++    private static void RestoreLights(Scene scene)
++    {
++        scene.LightingInfo.StoreLights([.. scene.AllNodes.OfType<SceneLight>()]);
++    }
++
++    /// <summary>Applies an animation, a held point in it, body groups and a material group. Call with the GL context.</summary>
++    private static void Pose(ModelSceneNode node, string? animation, float? frame, Dictionary<string, string>? bodyGroups, string? materialGroup)
++    {
++        if (materialGroup != null)
++        {
++            if (!node.GetMaterialGroups().Contains(materialGroup, StringComparer.OrdinalIgnoreCase))
++            {
++                throw new ToolException($"No material group '{materialGroup}'. It has: {string.Join(", ", node.GetMaterialGroups())}.");
++            }
++
++            node.SetMaterialGroup(materialGroup);
++        }
++
++        foreach (var (group, choiceText) in bodyGroups ?? [])
++        {
++            var choices = node.GetBodyGroupChoices().Where(choice => choice.BodyGroup.Equals(group, StringComparison.OrdinalIgnoreCase)).ToList();
++
++            if (choices.Count == 0)
++            {
++                throw new ToolException($"No body group '{group}'. It has: {string.Join(", ", node.GetBodyGroupChoices().Select(static choice => choice.BodyGroup).Distinct())}.");
++            }
++
++            var picked = choices.FirstOrDefault(choice => string.Equals(choice.Name, choiceText, StringComparison.OrdinalIgnoreCase));
++
++            if (picked == default && int.TryParse(choiceText, NumberStyles.None, CultureInfo.InvariantCulture, out var index))
++            {
++                picked = choices.FirstOrDefault(choice => choice.Index == index);
++            }
++
++            if (picked == default)
++            {
++                throw new ToolException($"Body group '{group}' has no choice '{choiceText}'. It has: {string.Join(", ", choices.Select(static choice => choice.Name ?? choice.Index.ToString(CultureInfo.InvariantCulture)))}.");
++            }
++
++            node.SetBodyGroupChoice(picked);
++        }
++
++        if (animation != null)
++        {
++            // The model tab lists a clip by its file name, so that names it too
++            var name = node.Animations.ContainsKey(animation)
++                ? animation
++                : node.Animations.Keys.FirstOrDefault(key => Path.GetFileNameWithoutExtension(key).Equals(animation, StringComparison.OrdinalIgnoreCase));
++
++            if (name == null)
++            {
++                var near = node.Animations.Keys.Select(static key => Path.GetFileNameWithoutExtension(key))
++                    .Where(key => key.Contains(animation, StringComparison.OrdinalIgnoreCase) || animation.Contains(key, StringComparison.OrdinalIgnoreCase))
++                    .Order(StringComparer.Ordinal).Take(30).ToList();
++
++                throw new ToolException(near.Count > 0
++                    ? $"No animation '{animation}'. Close names: {string.Join(", ", near)}."
++                    : $"No animation '{animation}'. It has {node.Animations.Count}, such as: {string.Join(", ", node.Animations.Keys.Select(static key => Path.GetFileNameWithoutExtension(key)).Order(StringComparer.Ordinal).Take(30))}.");
++            }
++
++            node.SetAnimationByName(name);
++        }
++        else if (node.AnimationController.ActiveAnimation == null && node.Animations.Count > 0)
++        {
++            node.SetAnimationForWorldPreview(node.Animations.Keys.First());
++        }
++
++        if (frame != null && node.AnimationController.ActiveAnimation is { CycleFrames: > 0 } active)
++        {
++            node.AnimationController.IsPaused = true;
++            node.AnimationController.Frame = (int)MathF.Round(frame.Value * active.CycleFrames);
++        }
++    }
++
++    private object DescribeStagedModel(ModelSceneNode node)
++    {
++        var bounds = node.BoundingBox;
++
++        return new
++        {
++            Node = NodeIds.IdOf(node),
++            node.Model.Name,
++            Bounds = new { bounds.Min, bounds.Max },
++            Animation = node.AnimationController.ActiveAnimation?.Name,
++            Frame = node.AnimationController.Frame,
++            BodyGroups = node.GetBodyGroupChoices()
++                .GroupBy(static choice => choice.BodyGroup)
++                .ToDictionary(static group => group.Key, group => new
++                {
++                    Active = group.FirstOrDefault(choice => node.GetActiveMeshGroups().Contains(choice.MeshGroup)).Name,
++                    Choices = group.Select(static choice => choice.Name ?? choice.Index.ToString(CultureInfo.InvariantCulture)).ToList(),
++                }),
++            MaterialGroup = node.ActiveMaterialGroup,
++        };
++    }
++
++    /// <summary>A keyvalue typed as a compiled map stores it: numbers as numbers, colors as bytes, everything else as text.</summary>
++    private static KVObject KeyValueOf(string key, string value)
++    {
++        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
++        {
++            return number;
++        }
++
++        if (bool.TryParse(value, out var flag))
++        {
++            return flag;
++        }
++
++        if (!key.Contains("color", StringComparison.OrdinalIgnoreCase))
++        {
++            return value;
++        }
++
++        // Colors are packed byte arrays in a compiled map
++        var parts = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
++
++        if (parts.Length is 3 or 4 && parts.All(static part => byte.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
++        {
++            var bytes = parts.Select(static part => (long)byte.Parse(part, CultureInfo.InvariantCulture)).ToList();
++
++            if (bytes.Count == 3)
++            {
++                bytes.Add(255);
++            }
++
++            return KVObject.PackedArray([.. bytes]);
++        }
++
++        return value;
++    }
++}
++#endif
+diff --git a/GUI/Utils/VrfGuiContext.cs b/GUI/Utils/VrfGuiContext.cs
+index 5ec551c..506aabf 100644
+--- a/GUI/Utils/VrfGuiContext.cs
++++ b/GUI/Utils/VrfGuiContext.cs
+@@ -574,5 +574,19 @@ private sealed class UncachedFileLoader(VrfGuiContext context) : IFileLoader
+         }
+ 
+         public override Resource? LoadFileCompiled(string file) => LoadFile(string.Concat(file, CompiledFileSuffix));
++
++        /// <summary>Drops the cached resources that <paramref name="package"/> holds a file of, so they load again from where the search paths now find them.</summary>
++        public void ForgetCachedResources(Package package)
++        {
++            ArgumentNullException.ThrowIfNull(package);
++
++            foreach (var entries in package.Entries.Values)
++            {
++                foreach (var entry in entries)
++                {
++                    CachedResources.TryRemove(entry.GetFullPath(), out _);
++                }
++            }
++        }
+     }
+ }
+diff --git a/ValveResourceFormat/IO/Loaders/GameFileLoader.cs b/ValveResourceFormat/IO/Loaders/GameFileLoader.cs
+index 378e26c..5d2cf30 100644
+--- a/ValveResourceFormat/IO/Loaders/GameFileLoader.cs
++++ b/ValveResourceFormat/IO/Loaders/GameFileLoader.cs
+@@ -53,6 +53,9 @@ public partial class GameFileLoader : IFileLoader, IDisposable
+         private readonly HashSet<string> CurrentGameAddonsPaths = [];
+         private ImmutableArray<Package> CurrentGamePackages = [];
+ 
++        /// <summary>Packages searched before every other search path, the current package included. See <see cref="MountOverridePackage"/>.</summary>
++        private ImmutableArray<Package> OverridePackages = [];
++
+         // Newest first, searched before addons and game packages
+         private ImmutableArray<MountedMapPackage> CurrentMapPackages = [];
+         private readonly Lock MapPackagesLock = new();
+@@ -148,6 +151,7 @@ protected virtual void Dispose(bool disposing)
+                 UnmountedMapPackages.Clear();
+                 CurrentAddonSearchPaths = [];
+                 CurrentGamePackages = [];
++                OverridePackages = [];
+ 
+                 lock (CachedShadersLock)
+                 {
+@@ -176,6 +180,16 @@ public void Dispose()
+         /// <returns>A tuple containing the path on disk, package, and package entry if found.</returns>
+         public virtual (string? PathOnDisk, Package? Package, PackageEntry? PackageEntry) FindFile(string file, bool logNotFound = true)
+         {
++            foreach (var overridePackage in OverridePackages)
++            {
++                var overrideEntry = overridePackage.FindEntry(file);
++
++                if (overrideEntry != null)
++                {
++                    return (null, overridePackage, overrideEntry);
++                }
++            }
++
+             // Check current package
+             var entry = CurrentPackage?.FindEntry(file);
+ 
+@@ -511,6 +525,50 @@ public Package AddPackageToSearch(string searchPath)
+             return package;
+         }
+ 
++        /// <summary>
++        /// Mounts a VPK package ahead of every search path, the current package included, as the game layers an addon over
++        /// its own files: a file the package holds is loaded from it from now on. Mounting it again moves it to the front.
++        /// Resources already loaded stay as they were. Released with <see cref="UnmountOverridePackage"/>.
++        /// </summary>
++        /// <param name="vpkPath">Path of the package on disk, such as an addon's <c>pak01_dir.vpk</c>.</param>
++        /// <returns>The mounted package.</returns>
++        public Package MountOverridePackage(string vpkPath)
++        {
++            var fullPath = Path.GetFullPath(vpkPath);
++            var mounted = OverridePackages.FirstOrDefault(package => string.Equals(package.FileName, fullPath, StringComparison.OrdinalIgnoreCase)
++                || string.Equals(package.FileName + "_dir.vpk", fullPath, StringComparison.OrdinalIgnoreCase));
++
++            var package = mounted ?? ReadPackage(fullPath);
++            ImmutableInterlocked.Update(ref OverridePackages, static (packages, package) => packages.Remove(package).Insert(0, package), package);
++
++            return package;
++        }
++
++        /// <summary>Unmounts and closes a package that <see cref="MountOverridePackage"/> mounted.</summary>
++        /// <returns>Whether it was mounted.</returns>
++        public bool UnmountOverridePackage(Package package)
++        {
++            ArgumentNullException.ThrowIfNull(package);
++
++            var removed = false;
++            ImmutableInterlocked.Update(ref OverridePackages, (packages, package) =>
++            {
++                var remaining = packages.Remove(package);
++                removed = remaining.Length != packages.Length;
++                return remaining;
++            }, package);
++
++            if (removed)
++            {
++                package.Dispose();
++            }
++
++            return removed;
++        }
++
++        /// <summary>Gets the packages that <see cref="MountOverridePackage"/> mounted, the one searched first first.</summary>
++        public ImmutableArray<Package> OverridePackagesMounted => OverridePackages;
++
+         /// <summary>
+         /// Adds an already loaded package to the search paths.
+         /// </summary>
+@@ -630,6 +688,11 @@ private IEnumerable<Package> EnumerateSearchedPackages()
+ 
+         private IEnumerable<Package> EnumerateMountedPackages()
+         {
++            foreach (var package in OverridePackages)
++            {
++                yield return package;
++            }
++
+             foreach (var mapPackage in CurrentMapPackages)
+             {
+                 yield return mapPackage.Package;

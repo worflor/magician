@@ -16,6 +16,12 @@ on Windows only; status, tools, call and stop speak HTTP and work from anywhere 
 unsandboxed, like the UI itself: it can open any file the user can. It binds loopback only and never launches the
 game. Register it once with your MCP client, as an HTTP server:  source2viewer  http://127.0.0.1:13338/mcp
 
+Build it with tools/s2v-patches applied (`git apply` each, in order, in the checkout). They add the staging tools:
+place_model puts a model in a map tab, a mod's pak mounted ahead of the game's files, posed and lit by the map as
+its props are; pose_model sets its animation, held frame and body groups; place_light adds a real-time barn, omni2
+or rect light from entity keyvalues; remove_staged takes them out. With them a gallery shot is staged in the map
+itself rather than composited over a plate.
+
 Standard library only. tools/s2v_mcp.ps1 is the same with PowerShell's options.
 """
 import json
