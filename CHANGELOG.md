@@ -4,6 +4,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- `magician build` and `release` pack a material's texture only while a live material names it. When a material changed a slot (a constant became an image, an image's settings changed), the slot's earlier texture stayed in the build tree beside the new one and shipped as an orphan (M031); it is now left out and listed as a material texture no live material names. Lint rules, rubric and policy unchanged.
 - **New deep lint rule M171.** Warns when a finger's middle joint bends backward beyond the matching stock clip. Reports the joint and frame for review.
 
 ## 0.5.0 (2026-12-06)

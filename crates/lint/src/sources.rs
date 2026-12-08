@@ -62,6 +62,30 @@ pub fn source_of(out: &str, all: &HashSet<String>) -> Option<String> {
     }
 }
 
+/// Image extensions resourcecompiler keeps in a material texture's name (`<stem>_<ext>_<hash8>.vtex_c`).
+const IMAGE_EXTS: [&str; 10] = ["png", "tga", "psd", "jpg", "jpeg", "exr", "tif", "tiff", "bmp", "hdr"];
+
+/// A texture the material compile writes for the material that names it: `<stem>_<ext>_<hash8>.vtex_c` from an
+/// image, `<vmat>_vmat_<param>_<hash8>.vtex_c` from a constant. Its source living is not enough to ship it: the hash
+/// is the material's settings for that slot, so when a material changes a slot (a constant becomes an image, an
+/// image's settings change) the old texture stays in the output tree beside the new one, its source still there.
+/// Such a texture is live exactly when a live material names it. A texture compiled from a `.vtex` of its own, or
+/// from an image list (no hash), is not one of these.
+pub fn written_for_material(out: &str, all: &HashSet<String>) -> bool {
+    let Some(base) = out.strip_suffix(".vtex_c") else { return false };
+    if all.contains(&format!("{base}.vtex").to_ascii_lowercase()) {
+        return false;
+    }
+    let name = base.rsplit('/').next().unwrap_or(base);
+    let parts: Vec<&str> = name.split('_').collect();
+    let n = parts.len();
+    if n < 3 {
+        return false;
+    }
+    let hashed = (5..=8).contains(&parts[n - 1].len()) && parts[n - 1].chars().all(|c| c.is_ascii_hexdigit());
+    hashed && (IMAGE_EXTS.contains(&parts[n - 2]) || parts[..n - 1].contains(&"vmat"))
+}
+
 /// Outputs a compile generates for its referrer with no source of their own (a model's morph atlas). Such an
 /// output is live exactly when the referrer that names it is.
 pub fn generated_by(out: &str, referrer: &str) -> bool {
@@ -86,5 +110,19 @@ mod tests {
         let js: HashSet<String> = ["panorama/scripts/cinema/cinema_bridge.js".to_string()].into_iter().collect();
         assert!(source_of("panorama/scripts/cinema/cinema_bridge.vjs_c", &js).is_some());
         assert!(source_of("panorama/scripts/cinema/gone.vjs_c", &js).is_none());
+    }
+
+    #[test]
+    fn material_textures_are_told_from_textures_of_their_own() {
+        let all: HashSet<String> = ["materials/x/fx/sparkle_decade.vtex".to_string()].into_iter().collect();
+        assert!(written_for_material("models/x/materials/gem_vmat_g_tselfillummask_292a4a01.vtex_c", &all));
+        assert!(written_for_material("models/x/materials/gem_color_png_af75ba81.vtex_c", &all));
+        assert!(written_for_material("materials/example/fx/cannon_wrap_color_png_3dc6515.vtex_c", &all));
+        // compiled from its own .vtex, though its name ends in hex
+        assert!(!written_for_material("materials/x/fx/sparkle_decade.vtex_c", &all));
+        // an image list's texture carries no hash; a texture with no image extension before its hex is its own
+        assert!(!written_for_material("panorama/images/heroes/lash_card_psd.vtex_c", &all));
+        assert!(!written_for_material("materials/x/fx/glow_cafe1.vtex_c", &all));
+        assert!(!written_for_material("models/x/x.vmat_c", &all));
     }
 }

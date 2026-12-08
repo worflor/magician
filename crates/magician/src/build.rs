@@ -644,6 +644,7 @@ pub fn package_with(game_out: &Path, sources: &Sources, in_game: &dyn Fn(&str) -
         if let Some(why) = build_only(p) {
             left_out.entry(why).or_default().push(p.clone());
         } else if source_of(p, &sources.all).is_some()
+            && !lint::sources::written_for_material(p, &sources.all)
             && keep.insert(p.clone()) {
                 frontier.push(p.clone());
             }
@@ -692,6 +693,8 @@ pub fn package_with(game_out: &Path, sources: &Sources, in_game: &dyn Fn(&str) -
         if !keep.contains(p) && build_only(p).is_none() {
             let why = if shadowed.contains(p) {
                 "stale copies of game files (source gone; references fall back to the game's)"
+            } else if source_of(p, &sources.all).is_some() {
+                "material textures no live material names (an earlier version of a slot)"
             } else {
                 "stale outputs (their source is gone)"
             };
@@ -859,6 +862,29 @@ mod tests {
         sources.all.insert("particles/example/bolt_shock_ring.vpcf".into());
         let pk = package_with(&out, &sources, &|_| false).unwrap();
         assert_eq!(pk.files.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_material_texture_ships_only_while_its_material_names_it() {
+        // Real case: a gem's self-illum and sheen went from constants to images; the constants' textures stayed in
+        // the output tree (their .vmat still there) and shipped beside the images' as orphans (M031).
+        let dir = std::env::temp_dir().join(format!("magician_slot_{}", std::process::id()));
+        let out = dir.join("game");
+        let m = "models/x/materials";
+        std::fs::create_dir_all(out.join(m)).unwrap();
+        std::fs::write(out.join(format!("{m}/gem.vmat_c")), resource::synth(&[&format!("{m}/gem_illum_png_902bd290.vtex")])).unwrap();
+        std::fs::write(out.join(format!("{m}/gem_illum_png_902bd290.vtex_c")), resource::synth(&[])).unwrap();
+        std::fs::write(out.join(format!("{m}/gem_vmat_g_tselfillummask_292a4a01.vtex_c")), resource::synth(&[])).unwrap();
+        std::fs::write(out.join(format!("{m}/gem_illum_png_0badf00d.vtex_c")), resource::synth(&[])).unwrap();
+        let mut sources = Sources::default();
+        sources.all.insert(format!("{m}/gem.vmat"));
+        sources.all.insert(format!("{m}/gem_illum.png"));
+        let pk = package_with(&out, &sources, &|_| false).unwrap();
+        let names: Vec<&str> = pk.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, vec!["models/x/materials/gem.vmat_c", "models/x/materials/gem_illum_png_902bd290.vtex_c"]);
+        let slots = &pk.left_out["material textures no live material names (an earlier version of a slot)"];
+        assert_eq!(slots.len(), 2, "{slots:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
