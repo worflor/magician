@@ -118,6 +118,7 @@ Facts about the game learned by driving it, all on Windows (the input and focus 
 - **Sound check without audio:** `snd_showstart 1` prints every started `.vsnd` into `console.log` (`[SoundSystem] [(cl) N] sounds\...`). It proves an event fired and when, not that it is audible.
 - **Archived camera cvars:** `citadel_camera_override_*` and `citadel_camera_inspect_mode` persist in the user's config; put them back (`-135/-34/0`, fov 90, inspect 0) before quitting.
 - **Slow motion on a cast:** cast at real speed with the key held (0.45 s for a deployed summon) and turn slow motion on in the same console line as the release, through an alias.
+- **An instant cast is over before the next console line** (Venator, 6899): Knockback fires on the key and Flashbang and Snaptrap throw on it, and with each console line costing about 1.5 s a `@burst` typed after the cast at full speed films only the aftermath. Put `host_timescale 0.25` in the same line as `+in_abilityN` (`host_timescale 0.25;+in_ability2`), then release and burst. A sandbox hero's abilities sit on the player's own binds (E V F Q here), so `@key 1` casts nothing; `+in_abilityN` always does.
 - **A thrown ability in slow motion:** arm at real speed (0.4 s), wait 0.5 s, then `+attack;host_timescale 0.2` on one line and `-attack` 0.2 s later.
 - **Orbit, don't offset:** the inspect orbit (`citadel_camera_inspect_mode 1`, `@mouse dx dy`) frames a hero or a summon where override offsets framed empty street.
 
