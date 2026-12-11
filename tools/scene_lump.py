@@ -326,6 +326,32 @@ def text_of(v):
     return str(v)
 
 
+COOKIE_SIZE = 512
+
+
+def cookie_problems(vpk, ents):
+    """A light's cookie (`lightcookie`) the map itself carries must be BGRA8888 with a 512x512 mip, as lint's M072
+    asks of particle cookies (docs/reference/engine.md): the engine drops any other, logging "Unable to
+    AddTextureToSet( ... ): ... has no mip levels of size 512x512" (build 6909, a 256 px cookie: its light drew
+    nothing). Lint reads no entity lump, so the scene's lights are checked here. A cookie from the game's own files is
+    not checked."""
+    bad = []
+    for path in sorted({text_of(get(v, "lightcookie")) for v in ents if get(v, "lightcookie")}):
+        rel = path.replace("\\", "/").lower()
+        rel = rel if rel.endswith("_c") else rel + "_c"
+        r = subprocess.run([MAGICIAN, "dump", vpk, rel], capture_output=True, text=True, encoding="utf-8")
+        m = re.match(r"\S+: (\d+)x(\d+)x\d+ (\S+) .*?(\d+) mips", r.stdout)
+        if not m:
+            continue                                    # not in this map: one of the game's cookies
+        w, h, fmt, mips = int(m.group(1)), int(m.group(2)), m.group(3), int(m.group(4))
+        if not any(w >> k == COOKIE_SIZE and h >> k == COOKIE_SIZE for k in range(mips)):
+            bad.append(f"the light cookie {rel} is {w}x{h} with {mips} mips and has no {COOKIE_SIZE}x{COOKIE_SIZE} "
+                       f"mip, which the engine needs (it drops the cookie)")
+        if fmt != "BGRA8888":
+            bad.append(f"the light cookie {rel} is {fmt}; the engine takes only BGRA8888 (it drops the cookie)")
+    return bad
+
+
 def connections(e, conns):
     """Replace an entity's I/O list: [{"output", "target", "input", "param", "delay", "times"}] (UNVERIFIED that a UI
     scene runs entity I/O at all; the hero-page probe settles it)."""
@@ -410,6 +436,10 @@ def main():
         os.remove(out)
     r = subprocess.run([MAGICIAN, "pack", tree, out], capture_output=True, text=True)
     print(r.stdout[-1500:])
+    bad = cookie_problems(out, [vals(e) for e in ents])
+    if bad:
+        os.remove(out)
+        raise SystemExit("refused: " + "; ".join(bad))
     print("SCENE_LUMP", out, "entities", len(ents), "bytes", len(orig), "->", len(new))
     for l in log:
         print("  " + l)

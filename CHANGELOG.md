@@ -18,6 +18,9 @@ Lint rules, rubric and policy unchanged.
   scene's sha256, and the mod source's listing points at the README instead of `install-scene.cmd`.
 - `tools/scene_install.ps1` is gone: no release carries a script. `scene_install.py` stays as the scene-patch library.
 - README.txt keeps a fenced code block exactly as written.
+- `scene_lump.py` refuses a light cookie the engine would drop (not BGRA8888, or no 512x512 mip): the light drew
+  nothing on 6909 with a 256 px one. Lint's M072 covers particle cookies only.
+- `ingame/heropage.py` films the screens that draw the hero: the hero page from the roster, and the Play page.
 
 ## 0.7.0 (2026-12-11)
 

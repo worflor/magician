@@ -6,9 +6,9 @@ caller): the hero page (Esc, SWAP HERO, hover the hero's card) and the dashboard
 --from-match  the session is in a sandbox match: `disconnect` first, then wait for the hideout.
 --page        the hero page: the roster, a neighbour hovered, then the hero (a burst from the hover, 8 fps for 3 s,
               2 fps for 10 s, then the held frame), twice; back to the hideout.
---play        the Play page and the Play-vs-bots page (`panorama_dispatch_event CitadelShowPlayPage()` and
-              `CitadelShowPlayPageBots()`: a ScenePanel on map ui/hero_select_b, which also stays up while queued);
-              a burst and the held frame of each; back to the hideout. Nothing is queued.
+--play        the Play page (a ScenePanel on map ui/hero_select_b, which also stays up while queued): the ways in
+              (PLAY_WAYS: the hideout's Play button, then panorama events) are tried until the screen changes; a
+              burst and the held frame; back to the hideout. Nothing is queued.
 --card        the hero's card as the roster draws it (a crop of a roster capture), found by template match; or
 --card-at     its centre in a 1920x1080 roster capture (columns x 111 + 83 n, rows y 213, 345, 478, 612, 745).
 --tag         a subfolder of <out> for this run (several runs in one session: before and after a change).
@@ -128,15 +128,42 @@ def page(out, template, at, log):
     shot(out, "03_back.png")
 
 
+def changed(a, b):
+    """How far two captures differ (mean absolute difference of 64x36 greys, 0..255)."""
+    from PIL import Image
+    x = Image.open(a).convert("L").resize((64, 36))
+    y = Image.open(b).convert("L").resize((64, 36))
+    return sum(abs(p - q) for p, q in zip(x.getdata(), y.getdata())) / (64 * 36)
+
+
+# Ways into the Play page, tried in turn until the screen changes: the hideout's own Play button (the interact
+# command, with the reach raised so the spawn's view of the fountain is enough), then the panorama events.
+PLAY_WAYS = [
+    ["citadel_hideout_button_interact_distance 4000", "citadel_hideout_use"],
+    ["panorama_dispatch_event CitadelShowPlayPage()"],
+    ["panorama_dispatch_event CitadelNavigateToPlayPage()"],
+    ["panorama_dispatch_event CitadelPartyOpenPlayPage()"],
+]
+
+
 def play(out, log):
-    for name, event in (("play", "CitadelShowPlayPage()"), ("play_bots", "CitadelShowPlayPageBots()")):
-        C.Console().run(f"panorama_dispatch_event {event}")
-        log.write(f"dispatched {event}\n")
-        time.sleep(1.0)
-        burst(out, name, 12, 2)
-        shot(out, name + "_held.png")
-        esc(1, 2.0)
-        shot(out, name + "_closed.png")
+    base = os.path.join(out, "play_before.png")
+    shot(out, "play_before.png")
+    for i, way in enumerate(PLAY_WAYS):
+        for cmd in way:
+            C.Console().run(cmd)
+        time.sleep(3.0)
+        p = os.path.join(out, "play_try%d.png" % i)
+        shot(out, "play_try%d.png" % i)
+        d = changed(base, p)
+        log.write("play way %d (%s): changed %.1f\n" % (i, "; ".join(way), d))
+        if d > 12:
+            burst(out, "play", 12, 2)
+            shot(out, "play_held.png")
+            esc(1, 2.0)
+            shot(out, "play_closed.png")
+            return
+    log.write("the Play page did not open\n")
 
 
 def main():
