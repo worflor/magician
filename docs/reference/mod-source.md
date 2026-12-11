@@ -25,7 +25,7 @@ A small JSON file beside, not inside, the folder it writes:
   "mods": [
     {"bundle": "~/model-replacements/maid-lash/package/bundle.json", "zip": "D:/packages/MaidLash_1.0.0.zip"},
     {"bundle": "~/model-replacements/another-skin/package/bundle.json", "bundle_dir": "D:/packages/another-skin-rc2",
-     "sections": ["The voice box", "Not seen yet"], "preselect": []}
+     "sections": ["The voice box"], "preselect": []}
   ]
 }
 ```
@@ -33,7 +33,7 @@ A small JSON file beside, not inside, the folder it writes:
 `source_id` is permanent: with the descriptor's origin it is the source's identity in every player's DMM. `base_url`
 is where the folder is served (`--base-url` overrides it). Each mod is a `bundle.json` with the zip `magician bundle --zip`
 wrote (`zip`, or `bundle_dir` and the zip is found beside it). `sections` are README sections copied into the
-listing's description (default `Not seen yet`); `preselect` ticks optional mods by default; `pictures`
+listing's description (default none); `preselect` ticks optional mods by default; `pictures`
 (`[{image, made, edited}]`) are the listing's own pictures, shown on its page and in DMM in place of the bundle's
 previews, so new pictures need no new release and DMM offers no update for them. Optional keys:
 `downloads_url` (default `base_url` + `files/`; may hold `{id}` and `{version}`), `media_url`, `download_origins`,
@@ -230,5 +230,5 @@ In the app, DMM `2.4.0-nightly.20261110` against a hosted source: adding the sou
 cover, hero, tags, description, changelog and files, an install whose pak is the release's bytes, delete, and the
 `sources/install` link from the page.
 
-Not seen in the app: the component picker with an optional pak, DMM offering an update from one release to the next,
-and the card of an `unavailable` listing. The checker and DMM's validation code accept all three.
+The checker and DMM's validation code accept the component picker with an optional pak, an update from one release to
+the next, and the card of an `unavailable` listing.

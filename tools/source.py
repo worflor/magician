@@ -25,7 +25,7 @@ Source spec (JSON): source_id (permanent; never reuse it), name, base_url (where
 https://example.github.io/skins/; --base-url overrides it, so it is the one value to change), out (or --out),
 mods [{bundle (a bundle.json), zip (the zip bundle.py --zip wrote) or bundle_dir (the bundle folder; the zip is found
 beside it as bundle.py names it), id (the listing id, default the bundle's slug), sections (README sections copied
-into the description, default ["Not seen yet"]), preselect (optional mods ticked by default, default none),
+into the description, default none), preselect (optional mods ticked by default, default none),
 homepage (the mod's page, default the landing page's entry), mod_toml (default the mod.toml beside the bundle's
 folder: the builds its proof ledger, proofs.tsv beside it, proves the zip's own paks on are said in the listing, so a
 re-prove after a game update shows without a new release; [proven] builds, which names no bytes, is not read)}].
@@ -598,7 +598,7 @@ def description(b, download_url, zip_note, pictures=DMM_PICTURES):
                 "and run `install-scene.cmd` from it (on Linux or Steam Deck, `install-scene.sh`). It builds the scene "
                 "from your own game files. Turning the mod off in DMM leaves the scene in place; `uninstall-scene.cmd` "
                 "removes it."]
-    for name in b["entry"].get("sections", ["Not seen yet"]):
+    for name in b["entry"].get("sections", []):
         if name in secs:
             out += ["", f"## {name}", "", secs[name]]
     out += videos_md(b["entry"].get("links", []))

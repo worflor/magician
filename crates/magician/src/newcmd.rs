@@ -149,7 +149,7 @@ impl Plan {
         v.push((
             "package/README.template.md".into(),
             format!(
-                "# {name}\n\nA hero skin for {hero}. (Say what it is, in a few plain sentences.)\n\nIt changes how {hero} looks and sounds. It does not change what {hero} does: no stats, no hitbox tricks, no removed\neffects or audio cues.\n\n## Quick start\n\n1. Close Deadlock.\n2. Either import this folder into Deadlock Mod Manager, or copy `files/0000-{}/pak10_dir.vpk` into\n   `Deadlock/game/citadel/addons/`.\n\n## Not seen yet\n\n(What was not looked at in game.)\n",
+                "# {name}\n\nA hero skin for {hero}. (Say what it is, in a few plain sentences.)\n\nIt changes how {hero} looks and sounds. It does not change what {hero} does: no stats, no hitbox tricks, no removed\neffects or audio cues.\n\n## Quick start\n\n1. Close Deadlock.\n2. Either import this folder into Deadlock Mod Manager, or copy `files/0000-{}/pak10_dir.vpk` into\n   `Deadlock/game/citadel/addons/`.\n",
                 self.slug
             ),
         ));

@@ -56,7 +56,7 @@ class Source(unittest.TestCase):
         members = dict(paks)
         members["mod-interchange.json"] = json.dumps(inter).encode()
         members["README.md"] = (f"# {spec['name']}\n\nIntro line one\nwrapped here.\n\nPreviews are in `previews/`.\n\n"
-                                f"## Quick start\n\nCopy it.\n\n## Not seen yet\n\nMelee.{readme_extra}\n").encode()
+                                f"## Quick start\n\nCopy it.\n\n## The voice box\n\nOff by default.{readme_extra}\n").encode()
         members["CHANGELOG.md"] = (f"# Changelog\n\n## {release} (2026-11-22)\n\n- **New** `thing`\n  wrapped.\n\n"
                                    "## 0.9.0\n\n- Old.\n").encode()
         if Image:
@@ -134,7 +134,7 @@ class Source(unittest.TestCase):
         self.assertIn("install-scene.cmd", listing["description"], "the scene can't come through DMM; say how")
         self.assertIn("Intro line one wrapped here.", listing["description"])
         self.assertNotIn("previews/", listing["description"])
-        self.assertIn("## Not seen yet\n\nMelee.", listing["description"])
+        self.assertNotIn("The voice box", listing["description"], "README sections are copied only when the spec names them")
         self.assertEqual(self.doc("mods", "test-skin", "releases.json")["items"][0]["id"], rel["id"])
         page = self.text("index.html")
         self.assertIn("deadlock-mod-manager://sources/install?url=https%3A%2F%2Fexample.github.io%2Fskins%2Fdmm-source.json"
@@ -170,7 +170,7 @@ class Source(unittest.TestCase):
         self.ok(spec)
         r3 = self.doc("mods", "test-skin.json")
         self.assertEqual(r3["release"]["contentRevision"], r2["contentRevision"])
-        self.assertNotIn("Not seen yet", r3["description"])
+        self.assertNotIn("Off by default", r3["description"])
 
     def test_a_new_release_keeps_the_old_one_in_the_history_and_its_zip_until_prune(self):
         spec = self.source(self.bundle())
@@ -289,7 +289,7 @@ class Source(unittest.TestCase):
 
     def test_each_mod_has_its_own_page_and_the_listing_points_at_it(self):
         self.ok(self.source(self.bundle(), mods=[{"bundle": "package/bundle.json", "zip": os.path.join(self.d, "TestSkin_1.0.0.zip"),
-                                                  "tagline": "A *line*.", "blurb": "Short blurb.",
+                                                  "tagline": "A *line*.", "blurb": "Short blurb.", "sections": ["The voice box"],
                                                   "links": [{"label": "Trailer", "url": "https://example.com/t"}]}]))
         listing = self.doc("mods", "test-skin.json")
         self.assertEqual(listing["homepageUrl"], "https://example.github.io/skins/test-skin/")
@@ -297,7 +297,7 @@ class Source(unittest.TestCase):
         self.assertIn("<em>line</em>", page)
         self.assertIn('href="https://example.com/t"', page)
         self.assertIn('href="../files/TestSkin_1.0.0.zip"', page, "downloads are relative to the mod's own folder")
-        self.assertIn("<h2>Not seen yet</h2>", page, "the page shows the description DMM shows")
+        self.assertIn("<h2>The voice box</h2>", page, "the page shows the description DMM shows")
         self.assertIn("<li>New thing wrapped.</li>", page, "and every release's notes")
         self.assertIn("&amp;source=test-source&amp;listing=test-skin", page)
         self.assertIn('<link rel="canonical" href="https://example.github.io/skins/test-skin/">', page)
@@ -749,7 +749,7 @@ class Source(unittest.TestCase):
 
     def test_a_spec_without_the_new_keys_renders_its_links_and_author_as_before(self):
         z = self.bundle(readme_extra="\n\n# A loud heading")
-        self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z,
+        self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "sections": ["The voice box"],
                                       "links": [{"label": "Trailer", "url": "https://example.com/t"}]}]))
         page = self.text("test-skin", "index.html")
         self.assertIn('<a class="more" href="https://example.com/t">Trailer</a></p>', page)
