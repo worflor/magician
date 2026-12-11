@@ -66,11 +66,14 @@ From each bundle: one listing. Title, author, hero (hero_id), contentType (conte
 must be given), the release (release, date) and its changelog (the CHANGELOG.md section for that release, as plain
 text) come from bundle.json and the zip. The zip is the one artifact, with its size and sha256; the plan is
 "components": each mod of the bundle is a component naming its VPK inside the zip, in load order, the required ones
-always installed, each optional one its own choice (minSelections 0). The contentRevision is a hash of the artifact's
+always installed, each optional one its own choice (minSelections 0). A release zip (bundle.py) holds only the paks
+at its top, README, CHANGELOG and previews, so the spec names each mod's pak: `pak` (a path under the zip's top
+folder, with `sha256` and `size` to check it against, as the store records them) or its files' names. A zip from
+before the release went plain, with its paks under files/ and a mod-interchange.json, is read from that file. The contentRevision is a hash of the artifact's
 bytes and the plan's ids and paths, so it changes exactly when what gets installed changes; the release id is the
-version plus the start of that hash, so new bytes are always a new release. A source cannot run scripts, so a
-bundle's hero-page scene is not installed by DMM: the description says so and links the zip, which carries the
-installers.
+version plus the start of that hash, so new bytes are always a new release. A source cannot run scripts: an old
+bundle's hero-page scene (`scenes`) is not installed by DMM, so the description says so and links the zip, which
+carried the installers; a release now carries its scene in the pak.
 
 URLs inside the tree are relative, so the tree works wherever base_url points; downloads or media elsewhere get
 absolute URLs, and every origin used is declared in networkOrigins. GitHub release downloads redirect to
@@ -239,6 +242,15 @@ def check_links(links, lid):
                 die(f"{lid}: link {x['label']!r} is the mod elsewhere or a video, so it needs an https address")
 
 
+def plain_member(rel):
+    """What a plain release zip (bundle.py) holds under its top folder: the paks at the top, README.md, README.txt and
+    CHANGELOG.md, and images under previews/. Nothing a mod source, DMM or Divine Skins would refuse or run."""
+    if "/" not in rel:
+        return rel in ("README.md", "README.txt", "CHANGELOG.md") or rel.lower().endswith(".vpk")
+    d, f = rel.split("/", 1)
+    return d == "previews" and "/" not in f and f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+
+
 def read_bundle(entry, base, taxonomy):
     """One bundle.json and its zip: everything a listing needs, checked against each other."""
     if not isinstance(entry, dict) or not isinstance(entry.get("bundle"), str):
@@ -298,36 +310,54 @@ def read_bundle(entry, base, taxonomy):
             die(f"{zpath}: no {top}/{rel} ({what})")
         return z.read(f"{top}/{rel}")
 
-    inter = json.loads(member("mod-interchange.json", "a bundle.py zip carries its mod-interchange.json"))
-    built = (inter.get("mods") or [{}])[0].get("extensions", {}).get("magician", {}).get("release")
-    if built != spec["release"]:
-        die(f"{zpath} is release {built!r}, {spec_path} says {spec['release']!r}: rebuild the zip with bundle.py --zip")
-    imods = {(m["order"], m["name"]): m for m in inter["mods"]}
+    # A zip from before the release went plain says what it holds in its mod-interchange.json; a plain one (paks,
+    # readme, changelog, previews) says nothing of itself, and its paks are the spec's: each mod's `pak`, a path under
+    # the zip's top folder (what the store records), else its files' names, which bundle.py puts at the top.
+    legacy = f"{top}/mod-interchange.json" in names
     mods = sorted(spec["mods"], key=lambda m: m["order"])
-    if len(imods) != len(mods):
-        die(f"{zpath} holds {len(imods)} mod(s), {spec_path} has {len(mods)}: rebuild the zip")
+    if legacy:
+        inter = json.loads(member("mod-interchange.json", "a bundle.py zip carries its mod-interchange.json"))
+        built = (inter.get("mods") or [{}])[0].get("extensions", {}).get("magician", {}).get("release")
+        if built != spec["release"]:
+            die(f"{zpath} is release {built!r}, {spec_path} says {spec['release']!r}: rebuild the zip with bundle.py --zip")
+        imods = {(m["order"], m["name"]): m for m in inter["mods"]}
+        if len(imods) != len(mods):
+            die(f"{zpath} holds {len(imods)} mod(s), {spec_path} has {len(mods)}: rebuild the zip")
+    else:
+        bad = sorted(n[len(top) + 1:] for n in names if not n.endswith("/") and not plain_member(n[len(top) + 1:]))
+        if bad:
+            die(f"{zpath}: a release zip holds paks, README, CHANGELOG and previews only, not {bad[0]}")
     components, required, groups = [], [], []
     pak_shas = []
     preselect = entry.get("preselect", [])
     for m in mods:
-        im = imods.get((m["order"], m["name"]))
-        if im is None:
-            die(f"{zpath} has no mod {m['name']!r} at order {m['order']}: it was built from another spec")
         if not safe_id(m["slug"]):
             die(f"{spec_path}: mod slug {m['slug']!r} must be lowercase letters, digits and hyphens (a component id)")
+        if legacy:
+            im = imods.get((m["order"], m["name"]))
+            if im is None:
+                die(f"{zpath} has no mod {m['name']!r} at order {m['order']}: it was built from another spec")
+            listed = [(f["path"], f["sha256"], f["size"]) for f in im["files"]]
+            said = "its mod-interchange.json"
+        else:
+            paths = [m["pak"]] if m.get("pak") else [f["name"] for f in m.get("files", []) if isinstance(f, dict) and f.get("name")]
+            if not paths:
+                die(f"{spec_path}: mod {m['slug']!r} names no pak (pak, or files [{{name}}])")
+            listed = [(p, m.get("sha256"), m.get("size")) for p in paths]
+            said = spec_path
         files = []
-        for f in im["files"]:
-            data = f"{top}/{f['path']}"
+        for path, want_sha, want_size in listed:
+            data = f"{top}/{path}"
             if data not in names:
-                die(f"{zpath}: no {data}, which its mod-interchange.json lists")
+                die(f"{zpath}: no {data}, which {said} lists")
             h = hashlib.sha256()
             with z.open(data) as src:
                 for b in iter(lambda: src.read(1 << 20), b""):
                     h.update(b)
-            if h.hexdigest() != f["sha256"] or z.getinfo(data).file_size != f["size"]:
-                die(f"{zpath}: {data} does not match the sha256 and size in its mod-interchange.json")
+            if (want_sha is not None and h.hexdigest() != want_sha) or (want_size is not None and z.getinfo(data).file_size != want_size):
+                die(f"{zpath}: {data} does not match the sha256 and size in {said}")
             if data.lower().endswith(".vpk"):
-                pak_shas.append((f["path"], f["sha256"]))
+                pak_shas.append((path, h.hexdigest()))
             files.append({"artifactId": "release-zip", "path": data})
         components.append({"id": m["slug"], "label": m["name"], "files": files})
         if m.get("optional"):

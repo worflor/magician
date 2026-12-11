@@ -22,7 +22,8 @@ the zip's CHANGELOG.md section for the release goes to the page), summary_file a
 relative to bundle.json: the page's summary and its BBCode description, sent only with --page).
 
 The zip is the one `bundle.py --zip` wrote beside the bundle's `out` folder (--zip names another); it must be the
-release bundle.json says, with paks that match its own mod-interchange.json. The key is NEXUSMODS_API_KEY, read from
+release bundle.json says, with paks that match the release facts written beside it (<zip>.release.json), or, for a
+zip from before the release went plain, its own mod-interchange.json. The key is NEXUSMODS_API_KEY, read from
 the environment only, never written anywhere and never shown. NEXUSMODS_API_BASE points at another server (a test
 one); plain http is refused anywhere but this machine.
 
@@ -161,29 +162,48 @@ def read_bundle(spec_path, zip_arg):
     if len(tops) != 1:
         raise usage(f"{zpath} is not a bundle zip (one top-level folder expected, found {len(tops)})")
     top = tops.pop()
-    try:
-        inter = json.loads(z.read(f"{top}/mod-interchange.json"))
-    except KeyError:
-        raise usage(f"{zpath} has no {top}/mod-interchange.json: not a zip bundle.py wrote")
-    except ValueError as e:
-        raise usage(f"{zpath}: mod-interchange.json: {e}")
-    built = (inter.get("mods") or [{}])[0].get("extensions", {}).get("magician", {}).get("release")
+    # A zip from before the release went plain says what it holds in its mod-interchange.json; a plain one says
+    # nothing of itself, and bundle.py wrote its facts beside it (<zip>.release.json).
+    if f"{top}/mod-interchange.json" in names:
+        try:
+            inter = json.loads(z.read(f"{top}/mod-interchange.json"))
+        except ValueError as e:
+            raise usage(f"{zpath}: mod-interchange.json: {e}")
+        built = (inter.get("mods") or [{}])[0].get("extensions", {}).get("magician", {}).get("release")
+        listed = [(f.get("path", ""), f.get("sha256"), f.get("size")) for m in inter["mods"] for f in m.get("files", [])]
+        said = "its mod-interchange.json"
+    else:
+        side = zpath[:-len(".zip")] + ".release.json"
+        try:
+            with open(side, encoding="utf-8") as f:
+                facts = json.load(f)
+        except OSError:
+            raise usage(f"no release facts at {side}: magician bundle --zip writes them beside the zip")
+        except ValueError as e:
+            raise usage(f"{side}: {e}")
+        if (facts.get("zip") or {}).get("sha256") != source.sha256_file(zpath):
+            raise usage(f"{side} describes another zip than {zpath}: rebuild both with magician bundle --zip")
+        bad = sorted(n[len(top) + 1:] for n in names if not n.endswith("/") and not source.plain_member(n[len(top) + 1:]))
+        if bad:
+            raise usage(f"{zpath}: a release zip holds paks, README, CHANGELOG and previews only, not {bad[0]}")
+        built = facts.get("release")
+        listed = [(c.get("pak", ""), c.get("sha256"), c.get("size")) for c in facts.get("components", [])]
+        said = side
     if built != spec["release"]:
         raise usage(f"{zpath} is release {built!r}, {spec_path} says {spec['release']!r}: publish the zip of that release, or rebuild it (magician bundle --zip)")
     paks = []
-    for m in inter["mods"]:
-        for f in m.get("files", []):
-            member = f"{top}/{f.get('path', '')}"
-            if member not in names:
-                raise usage(f"{zpath}: no {member}, which its mod-interchange.json lists")
-            h = hashlib.sha256()
-            with z.open(member) as src:
-                for b in iter(lambda: src.read(1 << 20), b""):
-                    h.update(b)
-            if h.hexdigest() != f.get("sha256") or z.getinfo(member).file_size != f.get("size"):
-                raise usage(f"{zpath}: {member} does not match the sha256 and size in its mod-interchange.json")
-            if member.lower().endswith(".vpk"):
-                paks.append(member)
+    for path, want_sha, want_size in listed:
+        member = f"{top}/{path}"
+        if member not in names:
+            raise usage(f"{zpath}: no {member}, which {said} lists")
+        h = hashlib.sha256()
+        with z.open(member) as src:
+            for b in iter(lambda: src.read(1 << 20), b""):
+                h.update(b)
+        if h.hexdigest() != want_sha or z.getinfo(member).file_size != want_size:
+            raise usage(f"{zpath}: {member} does not match the sha256 and size in {said}")
+        if member.lower().endswith(".vpk"):
+            paks.append(member)
     if not paks:
         raise usage(f"{zpath} carries no pak")
     changelog = None

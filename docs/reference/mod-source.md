@@ -41,8 +41,11 @@ previews, so new pictures need no new release and DMM offers no update for them.
 ids). The full list is at the top of `tools/source.py`.
 
 From `bundle.json` a listing needs `release`, `date`, `hero_id`, `content_type` and an explicit `nsfw` (DMM hides an
-unknown classification along with adult content); the tool refuses a spec without them, a zip built from another
-spec or release, and a zip whose paks do not match its own `mod-interchange.json`.
+unknown classification along with adult content); the tool refuses a spec without them and a zip whose paks do
+not match what the spec says. A release zip holds only paks, readme, changelog and previews
+([release.md](release.md)), so the spec names each mod's pak: `pak` (its path under the zip's top folder, with
+`sha256` and `size`) or the mod's files' names, which `bundle.py` puts at the top. A zip from before that, with a
+`mod-interchange.json`, is read from that file, and one built from another spec or release is refused.
 
 The listing and the mod's page say which game builds the release was proven on in game, and only for the bytes in
 the zip: the mod's proof ledger (`proofs.tsv` beside its `mod.toml`, an entry's `mod_toml` or the one beside the
@@ -79,8 +82,9 @@ Separate `.vpk` downloads were the other way. They would let a player who skips 
 the paks are three times the size of the zip (Maid Lash's is 111 MB, its zip 46 MB), one of them is over GitHub's
 100 MB file limit, and the zip would still have to be hosted for the scene. The zip wins on every count that matters.
 
-A source can't run installation scripts, so DMM installs the paks but not a bundle's hero-page scene. The listing's
-description says so and links the zip, which carries `install-scene.cmd` and `install-scene.sh`.
+A source can't run installation scripts, and a release zip carries none: a hero-page scene ships inside the pak
+([release.md](release.md)). For an old release whose spec lists `scenes`, the listing's description says DMM leaves
+the scene out and links that zip, which carried `install-scene.cmd` and `install-scene.sh`.
 
 ## The pages
 

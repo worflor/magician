@@ -1,0 +1,79 @@
+# Releasing a mod: one zip
+
+A release is one zip, and the same zip goes everywhere: the woflo.dev store and any Deadlock Mod Manager source serve
+it, a player can copy its paks by hand, and Divine Skins takes it as the upload. `magician bundle package/bundle.json
+--zip` builds it.
+
+```
+<Zip>/                  one top folder, named like the zip
+  pak14_dir.vpk ...     the paks
+  README.md
+  README.txt            the same text without Markdown marks (Windows opens .txt on a double-click)
+  CHANGELOG.md
+  previews/*.png|jpg    the pictures, in the spec's order
+```
+
+Nothing else goes in: no JSON, no checksum file, no script, installer or program, no archive. `bundle.py` refuses to
+write anything else, the store's `check` fails a release zip that holds more, and so does `source.py`.
+
+## Why it holds so little
+
+Divine Skins takes "the .vpk files and readme text or images" and refuses programs, scripts, installers, archives
+inside archives, JSON and checksum files ([divine-skins.md](divine-skins.md)). Its review turned an earlier zip down for
+carrying `mod-interchange.json`, `mod.config.json` and `SHA256SUMS.txt`.
+
+None of those files was ever read from a zip by a mod manager. DMM (main at 7572548) extracts an archive and takes every
+`.vpk` in it, at any depth, on both its install paths:
+
+- a mod source's install (`queue_download`, `download_native_artifact`, `ArchiveExtractor`, `find_files_recursive(..,
+  "vpk")`); a `components` plan names each pak by its path inside the zip;
+- Divine's Install with Deadlock Mod Manager button (`install_sources.rs`), which fetches the file from Divine's CDN,
+  checks its size and sha256 against Divine's manifest and adds the paks as a local mod.
+
+Hashes, sizes, version, changelog and pictures come from the mod source's JSON on both, and DMM numbers the paks
+itself. `mod-interchange.json` is read only by DMM's manual import wizard.
+
+## What the zip no longer says, and where it went
+
+`bundle.py` writes `<zip>.release.json` beside the zip, never in it: the release, build, date and game build, each
+component (id, name, description, load order, optional, its pak with sha256 and size, category and hero when the mod
+has its own), the previews, and the zip's own name, size and sha256.
+
+- **The store** records a release from it: `store.py record --mod <id> --zip <zip> --baseline <baseline.tsv>` finds
+  the facts beside the zip (or `--release FILE`), checks every pak in them against the zip byte for byte, and writes the
+  manifest entry. From then on the manifest is the record, and `store.py check` checks the zip against it.
+- **A mod source** (`source.py`) reads each mod's pak from the spec: `pak` (a path under the zip's top folder, with the
+  `sha256` and `size` to check it against, which is what the store's replay passes) or the mod's files' names.
+- **Divine**: `magician bundle <spec> --target divine` writes the page kit (listing, thumbnail, gallery, description)
+  and names the release zip as the file to upload, with its size and sha256. It refuses when the release zip is
+  missing or was built from other paks than the spec names.
+
+Zips built before this (paks under `files/NNNN-<id>/`, a `mod-interchange.json`) are still read by the store and by
+`source.py`, so the store's release history replays as it is.
+
+## A hero-page scene, without an installer
+
+A release carries no installer, so a hero-page scene can no longer be a scene patch the player builds with
+`install-scene.cmd`. `magician scene` still makes, checks and installs patches on the author's own machine, and
+`bundle.py` leaves a spec's `scenes` out with a note.
+
+What a pak itself can carry, measured on Viscous on build 6909 (the Lööps prototype, loops-viscous
+`source/showcase/hero_bone/`):
+
+- **Props on a bone only the hero page shows.** The props are skinned whole to a bone the hero's skeleton has and no
+  clip animates (Viscous: `root_attachment`; Lash: `attachWorld`), authored at 1/10000 size. The hero-page clip
+  (`ui_hero_select`) gains one scale channel that holds that bone at 10000. Every gameplay clip, the reference pose and
+  the rest pose hold it at 1, so in play the props are a speck at the feet. Authored small, not given a scaled bind: a
+  scaled bind writes the scale into the rest pose, and anything that falls back to it (a ragdoll's loose bones) would
+  draw them full size. Cost on Lööps: one bone, one draw call, +8.5% LOD0 triangles, props in LOD0 only. Menus that
+  play the same clip (main menu, matchmaking, reveal, post-game portrait) show the props too, placed for the page's
+  camera.
+- **Page-only props by path.** A prop the hero-page map takes from the main pak (Viscous's `viscous_bg`) is replaced
+  like any model and costs nothing in play.
+- **The map's own models by path.** A loose file in an addon pak at the path of a model inside the hero-page map
+  (`maps/ui/hero_prefabs/<hero>/worldnodes/...`) wins over the map's copy.
+- **Not the lights.** A loose entity lump is ignored: the page keeps Valve's lights and their colour. Light painted into
+  our own textures is the only stand-in.
+
+Lint judges the bind pose, where the props are tiny, so expect its seam and mip warnings on them; fair play is
+unaffected (the hitboxes are Valve's).

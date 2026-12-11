@@ -225,7 +225,7 @@ class Publish(unittest.TestCase):
         shutil.rmtree(self.d, ignore_errors=True)
         self.assertEqual(self.server.errors, [])
 
-    def bundle(self, release="1.0.2", nexus=None, **over):
+    def bundle(self, release="1.0.2", nexus=None, plain=False, **over):
         spec = {"name": "Test Skin", "slug": "test-skin", "author": "me", "hero": "Lash", "description": "A test skin.",
                 "version": "b2", "release": release, "zip": f"TestSkin_{release}", "out": os.path.join(self.d, "packages", "test-skin"),
                 "mods": [{"slug": "skin", "name": "Test Skin", "description": "d", "order": 0, "files": [{"name": "pak10_dir.vpk", "src": "x"}]}],
@@ -239,9 +239,20 @@ class Publish(unittest.TestCase):
         os.makedirs(os.path.join(self.d, "package"), exist_ok=True)
         self.zip = os.path.join(self.d, "packages", top + ".zip")
         with zipfile.ZipFile(self.zip, "w") as z:
-            z.writestr(f"{top}/files/0000-skin/pak10_dir.vpk", pak)
-            z.writestr(f"{top}/mod-interchange.json", json.dumps(inter))
+            if plain:
+                z.writestr(f"{top}/pak10_dir.vpk", pak)
+            else:
+                z.writestr(f"{top}/files/0000-skin/pak10_dir.vpk", pak)
+                z.writestr(f"{top}/mod-interchange.json", json.dumps(inter))
             z.writestr(f"{top}/CHANGELOG.md", f"# Changelog\n\n## {release} (2026-11-25)\n\n- Ribbons stay down\n  in the air.\n- Tested.\n\n## 1.0.0\n\n- First.\n")
+        if plain:
+            facts = {"format": "magician-release", "version": 1, "release": release, "build": "b2",
+                     "components": [{"id": "skin", "name": "Test Skin", "description": "d", "order": 0, "optional": False,
+                                     "pak": "pak10_dir.vpk", "sha256": hashlib.sha256(pak).hexdigest(), "size": len(pak)}],
+                     "zip": {"name": top + ".zip", "sha256": hashlib.sha256(open(self.zip, "rb").read()).hexdigest(),
+                             "size": os.path.getsize(self.zip)}}
+            with open(self.zip[:-4] + ".release.json", "w", encoding="utf-8") as f:
+                json.dump(facts, f)
         p = os.path.join(self.d, "package", "bundle.json")
         with open(p, "w", encoding="utf-8") as f:
             json.dump(spec, f)
@@ -254,6 +265,24 @@ class Publish(unittest.TestCase):
         o, e = out.getvalue(), err.getvalue()
         self.assertNotIn(KEY, o + e, "the key is never printed")
         return code, o, e
+
+    def test_a_plain_release_zip_goes_up_by_the_facts_beside_it(self):
+        # the release zip as bundle.py writes it now: no mod-interchange.json; its paks are in <zip>.release.json
+        code, o, e = self.run_publish(self.bundle(plain=True))
+        self.assertEqual(code, 0, o + e)
+        spec = self.bundle(plain=True)
+        with open(self.zip[:-4] + ".release.json", encoding="utf-8") as f:
+            facts = json.load(f)
+        facts["zip"]["sha256"] = "0" * 64
+        with open(self.zip[:-4] + ".release.json", "w", encoding="utf-8") as f:
+            json.dump(facts, f)
+        code, o, e = self.run_publish(spec)
+        self.assertNotEqual(code, 0)
+        self.assertIn("describes another zip", o + e)
+        os.remove(self.zip[:-4] + ".release.json")
+        code, o, e = self.run_publish(spec)
+        self.assertNotEqual(code, 0)
+        self.assertIn("no release facts", o + e)
 
     def test_a_release_goes_up_in_seven_steps(self):
         code, o, e = self.run_publish(self.bundle())

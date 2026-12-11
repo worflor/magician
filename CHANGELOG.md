@@ -6,6 +6,16 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 **Judgement changed in drift (`drift`, `patchday`, `check`).** Lint rules, rubric and policy unchanged. Run `patchday` again on build 6909.
 
+- **One zip per release, the same everywhere.** `magician bundle --zip` writes a zip that holds only the paks (at its
+  top), README.md, README.txt, CHANGELOG.md and previews/, so the woflo.dev store, any Deadlock Mod Manager source and
+  Divine Skins take the same file. Divine's review turned down a zip for carrying `mod-interchange.json`,
+  `mod.config.json` and `SHA256SUMS.txt`, and no mod manager read them from a zip: DMM installs every `.vpk` an
+  archive holds, on a mod source's install and on Divine's Install with DMM button alike. What they said goes beside
+  the zip as `<zip>.release.json` (components, release, build, the zip's own sha256), which the store records from.
+  No scene installer, script or program rides along: a spec's `scenes` and `bundle_magician` are left out with a
+  note, and what of a hero-page scene a pak can carry is in docs/reference/release.md. `--target divine` writes only
+  the page kit and names the release zip as the upload. `source.py` and `publish.py` read plain zips through the spec
+  and the facts, and zips from before through their `mod-interchange.json`.
 - **Drift tells a material input the shader stopped reading.** Build 6909's `pbr.vfx` renamed 37 of its inputs (`g_vSolidOutlineTint` became `g_vSolidOutlineTint1`), and every skin compiled before kept the old names: no file under the mods changed, the game loaded them without complaint, and the outline tint each had chosen fell to the shader's near-black default. Drift now compares the names Valve's materials of each shader set on the two builds (`<build>/material_params.tsv`) with the names the mod's materials set, lists each name that Valve's set on the old build and none sets on the new one, with the new name when there is a close one, and calls each a break that only new bytes fix (`material inputs the shader no longer reads`; `shader_inputs_lost` in `--json`; listed with the breaks under the pak in `patchday`). It was first a re-prove, and a proof on the new build answered it: the pass films the shader's default and reads fine, so `check` and `patchday` said `ok` for four skins whose outlines had gone dark. A proof never answers it now; `check` reads BROKEN until the mod's materials set the new names. `patchday --capture` keeps the build's material parameters with its baseline.
 - M150 names the nearest name Valve's materials of the shader set on the build, within two edits: the fix for a typo, or what an update renamed the name to (`Valve's materials of it set g_vSolidOutlineTint1 for g_vSolidOutlineTint`).
 - `lint` and `install` read the mod's own allowances when given no `--allow` or `--addon-root`: those of `install --project`'s mod, else of the `mod.toml` at or above the pak, found as `check` and `grade` find them. Installing a mod's pak showed findings its author had accepted per site as fresh warnings, and a policy that enforces fair play would have refused a pak `check` passes.

@@ -123,8 +123,9 @@ either is not there):
                                                 its own pass, and one report gives each a state (exit 0 ready, 4 look,
                                                 1 failed); `accept` records a pass that was looked at with `prove`
   magician bundle <bundle.json> [--zip] [--out DIR] [--target divine]
-                                                tools/bundle.py: a player release bundle (mod-interchange.json, files,
-                                                previews, the scene installers), or a Divine Skins kit; `magician bundle --help`
+                                                tools/bundle.py: the release, one zip of paks, readme, changelog and
+                                                previews for the store, DMM and Divine alike, its facts beside it; or
+                                                the Divine Skins page kit for it; `magician bundle --help`
   magician source <source.json> [--out DIR] [--prune]
                                                 tools/source.py: a static Deadlock Mod Manager mod source from bundles;
                                                 `magician source --help`

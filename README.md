@@ -131,7 +131,7 @@ Everything goes through `magician`. The parts written in Python run through it t
 |---|---|---|
 | `magician session qa --mod <folder> --out <dir>` | `ingame/mod_session.py` | a mod's in-game session: seat, install, launch, scenarios, takes, stop, contact sheets (`up`, `run`, `film`, `down`, `all`, `qa`) |
 | `magician reprove [--plan]`, `magician reprove accept <pass>` | `ingame/reprove.py` | patch day in game: every mod that needs a re-prove gets its pass, one report says where to look; `accept` records a pass that was looked at |
-| `magician bundle <bundle.json> [--zip] [--target divine]` | `tools/bundle.py` | a player release bundle with `mod-interchange.json` and the scene installers; `--target divine`, a Divine Skins upload kit ([docs/reference/divine-skins.md](docs/reference/divine-skins.md)) |
+| `magician bundle <bundle.json> [--zip] [--target divine]` | `tools/bundle.py` | the release: one zip of the paks, readme, changelog and pictures that the store, DMM and Divine Skins all take, with its facts beside it ([docs/reference/release.md](docs/reference/release.md)); `--target divine`, the Divine Skins page kit for that zip ([docs/reference/divine-skins.md](docs/reference/divine-skins.md)) |
 | `magician source <source.json>` | `tools/source.py` | a static Deadlock Mod Manager mod source, with its pages, from bundles |
 | `magician publish nexus <bundle.json> [--dry-run]` | `tools/publish.py` | a bundle's zip onto a Nexus Mods page made on the site (its first file, then a version per release; `--page` sets its text), past the release gate ([docs/reference/nexus-mods.md](docs/reference/nexus-mods.md)) |
 
@@ -301,7 +301,7 @@ magician scene install <patch dir> [--mod NAME] [--force]        compose, then i
 
 `install` goes through the same code as `magician install`: the seat check while the game runs, the ledger, the `gameinfo.gi` backup, and one slot per hero, so it will not overwrite another mod's scene without `--force`. Run `magician uninstall maps/ui/hero_prefabs/<hero>.vpk` to take it out.
 
-Players don't need Magician for any of this. A release bundle carries the patch under `scene/<hero>/` with installers that need neither Magician nor Python on Windows (`install-scene.cmd` runs `install-scene.ps1`) and only Python 3 elsewhere (`install-scene.sh` runs `install-scene.py`). Both produce the same bytes as `magician scene install`. The patch format is documented at the top of `crates/magician/src/scene.rs`.
+A release no longer carries a scene patch: its zip holds no installer, so a store, DMM and Divine Skins take it alike. What of a scene a skin's own pak can carry (props on a bone only the hero page shows, page-only props and the map's models by path; not the lights) is in [docs/reference/release.md](docs/reference/release.md). `magician scene` stays for building, checking and installing a patch on the author's own machine. The patch format is documented at the top of `crates/magician/src/scene.rs`.
 
 ## Reading the game natively
 

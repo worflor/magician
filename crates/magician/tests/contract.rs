@@ -1086,7 +1086,11 @@ fn new_scaffolds_a_mod_from_the_games_own_data_and_never_over_a_folder() {
     match Command::new(python().unwrap_or("python")).arg("-I").arg(&bundle).arg(m.join("package").join("bundle.json")).args(["--no-valve-check", "--magician", env!("CARGO_BIN_EXE_magician")]).env("DEADLOCK_GAME", &game).output() {
         Ok(o) => {
             assert_eq!(o.status.code(), Some(0), "bundle.py: {}", text(&o));
-            assert!(m.join("dist").join("x-skin").join("mod-interchange.json").is_file());
+            let dist = m.join("dist");
+            assert!(dist.join("x-skin").join("pak10_dir.vpk").is_file(), "the pak at the bundle's top");
+            assert!(!dist.join("x-skin").join("mod-interchange.json").exists(), "nothing in the release says what it holds");
+            let facts: Vec<_> = std::fs::read_dir(&dist).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".release.json")).collect();
+            assert_eq!(facts.len(), 1, "the release facts beside the bundle");
         }
         Err(e) => eprintln!("skipped the bundle check: no python ({e})"),
     }
@@ -1124,7 +1128,7 @@ fn session_bundle_and_source_hand_everything_to_the_toolkits_python() {
     assert!(line.contains("the folder above this magician") || line.contains("the checkout this magician was built from"), "{line}");
     let o = run(&["bundle", "--help"], &[]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
-    assert!(String::from_utf8_lossy(&o.stdout).starts_with("Assemble a release bundle"), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("Assemble a release from a bundle.json"), "{}", text(&o));
     let o = run(&["source", "-h"], &[("MAGICIAN_HOME", &repo)]);
     assert!(o.status.code() == Some(0) && String::from_utf8_lossy(&o.stdout).contains("Deadlock Mod Manager mod source"), "{}", text(&o));
     // the arguments arrive as given (a path with a space), and a failing tool's exit code is the verb's

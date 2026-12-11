@@ -1,10 +1,10 @@
 """The bundler's guards, offline: a spec is checked before anything is written, `out` is replaced only when it is a
-bundle, and a failed build leaves the last good bundle where it was. Needs the release magician (it lists the paks);
-needs no game (--no-valve-check).
+bundle, a failed build leaves the last good bundle where it was, and the release zip holds only what the store, DMM
+and Divine Skins all take. Needs the release magician (it lists the paks); needs no game (--no-valve-check).
 
     python -I tools/test_bundle.py
 """
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -24,17 +24,32 @@ class Bundle(unittest.TestCase):
         self.pak = os.path.join(self.d, "pak10_dir.vpk")
         scene_install.write_vpk(self.pak, {"particles/x.vpcf_c": b"ours"})
         self.out = os.path.join(self.d, "bundle")
+        self.side = os.path.join(self.d, "test-1.0.0.release.json")
+        self.zip = os.path.join(self.d, "test-1.0.0.zip")
 
     def text(self, *rel):
         with open(os.path.join(*rel), encoding="utf-8") as f:
             return f.read()
 
+    def bytes(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def facts(self):
+        return json.loads(self.text(self.side))
+
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def spec(self, **over):
+        from PIL import Image
+        Image.new("RGB", (64, 36), (10, 20, 30)).save(os.path.join(self.spec_dir, "shot.png"))
+        for name, text in (("README.md", "# Test\n\nCopy pak10_dir.vpk into addons.\n"), ("CHANGELOG.md", "## 1.0.0\n\n- First.\n")):
+            with open(os.path.join(self.spec_dir, name), "w", encoding="utf-8") as f:
+                f.write(text)
         s = {"name": "Test", "slug": "test", "author": "me", "hero": "Lash", "description": "d", "version": "b1",
-             "date": "2026-11-22", "out": self.out,
+             "release": "1.0.0", "date": "2026-11-22", "out": self.out, "readme": "README.md", "changelog": "CHANGELOG.md",
+             "previews": [{"src": "shot.png", "out": "01-shot.png", "made": "game"}],
              "mods": [{"slug": "test", "name": "Test", "description": "d", "order": 0, "files": [{"name": "pak10_dir.vpk", "src": self.pak}]}]}
         s.update(over)
         return s
@@ -46,14 +61,32 @@ class Bundle(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "bundle.py"), p, "--no-valve-check", "--magician", EXE] + list(extra),
                               capture_output=True, text=True)
 
-    def test_a_good_spec_builds_and_rebuilds_in_place(self):
-        r = self.run_bundle(self.spec())
+    def test_the_zip_holds_only_what_the_store_dmm_and_divine_all_take(self):
+        r = self.run_bundle(self.spec(scenes=[{"src": "scene", "hero": "lash"}], bundle_magician=True), "--zip")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertTrue(os.path.isfile(os.path.join(self.out, "mod-interchange.json")))
-        first = self.text(self.out, "SHA256SUMS.txt")
-        r = self.run_bundle(self.spec())
+        self.assertIn("scene left out", r.stdout)
+        with zipfile.ZipFile(self.zip) as z:
+            self.assertEqual(sorted(z.namelist()), ["test-1.0.0/CHANGELOG.md", "test-1.0.0/README.md", "test-1.0.0/README.txt",
+                                                    "test-1.0.0/pak10_dir.vpk", "test-1.0.0/previews/01-shot.png"],
+                             "the paks at the top, the readme, the changelog and the pictures: no JSON, no sums, no scripts")
+        f = self.facts()
+        self.assertEqual(f["format"], "magician-release")
+        self.assertEqual((f["release"], f["build"], f["folder"]), ("1.0.0", "b1", "bundle"))
+        c = f["components"][0]
+        self.assertEqual((c["id"], c["pak"], c["order"], c["optional"]), ("test", "pak10_dir.vpk", 0, False))
+        import hashlib
+        self.assertEqual(c["sha256"], hashlib.sha256(self.bytes(self.pak)).hexdigest())
+        self.assertEqual(f["zip"]["name"], "test-1.0.0.zip")
+        self.assertEqual(f["zip"]["sha256"], hashlib.sha256(self.bytes(self.zip)).hexdigest())
+        self.assertEqual(f["previews"], ["01-shot.png"])
+
+    def test_a_good_spec_builds_and_rebuilds_the_same_bytes(self):
+        r = self.run_bundle(self.spec(), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        first = self.bytes(self.zip), self.text(self.side)
+        r = self.run_bundle(self.spec(), "--zip")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.text(self.out, "SHA256SUMS.txt"), first, "the same inputs, the same bundle")
+        self.assertEqual((self.bytes(self.zip), self.text(self.side)), first, "the same inputs, the same zip and facts")
         self.assertFalse(os.path.exists(self.out + ".partial"))
 
     def test_a_mod_can_carry_its_own_category(self):
@@ -62,9 +95,22 @@ class Bundle(unittest.TestCase):
         s["mods"][0]["category"] = "Voice Lines"
         r = self.run_bundle(s)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        mod = json.loads(self.text(self.out, "mod-interchange.json"))["mods"][0]
-        self.assertEqual(mod["category"], "Voice Lines")
-        self.assertEqual(mod["hero"], "Lash")
+        self.assertEqual(self.facts()["components"][0]["category"], "Voice Lines")
+
+    def test_two_paks_of_one_name_or_a_file_that_is_no_pak_are_refused(self):
+        other = os.path.join(self.d, "voice", "pak10_dir.vpk")
+        os.makedirs(os.path.dirname(other))
+        scene_install.write_vpk(other, {"sounds/x.vsnd_c": b"voice"})
+        s = self.spec()
+        s["mods"].append({"slug": "voice", "name": "Voice", "description": "v", "order": 1, "files": [{"name": "pak10_dir.vpk", "src": other}]})
+        r = self.run_bundle(s)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("share a name", r.stderr)
+        s = self.spec(mods=[dict(self.spec()["mods"][0], files=[{"name": "install.cmd", "src": self.pak}])])
+        r = self.run_bundle(s)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("are paks", r.stderr)
+        self.assertFalse(os.path.exists(self.out))
 
     def test_out_is_never_a_folder_that_is_not_a_bundle(self):
         # the spec's own folder (out: "."), and a folder of someone's files
@@ -78,73 +124,78 @@ class Bundle(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not a bundle", r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "notes.txt")))
+        # a bundle from before the zip went plain is still one, and is replaced
+        os.remove(os.path.join(self.out, "notes.txt"))
+        for name in ("mod-interchange.json", "SHA256SUMS.txt"):
+            with open(os.path.join(self.out, name), "w") as f:
+                f.write("{}")
+        r = self.run_bundle(self.spec())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "mod-interchange.json")))
 
     def test_a_spec_that_would_fail_halfway_is_refused_before_the_last_bundle_goes(self):
         self.assertEqual(self.run_bundle(self.spec()).returncode, 0)
-        good = self.text(self.out, "mod-interchange.json")
+        good = self.text(self.side)
         bad = self.spec()
         del bad["author"]
         for spec, why in ((bad, "needs author"),
                           (self.spec(mods=[dict(self.spec()["mods"][0], files=[{"name": "../escape.vpk", "src": self.pak}])]), "plain, unique name"),
                           (self.spec(readme="missing.md"), "does not exist"),
-                          (self.spec(date="22/11/2026"), "YYYY-MM-DD")):
+                          (self.spec(date="22/11/2026"), "YYYY-MM-DD"),
+                          (self.spec(previews=[{"src": "shot.png", "out": "notes.json", "made": "game"}]), "an image")):
             r = self.run_bundle(spec)
             self.assertNotEqual(r.returncode, 0, why)
             self.assertIn(why, r.stderr)
-            self.assertEqual(self.text(self.out, "mod-interchange.json"), good, why)
+            self.assertEqual(self.text(self.side), good, why)
+            self.assertTrue(os.path.isfile(os.path.join(self.out, "pak10_dir.vpk")), why)
         self.assertFalse(os.path.exists(os.path.join(self.d, "escape.vpk")))
-
-    def test_the_scene_installers_keep_their_line_ends_whatever_the_checkout_has(self):
-        # a Windows checkout can hand the bundler CRLF files and a Linux one LF: the bundle must be the same bytes
-        import bundle
-        for given in (b"a\r\nb\r\n", b"a\nb\n", b"a\r\nb\n"):
-            src, dst = os.path.join(self.d, "in.txt"), os.path.join(self.d, "out.txt")
-            with open(src, "wb") as f:
-                f.write(given)
-            bundle.copy_text(src, dst, "\n")
-            self.assertEqual(open(dst, "rb").read(), b"a\nb\n", given)
-            bundle.copy_text(src, dst, "\r\n")
-            self.assertEqual(open(dst, "rb").read(), b"a\r\nb\r\n", given)
 
     def divine_spec(self, **over):
         from PIL import Image
-        for name, size in (("wide.png", (2560, 1440)), ("tall.png", (1000, 1800)), ("shot.png", (3840, 2160))):
+        for name, size in (("wide.png", (2560, 1440)), ("tall.png", (1000, 1800)), ("big.png", (3840, 2160))):
             Image.new("RGB", size, (200, 120, 40)).save(os.path.join(self.spec_dir, name))
         with open(os.path.join(self.spec_dir, "divine.md"), "w", encoding="utf-8") as f:
             f.write("# Test\n\nA skin.\n")
         d = {"out": os.path.join(self.d, "divine"), "title": "Test Lash", "short": "A skin.", "description": "divine.md",
              "thumbnail": {"src": "tall.png"},
-             "gallery": [{"src": "shot.png", "kind": "game", "out": "front"}, {"src": "wide.png", "kind": "game"},
+             "gallery": [{"src": "big.png", "kind": "game", "out": "front"}, {"src": "wide.png", "kind": "game"},
                          {"src": "tall.png", "kind": "render", "caption": "A render"}],
              "ai": {"art": "mostly", "models": "partly", "page": "helped", "tools": ["claude"]}}
         d.update(over)
-        return self.spec(release="1.0.0", scenes=[], divine=d)
+        return self.spec(divine=d)
 
-    def test_a_divine_kit_holds_what_divine_takes_and_rebuilds_the_same(self):
-        import zipfile
+    def test_the_divine_kit_names_the_release_zip_and_makes_none_of_its_own(self):
         from PIL import Image
-        r = self.run_bundle(self.divine_spec(thumbnail={"src": "shot.png"}), "--target", "divine")
+        r = self.run_bundle(self.divine_spec(thumbnail={"src": "big.png"}), "--target", "divine")
+        self.assertNotEqual(r.returncode, 0, "no release zip yet")
+        self.assertIn("build the release zip first", r.stderr)
+        self.assertEqual(self.run_bundle(self.divine_spec(thumbnail={"src": "big.png"}), "--zip").returncode, 0)
+        r = self.run_bundle(self.divine_spec(thumbnail={"src": "big.png"}), "--target", "divine")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         kit = os.path.join(self.d, "divine")
-        with zipfile.ZipFile(os.path.join(kit, "test-1.0.0.zip")) as z:
-            self.assertEqual(sorted(z.namelist()), ["pak10_dir.vpk", "readme.txt"], "the paks and a readme, at the top")
-            self.assertIn("pak10_dir.vpk", z.read("readme.txt").decode())
+        self.assertEqual(sorted(os.listdir(kit)), ["SHA256SUMS.txt", "description.md", "gallery", "listing.txt", "thumbnail.jpg"],
+                         "page fields only: the upload is the release zip")
         with Image.open(os.path.join(kit, "thumbnail.jpg")) as im:
             self.assertEqual(im.size, (1920, 1080))
         self.assertEqual(sorted(os.listdir(os.path.join(kit, "gallery"))), ["01-front.jpg", "02-wide.jpg", "03-tall.jpg"])
-        with Image.open(os.path.join(kit, "gallery", "01-front.jpg")) as im:
-            self.assertEqual(im.size, (2560, 1440))
         listing = self.text(kit, "listing.txt")
         for line in ("Mod name: Test Lash", "Art: Mostly AI-made", "Models: Partly AI-made", "Voice: No AI",
-                     "AI tools: Claude", "Is this mod NSFW (18+)? No", "render, say so in its caption): A render"):
+                     "AI tools: Claude", "Is this mod NSFW (18+)? No", "render, say so in its caption): A render",
+                     "Upload: test-1.0.0.zip", self.facts()["zip"]["sha256"]):
             self.assertIn(line, listing)
         first = self.text(kit, "SHA256SUMS.txt")
-        r = self.run_bundle(self.divine_spec(thumbnail={"src": "shot.png"}), "--target", "divine")
+        r = self.run_bundle(self.divine_spec(thumbnail={"src": "big.png"}), "--target", "divine")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.text(kit, "SHA256SUMS.txt"), first, "the same inputs, the same kit")
+        # a zip built from other paks than the spec now names is not the upload
+        scene_install.write_vpk(self.pak, {"particles/x.vpcf_c": b"newer"})
+        r = self.run_bundle(self.divine_spec(thumbnail={"src": "big.png"}), "--target", "divine")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("other paks", r.stderr)
 
     def test_the_thumbnail_is_cropped_to_16_9_and_refused_when_too_small(self):
         from PIL import Image
+        self.assertEqual(self.run_bundle(self.divine_spec(), "--zip").returncode, 0)
         r = self.run_bundle(self.divine_spec(), "--target", "divine")     # 1000x1800 -> 1000x562
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         with Image.open(os.path.join(self.d, "divine", "thumbnail.jpg")) as im:
@@ -164,6 +215,7 @@ class Bundle(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, why)
             self.assertIn(why, r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.d, "divine")))
+        self.assertEqual(self.run_bundle(self.divine_spec(), "--zip").returncode, 0)
         os.makedirs(os.path.join(self.d, "divine"))
         with open(os.path.join(self.d, "divine", "notes.txt"), "w") as f:
             f.write("mine")

@@ -33,8 +33,10 @@ class Source(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
 
-    def bundle(self, release="1.0.0", readme_extra="", **over):
-        """A bundle.json and the zip bundle.py --zip would write for it: a skin and an optional voice pak."""
+    def bundle(self, release="1.0.0", readme_extra="", plain=False, extra_members=None, **over):
+        """A bundle.json and the zip bundle.py --zip would write for it: a skin and an optional voice pak. plain: the
+        zip as bundle.py writes it now (the paks at the top, nothing that says what it holds); else as it wrote it
+        before, with mod-interchange.json and the paks under files/."""
         spec = {"name": "Test Skin", "slug": "test-skin", "author": "me", "hero": "Lash", "hero_id": "lash",
                 "content_type": "skins", "tags": ["lash", "skin"], "nsfw": False, "release": release,
                 "date": "2026-11-22", "game_build": 6864, "description": "A test skin.", "version": "b1",
@@ -45,16 +47,21 @@ class Source(unittest.TestCase):
                           "optional": True, "files": [{"name": "pak11_dir.vpk", "src": "x"}]}]}
         if Image:
             spec["previews"] = [{"src": "x", "out": "cover.jpg"}, {"src": "x", "out": "back.png"}]
+        if plain:
+            spec.pop("scenes")
         spec.update(over)
         top = spec["zip"]
-        paks = {"files/0000-skin/pak10_dir.vpk": self.skin, "files/0001-voice/pak11_dir.vpk": self.voice}
+        paks = ({"pak10_dir.vpk": self.skin, "pak11_dir.vpk": self.voice} if plain
+                else {"files/0000-skin/pak10_dir.vpk": self.skin, "files/0001-voice/pak11_dir.vpk": self.voice})
         inter = {"mods": [{"name": m["name"], "order": m["order"],
                            "files": [{"path": p, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}
                                      for p, b in paks.items() if p.startswith(f"files/{i:04d}-")],
                            "extensions": {"magician": {"release": release}}}
                           for i, m in enumerate(spec["mods"])]}
         members = dict(paks)
-        members["mod-interchange.json"] = json.dumps(inter).encode()
+        if not plain:
+            members["mod-interchange.json"] = json.dumps(inter).encode()
+        members.update(extra_members or {})
         members["README.md"] = (f"# {spec['name']}\n\nIntro line one\nwrapped here.\n\nPreviews are in `previews/`.\n\n"
                                 f"## Quick start\n\nCopy it.\n\n## The voice box\n\nOff by default.{readme_extra}\n").encode()
         members["CHANGELOG.md"] = (f"# Changelog\n\n## {release} (2026-11-22)\n\n- **New** `thing`\n  wrapped.\n\n"
@@ -104,6 +111,39 @@ class Source(unittest.TestCase):
                 with open(os.path.join(dp, f), "rb") as h:
                     got[os.path.relpath(os.path.join(dp, f), self.out)] = h.read()
         return got
+
+    def test_a_plain_zip_says_nothing_of_itself_and_the_spec_names_its_paks(self):
+        # the release zip as it is now: the store, DMM and Divine Skins take the same one, so no JSON rides in it
+        z = self.bundle(plain=True)
+        self.ok(self.source(z))
+        listing = self.doc("mods", "test-skin.json")
+        inst = listing["release"]["installation"]
+        self.assertEqual([c["files"][0]["path"] for c in inst["components"]],
+                         ["TestSkin_1.0.0/pak10_dir.vpk", "TestSkin_1.0.0/pak11_dir.vpk"])
+        self.assertEqual(inst["requiredComponents"], ["skin"])
+        self.assertNotIn("install-scene", listing["description"], "a plain release has no scene installer to point at")
+        # the store's own spec names each pak by path, with the sha256 it recorded
+        with open(os.path.join(self.d, "package", "bundle.json"), encoding="utf-8") as f:
+            spec = json.load(f)
+        for m, b in zip(spec["mods"], (self.skin, self.voice)):
+            m.pop("files")
+            m.update(pak=f"pak1{m['order']}_dir.vpk", sha256=hashlib.sha256(b).hexdigest(), size=len(b))
+        with open(os.path.join(self.d, "package", "bundle.json"), "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+        self.ok(self.source(z))
+        spec["mods"][1]["sha256"] = "0" * 64
+        with open(os.path.join(self.d, "package", "bundle.json"), "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+        r = self.run_source(self.source(z))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not match the sha256", r.stderr)
+
+    def test_a_plain_zip_with_anything_divine_or_dmm_would_refuse_is_refused(self):
+        for rel in ("mod.config.json", "SHA256SUMS.txt", "install-scene.cmd", "tools/magician.exe", "previews/x.zip"):
+            z = self.bundle(plain=True, extra_members={rel: b"x"})
+            r = self.run_source(self.source(z))
+            self.assertNotEqual(r.returncode, 0, rel)
+            self.assertIn("paks, README, CHANGELOG and previews only", r.stderr, rel)
 
     def test_a_bundle_becomes_a_listing_with_its_zip_and_a_component_plan(self):
         z = self.bundle()
