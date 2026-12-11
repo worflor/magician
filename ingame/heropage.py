@@ -7,7 +7,7 @@ caller): the hero page (Esc, SWAP HERO, hover the hero's card) and the dashboard
 --page        the hero page: the roster, a neighbour hovered, then the hero (a burst from the hover, 8 fps for 3 s,
               2 fps for 10 s, then the held frame), twice; back to the hideout.
 --play        the Play page (a ScenePanel on map ui/hero_select_b, which also stays up while queued): the ways in
-              (PLAY_WAYS: the hideout's Play button, then panorama events) are tried until the screen changes; a
+              (the hideout's Play button, walked up to, then panorama events) are tried until the screen changes; a
               burst and the held frame; back to the hideout. Nothing is queued.
 --card        the hero's card as the roster draws it (a crop of a roster capture), found by template match; or
 --card-at     its centre in a 1920x1080 roster capture (columns x 111 + 83 n, rows y 213, 345, 478, 612, 745).
@@ -136,33 +136,45 @@ def changed(a, b):
     return sum(abs(p - q) for p, q in zip(x.getdata(), y.getdata())) / (64 * 36)
 
 
-# Ways into the Play page, tried in turn until the screen changes: the hideout's own Play button (the interact
-# command, with the reach raised so the spawn's view of the fountain is enough), then the panorama events.
-PLAY_WAYS = [
-    ["citadel_hideout_button_interact_distance 4000", "citadel_hideout_use"],
-    ["panorama_dispatch_event CitadelShowPlayPage()"],
-    ["panorama_dispatch_event CitadelNavigateToPlayPage()"],
-    ["panorama_dispatch_event CitadelPartyOpenPlayPage()"],
-]
+# Ways into the Play page, tried in turn until the screen changes. The Play button is the hideout's fountain, dead
+# ahead of the spawn and some 15 m off; its interact needs the hero beside it, so the first way walks up to it in short
+# steps (W held), trying the interact command after each. Then the panorama events, which did nothing on 6909.
+WALK_STEPS, WALK_STEP_S = 10, 0.5
+PLAY_EVENTS = ["CitadelShowPlayPage()", "CitadelNavigateToPlayPage()", "CitadelPartyOpenPlayPage()"]
+
+
+def try_play(out, base, name, cmds, log, walk=0.0):
+    if walk:
+        C.focus_game()
+        C.press("w", False)
+        time.sleep(walk)
+        C.press("w", True)
+        time.sleep(0.4)
+    for cmd in cmds:
+        C.Console().run(cmd)
+    time.sleep(2.5)
+    shot(out, name + ".png")
+    d = changed(base, os.path.join(out, name + ".png"))
+    log.write("%s (%s%s): changed %.1f\n" % (name, "walk %.1f s; " % walk if walk else "", "; ".join(cmds), d))
+    return d
 
 
 def play(out, log):
     base = os.path.join(out, "play_before.png")
     shot(out, "play_before.png")
-    for i, way in enumerate(PLAY_WAYS):
-        for cmd in way:
-            C.Console().run(cmd)
-        time.sleep(3.0)
-        p = os.path.join(out, "play_try%d.png" % i)
-        shot(out, "play_try%d.png" % i)
-        d = changed(base, p)
-        log.write("play way %d (%s): changed %.1f\n" % (i, "; ".join(way), d))
-        if d > 12:
+    C.Console().run("citadel_hideout_button_interact_distance 300")
+    tries = [("play_walk%d" % i, ["citadel_hideout_use"], WALK_STEP_S) for i in range(WALK_STEPS)]
+    tries += [("play_event%d" % i, ["panorama_dispatch_event " + e], 0.0) for i, e in enumerate(PLAY_EVENTS)]
+    for name, cmds, walk in tries:
+        d = try_play(out, base, name, cmds, log, walk)
+        if d > 25 or (not walk and d > 12):         # a step changes the view a little; the page changes all of it
             burst(out, "play", 12, 2)
             shot(out, "play_held.png")
             esc(1, 2.0)
             shot(out, "play_closed.png")
             return
+        if walk:
+            base = os.path.join(out, name + ".png")  # the next step is judged against where this one stood
     log.write("the Play page did not open\n")
 
 
