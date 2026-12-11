@@ -10,6 +10,14 @@ Lint rules, rubric and policy unchanged.
   `mod.config.json`, `SHA256SUMS`, DMM's Open export file or a pak under `files/`, names a pak the release does not
   carry, or says it is built for another Deadlock build.
 - `bundle` no longer fails now and then on Windows when the indexer or a scanner still holds the folder it just wrote.
+- **The full hero-page scene comes back, pasted.** A spec's `scenes` (a scene patch, its hero and an `about` sentence)
+  is built against the author's game: our files ride in the zip as `hero-page-scene.vpk` (paths under `scene/`, which
+  no game loads), and the README gains two blocks of Windows PowerShell 5.1 to paste, install (58 lines) and undo
+  (15). Install rebuilds the page map from the player's own game files and writes it only when it is byte for byte the
+  scene the author tested; undo removes only that scene. No script file, no download. The release facts record each
+  scene's sha256, and the mod source's listing points at the README instead of `install-scene.cmd`.
+- `tools/scene_install.ps1` is gone: no release carries a script. `scene_install.py` stays as the scene-patch library.
+- README.txt keeps a fenced code block exactly as written.
 
 ## 0.7.0 (2026-12-11)
 

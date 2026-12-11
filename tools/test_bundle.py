@@ -4,7 +4,7 @@ and Divine Skins all take. Needs the release magician (it lists the paks); needs
 
     python -I tools/test_bundle.py
 """
-import json, os, shutil, subprocess, sys, tempfile, unittest, zipfile
+import base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile, unittest, zipfile, zlib
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
@@ -54,17 +54,40 @@ class Bundle(unittest.TestCase):
         s.update(over)
         return s
 
-    def run_bundle(self, spec, *extra):
+    def run_bundle(self, spec, *extra, game=None):
         p = os.path.join(self.spec_dir, "bundle.json")
         with open(p, "w", encoding="utf-8") as f:
             json.dump(spec, f)
+        env = dict(os.environ, DEADLOCK_GAME=game) if game else None
         return subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "bundle.py"), p, "--no-valve-check", "--magician", EXE] + list(extra),
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
+
+    def scene_game(self):
+        """A scratch game with Lash's page map, and a scene patch for it in the package folder (`scene`)."""
+        g = os.path.join(self.d, "game")
+        os.makedirs(os.path.join(g, "citadel", "maps", "ui", "hero_prefabs"))
+        for name, body in (("gameinfo.gi", b"Game citadel/addons"), ("steam.inf", b"ClientVersion=6909")):
+            with open(os.path.join(g, "citadel", name), "wb") as f:
+                f.write(body)
+        m = "maps/ui/hero_prefabs/lash"
+        valve = {m + ".vmap_c": b"valve map", m + "/entities/default_ents.vents_c": b"valve lump"}
+        scene_install.write_vpk(os.path.join(g, "citadel", *m.split("/")) + ".vpk", valve)
+        d = os.path.join(self.spec_dir, "scene")
+        os.makedirs(os.path.join(d, "files", *m.split("/"), "entities"))
+        with open(os.path.join(d, "files", *m.split("/"), "entities", "default_ents.vents_c"), "wb") as f:
+            f.write(b"OUR lump")
+        crc = lambda b: "%08x" % (zlib.crc32(b) & 0xFFFFFFFF)
+        rows = ["magician-scene-patch\t1", "map\tmaps/ui/hero_prefabs/lash.vpk", "mod\tlash_showcase", "built_for\t6909",
+                f"keep\t{m}.vmap_c\t{crc(b'valve map')}\t9",
+                f"replace\t{m}/entities/default_ents.vents_c\t{crc(b'valve lump')}\t{crc(b'OUR lump')}\t8"]
+        with open(os.path.join(d, "scene-patch.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(rows) + "\n")
+        return g
 
     def test_the_zip_holds_only_what_the_store_dmm_and_divine_all_take(self):
-        r = self.run_bundle(self.spec(scenes=[{"src": "scene", "hero": "lash"}], bundle_magician=True), "--zip")
+        r = self.run_bundle(self.spec(bundle_magician=True), "--zip")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertIn("scene left out", r.stdout)
+        self.assertIn("bundle_magician left out", r.stdout)
         with zipfile.ZipFile(self.zip) as z:
             self.assertEqual(sorted(z.namelist()), ["test-1.0.0/CHANGELOG.md", "test-1.0.0/README.md", "test-1.0.0/README.txt",
                                                     "test-1.0.0/pak10_dir.vpk", "test-1.0.0/previews/01-shot.png"],
@@ -79,6 +102,51 @@ class Bundle(unittest.TestCase):
         self.assertEqual(f["zip"]["name"], "test-1.0.0.zip")
         self.assertEqual(f["zip"]["sha256"], hashlib.sha256(self.bytes(self.zip)).hexdigest())
         self.assertEqual(f["previews"], ["01-shot.png"])
+
+    def test_a_scene_rides_as_data_and_the_readme_carries_its_blocks(self):
+        g = self.scene_game()
+        about = "Valve's lights give way to the atelier's."
+        r = self.run_bundle(self.spec(scenes=[{"src": "scene", "hero": "lash", "about": about}]), "--zip", game=g)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        with zipfile.ZipFile(self.zip) as z:
+            names = sorted(z.namelist())
+            readme = z.read("test-1.0.0/README.md").decode("utf-8")
+            text = z.read("test-1.0.0/README.txt").decode("utf-8")
+            data = z.read("test-1.0.0/hero-page-scene.vpk")
+        self.assertIn("test-1.0.0/hero-page-scene.vpk", names)
+        self.assertFalse([n for n in names if n.lower().endswith((".ps1", ".py", ".cmd", ".bat", ".json", ".txt")) and not n.endswith("README.txt")])
+        self.assertIn(about, readme)
+        blocks = re.findall(r"```powershell\n(.*?)\n```", readme, re.S)
+        self.assertEqual(len(blocks), 2, "install and undo")
+        for b in blocks:
+            self.assertIn(b.replace("\n", "\r\n"), text, "README.txt keeps each block as written")
+        f = self.facts()
+        self.assertEqual(f["scene_data"], "hero-page-scene.vpk")
+        self.assertEqual([s["hero"] for s in f["scenes"]], ["lash"])
+        if shutil.which("powershell"):
+            rel = os.path.join(self.d, "unzipped")
+            os.makedirs(rel)
+            with open(os.path.join(rel, "hero-page-scene.vpk"), "wb") as fh:
+                fh.write(data)
+            run = lambda block, cwd: subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                                     base64.b64encode(block.encode("utf-16-le")).decode()],
+                                                    cwd=cwd, capture_output=True, text=True, env=dict(os.environ, DEADLOCK_GAME=g))
+            rr = run(blocks[0], rel)
+            self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
+            target = os.path.join(g, "citadel", "addons", "maps", "ui", "hero_prefabs", "lash.vpk")
+            self.assertEqual(hashlib.sha256(self.bytes(target)).hexdigest(), f["scenes"][0]["sha256"])
+            rr = run(blocks[1], self.d)
+            self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
+            self.assertFalse(os.path.exists(target))
+        # a scene that no longer builds against the game is refused before anything is written
+        good = self.text(self.side)
+        scene_install.write_vpk(os.path.join(g, "citadel", "maps", "ui", "hero_prefabs", "lash.vpk"), {"maps/ui/hero_prefabs/lash.vmap_c": b"new map"})
+        r = self.run_bundle(self.spec(scenes=[{"src": "scene", "hero": "lash", "about": about}]), "--zip", game=g)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("scene", r.stderr)
+        self.assertEqual(self.text(self.side), good)
+        r = self.run_bundle(self.spec(scenes=[{"src": "scene", "hero": "lash"}]), game=g)
+        self.assertIn("needs `about`", r.stderr)
 
     def test_a_good_spec_builds_and_rebuilds_the_same_bytes(self):
         r = self.run_bundle(self.spec(), "--zip")

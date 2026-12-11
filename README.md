@@ -437,7 +437,7 @@ ingame/   drive the retail game: sessions, patch-day passes, console, capture, l
 qa/       offline visual QA and detectors (Blender, glb)
 harness/  Blender render scripts: x-ray, lookdev, contact sheets
 cinema/   the optional film kit for trailers and stills
-tools/    the release script, release bundles, the mod-source writer, the Nexus Mods upload, player scene installers,
+tools/    the release script, release bundles, the mod-source writer, the Nexus Mods upload, hero-page scene patches,
           UI scene re-dressing, hero rips, the Source 2 Viewer MCP launcher
 docs/     design, status, the showcase, the patch-day runbook, engine and publishing reference
 ```

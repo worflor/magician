@@ -11,6 +11,7 @@ it, a player can copy its paks by hand, and Divine Skins takes it as the upload.
   README.txt            the same text without Markdown marks (Windows opens .txt on a double-click)
   CHANGELOG.md
   previews/*.png|jpg    the pictures, in the spec's order
+  hero-page-scene.vpk   only with a full hero-page scene: its data, for the README's pasted block (below)
 ```
 
 Nothing else goes in: no JSON, no checksum file, no script, installer or program, no archive. `bundle.py` refuses to
@@ -57,29 +58,51 @@ has its own), the previews, and the zip's own name, size and sha256.
 Zips built before this (paks under `files/NNNN-<id>/`, a `mod-interchange.json`) are still read by the store and by
 `source.py`, so the store's release history replays as it is.
 
-## A hero-page scene, without an installer
+## A hero-page scene: the pak first, the rest pasted
 
-A release carries no installer, so a hero-page scene can no longer be a scene patch the player builds with
-`install-scene.cmd`. `magician scene` still makes, checks and installs patches on the author's own machine, and
-`bundle.py` leaves a spec's `scenes` out with a note.
+A release carries no script file. The scene goes into the pak as far as a pak can take it, so every player gets it by
+default. What only the page map's own entity lump can hold (its lights) is an optional extra: the full scene, built on
+the player's machine from a block they paste.
 
-What a pak itself can carry, measured on Viscous on build 6909 (the Lööps prototype, loops-viscous
-`source/showcase/hero_bone/`):
+What a pak itself can carry, measured on Viscous on build 6909 (Lööps Viscous 1.0.3, loops-viscous
+`source/showcase/hero_bone/build.py`; Maid Lash 1.0.5, `source/showcase/heropage_pak.py`):
 
 - **Props on a bone only the hero page shows.** The props are skinned whole to a bone the hero's skeleton has and no
   clip animates (Viscous: `root_attachment`; Lash: `attachWorld`), authored at 1/10000 size. The hero-page clip
   (`ui_hero_select`) gains one scale channel that holds that bone at 10000. Every gameplay clip, the reference pose and
   the rest pose hold it at 1, so in play the props are a speck at the feet. Authored small, not given a scaled bind: a
   scaled bind writes the scale into the rest pose, and anything that falls back to it (a ragdoll's loose bones) would
-  draw them full size. Cost on Lööps: one bone, one draw call, +8.5% LOD0 triangles, props in LOD0 only. Menus that
-  play the same clip (main menu, matchmaking, reveal, post-game portrait) show the props too, placed for the page's
-  camera.
+  draw them full size. Cost on Lööps: one bone, one draw call, +8.5% LOD0 triangles, props in LOD0 only. Every panel
+  that draws the hero on `hero_ui` plays that clip, so the props show there too, placed for the hero page's camera: on
+  6909 that is the hero page and the dashboard's Play and Play-vs-bots pages (a ScenePanel on map
+  `ui/hero_select_b`, kept on screen while queued). The match-start reveal and the post-game screens draw no 3D hero
+  (the team-reveal maps are gone; the post-game panels play rank particles).
 - **Page-only props by path.** A prop the hero-page map takes from the main pak (Viscous's `viscous_bg`) is replaced
   like any model and costs nothing in play.
 - **The map's own models by path.** A loose file in an addon pak at the path of a model inside the hero-page map
   (`maps/ui/hero_prefabs/<hero>/worldnodes/...`) wins over the map's copy.
 - **Not the lights.** A loose entity lump is ignored: the page keeps Valve's lights and their colour. Light painted into
-  our own textures is the only stand-in.
+  our own textures is the stand-in (Lööps paints its window onto the wall, self-lit through a mask).
+
+**The full scene, pasted.** A spec's `scenes` entry is a scene patch (`magician scene make`: scene-patch.txt and
+files/, only our files) with the hero and a sentence, `about`, on what the full scene adds. `bundle.py` builds each
+against the author's game (`tools/scene_block.py`) and:
+
+- puts our files into the zip as `hero-page-scene.vpk`, every path under `scene/`. It is a .vpk, which Divine takes;
+  it is not a `pakNN_dir`, so a mod source never installs it; and a mod manager that installs every .vpk of a zip as
+  an addon (DMM's Install with DMM from Divine) gives the game nothing it would load;
+- appends "The full hero-page scene (optional)" to the README: two blocks of Windows PowerShell 5.1 to paste, install
+  (58 lines) and undo (15). Install finds the game (`$env:DEADLOCK_GAME`, else Steam's library list), builds the map
+  from the player's own `maps/ui/hero_prefabs/<hero>.vpk` and the scene data (every stock file, ours over them, in
+  Magician's VPK layout, by a small C# class through `Add-Type`) and writes it to
+  `citadel/addons/maps/ui/hero_prefabs/<hero>.vpk` only when its sha256 is the scene the author tested; a changed
+  map writes nothing. Undo removes that file when it is the scene, and leaves anything else there. Nothing is
+  downloaded and no Valve file is changed. README.txt keeps the blocks as written;
+- records each scene's hero and sha256 in the release facts (`scenes`, `scene_data`).
+
+A patch whose `keep` lines miss a file of the stock map would make the pasted block build a different scene from the
+patch's, so bundle refuses it; so it does a patch that no longer builds its tested result against the game.
+`magician scene` still makes, checks and installs patches on the author's own machine.
 
 Lint judges the bind pose, where the props are tiny, so expect its seam and mip warnings on them; fair play is
 unaffected (the hitboxes are Valve's).

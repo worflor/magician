@@ -104,7 +104,8 @@ tools/            bundle.py (player release bundles with mod-interchange.json), 
                   bundles) and publish.py (a bundle's zip onto a Nexus Mods page), behind `magician bundle`,
                   `magician source` and `magician publish`; make-release.ps1 (the release files: the
                   asset for this platform, VERSION, SHA256SUMS; Windows PowerShell 5.1 or PowerShell 7),
-                  scene_install.ps1 / .py (the player-side scene installers bundles ship), scene_lump.py (re-dress a
+                  scene_install.py (scene patches: read, build, install), scene_block.py (the README's pasted scene
+                  blocks and their data), scene_lump.py (re-dress a
                   UI scene map), rip_heroes.py (hero glbs for reference, never committed) and s2v_mcp.py (the Source 2
                   Viewer MCP launcher), each with a .ps1 caller; test_bundle.py, test_source.py,
                   test_publish.py and test_scene_install.py hold their guards
@@ -206,7 +207,7 @@ A release is its asset per platform (`magician-windows-x64.zip`, `magician-linux
 4. **Never write into the Deadlock install except through `install.rs`.** It backs up `gameinfo.gi` per build, is idempotent and keeps a ledger so it never touches files it didn't install.
 5. **Judge against Valve's own model at the same path.** Things Valve's file already does are Valve's design, not a finding. The test of it: Valve's own file, packed unchanged and linted deep, is silent, for every hero (a rule that speaks there is wrong, however good its physics: the limit of a new rule is measured on Valve's heroes before it is written down, and `magician corpus` keeps the measurement). A rule is an error only when the game will not load or play something; [docs/TDD.md](docs/TDD.md#how-a-rule-earns-its-words) says how that is held. Every bounded search says when it stops (M100), and every fair-play comparison that could not run says so (M144): unchecked is never clean.
 6. **Say what a rule can't see.** A claim about in-game behaviour that nobody has seen in the running game is marked UNVERIFIED where it is made.
-7. **Keep the player side standalone.** `tools/scene_install.ps1` and `scene_install.py` ship inside release bundles and run on players' machines: Windows PowerShell 5.1 or Python 3 stdlib, no Magician, no config file, byte-identical output to `magician scene install`.
+7. **Keep the player side standalone.** The blocks `scene_block.py` writes into a README run on players' machines: Windows PowerShell 5.1 only, no Magician, no config file, no download, byte-identical output to `magician scene install`, and short enough to paste in one go (`test_scene_install.py` holds the length).
 
 ## Content rules
 
@@ -231,7 +232,7 @@ What the engine, the compiler and the viewer do is in [docs/reference/engine.md]
 | Game | Several pipelines drive one retail game. A second `map` or `selecthero` mid-scenario wrecks the first one's shots, and a seat freed while `deadlock.exe` is still exiting lets the next holder launch beside a game that the first pipeline's fallback then kills. | `ingame/gamelock.py`: a lock file naming the holder (`MAGICIAN_GAME_HOLDER`); `launch.py` binds the pid and start time of the game it started to the seat; `console.py` and `stop_game.py` drive only that game (`may_drive`); a release is refused while it lives, and `stop_game.py` holds the seat until the process has exited. `test_gamelock.py` holds each. The rules are in [ingame/README.md](ingame/README.md), "One user of the game at a time". |
 | Locations | The CLI's seat check and the harness's game lock must read the same file, or install would swap paks under a running capture. | One resolution order in `paths.rs` and `gamepaths.py` (`MAGICIAN_GAME_LOCK`, config `game_lock`, else `<reference>/work/ingame-game.lock`). Change both or neither. |
 | Platform | Off Windows the game lock listed processes with `tasklist`, found none, and called every lock stale and every pid dead: a pipeline would have cleared another's seat under a running game. A build lock took a reused pid for its holder, and the findings cache was off for want of `%LOCALAPPDATA%`. | `ingame/gameos.py` and `lock.rs` read `/proc` (start times too, so a reused pid is not the holder); `paths.rs` has each platform's folders; a question the system can't answer is refused, never answered "no". `test_gameos.py` and `lock.rs`'s tests hold them. |
-| Line ends | A checkout's line ends follow the system and its git settings, so a bundle made on Linux differed from one made on Windows in its two scene installers. | `bundle.py` writes `install-scene.ps1` with CRLF and `install-scene.py` with LF, whatever the checkout has; `test_bundle.py` holds it. |
+| Line ends | A checkout's line ends follow the system and its git settings, so a bundle made on Linux differed from one made on Windows in its two scene installers. | A release carries no script file now; `bundle.py` writes README.md with LF and README.txt with CRLF, whatever the checkout has. |
 | Install | Two installs or uninstalls at once each rewrite the ledger from what they read, and one row is lost. | `install.rs`: the ledger is read, changed and written under `.magician-installed.lock` in `addons`; the pak, `gameinfo.gi` and the ledger are written to a temporary name and renamed into place. |
 | Install | Deadlock Mod Manager renumbers every pak in `addons`, so a ledger row can name a file that moved. | `install::reconcile`: a row whose file is missing or changed follows its crc to the one unclaimed pak with those bytes; uninstall never removes bytes that are not the ones it installed. |
 | Locks | A lock file created empty and written after can be read, by a taker that has waited, as a stale lock to clear: two holders, or a lock put back after its holder left. | `lock.rs`: a lock is written under its own name and hard-linked into place, whole or not at all, and carries a token so threads of one process tell their locks apart. |
@@ -256,7 +257,7 @@ What the engine, the compiler and the viewer do is in [docs/reference/engine.md]
 - Anything that writes into the game or a CSDK tree (install, build locks): test against a scratch folder and a copy of `gameinfo.gi`, never the live install.
 - A new or changed rule: its fixture, plus `magician mesh ... --glb` or `lint` against a real mod when behaviour on Valve's data matters; report the numbers.
 - Anything the game or Blender renders: look at the picture. Quote what you saw, not just the exit code.
-- A change to `tools/bundle.py` or the scene installers: build a bundle into a scratch folder before and after and diff them; live releases depend on byte-identical output.
+- A change to `tools/bundle.py` or `scene_block.py`: build a bundle into a scratch folder before and after and diff them; live releases depend on byte-identical output.
 - A change to how the harness meets the system (`ingame/gameos.py`, `launch.py`, `stop_game.py`): `test_gameos.py` on Linux under Xvfb, and a real session on Windows (`magician session qa` on a stock scenario), with the seat taken and given back.
 - Anything with a platform branch: build and test on both systems, or say which one you could not run.
 

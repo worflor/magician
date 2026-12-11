@@ -621,13 +621,12 @@ def description(b, download_url, zip_note, pictures=DMM_PICTURES):
             when = "always installed"
         out.append(f"- **{c['label']}** ({when}). {d}")
     if b["scenes"]:
-        out += ["", "## The hero-page scene", "",
-                f"The pose and lighting {spec['hero']} gets in the hero roster is a scene patch, and a mod source can't "
-                "run the script that installs it, so DMM installs the skin without it. The skin works on its own. "
-                f"For the scene, download the full zip ([{b['zip_name']}]({download_url}), {zip_note}), close Deadlock "
-                "and run `install-scene.cmd` from it (on Linux or Steam Deck, `install-scene.sh`). It builds the scene "
-                "from your own game files. Turning the mod off in DMM leaves the scene in place; `uninstall-scene.cmd` "
-                "removes it."]
+        out += ["", "## The full hero-page scene (optional)", "",
+                f"The skin dresses {spec['hero']}'s hero page by itself. The full scene also brings the page's own "
+                f"lighting, which a mod can't ship as a file the game loads. To add it, download the zip "
+                f"([{b['zip_name']}]({download_url}), {zip_note}), unzip it and follow \"The full hero-page scene\" in its "
+                "README: you paste a short block into Windows PowerShell, and it builds the scene from your own game "
+                "files. Turning the mod off in DMM leaves the scene in place; the README's second block removes it."]
     for name in b["entry"].get("sections", []):
         if name in secs:
             out += ["", f"## {name}", "", secs[name]]

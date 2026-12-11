@@ -121,7 +121,7 @@ class Source(unittest.TestCase):
         self.assertEqual([c["files"][0]["path"] for c in inst["components"]],
                          ["TestSkin_1.0.0/pak10_dir.vpk", "TestSkin_1.0.0/pak11_dir.vpk"])
         self.assertEqual(inst["requiredComponents"], ["skin"])
-        self.assertNotIn("install-scene", listing["description"], "a plain release has no scene installer to point at")
+        self.assertNotIn("hero-page scene", listing["description"], "a release without scenes says nothing of one")
         # the store's own spec names each pak by path, with the sha256 it recorded
         with open(os.path.join(self.d, "package", "bundle.json"), encoding="utf-8") as f:
             spec = json.load(f)
@@ -171,7 +171,9 @@ class Source(unittest.TestCase):
         self.assertEqual(inst["choiceGroups"], [{"id": "optional-voice", "label": "Test Skin, voice", "minSelections": 0,
                                                  "maxSelections": 1, "componentIds": ["voice"], "defaultComponentIds": []}])
         self.assertEqual(rel["changelog"], "- New thing wrapped.", "DMM shows the version and date above it")
-        self.assertIn("install-scene.cmd", listing["description"], "the scene can't come through DMM; say how")
+        self.assertIn("The full hero-page scene", listing["description"], "the scene can't come through DMM; say how")
+        self.assertIn("Windows PowerShell", listing["description"])
+        self.assertNotIn("install-scene", listing["description"], "no script file to point at")
         self.assertIn("Intro line one wrapped here.", listing["description"])
         self.assertNotIn("previews/", listing["description"])
         self.assertNotIn("The voice box", listing["description"], "README sections are copied only when the spec names them")

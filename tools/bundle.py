@@ -32,8 +32,12 @@ https://deadlockmods.app/v1/taxonomy.json, e.g. "lash" and "skins"), tags [strin
 mod's page), thumbnail_url (an image URL), gamebanana_id, changelog (a file copied as CHANGELOG.md), zip (the zip's
 base name for --zip).
 Relative paths resolve against the spec's folder; `~/` means the folder that holds this repository.
-The old keys `scenes` and `bundle_magician` are read and left out with a note: a release carries no installer script
-and no program. A hero-page scene ships inside the pak (docs/reference/release.md).
+scenes [{src, hero, about}]: the optional full hero-page scene, for what a pak cannot carry (the page map's lights).
+src is a scene patch folder (`magician scene make`: scene-patch.txt + files/), about says in a sentence what the full
+scene adds, hero must be the patch's. Each is built against this machine's game (scene_block.py): our files
+go into the zip as hero-page-scene.vpk (paths under scene/, which no game loads), and the README gains a section with
+two blocks of Windows PowerShell to paste, install and undo, that rebuild the map from the player's own game; no
+script file ships. The old key `bundle_magician` is read and left out with a note: a release carries no program.
 
 The player's README is the mod's own (`readme`): it says which pak number to use, what the mod conflicts with and how
 to install by hand, which is what Divine asks of a readme.
@@ -77,9 +81,16 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 
 
 def plain_text(md):
-    """README.md as plain text for README.txt: no **, backticks or # marks; headings underlined."""
-    out = []
+    """README.md as plain text for README.txt: no **, backticks or # marks; headings underlined. A fenced code block
+    keeps every line as written (a player copies it from either file); only its fences go."""
+    out, code = [], False
     for line in md.splitlines():
+        if line.startswith("```"):
+            code = not code
+            continue
+        if code:
+            out.append(line)
+            continue
         h = re.match(r"^(#{1,6})\s+(.*)$", line)
         line = re.sub(r"\*\*(.+?)\*\*", r"\1", h.group(2) if h else line).replace("`", "")
         line = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", line)
@@ -97,6 +108,33 @@ def resolve(base, p):
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 TOP_FILES = ("README.md", "README.txt", "CHANGELOG.md")
+
+
+def build_scenes(spec, base, out):
+    """The spec's scenes against this machine's game: [(hero, our files, the result's sha256)], with
+    hero-page-scene.vpk written into `out`. Exits when a scene does not build the patch's tested result."""
+    if not spec.get("scenes"):
+        return []
+    import scene_block, scene_install
+    try:
+        game = gamepaths.game()
+    except LookupError as e:
+        sys.exit(f"scenes are built against the game, which was not found: {e}")
+    scenes = []
+    for sc in spec["scenes"]:
+        try:
+            hero, ours, sha = scene_block.scene_release(resolve(base, sc["src"]), game)
+        except scene_install.Refused as e:
+            sys.exit(f"scene {sc['src']}: {e}")
+        if sc.get("hero") and sc["hero"] != hero:
+            sys.exit(f"scene {sc['src']} is for {hero}, and the spec says {sc['hero']}")
+        if any(h == hero for h, _o, _s in scenes):
+            sys.exit(f"two scenes for {hero}")
+        scenes.append((hero, ours, sha))
+        print(f"  scene {hero}: {len(ours)} files of ours, the map built from the game {sha[:12]}")
+    with open(os.path.join(out, scene_block.DATA_NAME), "wb") as f:
+        f.write(scene_block.data_vpk(scenes))
+    return scenes
 
 
 def swap_in(built, final):
@@ -206,8 +244,14 @@ def check_spec(spec, base, args, target="dmm"):
         if len(names) != len(m["files"]) or not all(plain_name(n) for n in names) or len(set(names)) != len(names) or not all(isinstance(f.get("src"), str) for f in m["files"]):
             sys.exit(f"mod {m['slug']}: every file needs a plain, unique name and a src")
     for sc in spec.get("scenes", []):
-        if not isinstance(sc, dict) or not isinstance(sc.get("src"), str) or not re.fullmatch(r"[a-z0-9_]+", str(sc.get("hero", ""))):
-            sys.exit(f"each scene needs a src and a hero (lowercase letters, digits, underscores): {sc!r}")
+        if not isinstance(sc, dict) or not isinstance(sc.get("src"), str) or not os.path.isfile(os.path.join(resolve(base, sc["src"]), "scene-patch.txt")):
+            sys.exit(f"each scene needs a src: a scene patch folder (scene-patch.txt and files/): {sc!r}")
+        if not isinstance(sc.get("about"), str) or not sc["about"].strip():
+            sys.exit(f"each scene needs `about`: a sentence for the README on what the full scene adds: {sc!r}")
+        if not re.fullmatch(r"[a-z0-9_]+", str(sc.get("hero", ""))):
+            sys.exit(f"each scene needs its hero (lowercase letters, digits and underscores; the mod source reads it): {sc!r}")
+    if spec.get("scenes") and not spec.get("readme"):
+        sys.exit("a spec with scenes needs a readme: the scene's install block is a section of it")
     for pv in spec.get("previews", []):
         if not isinstance(pv, dict) or not plain_name(pv.get("out")) or not os.path.isfile(resolve(base, str(pv.get("src", "")))):
             sys.exit(f"each preview needs a src that exists and a plain out name: {pv!r}")
@@ -473,9 +517,6 @@ def main():
         build_divine(spec, base, out, lists)
         return
 
-    if spec.get("scenes"):
-        print("scene left out: a release zip carries no installer script (the hero-page scene ships in the pak; "
-              "docs/reference/release.md)")
     if spec.get("bundle_magician"):
         print("bundle_magician left out: a release zip carries no programs")
     gb_ids = [m.get("gamebanana_id") for m in spec["mods"] if m.get("gamebanana_id")]
@@ -523,8 +564,13 @@ def main():
             jpg = p["out"].lower().endswith((".jpg", ".jpeg"))
             im.save(os.path.join(out, "previews", p["out"]), optimize=True, **({"quality": 90} if jpg else {}))
             print("  preview", p["out"], im.size)
+    scenes = build_scenes(spec, base, out)
     if spec.get("readme"):
         md = open(resolve(base, spec["readme"]), encoding="utf-8").read()
+        if scenes:
+            import scene_block
+            about = " ".join(sc["about"].strip() for sc in spec["scenes"])
+            md = md.rstrip("\n") + "\n\n" + scene_block.readme_section(scenes, about)
         with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as f:
             f.write(md)
         # Windows opens .txt on a double-click; .md asks which app to use.
@@ -548,6 +594,10 @@ def main():
                "previews": [p["out"] for p in spec.get("previews", [])],
                "readme": bool(spec.get("readme")), "changelog": bool(spec.get("changelog")),
                "warnings": spec.get("warnings", [])}
+    if scenes:
+        import scene_block
+        release["scenes"] = [{"hero": h, "sha256": sha} for h, _ours, sha in scenes]
+        release["scene_data"] = scene_block.DATA_NAME
     if "--zip" in args:
         stamp = tuple(map(int, spec["date"].split("-"))) + (12, 0, 0) if spec.get("date") else (1980, 1, 1, 0, 0, 0)
         dst = os.path.join(os.path.dirname(out), name + ".zip")

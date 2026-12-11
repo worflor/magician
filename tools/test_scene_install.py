@@ -1,15 +1,17 @@
-"""The player-side scene installers on good and bad patches, offline: scene_install.py and scene_install.ps1 (when
-Windows PowerShell is here) must install a good patch to the same bytes (and the same bytes as `magician scene install`
-when the release binary is built), and refuse every malformed patch the same way, writing nothing. Every game here is
-a scratch folder with a synthetic stock map.
+"""Scene patches on good and bad input, offline. scene_install.py (the library bundle.py and `magician scene` share)
+must install a good patch to the same bytes as `magician scene install` (when the release binary is built) and refuse
+every malformed patch, writing nothing. The README's pasted blocks (scene_block.py) run in Windows PowerShell 5.1 when
+it is here: install builds the same scene from the stock map and the zip's scene data, writes nothing over a changed
+map, and undo removes only that scene. Every game here is a scratch folder with a synthetic stock map.
 
     python -I tools/test_scene_install.py
 """
-import hashlib, os, shutil, subprocess, sys, tempfile, unittest, zlib
+import base64, hashlib, os, shutil, subprocess, sys, tempfile, unittest, zlib
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 import scene_install  # noqa: E402
+import scene_block  # noqa: E402
 
 PS = shutil.which("powershell") if os.name == "nt" else None
 sys.path.insert(0, os.path.join(TOOLS, "..", "ingame"))
@@ -50,7 +52,9 @@ def manifest(**over):
     return "".join(r + "\n" for r in rows.values() if r is not None)
 
 
-class Installers(unittest.TestCase):
+class Scratch(unittest.TestCase):
+    """A scratch folder of games and patches."""
+
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="magician-scene-")
 
@@ -75,12 +79,12 @@ class Installers(unittest.TestCase):
         put(os.path.join(p, "scene-patch.txt"), raw if raw is not None else text.encode())
         return p
 
+
+class Installers(Scratch):
     def run_all(self, patch, valve=VALVE):
         """(tool, exit code, the installed scene's sha256 or None) for each installer, each into its own game."""
         out = []
         tools = [("py", lambda g: [sys.executable, "-I", os.path.join(TOOLS, "scene_install.py"), "--patch", patch, "--game", g])]
-        if PS:
-            tools.append(("ps1", lambda g: [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(TOOLS, "scene_install.ps1"), "-Patch", patch, "-Game", g]))
         if os.path.isfile(EXE):
             tools.append(("magician", lambda g: [EXE, "scene", "install", patch, "--game", g, "--ignore-game"]))
         env = dict(os.environ, DEADLOCK_GAME="", MAGICIAN_CONFIG=os.path.join(self.d, "none.txt"), MAGICIAN_REFERENCE=os.path.join(self.d, "ref"))
@@ -141,8 +145,6 @@ class Installers(unittest.TestCase):
     def test_uninstall_without_a_result_line_removes_only_the_scene_the_patch_builds(self):
         patch = self.patch(manifest())  # no `result` row
         tools = [("py", lambda g, *a: [sys.executable, "-I", os.path.join(TOOLS, "scene_install.py"), "--patch", patch, "--game", g, *a])]
-        if PS:
-            tools.append(("ps1", lambda g, *a: [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(TOOLS, "scene_install.ps1"), "-Patch", patch, "-Game", g, *[{"--uninstall": "-Uninstall", "--force": "-Force"}[x] for x in a]]))
         for name, cmd in tools:
             with self.subTest(tool=name):
                 g = self.game(f"uninstall-{name}")
@@ -186,11 +188,77 @@ class Installers(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout)
         self.assertIn("is not Deadlock's", r.stdout)
         self.assertNotIn("Deadlock:", r.stdout, "it named no other game")
-        if PS:
-            r = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(TOOLS, "scene_install.ps1"), "-Patch", p, "-Game", nowhere], capture_output=True, text=True)
-            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-            self.assertIn("is not Deadlock's", r.stdout)
-            self.assertNotIn("Deadlock:", r.stdout)
+
+
+def paste(block, cwd, game):
+    """The block as a player pastes it: the text itself, run by a fresh Windows PowerShell (no script file)."""
+    enc = base64.b64encode(block.encode("utf-16-le")).decode()
+    return subprocess.run([PS, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc], cwd=cwd, capture_output=True,
+                          text=True, env=dict(os.environ, DEADLOCK_GAME=game))
+
+
+class PastedBlock(Scratch):
+    def release(self, game):
+        """A release folder: hero-page-scene.vpk for the scene the patch builds against `game`, and that scene."""
+        p = self.patch(manifest())
+        scenes = [scene_block.scene_release(p, game)]
+        rel = os.path.join(self.d, "release-%d" % len(os.listdir(self.d)))
+        os.makedirs(rel)
+        put(os.path.join(rel, scene_block.DATA_NAME), scene_block.data_vpk(scenes))
+        return p, rel, scenes
+
+    def test_scene_release_is_the_patch_scene_and_its_data_holds_nothing_a_game_loads(self):
+        g = self.game("lib")
+        p, rel, scenes = self.release(g)
+        (hero, ours, sha), = scenes
+        self.assertEqual(hero, "lash")
+        self.assertEqual(sha, hashlib.sha256(scene_block.vpk_bytes(scene_install.scene_files(scene_install.read_patch(p), g))).hexdigest())
+        data = scene_install.read_vpk(os.path.join(rel, scene_block.DATA_NAME))
+        self.assertEqual(sorted(data), sorted("scene/" + k for k in OURS), "our files only, under scene/")
+        # a stock map holding a file the patch does not keep would make the block build another scene: refused
+        g2 = self.game("extra", dict(VALVE, **{f"{SCENE}/extra.txt": b"x"}))
+        with self.assertRaises(scene_install.Refused):
+            scene_block.scene_release(p, g2)
+
+    @unittest.skipUnless(PS, "Windows PowerShell is not here")
+    def test_the_pasted_block_installs_the_scene_and_the_undo_removes_only_it(self):
+        g = self.game("paste")
+        _p, rel, scenes = self.release(g)
+        target = os.path.join(g, "citadel", "addons", *f"{SCENE}.vpk".split("/"))
+        r = paste(scene_block.install_block(scenes), rel, g)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(hashlib.sha256(read(target)).hexdigest(), scenes[0][2], "the scene the author tested, byte for byte")
+        self.assertEqual(paste(scene_block.install_block(scenes), rel, g).returncode, 0, "pasting it again is harmless")
+        r = paste(scene_block.undo_block(scenes), self.d, g)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(target))
+        put(target, b"someone else's scene")
+        r = paste(scene_block.undo_block(scenes), self.d, g)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Left", r.stdout)
+        self.assertEqual(read(target), b"someone else's scene")
+
+    @unittest.skipUnless(PS, "Windows PowerShell is not here")
+    def test_the_block_writes_nothing_over_a_changed_map_or_outside_its_folder(self):
+        g = self.game("changed")
+        _p, rel, scenes = self.release(g)
+        scene_install.write_vpk(os.path.join(g, "citadel", "maps", "ui", "hero_prefabs", "lash.vpk"), dict(VALVE, **{f"{SCENE}/cubemaps/c.vtex_c": b"new cube"}))
+        r = paste(scene_block.install_block(scenes), rel, g)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Nothing was written", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(g, "citadel", "addons", "maps")))
+        r = paste(scene_block.install_block(scenes), self.d, g)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(scene_block.DATA_NAME, r.stdout + r.stderr)
+
+    def test_the_blocks_are_short_and_fetch_nothing(self):
+        scenes = [("lash", OURS, "0" * 64)]
+        for block in (scene_block.install_block(scenes), scene_block.undo_block(scenes)):
+            low = block.lower()
+            for word in ("invoke-webrequest", "invoke-restmethod", "webclient", "http", "start-bitstransfer", "downloadstring", "`"):
+                self.assertNotIn(word, low)
+        self.assertLess(len(scene_block.install_block(scenes).splitlines()), 70)
+        self.assertLess(len(scene_block.undo_block(scenes).splitlines()), 20)
 
 
 if __name__ == "__main__":

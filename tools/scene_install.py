@@ -2,10 +2,11 @@
 """Install (or remove) a hero-page scene from a scene patch. Python 3.8+ standard library only; Linux, Steam Deck and
 Windows.
 
-    python3 install-scene.py [--game DIR] [--patch DIR] [--uninstall] [--force]
+    python3 scene_install.py [--game DIR] [--patch DIR] [--uninstall] [--force]
 
-The twin of install-scene.ps1 (tools/scene_install.ps1) for players without Windows PowerShell: same algorithm, same
-checks, same bytes as `magician scene install`. A scene patch is a folder with scene-patch.txt and files/<path>: only
+The scene-patch library bundle.py's scenes are built with (scene_block.py) and a command-line installer on the
+author's machine: same algorithm, same checks, same bytes as `magician scene install`. A release ships no script; its
+README carries the pasted blocks scene_block.py writes. A scene patch is a folder with scene-patch.txt and files/<path>: only
 the mod author's own files. The rest of the hero-page map comes from YOUR copy of Deadlock. This script:
 
   1. finds your game (or takes --game),

@@ -82,9 +82,9 @@ Separate `.vpk` downloads were the other way. They would let a player who skips 
 the paks are three times the size of the zip (Maid Lash's is 111 MB, its zip 46 MB), one of them is over GitHub's
 100 MB file limit, and the zip would still have to be hosted for the scene. The zip wins on every count that matters.
 
-A source can't run installation scripts, and a release zip carries none: a hero-page scene ships inside the pak
-([release.md](release.md)). For an old release whose spec lists `scenes`, the listing's description says DMM leaves
-the scene out and links that zip, which carried `install-scene.cmd` and `install-scene.sh`.
+A source can't run installation scripts, and a release zip carries none: a hero-page scene ships inside the pak as
+far as a pak can take it ([release.md](release.md)). When the spec also lists `scenes` (the full scene, with the
+page's lights), the listing's description links the zip and points at its README's pasted block.
 
 ## The pages
 
