@@ -20,6 +20,9 @@ Lint rules, rubric and policy unchanged.
 - README.txt keeps a fenced code block exactly as written.
 - `scene_lump.py` refuses a light cookie the engine would drop (not BGRA8888, or no 512x512 mip): the light drew
   nothing on 6909 with a 256 px one. Lint's M072 covers particle cookies only.
+- `scene_lump.py`: a light whose spec sets `brightness_lumens` alone has its `brightness` and `brightness_legacy`
+  follow, in proportion to its own old values. The engine draws with those, so a moved key light set to 2600 lm
+  still drew at the map's 616.
 - `ingame/heropage.py` films the screens that draw the hero: the hero page from the roster, and the Play page.
 - A session's hand-back no longer stops with a traceback, seat held, when `stop_game.py` outlives its 360 s.
 - `reprove accept` takes a pass that installed its pak with `up --pak`: a session records what it filmed

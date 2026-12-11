@@ -326,6 +326,22 @@ def text_of(v):
     return str(v)
 
 
+def lumens_follow(old, values):
+    """A light's brightness the engine draws with is `brightness` (and `brightness_legacy`), which the map compiler
+    derives from `brightness_lumens`; a lump edit that sets the lumens alone leaves the light at its old strength (6909,
+    2026-12-11: a key light moved and set to 2600 lm still drew at Valve's 616 lm, too dim to see). So when a spec sets
+    `brightness_lumens` and not those two, they follow it, in proportion to the light's own old values."""
+    lm, base = values.get("brightness_lumens"), get(old, "brightness_lumens")
+    if lm is None or not isinstance(base, (int, float)) or not base:
+        return {}
+    out = {}
+    for k in ("brightness", "brightness_legacy"):
+        v = get(old, k)
+        if k not in values and isinstance(v, (int, float)):
+            out[k] = float(v) * float(lm) / float(base)
+    return out
+
+
 COOKIE_SIZE = 512
 
 
@@ -391,11 +407,14 @@ def main():
     for s in spec.get("set", []):
         hit = [e for e in ents if matches(vals(e), s["match"])]
         assert len(hit) == 1, ("set must match one entity", s["match"], len(hit))
+        follow = lumens_follow(vals(hit[0]), s["values"])
         for k, v in s["values"].items():
             setk(vals(hit[0]), k, conv(v))
+        for k, v in follow.items():
+            setk(vals(hit[0]), k, v)
         if "connections" in s:
             connections(hit[0], s["connections"])
-        log.append("set %s %s" % (s["match"], sorted(s["values"])))
+        log.append("set %s %s" % (s["match"], sorted(s["values"])) + (" (follows lumens: %s)" % sorted(follow) if follow else ""))
     for s in spec.get("remove", []):
         hit = [e for e in ents if matches(vals(e), s)]
         assert len(hit) == 1, ("remove must match one entity", s, len(hit))
@@ -405,8 +424,11 @@ def main():
         like = [e for e in ents if matches(vals(e), s["like"])]
         assert len(like) == 1, ("add: like must match one entity", s["like"], len(like))
         e = copy.deepcopy(like[0])
+        follow = lumens_follow(vals(e), s["values"])
         for k, v in s["values"].items():
             setk(vals(e), k, conv(v))
+        for k, v in follow.items():
+            setk(vals(e), k, v)
         for k in s.get("drop", []):
             vv = vals(e); vv[:] = [(kk, x) for kk, x in vv if kk != k]
         if "connections" in s:
