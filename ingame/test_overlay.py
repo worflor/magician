@@ -18,7 +18,7 @@ import overlay  # noqa: E402
 W, H = 960, 540   # half of 1080p: positions scale with the height
 
 
-def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0):
+def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0, chat=False):
     """BGRA rows: a flat background, optionally the pause banner's title and a menu's ESC BACK hint (as 6909 draws
     them, scaled to the frame), and a moving speck when `noise` is set."""
     s = H / 1080.0
@@ -36,6 +36,10 @@ def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0
                 X, Y = x - W / 2, y / s
                 if 360 <= Y <= 465 and -230 <= X / s <= 230:
                     c = (255, 239, 215) if int(X) % 4 == 0 else (33, 33, 47)
+            if chat:   # the chat input: a dark band at the bottom centre, "To (PARTY):" in white at its left
+                X, Y = (x - W / 2) / s + 960, y / s
+                if 785 <= X <= 1135 and 848 <= Y <= 880:
+                    c = (240, 240, 240) if 795 <= X <= 870 and 857 <= Y <= 869 and int(X) % 4 == 0 else (31, 50, 68)
             if noise and (x - noise * 7) % 97 < 30 and y % 50 < 25:
                 c = (200, 200, 200)
             px += bytes((c[2], c[1], c[0], 255))
@@ -64,6 +68,9 @@ class Pictures(unittest.TestCase):
         # the cap is translucent: its grey takes the hue of what is behind it (6899's shop over a warm dark wall)
         self.assertIn("a menu", self.look(frame(bg=(15, 18, 15), hint=True, cap=(84, 79, 72)))[0])
         self.assertEqual(len(self.look(frame(banner=True, hint=True))), 2)
+        # the chat input an Enter that missed the console opens (6909): every key after it is typed into chat
+        self.assertIn("chat input", self.look(frame(bg=(121, 183, 239), chat=True))[0])
+        self.assertEqual(self.look(frame(bg=(31, 50, 68))), [], "a dark scene is not a chat line")
 
     def test_frames_on_disk_and_a_scenario_folder(self):
         sc = os.path.join(self.d, "baba_fire")

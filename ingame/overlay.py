@@ -88,6 +88,24 @@ def _menu_hint(get, s):
             and near(_lums(get, s, (130, 1043, 170, 1058))) <= 0.1 and near(_lums(get, s, (22, 1026, 60, 1033))) <= 0.15)
 
 
+def _chat_bar(get, s, cx):
+    """The chat input ("To (PARTY):"), open at the bottom centre: an even dark band, its label in white at the left,
+    an empty field after it, and a band edge the picture above does not share. Enter is Chat by default, so an Enter
+    that misses the console opens it, and every key after it is typed into the chat line (seen on build 6909)."""
+    def at(x0, y0, x1, y1):
+        return _lums(get, s, (cx / s + (x0 - 960), y0, cx / s + (x1 - 960), y1))
+    band = at(900, 852, 1128, 877)
+    if not band:
+        return False
+    level = sorted(l for l, _ in band)[len(band) // 2]
+    even = sum(1 for l, _ in band if abs(l - level) <= 8) / len(band)
+    label = at(792, 855, 872, 872)
+    white = sum(1 for l, sat in label if l >= 185 and sat <= 40) / max(1, len(label))
+    above = at(900, 836, 1128, 845)
+    edge = abs(sorted(l for l, _ in above)[len(above) // 2] - level) if above else 0
+    return level <= 90 and even >= 0.9 and 0.06 <= white <= 0.5 and edge >= 12
+
+
 def blockers(get, w, h):
     """What covers the game in a picture whose pixel (x, y) is `get(x, y)` -> (r, g, b)."""
     s = h / 1080.0
@@ -99,6 +117,8 @@ def blockers(get, w, h):
     # far brighter than the ring around it and even across, with BACK beside it in the same grey
     if _menu_hint(get, s):
         out.append("a menu (its ESC BACK hint: the shop, its builds, or another page)")
+    if _chat_bar(get, s, w / 2.0):
+        out.append("the chat input (To (PARTY):): keys go into the chat line")
     return out
 
 
