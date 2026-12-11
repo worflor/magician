@@ -99,6 +99,28 @@ class Passes(unittest.TestCase):
         self.assertIn("motion", why)
         self.assertEqual(code(self.a_pass("example-skin", "n", runs=[]))[0], 1)
 
+    def test_accept_compares_with_what_the_pass_filmed_not_what_up_found(self):
+        """`up --pak` installs the pak after installed_before is taken; the pass filmed installed_filmed."""
+        toml = os.path.join(self.d, "example-skin.toml")
+        open(toml, "w").close()
+        row = "  pak20_dir.vpk  crc %s  for example_skin  installed\n"
+        before, filmed = row % "c4cf556b", row % "599446fd"
+        calls = []
+        saved = (S.install_status, S.magician, R.gamepaths.build)
+        S.install_status = lambda: filmed
+        S.magician = lambda *a: (calls.append(a), (0, "proved"))[1]
+        R.gamepaths.build = lambda: "6909"
+        try:
+            p = self.a_pass("example-skin", "pak", build="6909", owners=["example_skin"], installed_before=before,
+                            installed_filmed=filmed)
+            self.assertEqual(R.accept(p), 0)
+            self.assertEqual(calls[0][0], "prove")
+            old = self.a_pass("example-skin", "old", build="6909", owners=["example_skin"], installed_before=before)
+            with self.assertRaises(S.Stop, msg="a pass from before installed_filmed: up installed nothing"):
+                R.accept(old)
+        finally:
+            S.install_status, S.magician, R.gamepaths.build = saved
+
 
 if __name__ == "__main__":
     unittest.main()

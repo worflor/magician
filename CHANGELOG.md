@@ -22,6 +22,8 @@ Lint rules, rubric and policy unchanged.
   nothing on 6909 with a 256 px one. Lint's M072 covers particle cookies only.
 - `ingame/heropage.py` films the screens that draw the hero: the hero page from the roster, and the Play page.
 - A session's hand-back no longer stops with a traceback, seat held, when `stop_game.py` outlives its 360 s.
+- `reprove accept` takes a pass that installed its pak with `up --pak`: a session records what it filmed
+  (`installed_filmed`), and accept compares the install with that, not with what `up` found.
 
 ## 0.7.0 (2026-12-11)
 

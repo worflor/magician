@@ -161,7 +161,8 @@ def accept(pdir):
     if build != gamepaths.build():
         raise S.Stop(1, f"the pass was filmed on build {build}; the installed game is {gamepaths.build()}: film it again")
     now = {(n, c, o) for n, c, o, _ in S.status_rows(S.install_status()) if o in st.get("owners", [])}
-    then = {(n, c, o) for n, c, o, _ in S.status_rows(st.get("installed_before", "")) if o in st.get("owners", [])}
+    filmed = st.get("installed_filmed") or st.get("installed_before", "")    # older passes: up installed nothing
+    then = {(n, c, o) for n, c, o, _ in S.status_rows(filmed) if o in st.get("owners", [])}
     if now != then:
         raise S.Stop(1, "the mod's installed paks are not the ones this pass filmed: " + ", ".join(sorted(f"{n} {c}" for n, c, _ in now ^ then)))
     rc, text = S.magician("prove", st["mod"], "--evidence", pdir)

@@ -412,6 +412,8 @@ def _up(st, o, mod):
         uninstall_mod(st, holder, True, owners=taken)
         st["without"] = taken
         say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
+    # what this pass films: the install after --pak, --vanilla and --without (installed_before is the state up found)
+    st["installed_filmed"] = install_status()
     save(st)
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
     game_map = None if o.get("menu") else (o.get("map") or mod["map"] or "new_player_basics")
