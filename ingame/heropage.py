@@ -65,9 +65,11 @@ def burst(out, name, frames, fps):
 
 
 def menu_open(png):
+    """The Esc menu's red EXIT GAME button (some 3000-4000 red pixels in this box when open, none in the hideout).
+    Not brightness: the hideout's snow fills the menu's text area once the hero has walked (6909, 2026-12-11)."""
     from PIL import Image
-    im = Image.open(png).convert("L").crop((95, 745, 440, 790))
-    return sum(1 for v in im.getdata() if v > 150) > 2500
+    im = Image.open(png).convert("RGB").resize((1920, 1080)).crop((80, 890, 250, 950))
+    return sum(1 for r, g, b in im.getdata() if r > 120 and g < 90 and b < 90 and r > 1.8 * g) > 1500
 
 
 def lit():
@@ -103,12 +105,15 @@ def esc(n=1, wait=1.5):
 
 
 def page(out, template, at, log):
-    for _ in range(4):
+    p = os.path.join(out, "01_menu.png")
+    shot(out, "01_menu.png")
+    tries = 0
+    while not menu_open(p):                               # already open (a step before left it so): no Esc
+        if tries == 4:
+            raise SystemExit(f"the Esc menu did not open; see {p}")
         esc(1, 2.0)
-        p = os.path.join(out, "01_menu.png")
         shot(out, "01_menu.png")
-        if menu_open(p):
-            break
+        tries += 1
     click(*SWAP_HERO)
     time.sleep(3)
     move(1700, 100)
@@ -143,38 +148,42 @@ WALK_STEPS, WALK_STEP_S = 10, 0.5
 PLAY_EVENTS = ["CitadelShowPlayPage()", "CitadelNavigateToPlayPage()", "CitadelPartyOpenPlayPage()"]
 
 
-def try_play(out, base, name, cmds, log, walk=0.0):
+def try_play(out, name, cmds, log, walk=0.0):
+    """Walk (W held), then capture, run the commands, capture again: only what the commands did is compared."""
     if walk:
         C.focus_game()
         C.press("w", False)
         time.sleep(walk)
         C.press("w", True)
-        time.sleep(0.4)
+        time.sleep(1.0)
+    shot(out, name + "_pre.png")
     for cmd in cmds:
         C.Console().run(cmd)
     time.sleep(2.5)
     shot(out, name + ".png")
-    d = changed(base, os.path.join(out, name + ".png"))
+    d = changed(os.path.join(out, name + "_pre.png"), os.path.join(out, name + ".png"))
     log.write("%s (%s%s): changed %.1f\n" % (name, "walk %.1f s; " % walk if walk else "", "; ".join(cmds), d))
     return d
 
 
+# the interact: the use key's own command (+use, on K by default) and the hideout's button command
+USE = ["+use", "-use", "citadel_hideout_use"]
+
+
 def play(out, log):
-    base = os.path.join(out, "play_before.png")
     shot(out, "play_before.png")
     C.Console().run("citadel_hideout_button_interact_distance 300")
-    tries = [("play_walk%d" % i, ["citadel_hideout_use"], WALK_STEP_S) for i in range(WALK_STEPS)]
+    tries = [("play_walk%d" % i, USE, WALK_STEP_S if i else 0.0) for i in range(WALK_STEPS)]
     tries += [("play_event%d" % i, ["panorama_dispatch_event " + e], 0.0) for i, e in enumerate(PLAY_EVENTS)]
     for name, cmds, walk in tries:
-        d = try_play(out, base, name, cmds, log, walk)
-        if d > 25 or (not walk and d > 12):         # a step changes the view a little; the page changes all of it
+        if try_play(out, name, cmds, log, walk) > 12:     # the page covers the hideout; nothing else moved
             burst(out, "play", 12, 2)
             shot(out, "play_held.png")
             esc(1, 2.0)
             shot(out, "play_closed.png")
+            if menu_open(os.path.join(out, "play_closed.png")):
+                esc(1, 2.0)                               # Esc went past the page to the menu: close it
             return
-        if walk:
-            base = os.path.join(out, name + ".png")  # the next step is judged against where this one stood
     log.write("the Play page did not open\n")
 
 
