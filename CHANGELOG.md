@@ -2,6 +2,15 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+Lint rules, rubric and policy unchanged.
+
+- `bundle` refuses a readme that describes some other zip: one that still points the player at `mod-interchange.json`,
+  `mod.config.json`, `SHA256SUMS`, DMM's Open export file or a pak under `files/`, names a pak the release does not
+  carry, or says it is built for another Deadlock build.
+- `bundle` no longer fails now and then on Windows when the indexer or a scanner still holds the folder it just wrote.
+
 ## 0.7.0 (2026-12-11)
 
 **Judgement changed in drift (`drift`, `patchday`, `check`).** Lint rules, rubric and policy unchanged. Run `patchday` again on build 6909.

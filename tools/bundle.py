@@ -64,7 +64,7 @@ changelog [{tag: added|fixed|changed|removed|improved, text}], ai {art, models, 
 none|helped|partly|mostly; tools [Divine's ids, e.g. "claude"]; tools_other; notes [..]}. The picture order is the
 spec's, as given.
 """
-import datetime, hashlib, json, os, re, shutil, subprocess, sys, zipfile, zlib
+import datetime, hashlib, json, os, re, shutil, subprocess, sys, time, zipfile, zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
@@ -97,6 +97,21 @@ def resolve(base, p):
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 TOP_FILES = ("README.md", "README.txt", "CHANGELOG.md")
+
+
+def swap_in(built, final):
+    """Put a finished folder where the last good one was. On Windows a folder written a moment ago can refuse to move
+    or go while the indexer or a virus scanner still holds a handle in it, so both steps wait a little and try again."""
+    for attempt in range(20):
+        try:
+            if os.path.isdir(final):
+                shutil.rmtree(final)
+            os.replace(built, final)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.25)
 
 
 def zip_name(spec):
@@ -144,6 +159,32 @@ def plain_name(v):
     return isinstance(v, str) and v not in ("", ".", "..") and not re.search(r'[/\\:\x00-\x1f]', v)
 
 
+# What a folder bundle carried before 0.7.0 and a release zip no longer does. A readme that sends the player to one of
+# these, or to a pak under files/, describes a zip they do not have.
+OLD_LAYOUT = (("mod-interchange.json", "mod-interchange.json"), ("mod.config.json", "mod.config.json"),
+              ("SHA256SUMS", "a SHA256SUMS file"), ("Open export file", "DMM's Open export file, which needs mod-interchange.json"))
+
+
+def readme_problem(md, spec):
+    """Why the player's readme does not match the zip it ships in, or None: it names a file the zip does not hold, or
+    a pak by a path or a name the zip does not use, or a Deadlock build the release is not built for."""
+    for needle, what in OLD_LAYOUT:
+        if needle in md:
+            return f"it names {what}; the release zip holds only the paks, the readme, the changelog and previews/"
+    m = re.search(r"files/[0-9]{4}-[a-z0-9-]+/", md)
+    if m:
+        return f"it puts a pak under {m.group(0)}; the release zip has its paks at the top"
+    paks = {f["name"] for mod in spec["mods"] for f in mod["files"]}
+    named = set(re.findall(r"\bpak[0-9]{2}_dir\.vpk\b", md)) - {"pak01_dir.vpk", "pak99_dir.vpk"}
+    # a file that is no pak is refused on its own, by the build
+    if all(re.fullmatch(r"pak[0-9]{2}_dir\.vpk", p) for p in paks) and named - paks:
+        return f"it names {', '.join(sorted(named - paks))}, which the release does not carry (it carries {', '.join(sorted(paks))})"
+    built = re.findall(r"[Bb]uilt for Deadlock build ([0-9]+)", md)
+    if spec.get("game_build") is not None and any(int(b) != int(spec["game_build"]) for b in built):
+        return f"it says built for Deadlock build {', '.join(built)}, and the release is for build {spec['game_build']}"
+    return None
+
+
 def check_spec(spec, base, args, target="dmm"):
     """Everything the bundle will read, before anything is written: a spec that fails later would leave a half-built
     bundle where the last good one was."""
@@ -174,6 +215,11 @@ def check_spec(spec, base, args, target="dmm"):
     for k in ("readme", "changelog"):
         if spec.get(k) and not os.path.isfile(resolve(base, spec[k])):
             sys.exit(f"{k} {resolve(base, spec[k])} does not exist")
+    if spec.get("readme"):
+        with open(resolve(base, spec["readme"]), encoding="utf-8") as f:
+            problem = readme_problem(f.read(), spec)
+        if problem:
+            sys.exit(f"readme {resolve(base, spec['readme'])}: {problem}")
     if spec.get("zip") is not None and not plain_name(spec["zip"]):
         sys.exit(f"zip {spec['zip']!r} must be a plain name")
     if spec.get("date") is not None:
@@ -357,9 +403,7 @@ def build_divine(spec, base, out, lists):
     sums.append(f"{sha256(os.path.join(out, 'listing.txt'))}  listing.txt")
     with open(os.path.join(out, "SHA256SUMS.txt"), "w", newline="\n") as f:
         f.write("\n".join(sorted(sums, key=lambda s: s.split("  ", 1)[1])) + "\n")
-    if os.path.isdir(final):
-        shutil.rmtree(final)
-    os.replace(out, final)
+    swap_in(out, final)
     print(f"upload  {zpath} ({z['size'] / 1e6:.1f} MB): the release zip")
     print(f"thumbnail {thumb[0]}x{thumb[1]}, gallery {len(gallery)} ({sum(g['kind'] == 'game' for _, _, g in gallery)} in game)")
     print("divine kit ->", final)
@@ -491,9 +535,7 @@ def main():
     bad = [r for r in walk(out) if not allowed_member(r)]
     if bad:
         sys.exit(f"the release would carry {bad[0]}, which a release zip does not take")
-    if os.path.isdir(final):
-        shutil.rmtree(final)
-    os.replace(out, final)
+    swap_in(out, final)
     out = final
     print("bundle ->", out)
 

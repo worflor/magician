@@ -150,6 +150,26 @@ class Bundle(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(self.out, "pak10_dir.vpk")), why)
         self.assertFalse(os.path.exists(os.path.join(self.d, "escape.vpk")))
 
+    def test_a_readme_that_describes_some_other_zip_is_refused(self):
+        stale = (("Import mod-interchange.json in this folder.\n", "mod-interchange.json"),
+                 ("Check SHA256SUMS.txt first.\n", "SHA256SUMS"),
+                 ("Copy files/0000-test/pak10_dir.vpk into addons.\n", "files/0000-test/"),
+                 ("Copy pak14_dir.vpk into addons.\n", "pak14_dir.vpk, which the release does not carry"),
+                 ("Built for Deadlock build 6899.\n", "release is for build 6909"))
+        for text, why in stale:
+            spec = self.spec(game_build=6909)
+            with open(os.path.join(self.spec_dir, "README.md"), "w", encoding="utf-8") as f:
+                f.write("# Test\n\n" + text)
+            r = self.run_bundle(spec)
+            self.assertNotEqual(r.returncode, 0, why)
+            self.assertIn(why, r.stderr)
+            self.assertFalse(os.path.exists(self.out), why)
+        spec = self.spec(game_build=6909)
+        with open(os.path.join(self.spec_dir, "README.md"), "w", encoding="utf-8") as f:
+            f.write("# Test\n\nCopy pak10_dir.vpk into addons. Any free number from pak01 to pak99 works.\n\nBuilt for Deadlock build 6909.\n")
+        r = self.run_bundle(spec)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+
     def divine_spec(self, **over):
         from PIL import Image
         for name, size in (("wide.png", (2560, 1440)), ("tall.png", (1000, 1800)), ("big.png", (3840, 2160))):

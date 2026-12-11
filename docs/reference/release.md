@@ -16,6 +16,12 @@ it, a player can copy its paks by hand, and Divine Skins takes it as the upload.
 Nothing else goes in: no JSON, no checksum file, no script, installer or program, no archive. `bundle.py` refuses to
 write anything else, the store's `check` fails a release zip that holds more, and so does `source.py`.
 
+The readme has to describe that zip. `bundle.py` refuses one that still sends the player to the old folder layout
+(`mod-interchange.json`, `mod.config.json`, `SHA256SUMS`, DMM's Open export file, a pak under `files/NNNN-.../`), names
+a `pakNN_dir.vpk` the release does not carry, or says it is built for a Deadlock build other than the spec's
+`game_build`. For a mod manager, the readme says: in Mods Library, open **Add mods** and drop the zip on it. That
+dialog runs the same steps as Divine's Install with DMM button (extract the zip, install every `.vpk`).
+
 ## Why it holds so little
 
 Divine Skins takes "the .vpk files and readme text or images" and refuses programs, scripts, installers, archives
