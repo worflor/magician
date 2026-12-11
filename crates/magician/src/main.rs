@@ -3069,12 +3069,11 @@ impl ModDrift {
     }
     /// `broken`, `re-prove` or `clean`.
     fn state(&self) -> &'static str {
-        let quiet: usize = self.paks.iter().map(|(_, d)| d.shader_inputs.len()).sum();
-        if self.bad() > 0 { "broken" } else if self.changed() + self.dependencies() + quiet > 0 { "re-prove" } else { "clean" }
+        if self.bad() > 0 { "broken" } else if self.changed() + self.dependencies() > 0 { "re-prove" } else { "clean" }
     }
     /// What broke, the first `n` and how many more: `Valve removed x; ...; and 2 more`.
     fn broken_text(&self, n: usize) -> String {
-        let mut first: Vec<String> = self.paks.iter().flat_map(|(_, d)| d.removed.iter().map(|x| format!("Valve removed {x}")).chain(patchday::group_broken(&d.broken)).chain(d.contract.iter().cloned())).collect();
+        let mut first: Vec<String> = self.paks.iter().flat_map(|(_, d)| d.removed.iter().map(|x| format!("Valve removed {x}")).chain(patchday::group_broken(&d.broken)).chain(d.contract.iter().cloned()).chain(d.shader_inputs.iter().map(|x| format!("the shader no longer reads {x}")))).collect();
         let more = first.len().saturating_sub(n);
         first.truncate(n);
         format!("{}{}", first.join("; "), if more > 0 { format!("; and {more} more") } else { String::new() })

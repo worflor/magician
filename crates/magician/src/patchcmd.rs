@@ -361,7 +361,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
         let bad: usize = paks.iter().map(|(_, _, d)| d.bad()).sum();
         // proven here: what changed since the build proven before is answered by that proof; a break is not
         let here = proven_here.contains(owner);
-        let changed: usize = if here { 0 } else { paks.iter().map(|(_, _, d)| d.changed.len() + d.rig_deps().len() + d.params.len() + d.shader_inputs.len()).sum() };
+        let changed: usize = if here { 0 } else { paks.iter().map(|(_, _, d)| d.changed.len() + d.rig_deps().len() + d.params.len()).sum() };
         let state = if bad > 0 { "BROKEN" } else if changed > 0 { "RE-PROVE" } else { "ok" };
         let since = match (note, forced.is_some()) {
             _ if here => format!("proven on {installed}; compared from {from}, proven before it"),
@@ -383,6 +383,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 .chain(patchday::group_broken(&d.broken).into_iter().map(|x| format!("reference no longer resolves: {x}")))
                 .chain(d.skeleton.iter().cloned())
                 .chain(d.contract.iter().cloned())
+                .chain(d.shader_inputs.iter().map(|x| format!("material input the shader no longer reads (only new bytes fix it): {x}")))
                 .collect();
             for l in lines.iter().take(8) {
                 say!("      {l}");
@@ -392,12 +393,6 @@ pub fn cmd_patchday(args: &[String]) -> R {
             }
             for l in d.params.iter().take(4) {
                 say!("      warn: {l}");
-            }
-            for l in d.shader_inputs.iter().take(4) {
-                say!("      warn: material input the shader no longer reads: {l}");
-            }
-            if d.shader_inputs.len() > 4 {
-                say!("      ... {} more: `magician drift {} --from {from}` lists them", d.shader_inputs.len() - 4, ip.addons().join(name).display());
             }
         }
         hard += bad;

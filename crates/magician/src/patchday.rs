@@ -278,15 +278,17 @@ impl Drift {
     pub fn rig_deps(&self) -> Vec<&String> {
         self.deps.iter().filter(|d| d.ends_with(".vnmskel_c") || d.ends_with(".vnmgraph_c") || d.ends_with(".vmdl_c")).collect()
     }
-    /// Problems that stop the mod loading or working: exit 1.
+    /// Problems that stop the mod loading or working, or that only new bytes fix: exit 1. A material input the shader no
+    /// longer reads is one: the mod loads, but the setting went to the shader's default, and no look in game brings it
+    /// back (a proof on the new build films the default and calls it fine, which is how 6909's outline rename shipped).
     pub fn bad(&self) -> usize {
-        self.removed.len() + self.broken.len() + self.contract.len()
+        self.removed.len() + self.broken.len() + self.contract.len() + self.shader_inputs.len()
     }
     /// `broken`, `re-prove` or `clean`: the same judgement as `verdict`, as a label for scripts.
     pub fn state(&self) -> &'static str {
         if self.bad() > 0 {
             "broken"
-        } else if self.changed.is_empty() && self.deps.is_empty() && self.shader_inputs.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() {
             "clean"
         } else {
             "re-prove"
@@ -295,11 +297,10 @@ impl Drift {
     pub fn verdict(&self, from: &str, to: &str) -> String {
         if self.bad() > 0 {
             format!("BROKEN on {to}: {} problem(s) above", self.bad())
-        } else if self.changed.is_empty() && self.deps.is_empty() && self.shader_inputs.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() {
             format!("no drift from {from} to {to}")
         } else {
-            let quiet = if self.shader_inputs.is_empty() { String::new() } else { format!(", {} material input(s) the shader no longer reads", self.shader_inputs.len()) };
-            format!("review on {to}: {} changed original(s), {} changed stock dependency file(s){quiet}", self.changed.len(), self.deps.len())
+            format!("review on {to}: {} changed original(s), {} changed stock dependency file(s)", self.changed.len(), self.deps.len())
         }
     }
 }
@@ -668,9 +669,10 @@ mod tests {
 
     /// Build 6909's pbr.vfx renamed the outline tint every skin sets (`g_vSolidOutlineTint` to `g_vSolidOutlineTint1`):
     /// no file under the mods changed, the game loaded them without a warning, and the outline went to the shader's
-    /// default grey. Drift says so from the two builds' material parameters, as a re-prove.
+    /// default grey. Drift says so from the two builds' material parameters, as a break: the mod loads, but only new
+    /// bytes bring the setting back, and a proof on the new build (which films the default) must not answer it.
     #[test]
-    fn a_material_input_valve_stopped_setting_asks_for_a_reprove() {
+    fn a_material_input_valve_stopped_setting_is_a_break_only_new_bytes_fix() {
         use lint::matparams::{collect, MaterialParams};
         let valve = |names: &[&str]| resource::material::Material { shader: "pbr.vfx".into(), vectors: names.iter().map(|n| (n.to_string(), [0.1; 4])).collect(), compiled: true, ..Default::default() };
         let (mut then, mut now) = (MaterialParams::new(), MaterialParams::new());
@@ -685,9 +687,13 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("g_vSolidOutlineTint (pbr.vfx): set by 1 of Valve's materials on 6899 and by none on 6909, which set g_vSolidOutlineTint1 instead; 3 of the mod's materials set it (materials/x/a.vmat_c, materials/x/b.vmat_c and 1 more)"), "{}", lines[0]);
         let mut d = Drift { shader_inputs: lines, ..Drift::default() };
-        assert_eq!((d.state(), d.bad()), ("re-prove", 0), "it loads; the look is the question");
-        assert!(d.verdict("6899", "6909").ends_with("1 material input(s) the shader no longer reads"), "{}", d.verdict("6899", "6909"));
+        assert_eq!((d.state(), d.bad()), ("broken", 1), "it loads, but the setting is gone until the mod writes the new name");
+        assert_eq!(d.verdict("6899", "6909"), "BROKEN on 6909: 1 problem(s) above");
+        d.changed.push("models/heroes/x/x.vmdl_c".into());
+        assert_eq!(d.state(), "broken", "a changed original beside it does not soften it to a re-prove");
         d.shader_inputs.clear();
+        assert_eq!(d.state(), "re-prove");
+        d.changed.clear();
         assert_eq!(d.state(), "clean");
         assert!(shader_inputs(&mats, &then, &then, "6899", "6899").is_empty(), "same build, nothing lost");
     }
