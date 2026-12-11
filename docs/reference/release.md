@@ -73,9 +73,11 @@ What a pak itself can carry, measured on Viscous on build 6909 (Lööps Viscous 
   the rest pose hold it at 1, so in play the props are a speck at the feet. Authored small, not given a scaled bind: a
   scaled bind writes the scale into the rest pose, and anything that falls back to it (a ragdoll's loose bones) would
   draw them full size. Cost on Lööps: one bone, one draw call, +8.5% LOD0 triangles, props in LOD0 only. Every panel
-  that draws the hero on `hero_ui` plays that clip, so the props show there too, placed for the hero page's camera: on
-  6909 that is the hero page and the dashboard's Play and Play-vs-bots pages (a ScenePanel on map
-  `ui/hero_select_b`, kept on screen while queued). The match-start reveal and the post-game screens draw no 3D hero
+  that draws the hero on `hero_ui` plays that clip, so the props would show there too, placed for the hero page's
+  camera. On 6909 the hero page is the one seen to: the hideout (the main menu) draws the hero on the gameplay graph,
+  props at speck size, and its Play page (the mode select, reached by the hideout's Play button) draws no hero (both
+  filmed 2026-12-11 with Lööps and Maid Lash). The client also has a ScenePanel on map `ui/hero_select_b` for the
+  queue, not filmed, since that takes a real queue. The match-start reveal and the post-game screens draw no 3D hero
   (the team-reveal maps are gone; the post-game panels play rank particles).
 - **Page-only props by path.** A prop the hero-page map takes from the main pak (Viscous's `viscous_bg`) is replaced
   like any model and costs nothing in play.
