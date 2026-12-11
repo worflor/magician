@@ -139,7 +139,14 @@ pub fn lost(m: &resource::material::Material, then: &MaterialParams, now: &Mater
         p.iter().filter(|(k, _)| k.split_once(':').is_some_and(|(_, x)| x.eq_ignore_ascii_case(name))).map(|(_, c)| *c).max().unwrap_or(0)
     };
     let (tn, nn) = (known_names(then, &shader).unwrap_or_default(), known_names(now, &shader).unwrap_or_default());
-    let new: Vec<&String> = nn.iter().filter(|(l, _)| !tn.contains_key(*l)).map(|(_, x)| x).collect();
+    // the names Valve's materials took up: new, or set by at least twice as many materials as before (6909's
+    // g_flCloakBlurAmount1 was one material's dynamic input on 6899 and 753 materials' float on 6909)
+    let n = now.get(&shader);
+    let taken_up = |x: &str| {
+        let (was, is) = (count(t, x), n.map_or(0, |n| count(n, x)));
+        is > 0 && (was == 0 || is >= 2 * was)
+    };
+    let new: Vec<&String> = nn.iter().filter(|(_, x)| taken_up(x)).map(|(_, x)| x).collect();
     let mut out: Vec<Lost> = names(m)
         .into_iter()
         .map(|(_, x)| x)
@@ -193,5 +200,20 @@ mod tests {
         assert_eq!(suggest(&ours, &now, "g_vSolidOutlineTint").as_deref(), Some("g_vSolidOutlineTint1"));
         assert_eq!(suggest(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_vSolidOutlineTint1"]), &now, "g_vSolidOutlineTint"), None);
         assert_eq!(suggest(&ours, &now, "g_flMyTypo"), None, "nothing within two edits");
+    }
+
+    #[test]
+    fn a_new_name_one_material_already_had_is_still_the_new_name() {
+        // 6909: g_flCloakBlurAmount1 was one material's dynamic input on 6899; every glass material set it on 6909
+        let (mut then, mut now) = (MaterialParams::new(), MaterialParams::new());
+        let dynamic = Material { shader: "pbr.vfx".into(), dynamic: vec![("g_flCloakBlurAmount1".into(), "1".into())], compiled: true, ..Material::default() };
+        collect(&dynamic, &mut then);
+        for _ in 0..3 {
+            collect(&mat("pbr.vfx", &["g_flCloakBlurAmount"]), &mut then);
+            collect(&mat("pbr.vfx", &["g_flCloakBlurAmount1"]), &mut now);
+        }
+        let l = lost(&mat("pbr.vfx", &["g_flCloakBlurAmount"]), &then, &now);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!(l[0].now_name.as_deref(), Some("g_flCloakBlurAmount1"));
     }
 }
