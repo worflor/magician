@@ -518,7 +518,7 @@ def clear_ui(con, attempts=3):
                             "a picture the harness does not know")
         print(f"console: {'; '.join(found)} covers the game; pressing Escape ({attempt + 1}/{attempts})")
         ensure_focus()
-        tap("escape")
+        tap("esc")
         time.sleep(0.9)
     found = ui_blockers()
     if found:

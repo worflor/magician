@@ -123,8 +123,10 @@ class Guard(unittest.TestCase):
         g = self.game
 
         def tap(name, hold=0.03):
+            # the real key table: a name it lacks raises in the game, so it fails here too
+            assert name in C.SC or name in C.BUTTONS, f"no key named {name!r}"
             g["taps"].append(name)
-            if name == "escape" and g["escapes_to_close"]:
+            if name == "esc" and g["escapes_to_close"]:
                 g["escapes_to_close"] -= 1
                 if not g["escapes_to_close"]:
                     g["screen"] = []
@@ -155,11 +157,11 @@ class Guard(unittest.TestCase):
     def test_a_menu_is_closed_with_escape_or_the_run_stops(self):
         self.game["screen"], self.game["escapes_to_close"] = ["a menu (its ESC BACK hint)"], 2
         C.clear_ui(self.Con(self.game))
-        self.assertEqual(self.game["taps"], ["escape", "escape"])
+        self.assertEqual(self.game["taps"], ["esc", "esc"])
         self.game["screen"], self.game["escapes_to_close"], self.game["taps"] = ["a menu (its ESC BACK hint)"], 0, []
         with self.assertRaises(C.UIBlocked):
             C.clear_ui(self.Con(self.game))
-        self.assertEqual(self.game["taps"], ["escape"] * 3, "three tries, then nothing more is sent")
+        self.assertEqual(self.game["taps"], ["esc"] * 3, "three tries, then nothing more is sent")
 
     def test_a_step_that_pauses_the_game_stops_the_scenario(self):
         g = self.game
