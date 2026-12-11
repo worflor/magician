@@ -629,10 +629,15 @@ def down_state(st):
     if not gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say):
         raise Stop(9, "the seat was taken during the hand-back")
     if gamelock.game_running():
-        r = tool("stop_game.py", "--holder", holder, "--keep-lock", timeout=360)
-        say(last_line(r.stdout))
-        if r.returncode == 3:
-            raise Stop(9, "stop_game refused: the running game is not this session's (left alone)")
+        try:
+            r = tool("stop_game.py", "--holder", holder, "--keep-lock", timeout=360)
+            say(last_line(r.stdout))
+            if r.returncode == 3:
+                raise Stop(9, "stop_game refused: the running game is not this session's (left alone)")
+        except subprocess.TimeoutExpired:
+            # 2026-12-11: stop_game outlived its 360 s once, and the traceback left the seat held over a game that
+            # had already exited; whether the game is gone is the check below, not stop_game's word
+            say("stop_game did not finish in 360 s; checking the game itself")
     t = time.time()
     while gamelock.bound_alive(gamelock.read()) and time.time() - t < 120:
         gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say)

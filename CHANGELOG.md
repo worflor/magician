@@ -21,6 +21,7 @@ Lint rules, rubric and policy unchanged.
 - `scene_lump.py` refuses a light cookie the engine would drop (not BGRA8888, or no 512x512 mip): the light drew
   nothing on 6909 with a 256 px one. Lint's M072 covers particle cookies only.
 - `ingame/heropage.py` films the screens that draw the hero: the hero page from the roster, and the Play page.
+- A session's hand-back no longer stops with a traceback, seat held, when `stop_game.py` outlives its 360 s.
 
 ## 0.7.0 (2026-12-11)
 
