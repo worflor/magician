@@ -92,7 +92,8 @@ mcp/              MCP server: the CLI as JSON tools for agents, Python stdlib on
 skills/           the Agent Skills: using-magician (driving the CLI on a mod), moving-to-magician (bringing a mod under it)
 ingame/           retail-game driver, Python stdlib: mod_session.py is the one driver of a mod's session and reprove.py
                   patch day in game (`magician session`, `magician reprove`), takes.py the timed and staged takes,
-                  logdiff.py the warnings a mod adds over vanilla, gamelock.py the one-user-at-a-time game lock (the
+                  logdiff.py the warnings a mod adds over vanilla, overlay.py what covers the game (the pause, a
+                  menu, a frozen burst) live and in a pass's frames, gamelock.py the one-user-at-a-time game lock (the
                   game bound to the seat), gamepaths.py the harness side of paths.rs, gameos.py everything the harness
                   asks of the system (a Windows and an X11 backend), launch.py and stop_game.py the game's start and
                   stop (launch.ps1 and stop_game.ps1 call them, for old callers); scenarios/ holds stock-hero examples
@@ -141,6 +142,7 @@ python ingame/test_takes.py      # the timed-take plans and the frozen-hero chec
 python ingame/test_mod_session.py    # the session driver; its install and restore against a scratch game (release binary)
 python ingame/test_logdiff.py    # baselines by build and scene, and what is and is not compared
 python ingame/test_reprove.py    # patch day in game: the plan, the states and accept, on a fake session
+python ingame/test_overlay.py    # the pause, a menu and a frozen burst seen in frames, and the guard before any input, offline
 python cinema/test_replay.py     # the free-camera film's shot list and demo-end check, offline
 python cinema/test_capture.py    # the film kit's grabs and recording on X11, against its own window (Xvfb and ffmpeg)
 python -I tools/test_bundle.py   # the bundler's guards (needs the release binary, not the game)

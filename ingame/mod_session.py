@@ -63,6 +63,7 @@ sys.path.insert(0, HERE)
 import gamelock  # noqa: E402
 import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
+import overlay  # noqa: E402
 
 TV = ["+tv_enable", "1", "+tv_delay", "0", "+tv_transmitall", "1", "+tv_snapshotrate", "64"]
 SCENARIO_DIRS = ("source/ingame/scenarios", "source/ingame/plans", "source/ingame/takes", "ingame/scenarios", "scenarios")
@@ -474,6 +475,12 @@ def _up(st, o, mod):
         # from 6880 the sandbox hero spawns with no ability learned, and +in_abilityN casts nothing until one is:
         # the testing tools' All Upgrades (their own console command) learns and upgrades every ability
         con.run("giveallupgrades")
+    # nothing may cover the game before the first scenario: a probe that missed the console paused 6909 here once
+    try:
+        C.clear_ui(con)
+    except C.UIBlocked as e:
+        shot(os.path.join(st["out"], "harness_fail_ui.png"))
+        raise Stop(1, f"the game is not clear to drive: {e}")
     st["take"] = newest_take(st["launched_at"]) if not (o.get("no-tv") or o.get("menu")) else None
     st["up"] = True
     save(st)
@@ -526,11 +533,38 @@ def run(o, items):
             path = with_hero(path, st.get("hero"), d)
             cmd = ([sys.executable, "-I", os.path.join(HERE, "console.py"), "--holder", st["holder"], "--script", path, "--out", d]
                    + key + (["--no-probe"] if o.get("no-probe") else []))
-        with open(os.path.join(st["out"], f"run_{n}.log"), "w", encoding="utf-8") as f:
-            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode
+        log_path = os.path.join(st["out"], f"run_{n}.log")
+        # no input goes into a pause or a menu: clear it first, or fail the scenario without running it
+        blocked = None
+        if not o.get("menu"):
+            try:
+                C.clear_ui(C.Console(st.get("key")))
+            except (C.UIBlocked, RuntimeError) as e:
+                blocked = str(e)
+                shot(os.path.join(d, "harness_fail_ui.png"))
+        if blocked:
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(f"NOT RUN: the game is not clear to drive: {blocked}\n")
+            rc = 1
+        else:
+            with open(log_path, "w", encoding="utf-8") as f:
+                rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode
         with open(os.path.join(st["out"], f"console_{n}.txt"), "w", encoding="utf-8") as f:
             f.write(C.log_since(off))
-        with open(os.path.join(st["out"], f"run_{n}.log"), encoding="utf-8", errors="replace") as f:
+        # the frames themselves: a pause banner, a menu nobody meant, or a burst that stood still fails the scenario
+        if not blocked:
+            meant = []
+            if os.path.exists(os.path.join(d, C.MENU_SHOTS)):
+                with open(os.path.join(d, C.MENU_SHOTS), encoding="utf-8") as f:
+                    meant = [x.strip() for x in f if x.strip()]
+            seen = overlay.check_dir(d, meant)
+            if overlay.paused(C.log_since(off)):
+                seen.insert(0, "console.log: the game paused during the scenario")
+            if seen:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write("".join(f"  {x}\n" for x in seen) + f"FRAMES FAILED: {len(seen)} problem(s) above\n")
+                rc = rc or 1
+        with open(log_path, encoding="utf-8", errors="replace") as f:
             tail = last_line(f.read())
         say(f"== {n}: {'ok' if rc == 0 else f'rc {rc}'}: {tail}")
         st = load(o["out"])

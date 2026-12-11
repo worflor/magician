@@ -15,7 +15,7 @@ through console.log (launch with -condebug).
 Scenario lines: a console command, or a directive:
     @wait 2.5                  sleep seconds
     @log <text> [timeout]      wait until console.log gains a line containing <text>
-    @shot <name>               capture.py shot into the run folder
+    @shot <name> [menu]        capture.py shot into the run folder (menu: a menu is meant to be in it, the shop)
     @burst <name> <frames> <fps> [full]   (full: full resolution, for judging detail)
     @key <name> [hold_s]       press a game key outside the console (w, space, q, e, r, f, mouse1, ...; `console`
                                is the console key, so a scenario can open the console without knowing its bind)
@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
+import overlay  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
 
@@ -323,6 +324,29 @@ def wait_log(text, timeout, offset):
     return False
 
 
+# Letters no game action is bound to, by default (cfg/citadel_keys.lst, 6909) or in the binds of the player this was
+# measured on (H is bound there): a probe typed while the console is not taking input then does nothing in the game.
+# On 6909 the old token (`magician_probe_<pid>_<t>`) went to the game once: its `p` paused it, its `b` opened the
+# Curiosity Catalog, and a whole pass was filmed frozen while its reloads and clicks went into the shop.
+SAFE_LETTERS = "iklmou"
+
+
+def probe_token(n=None):
+    """A token that is not a command, unique to this run, spelt only in SAFE_LETTERS."""
+    n = (os.getpid() * 100000 + int(time.time()) % 100000) if n is None else n
+    out = ""
+    while True:
+        n, d = divmod(n, len(SAFE_LETTERS))
+        out = SAFE_LETTERS[d] + out
+        if not n:
+            break
+    return "mkl" + out
+
+
+class UIBlocked(RuntimeError):
+    """Something covers the game (the pause, a menu) and the harness could not clear it: no input goes in."""
+
+
 class Console:
     # The console is a panorama panel: with r_drawpanorama 0 (the cinema kit's clean frame) it is invisible,
     # so its state can't be read off the screen. After a command that hides panorama the console is driven
@@ -365,7 +389,7 @@ class Console:
         not a command and find the game's "Unknown command: <token>" in console.log (`echo`, a convar query, `find`
         and `say` leave nothing in the log on build 6864). One resync by the screen and a second try, then a loud
         failure."""
-        token = f"magician_probe_{os.getpid()}_{int(time.time()) % 100000}"
+        token = probe_token()
         for attempt in (1, 2):
             start = log_size()
             try:
@@ -455,6 +479,52 @@ def console_open():
     return frame >= 40 and fill >= 60
 
 
+def ui_blockers():
+    """What covers the game window now (overlay.blockers on a grab): [] when nothing does. Panorama and the HUD must
+    be drawn for a menu to show; clear_ui draws them first."""
+    from capture import find_window, client_rect, grab
+    hwnd = find_window()
+    x, y, w, h = client_rect(hwnd)
+    return overlay.blockers(overlay.from_bgra(grab(x, y, w, h, hwnd), w), w, h)
+
+
+def game_paused():
+    """The game's pause state by its own log (overlay.paused) over this game's console.log."""
+    return overlay.paused(log_since(0))
+
+
+def clear_ui(con, attempts=3):
+    """Before any input goes to the game: unpause it (when its log says paused), draw panorama and the HUD so a menu
+    can be seen, and close what covers the game with Escape until nothing does. Raises UIBlocked when it stays
+    covered, so the caller fails what it was about to run instead of sending keys into a menu."""
+    if game_paused():
+        print("console: the game is paused (its log says so); unpausing it with citadel_pause")
+        start = log_size()
+        con.run("citadel_pause")
+        t = time.time()
+        while time.time() - t < 4 and game_paused():
+            time.sleep(0.25)
+        if game_paused():
+            raise UIBlocked("the game is paused and `citadel_pause` did not unpause it (console.log after it: "
+                            f"{log_since(start).strip()[-200:]!r})")
+    con.run("r_drawpanorama 1;citadel_hud_visible 1")
+    time.sleep(0.5)
+    for attempt in range(attempts):
+        found = ui_blockers()
+        if not found:
+            return
+        if any("pause" in f for f in found) and not game_paused():
+            raise UIBlocked(f"the screen shows {'; '.join(found)} but the game's log says it is not paused: "
+                            "a picture the harness does not know")
+        print(f"console: {'; '.join(found)} covers the game; pressing Escape ({attempt + 1}/{attempts})")
+        ensure_focus()
+        tap("escape")
+        time.sleep(0.9)
+    found = ui_blockers()
+    if found:
+        raise UIBlocked(f"{'; '.join(found)} still covers the game after {attempts} Escapes: no input goes in")
+
+
 def run_script(lines, key, out_dir, probe=True):
     release_stuck()
     focus_game()
@@ -499,6 +569,7 @@ def _run_script(lines, key, out_dir, probe):
 
 
 CLEAN, UNCLEAN = "r_drawpanorama 0", "r_drawpanorama 1"
+MENU_SHOTS = "menu_shots.txt"   # the shots a scenario took with a menu meant to be in them (`@shot <name> menu`)
 
 
 def _directives(lines, con, state, proven, out_dir):
@@ -520,9 +591,12 @@ def _directives(lines, con, state, proven, out_dir):
                 timeout = float(parts[-1]) if parts[-1].replace(".", "").isdigit() and len(parts) > 2 else 60
                 text = " ".join(parts[1:-1] if len(parts) > 2 and parts[-1].replace(".", "").isdigit() else parts[1:])
                 print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start) else 'TIMEOUT'}")
-            elif op == "shot":
-                subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
-                                os.path.join(out_dir, parts[1] + ".png")], check=True)
+            elif op == "shot":   # @shot <name> [full] [menu]: `menu` when a menu is meant to be in it (the shop's card)
+                path = os.path.join(out_dir, parts[1] + ".png")
+                subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot", path], check=True)
+                if "menu" in parts[2:]:
+                    with open(os.path.join(out_dir, MENU_SHOTS), "a", encoding="utf-8") as f:
+                        f.write(os.path.abspath(path) + "\n")
             elif op == "burst":
                 subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "burst",
                                 os.path.join(out_dir, parts[1]), "--frames", parts[2], "--fps", parts[3]]
@@ -611,6 +685,11 @@ def _directives(lines, con, state, proven, out_dir):
             time.sleep(0.3)
             new = log_since(start).strip()
             print(f"> {line}" + (f"\n  {new[-400:]}" if new else ""))
+        # a step that paused the game (a key, or a typed letter that reached the game instead of the console): stop
+        # before anything more is sent or filmed; the session fails the scenario
+        if overlay.paused(log_since(start)):
+            raise UIBlocked(f"the game paused during `{line}` (console.log: CCitadelGameRules:Pause = true): "
+                            "nothing more of this scenario is sent or filmed")
 
 
 if __name__ == "__main__":
