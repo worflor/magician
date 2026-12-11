@@ -173,9 +173,69 @@ impl ModCtx {
 
     /// Install-ledger owners that look like this mod's but that it does not claim: an owner sharing a word of four
     /// letters or more with the slug (`velvet_voice` beside `velvet-skin`). A grade or a drift of the mod leaves
-    /// their paks out until `[mod] owners` names them, so a report says so rather than guess they belong.
+    /// their paks out until `[mod] owners` names them, so a report says so rather than guess they belong. A shared
+    /// word is only a hint, so an owner is left out when something says whose it is: another mod's `mod.toml` beside
+    /// this one claims it, or its installed pak is clearly another hero's (two outfits that share `grey-sweatpants`
+    /// for two heroes are two mods).
     pub fn unclaimed_kin(&self, game: Option<&Path>) -> Vec<String> {
         let Some(g) = game else { return Vec::new() };
+        let kin = self.kin_by_word(g);
+        if kin.is_empty() {
+            return kin;
+        }
+        let heroes = crate::heroes::Heroes::from_game(g).ok();
+        self.not_anothers(g, kin, heroes.as_ref())
+    }
+
+    /// The `mod.toml` files near this one, which may claim an owner: the one in the folder above (a mod inside
+    /// another's folder), its neighbours and their children, and the mods in this one's own folders.
+    fn neighbours(&self) -> Vec<PathBuf> {
+        let kids = |d: &Path| -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            v.sort();
+            v
+        };
+        let mut dirs: Vec<PathBuf> = kids(&self.dir);
+        if let Some(up) = self.dir.parent() {
+            dirs.push(up.to_path_buf());
+            for k in kids(up) {
+                dirs.extend(kids(&k));
+                dirs.push(k);
+            }
+        }
+        let me = std::fs::canonicalize(&self.toml).unwrap_or_else(|_| self.toml.clone());
+        let mut out: Vec<PathBuf> = dirs.into_iter().map(|d| d.join(MANIFEST)).filter(|p| p.is_file() && std::fs::canonicalize(p).map_or(true, |c| c != me)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// `kin` without the owners another mod claims or whose installed paks are clearly another hero's.
+    pub(crate) fn not_anothers(&self, game: &Path, kin: Vec<String>, heroes: Option<&crate::heroes::Heroes>) -> Vec<String> {
+        let claimed: Vec<String> = self.neighbours().iter().filter_map(|t| ModCtx::load(t, "neighbour").ok()).flat_map(|m| m.owners()).collect();
+        let ip = install::Paths { citadel: game.join("citadel") };
+        let ledger = install::read_installed(&ip.ledger());
+        let mine = heroes.and_then(|h| self.hero().and_then(|x| h.resolve(&x).ok().map(|x| x.key.clone())));
+        kin.into_iter()
+            .filter(|o| !claimed.contains(o))
+            .filter(|o| {
+                let (Some(h), Some(mine)) = (heroes, mine.as_deref()) else { return true };
+                // the files of the owner's installed paks: whose hero they are, when that is clear
+                let files: Vec<String> = ledger
+                    .iter()
+                    .filter(|r| &r.owner == o && install::is_pak_name(&r.name))
+                    .filter_map(|r| vpk::Vpk::open(ip.addons().join(&r.name)).ok())
+                    .flat_map(|p| p.entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>())
+                    .collect();
+                match h.infer(files.iter().map(String::as_str)) {
+                    Some(i) if i.clear() && !i.minor() => i.hero.key == mine,
+                    _ => true,
+                }
+            })
+            .collect()
+    }
+
+    fn kin_by_word(&self, g: &Path) -> Vec<String> {
         // the hero's own name and words every mod uses say nothing about whose a pak is
         let hero = self.hero().unwrap_or_default().to_ascii_lowercase();
         let hero = hero.trim_start_matches("hero_");
@@ -546,6 +606,51 @@ mod tests {
         std::fs::write(m.join(MANIFEST), "[mod]\nslug = \"my-skin\"\npaks = [\"build/pak40_dir.vpk\"]\n").unwrap();
         let ctx = ModCtx::load(&m.join(MANIFEST), "test").unwrap();
         assert_eq!(ctx.paks(Some(&game))[0].path, m.join("build").join("pak40_dir.vpk"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_owner_another_mod_claims_or_another_heros_pak_is_not_kin() {
+        // two outfits sharing `grey-sweatpants` for two heroes, side by side in one workspace
+        let d = scratch("kin-claims");
+        let ws = d.join("model-replacements");
+        let lash = ws.join("lash-grey-sweatpants");
+        let geist = ws.join("geist-grey-sweatpants");
+        for (dir, slug, hero) in [(&lash, "lash-grey-sweatpants", "hero_lash"), (&geist, "geist-grey-sweatpants", "hero_ghost")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(MANIFEST), format!("[mod]\nslug = \"{slug}\"\nhero = \"{hero}\"\n")).unwrap();
+        }
+        let game = d.join("game");
+        let addons = game.join("citadel").join("addons");
+        std::fs::create_dir_all(&addons).unwrap();
+        let pak = |name: &str, files: &[&str]| {
+            let list: Vec<(String, Vec<u8>)> = files.iter().map(|f| (f.to_string(), b"x".to_vec())).collect();
+            vpk::write(addons.join(name), &list).unwrap();
+        };
+        pak("pak10_dir.vpk", &["models/heroes_wip/lash/lash.vmdl_c"]);
+        pak("pak16_dir.vpk", &["models/heroes_wip/geist/geist.vmdl_c"]);
+        pak("pak11_dir.vpk", &["models/heroes_wip/lash/materials/lash_body.vmat_c", "sounds/vo/lash/lash_01.vsnd_c"]);
+        pak("pak12_dir.vpk", &["models/heroes_wip/geist/materials/geist_body.vmat_c", "particles/abilities/geist/geist_a.vpcf_c"]);
+        std::fs::write(
+            addons.join(".magician-installed.tsv"),
+            "pak10_dir.vpk\t0\tlash_grey_sweatpants\npak16_dir.vpk\t0\tgeist_grey_sweatpants\npak11_dir.vpk\t0\tsweatpants_voice\npak12_dir.vpk\t0\tsweatpants_cape\n",
+        )
+        .unwrap();
+        let ctx = ModCtx::load(&lash, "test").unwrap();
+        let by_word = ctx.kin_by_word(&game);
+        assert_eq!(by_word, vec!["geist_grey_sweatpants", "sweatpants_cape", "sweatpants_voice"], "the words alone point at all three");
+        let table = crate::heroes::tests::table();
+        // the neighbour's mod.toml claims geist_grey_sweatpants; sweatpants_cape is Lady Geist's files; the voice is Lash's
+        assert_eq!(ctx.not_anothers(&game, by_word.clone(), Some(&table)), vec!["sweatpants_voice".to_string()]);
+        // without the hero table only the neighbour's claim is known, so the rest are still pointed out
+        assert_eq!(ctx.not_anothers(&game, by_word, None), vec!["sweatpants_cape".to_string(), "sweatpants_voice".to_string()]);
+        // a mod inside another's folder: the outer mod.toml claims its owner too
+        let inner = lash.join("gauntlet");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join(MANIFEST), "[mod]\nslug = \"lash-sweatpants-gauntlet\"\nhero = \"hero_lash\"\n").unwrap();
+        let ctx = ModCtx::load(&inner, "test").unwrap();
+        let kin = ctx.not_anothers(&game, ctx.kin_by_word(&game), Some(&table));
+        assert!(!kin.contains(&"lash_grey_sweatpants".to_string()), "{kin:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
