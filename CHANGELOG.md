@@ -2,6 +2,16 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+**Judgement changed in drift (`drift`, `patchday`, `check`).** Lint rules, rubric and policy unchanged. Run `patchday` again on build 6909.
+
+- **Drift tells a material input the shader stopped reading.** Build 6909's `pbr.vfx` renamed 37 of its inputs (`g_vSolidOutlineTint` became `g_vSolidOutlineTint1`), and every skin compiled before kept the old names: no file under the mods changed, the game loaded them without complaint, and the outline tint each had chosen fell to the shader's near-black default. Drift now compares the names Valve's materials of each shader set on the two builds (`<build>/material_params.tsv`) with the names the mod's materials set, lists each name that Valve's set on the old build and none sets on the new one, with the new name when there is a close one, and asks for a re-prove (`material inputs the shader no longer reads`; `shader_inputs_lost` in `--json`; a `warn:` line under the pak in `patchday`). `patchday --capture` keeps the build's material parameters with its baseline.
+- M150 names the nearest name Valve's materials of the shader set on the build, within two edits: the fix for a typo, or what an update renamed the name to (`Valve's materials of it set g_vSolidOutlineTint1 for g_vSolidOutlineTint`).
+- `lint` and `install` read the mod's own allowances when given no `--allow` or `--addon-root`: those of `install --project`'s mod, else of the `mod.toml` at or above the pak, found as `check` and `grade` find them. Installing a mod's pak showed findings its author had accepted per site as fresh warnings, and a policy that enforces fair play would have refused a pak `check` passes.
+- **In-game sessions never send input into a pause or a menu, and never pass frames of one.** On 6909 a probe that missed the console reached the game during `up`: its `p` paused it and its `b` opened the shop, and a whole pass ran `ok` on a frozen world with its reloads and clicks going into the shop. The probe token is now spelt only in letters no game action is bound to. Before every scenario, and after `up`, the session unpauses the game when its console.log says paused (`citadel_pause`), draws the HUD and looks at the window for the pause banner or a menu's ESC BACK hint (`ingame/overlay.py`), closes a menu with Escape, and fails the scenario without running it when something stays up. A step after which the game paused stops the scenario. Afterwards every frame is read: the pause banner, a menu the scenario did not mean (`@shot <name> menu` marks one it did) or a burst that stood still fails it, so `reprove` reads `failed` and `reprove accept` refuses the pass.
+- `check` on a mod with no pak beside its `mod.toml` and none installed, but with proofs, names the bytes its last proof holds (file, crc, owner, sha256) instead of asking for a first build.
+
 ## 0.6.2 (2026-12-08)
 
 Lint rules, rubric and policy unchanged.

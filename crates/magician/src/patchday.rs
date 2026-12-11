@@ -238,6 +238,10 @@ pub struct Drift {
     pub skeleton: Vec<String>,
     /// Control parameters removed or renamed in a graph the mod depends on.
     pub params: Vec<String>,
+    /// Material inputs the mod's materials set that Valve's materials of the same shader set on the old build and none
+    /// sets on the new one: the shader most likely stopped reading them, so the setting went quiet (6909 renamed
+    /// pbr.vfx's outline tint). Needs both builds' `material_params.tsv`; filled by the caller.
+    pub shader_inputs: Vec<String>,
     /// Model contract breaches against the installed game (bones, attachments, hitboxes); filled by the caller.
     pub contract: Vec<String>,
     /// Whether the contract check ran (it needs Valve's current models, so only when the checked build is installed).
@@ -282,7 +286,7 @@ impl Drift {
     pub fn state(&self) -> &'static str {
         if self.bad() > 0 {
             "broken"
-        } else if self.changed.is_empty() && self.deps.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() && self.shader_inputs.is_empty() {
             "clean"
         } else {
             "re-prove"
@@ -291,10 +295,11 @@ impl Drift {
     pub fn verdict(&self, from: &str, to: &str) -> String {
         if self.bad() > 0 {
             format!("BROKEN on {to}: {} problem(s) above", self.bad())
-        } else if self.changed.is_empty() && self.deps.is_empty() {
+        } else if self.changed.is_empty() && self.deps.is_empty() && self.shader_inputs.is_empty() {
             format!("no drift from {from} to {to}")
         } else {
-            format!("review on {to}: {} changed original(s), {} changed stock dependency file(s)", self.changed.len(), self.deps.len())
+            let quiet = if self.shader_inputs.is_empty() { String::new() } else { format!(", {} material input(s) the shader no longer reads", self.shader_inputs.len()) };
+            format!("review on {to}: {} changed original(s), {} changed stock dependency file(s){quiet}", self.changed.len(), self.deps.len())
         }
     }
 }
@@ -363,6 +368,33 @@ pub fn compare(files: &[ModFile], mod_paths: &HashSet<&str>, then: &Baseline, no
         }
     }
     d
+}
+
+/// The material inputs the mod's materials set that went quiet between two builds (`lint::matparams::lost`), one line
+/// per input with the materials that set it: what `Drift::shader_inputs` holds.
+pub fn shader_inputs(files: &[ModFile], then: &lint::matparams::MaterialParams, now: &lint::matparams::MaterialParams, from: &str, to: &str) -> Vec<String> {
+    let mut by: BTreeMap<(String, String), (lint::matparams::Lost, Vec<&str>)> = BTreeMap::new();
+    for f in files.iter().filter(|f| f.path.ends_with(".vmat_c")) {
+        let Ok(m) = resource::material::from_compiled(&f.data) else { continue };
+        for l in lint::matparams::lost(&m, then, now) {
+            by.entry((l.shader.to_ascii_lowercase(), l.name.clone())).or_insert_with(|| (l, Vec::new())).1.push(&f.path);
+        }
+    }
+    by.into_values()
+        .map(|(l, mats)| {
+            let instead = l.now_name.as_deref().map(|n| format!(", which set {n} instead")).unwrap_or_default();
+            let shown: Vec<&str> = mats.iter().take(2).copied().collect();
+            let more = if mats.len() > 2 { format!(" and {} more", mats.len() - 2) } else { String::new() };
+            format!(
+                "{} ({}): set by {} of Valve's materials on {from} and by none on {to}{instead}; {} of the mod's materials set it ({}{more}), and it most likely does nothing on {to}",
+                l.name,
+                l.shader,
+                l.then_count,
+                mats.len(),
+                shown.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// `mod file -> missing target` lines grouped by target, most-referenced first: a removed skeleton that ninety clips
@@ -632,6 +664,32 @@ mod tests {
 
     fn files() -> Vec<ModFile> {
         vec![mod_file(CLIP, &["models/heroes/x/x.vnmskel"]), mod_file("models/heroes/x/x.vmdl_c", &[PARTICLE.trim_end_matches("_c")])]
+    }
+
+    /// Build 6909's pbr.vfx renamed the outline tint every skin sets (`g_vSolidOutlineTint` to `g_vSolidOutlineTint1`):
+    /// no file under the mods changed, the game loaded them without a warning, and the outline went to the shader's
+    /// default grey. Drift says so from the two builds' material parameters, as a re-prove.
+    #[test]
+    fn a_material_input_valve_stopped_setting_asks_for_a_reprove() {
+        use lint::matparams::{collect, MaterialParams};
+        let valve = |names: &[&str]| resource::material::Material { shader: "pbr.vfx".into(), vectors: names.iter().map(|n| (n.to_string(), [0.1; 4])).collect(), compiled: true, ..Default::default() };
+        let (mut then, mut now) = (MaterialParams::new(), MaterialParams::new());
+        collect(&valve(&["g_vSolidOutlineTint", "g_vColorTint1"]), &mut then);
+        collect(&valve(&["g_vSolidOutlineTint1", "g_vColorTint1"]), &mut now);
+        let ours = |path: &str| {
+            let v = resource::kv3::parse_text(r#"{ m_shaderName = "pbr.vfx" m_vectorParams = [ { m_name = "g_vSolidOutlineTint" m_value = [ 0.55, 0.0, 0.0, 0.0 ] } { m_name = "g_vColorTint1" m_value = [ 1.0, 1.0, 1.0, 0.0 ] } ] }"#).unwrap();
+            ModFile { path: path.into(), stored_crc: 0, inline: true, data: resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&v))]) }
+        };
+        let mats = vec![ours("materials/x/a.vmat_c"), ours("materials/x/b.vmat_c"), ours("materials/x/c.vmat_c")];
+        let lines = shader_inputs(&mats, &then, &now, "6899", "6909");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("g_vSolidOutlineTint (pbr.vfx): set by 1 of Valve's materials on 6899 and by none on 6909, which set g_vSolidOutlineTint1 instead; 3 of the mod's materials set it (materials/x/a.vmat_c, materials/x/b.vmat_c and 1 more)"), "{}", lines[0]);
+        let mut d = Drift { shader_inputs: lines, ..Drift::default() };
+        assert_eq!((d.state(), d.bad()), ("re-prove", 0), "it loads; the look is the question");
+        assert!(d.verdict("6899", "6909").ends_with("1 material input(s) the shader no longer reads"), "{}", d.verdict("6899", "6909"));
+        d.shader_inputs.clear();
+        assert_eq!(d.state(), "clean");
+        assert!(shader_inputs(&mats, &then, &then, "6899", "6899").is_empty(), "same build, nothing lost");
     }
 
     #[test]

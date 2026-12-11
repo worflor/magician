@@ -1218,7 +1218,10 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     let (m, unread) = unread;
                     if !unread.is_empty() {
                         let rim = if unread.iter().any(|n| n.to_ascii_lowercase().contains("rimlight") && !n.starts_with("g_t")) { "; a rim light's strength is the scene's, not the material's" } else { "" };
-                        out.push(finding("M150", Some(p), format!("sets {} that no Valve material of {} sets on this build: the compiler keeps any name, so the shader most likely ignores {}{rim}", unread.join(", "), m.shader, if unread.len() == 1 { "it" } else { "them" })));
+                        // the name Valve's materials set that is nearest each one: a typo's fix, or what an update renamed it to
+                        let near: Vec<String> = input.game.and_then(|g| g.material_params()).map(|mp| unread.iter().filter_map(|n| matparams::suggest(&m, mp, n).map(|s| format!("{s} for {n}"))).collect()).unwrap_or_default();
+                        let near = if near.is_empty() { String::new() } else { format!("; Valve's materials of it set {} (a typo, or a name the shader changed in an update)", near.join(", ")) };
+                        out.push(finding("M150", Some(p), format!("sets {} that no Valve material of {} sets on this build: the compiler keeps any name, so the shader most likely ignores {}{near}{rim}", unread.join(", "), m.shader, if unread.len() == 1 { "it" } else { "them" })));
                     }
                 }
                 // M151: another shader than Valve's at this path

@@ -1834,6 +1834,13 @@ fn m150_a_material_name_no_valve_material_of_its_shader_sets() {
     // only names Valve sets: silent; and without Valve's names nothing is judged
     assert!(!codes(&run_game(vec![file("materials/x/new.vmat_c", mat(""))], &g, &fake)).contains("M150"));
     assert!(!codes(&run_game(vec![file("materials/x/new.vmat_c", mat("{ m_name = \"g_flX\" m_flValue = 3.0 }"))], &g, &Fake::default())).contains("M150"));
+    // build 6909 renamed pbr.vfx's g_vSolidOutlineTint to g_vSolidOutlineTint1: the finding names the new name
+    let mut params = matparams::MaterialParams::new();
+    matparams::collect(&resource::material::Material { shader: "pbr.vfx".into(), floats: vec![("g_flSelfIllumScale1".into(), 1.0), ("g_flOutlineTint1".into(), 1.0)], compiled: true, ..Default::default() }, &mut params);
+    let fake = Fake { params: Some(params), ..Default::default() };
+    let f = run_game(vec![file("materials/x/new.vmat_c", mat("{ m_name = \"g_flOutlineTint\" m_flValue = 3.0 }"))], &g, &fake);
+    let m = f.iter().find(|x| x.code == "M150").unwrap_or_else(|| panic!("{f:#?}"));
+    assert!(m.message.contains("set g_flOutlineTint1 for g_flOutlineTint (a typo, or a name the shader changed in an update)"), "{}", m.message);
 }
 
 #[test]

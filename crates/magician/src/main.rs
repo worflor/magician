@@ -191,8 +191,9 @@ Every other command:
                                                 writes the run down for a grade to judge (what release does); --json
                                                 prints the run as one JSON document (magician.lint/1) instead of the
                                                 report; --sources and --addon-root name addon content trees, and a
-                                                referenced file with no source left in them is M032 (an addon root's
-                                                magician.allow is read when no --allow is given); --users names the
+                                                referenced file with no source left in them is M032; with no --allow,
+                                                the allowances are the addon root's magician.allow, else those of the
+                                                mod.toml at or above the pak (install's --project); --users names the
                                                 users index (default: the build's, which `magician index` writes)
   magician witness <pak>... --log FILE [--vanilla FILE] [--pass NAME]
                                                 hold the paks' lint findings (with lint's options) against what the game
@@ -1345,10 +1346,32 @@ pub(crate) fn write_output(flag: &str, path: &str, text: &str) -> Result<(), Sto
     std::fs::write(path, text).map_err(|e| Stop::Usage(format!("{flag} {path}: could not write it ({e}); nothing else was written there")))
 }
 
-fn load_allowances(args: &[String], default: Option<PathBuf>) -> Result<Vec<lint::allow::Allowance>, String> {
+/// The allowance files of the mod a linted pak belongs to, for a lint given neither `--allow` nor `--addon-root`:
+/// `--project`'s mod (`install --project`), else the nearest `mod.toml` at or above the pak's folder, read as `check`
+/// and `grade` read them (`paths::mod_allowances`). Without this, installing a mod's own pak showed the findings its
+/// author had already accepted per site as fresh warnings (Venator's M152 and M062 on 6909), and a policy that
+/// enforces fair play would have refused the pak `check` passes.
+fn mod_allow_files(args: &[String], paks: &[PathBuf]) -> Vec<PathBuf> {
+    if !flags(args, "--allow").is_empty() {
+        return Vec::new();
+    }
+    let ctx = match flag(args, "--project") {
+        Some(p) => modctx::ModCtx::load(Path::new(&p), "--project").ok(),
+        None => paks
+            .first()
+            .and_then(|p| std::path::absolute(p).ok())
+            .and_then(|p| p.parent().and_then(modctx::find_upward))
+            .and_then(|t| modctx::ModCtx::load(&t, "the mod.toml above the pak").ok()),
+    };
+    let Some(ctx) = ctx else { return Vec::new() };
+    let csdk = paths::csdk(flag(args, "--csdk")).ok().map(|f| f.path);
+    paths::mod_allowances(&ctx.dir.join(modctx::MANIFEST), &ctx.text, csdk.as_deref()).0.into_iter().map(|f| f.path).collect()
+}
+
+fn load_allowances(args: &[String], default: Vec<PathBuf>) -> Result<Vec<lint::allow::Allowance>, String> {
     let mut files: Vec<PathBuf> = flags(args, "--allow").into_iter().map(PathBuf::from).collect();
     if files.is_empty() {
-        files.extend(default.filter(|p| p.exists()));
+        files.extend(default.into_iter().filter(|p| p.exists()));
     }
     let mut all = Vec::new();
     for p in files {
@@ -1469,7 +1492,10 @@ pub(crate) fn lint_group(paks: &[PathBuf], args: &[String]) -> Result<LintOut, S
         let text = lint::report::write_bound(&f, lint::report::Depth::from_flag(deep), &base.build, &names, &identity);
         write_output("--findings-out", &out, &text)?;
     }
-    let default_allow = flag(args, "--addon-root").map(|r| PathBuf::from(r).join("magician.allow"));
+    let default_allow: Vec<PathBuf> = match flag(args, "--addon-root") {
+        Some(r) => vec![PathBuf::from(r).join("magician.allow")],
+        None => mod_allow_files(args, paks),
+    };
     let allowances = load_allowances(args, default_allow)?;
     let json_out = flag(args, "--json-out");
     apply_allowances(f, &allowances, deep, &shipped, &base.build, &names, json_out.as_deref())
@@ -2953,6 +2979,8 @@ struct Eras {
     then: Baseline,
     now: Baseline,
     rigs: Option<(patchday::Rig, patchday::Rig)>,
+    /// The names Valve's materials set per shader on both builds (`<build>/material_params.tsv`), when both are kept.
+    mats: Option<(lint::matparams::MaterialParams, lint::matparams::MaterialParams)>,
 }
 
 fn load_eras(from: &str, to: &str) -> Result<Eras, String> {
@@ -2970,7 +2998,11 @@ fn load_eras(from: &str, to: &str) -> Result<Eras, String> {
         (Ok(a), Ok(b)) => Some((a, b)),
         _ => None,
     };
-    Ok(Eras { from: from.to_string(), to: to.to_string(), then, now, rigs })
+    let mats = match (gamefiles::material_params_kept(&reference_root(), from), gamefiles::material_params_kept(&reference_root(), to)) {
+        (Some(a), Some(b)) => Some((a, b)),
+        _ => None,
+    };
+    Ok(Eras { from: from.to_string(), to: to.to_string(), then, now, rigs, mats })
 }
 
 type ArchiveDrift = (PathBuf, usize, patchday::Drift);
@@ -2983,6 +3015,9 @@ fn drift_archives(paks: &[PathBuf], eras: &Eras, gf: Option<&gamefiles::GameFile
 
 fn drift_files(files: &[ModFile], all_paths: &std::collections::HashSet<&str>, eras: &Eras, gf: Option<&gamefiles::GameFiles>) -> patchday::Drift {
     let mut d = patchday::compare(files, all_paths, &eras.then, &eras.now, eras.rigs.as_ref().map(|(a, b)| (a, b)));
+    if let Some((a, b)) = &eras.mats {
+        d.shader_inputs = patchday::shader_inputs(files, a, b, &eras.from, &eras.to);
+    }
     if let Some(gf) = gf {
         for f in files.iter().filter(|f| f.path.ends_with(".vmdl_c") && eras.now.contains(&f.path)) {
             let Some(valve) = lint::Game::read(gf, &f.path) else { continue };
@@ -3034,7 +3069,8 @@ impl ModDrift {
     }
     /// `broken`, `re-prove` or `clean`.
     fn state(&self) -> &'static str {
-        if self.bad() > 0 { "broken" } else if self.changed() + self.dependencies() > 0 { "re-prove" } else { "clean" }
+        let quiet: usize = self.paks.iter().map(|(_, d)| d.shader_inputs.len()).sum();
+        if self.bad() > 0 { "broken" } else if self.changed() + self.dependencies() + quiet > 0 { "re-prove" } else { "clean" }
     }
     /// What broke, the first `n` and how many more: `Valve removed x; ...; and 2 more`.
     fn broken_text(&self, n: usize) -> String {
@@ -3082,6 +3118,11 @@ fn print_drift(label: &str, nfiles: usize, eras: &Eras, d: &patchday::Drift) {
         show("anim graph parameters absent on the new build", &d.params);
     } else if !d.rig_deps().is_empty() {
         say!("  note: no rig.tsv for {} and/or {} (`magician baseline` writes it), so a changed skeleton or graph can't be said to have lost a bone or parameter", eras.from, eras.to);
+    }
+    if eras.mats.is_some() {
+        show("material inputs the shader no longer reads", &d.shader_inputs);
+    } else {
+        say!("  note: no material_params.tsv for {} and/or {} (`magician lint` on that build writes it), so a material input the shader stopped reading can't be told", eras.from, eras.to);
     }
     say!("  verdict: {}", d.verdict(&eras.from, &eras.to));
 }

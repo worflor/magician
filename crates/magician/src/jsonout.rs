@@ -97,6 +97,7 @@ pub fn drift(vpk: &str, files: usize, d: &crate::patchday::Drift, from: &str, to
         .strs("rig_deps_changed", &d.rig_deps())
         .strs("bones_lost", &d.skeleton)
         .strs("params_lost", &d.params)
+        .strs("shader_inputs_lost", &d.shader_inputs)
         .bool("contract_checked", d.contract_checked)
         .strs("contract", &d.contract)
         .int("contract_own", d.contract_own as i64)

@@ -719,6 +719,31 @@ fn install_stops_on_fair_play_only_when_enforced_and_on_any_other_error_always()
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     assert!(!installed("pak20_dir.vpk"), "a refusal installs nothing");
 
+    // the same pak in its mod's folder: the finding its author accepted per site in addon/magician.allow is allowed,
+    // by lint and by install, as `check` allows it, with no --allow (Venator's M152 and M062 read as fresh warnings at
+    // install on 6909, and an enforced policy would have refused the pak)
+    let m = d.join("quiet-skin");
+    std::fs::create_dir_all(m.join("addon")).unwrap();
+    std::fs::write(m.join("mod.toml"), "[mod]\nslug = \"quiet-skin\"\n").unwrap();
+    std::fs::write(m.join("addon").join("magician.allow"), format!("M063\t{EVTS}\t*\tthe design: the quiet is the joke\n")).unwrap();
+    let mq = m.join("pak20_dir.vpk");
+    std::fs::copy(&quiet, &mq).unwrap();
+    let mq = mq.to_string_lossy().into_owned();
+    let o = run(&["lint", &mq], Some(&strict));
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("allowances: 1 from ") && text(&o).contains("1 allowed"), "{}", text(&o));
+    let o = run(&["install", &mq, "--mod", "quiet_skin"], Some(&strict));
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(run(&["uninstall", "pak20_dir.vpk"], None).status.code(), Some(0));
+    // and from elsewhere, install's --project names the mod
+    let p = m.to_string_lossy().into_owned();
+    assert_eq!(run(&["install", &q, "--mod", "quiet_skin", "--project", &p], Some(&strict)).status.code(), Some(0));
+    assert_eq!(run(&["uninstall", "pak20_dir.vpk"], None).status.code(), Some(0));
+    // an --allow given wins: the mod's file is not read
+    let empty = d.join("empty.allow");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(run(&["lint", &mq, "--allow", &empty.to_string_lossy()], Some(&strict)).status.code(), Some(1));
+
     // an error that is not fair play is refused under either policy
     let b = broken.to_string_lossy().into_owned();
     for policy in [None, Some(&strict)] {
@@ -1046,6 +1071,13 @@ fn new_scaffolds_a_mod_from_the_games_own_data_and_never_over_a_folder() {
     let o = magician_in(&d, &m, &["check", "--light"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("x-skin has no pak yet, so there is nothing to check"), "{}", text(&o));
+    // a mod that was proven, whose pak lives elsewhere (a release folder): check names the bytes its last proof holds
+    let sha = "ab".repeat(32);
+    std::fs::write(m.join("proofs.tsv"), format!("6897\t2026-12-06\t88fe0c072f97d814\tx_skin\tpak10_dir.vpk\td3771fd1\t{sha}\t-\t-\n6880\t2026-11-27\t939588d5edfb27c7\tx_skin\tpak10_dir.vpk\tedfd3beb\t{sha}\t-\t-\n")).unwrap();
+    let o = magician_in(&d, &m, &["check", "--light"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("x-skin holds no pak beside its mod.toml and none is installed, so there is nothing to check; its last proof (build 6897) holds pak10_dir.vpk crc d3771fd1 for x_skin (sha256 abababababab)"), "{}", text(&o));
+    std::fs::remove_file(m.join("proofs.tsv")).unwrap();
     // once there is a pak, check reads it, and tools/bundle.py accepts the package as written
     vpk::write(m.join("pak10_dir.vpk"), &[("models/heroes/x/materials/x_body.vmat_c".to_string(), resource::synth(&[]))]).unwrap();
     let o = magician_in(&d, &m, &["check", "--light"]);

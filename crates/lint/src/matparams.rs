@@ -71,6 +71,86 @@ pub fn unread(m: &resource::material::Material, p: &MaterialParams) -> Option<Ve
     Some(out)
 }
 
+/// Every name of one shader on one build, lowercase, without its kind.
+fn known_names(p: &MaterialParams, shader: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let known = p.get(&shader.to_ascii_lowercase())?;
+    Some(known.keys().filter_map(|k| k.split_once(':')).map(|(_, n)| (n.to_ascii_lowercase(), n.to_string())).collect())
+}
+
+/// Levenshtein distance, over ASCII-lowercased bytes, stopping early once past `cap`.
+fn distance(a: &str, b: &str, cap: usize) -> usize {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > cap {
+        return cap + 1;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(!ca.eq_ignore_ascii_case(cb));
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        if cur.iter().min().is_some_and(|m| *m > cap) {
+            return cap + 1;
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The name among `candidates` closest to `name` within two edits (a layer suffix `1` added, a typo fixed), the
+/// nearest first and then the alphabetically first: what a shader most likely calls the input now.
+fn nearest<'a>(name: &str, candidates: impl Iterator<Item = &'a String>) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    candidates
+        .filter(|c| c.to_ascii_lowercase() != lower)
+        .map(|c| (distance(&lower, c, 2), c))
+        .filter(|(d, _)| *d <= 2)
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+        .map(|(_, c)| c.clone())
+}
+
+/// For an M150 name: the name Valve's materials of the shader set on this build that is closest to it, which the
+/// material most likely meant (or which the shader renamed it to). Never a name the material already sets.
+pub fn suggest(m: &resource::material::Material, p: &MaterialParams, name: &str) -> Option<String> {
+    let known = known_names(p, &m.shader)?;
+    let sets: std::collections::HashSet<String> = names(m).into_iter().map(|(_, n)| n.to_ascii_lowercase()).collect();
+    nearest(name, known.iter().filter(|(l, _)| !sets.contains(*l)).map(|(_, n)| n))
+}
+
+/// A name a material sets that Valve's materials of its shader set on the older build and none sets on the newer one:
+/// the shader most likely stopped reading it in the update, so the setting went quiet with no error. `now_name` is
+/// the closest name new on the newer build (a rename), when there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lost {
+    pub shader: String,
+    pub name: String,
+    /// How many of Valve's materials of the shader set it on the older build.
+    pub then_count: u32,
+    pub now_name: Option<String>,
+}
+
+/// The names of `m` that went quiet between two builds (`Lost`), sorted by name. Empty when either build has no
+/// material of the shader (nothing to judge by).
+pub fn lost(m: &resource::material::Material, then: &MaterialParams, now: &MaterialParams) -> Vec<Lost> {
+    let shader = m.shader.to_ascii_lowercase();
+    let (Some(t), true) = (then.get(&shader), now.contains_key(&shader)) else { return Vec::new() };
+    let count = |p: &BTreeMap<String, u32>, name: &str| -> u32 {
+        p.iter().filter(|(k, _)| k.split_once(':').is_some_and(|(_, x)| x.eq_ignore_ascii_case(name))).map(|(_, c)| *c).max().unwrap_or(0)
+    };
+    let (tn, nn) = (known_names(then, &shader).unwrap_or_default(), known_names(now, &shader).unwrap_or_default());
+    let new: Vec<&String> = nn.iter().filter(|(l, _)| !tn.contains_key(*l)).map(|(_, x)| x).collect();
+    let mut out: Vec<Lost> = names(m)
+        .into_iter()
+        .map(|(_, x)| x)
+        .filter(|x| tn.contains_key(&x.to_ascii_lowercase()) && !nn.contains_key(&x.to_ascii_lowercase()))
+        .map(|x| Lost { shader: m.shader.clone(), then_count: count(t, &x), now_name: nearest(&x, new.iter().copied()), name: x })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +171,27 @@ mod tests {
         assert_eq!(back, p);
         assert_eq!(unread(&mat("PBR.vfx", &["g_fla", "g_flRimLightScale1"]), &back), Some(vec!["g_flRimLightScale1".to_string()]));
         assert_eq!(unread(&mat("other.vfx", &["g_flA"]), &back), None);
+    }
+
+    /// Build 6909 renamed pbr.vfx's outline tint to a layer-1 name (`g_vSolidOutlineTint1`) and fixed a typo
+    /// (`g_flCubmapFogAmount` became `g_flCubemapFogAmount1`); every skin that still set the old names lost them.
+    #[test]
+    fn a_name_valve_stopped_setting_is_lost_with_its_new_name() {
+        let (mut then, mut now) = (MaterialParams::new(), MaterialParams::new());
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_flCubmapFogAmount", "g_flKept"]), &mut then);
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_flKept"]), &mut then);
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint1", "g_flCubemapFogAmount1", "g_flKept", "g_flUnrelatedNew"]), &mut now);
+        let ours = mat("pbr.vfx", &["g_vSolidOutlineTint", "g_flCubmapFogAmount", "g_flKept", "g_flMyTypo"]);
+        let l = lost(&ours, &then, &now);
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert_eq!((l[0].name.as_str(), l[0].then_count, l[0].now_name.as_deref()), ("g_flCubmapFogAmount", 1, Some("g_flCubemapFogAmount1")));
+        assert_eq!((l[1].name.as_str(), l[1].then_count, l[1].now_name.as_deref()), ("g_vSolidOutlineTint", 2, Some("g_vSolidOutlineTint1")));
+        // a name Valve never set is M150's, not a loss; a name still set is fine; no shader on either side, nothing
+        assert!(lost(&ours, &then, &MaterialParams::new()).is_empty());
+        assert!(lost(&mat("pbr.vfx", &["g_flKept"]), &then, &now).is_empty());
+        // M150's hint: the nearest name set on this build, never one the material sets already
+        assert_eq!(suggest(&ours, &now, "g_vSolidOutlineTint").as_deref(), Some("g_vSolidOutlineTint1"));
+        assert_eq!(suggest(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_vSolidOutlineTint1"]), &now, "g_vSolidOutlineTint"), None);
+        assert_eq!(suggest(&ours, &now, "g_flMyTypo"), None, "nothing within two edits");
     }
 }

@@ -215,6 +215,14 @@ pub fn particle_classes(game: &Path, cache: &Path, build: &str) -> Result<lint::
     Ok(c)
 }
 
+/// The names Valve's materials set per shader on `build` as kept in its reference folder (`material_params.tsv`), or
+/// None when that build's were never collected (or in an older format): drift compares two builds' without the game.
+pub fn material_params_kept(reference: &Path, build: &str) -> Option<lint::matparams::MaterialParams> {
+    let text = std::fs::read_to_string(reference.join(build).join("material_params.tsv")).ok()?;
+    text.starts_with(&format!("{}
+", lint::matparams::header(build))).then(|| lint::matparams::parse_tsv(&text))
+}
+
 /// The names Valve's materials set per shader (lint::matparams), from `cache` when present, else by reading every
 /// compiled material of the game once and writing the cache. One cache per build.
 pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::matparams::MaterialParams, String> {

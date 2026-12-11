@@ -127,6 +127,18 @@ pub fn cmd_check(args: &[String]) -> R {
     let build = game_build(&game.path)?;
     let paks = ctx.paks(Some(&game.path));
     if paks.is_empty() {
+        // A mod that was proven has had paks: say which bytes its last proof holds, so the copy can be found (a release
+        // folder, a download), rather than ask for a first build of a mod with seven proven builds (Maid Lash, 6909).
+        let last = crate::proofs::Ledger::for_toml(&ctx.toml).ok().and_then(|l| l.proofs().into_iter().max_by_key(|p| (p.build.parse::<u64>().unwrap_or(0), p.dates.iter().next_back().cloned())));
+        if let Some(p) = last {
+            let held: Vec<String> = p.files.iter().map(|f| format!("{} crc {} for {} (sha256 {})", f.file, f.crc, f.owner, &f.sha256[..f.sha256.len().min(12)])).collect();
+            return Err(Stop::Usage(format!(
+                "{} holds no pak beside its mod.toml and none is installed, so there is nothing to check; its last proof (build {}) holds {}: put that copy beside the mod.toml, or name it under [mod] as paks = [...], and check again",
+                ctx.label(),
+                p.build,
+                held.join(", ")
+            )));
+        }
         // A mod started with `magician new` has sources and no pak yet: say that, and how to make the first one.
         let has_addon = ctx.dir.join("addon").is_dir() || grade::manifest::string(&ctx.text, "mod", "addon").is_some();
         return Err(Stop::Usage(if has_addon {

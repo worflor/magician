@@ -192,6 +192,14 @@ pub fn cmd_patchday(args: &[String]) -> R {
             Err(e) => say!("  hero data not captured ({e}): the next patch can't say what moved for a hero; it needs Source 2 Viewer"),
         }
     }
+    // The names Valve's materials set, kept per build: drift tells a material input a shader stopped reading from them.
+    let mpath = reference.join(&installed).join("material_params.tsv");
+    if capture && crate::gamefiles::material_params_kept(&reference, &installed).is_none() {
+        match crate::gamefiles::material_params(&game, &mpath, &installed) {
+            Ok(_) => say!("  material parameters captured: {}", mpath.display()),
+            Err(e) => say!("  material parameters not captured ({e}): the next patch can't tell a material input the shader stopped reading"),
+        }
+    }
     let doc = doc
         .raw("baseline", baseline.build())
         .raw("rig", jsonout::Obj::new().str("state", rig_state).str("path", &rpath.display().to_string()).build())
@@ -353,7 +361,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
         let bad: usize = paks.iter().map(|(_, _, d)| d.bad()).sum();
         // proven here: what changed since the build proven before is answered by that proof; a break is not
         let here = proven_here.contains(owner);
-        let changed: usize = if here { 0 } else { paks.iter().map(|(_, _, d)| d.changed.len() + d.rig_deps().len() + d.params.len()).sum() };
+        let changed: usize = if here { 0 } else { paks.iter().map(|(_, _, d)| d.changed.len() + d.rig_deps().len() + d.params.len() + d.shader_inputs.len()).sum() };
         let state = if bad > 0 { "BROKEN" } else if changed > 0 { "RE-PROVE" } else { "ok" };
         let since = match (note, forced.is_some()) {
             _ if here => format!("proven on {installed}; compared from {from}, proven before it"),
@@ -384,6 +392,12 @@ pub fn cmd_patchday(args: &[String]) -> R {
             }
             for l in d.params.iter().take(4) {
                 say!("      warn: {l}");
+            }
+            for l in d.shader_inputs.iter().take(4) {
+                say!("      warn: material input the shader no longer reads: {l}");
+            }
+            if d.shader_inputs.len() > 4 {
+                say!("      ... {} more: `magician drift {} --from {from}` lists them", d.shader_inputs.len() - 4, ip.addons().join(name).display());
             }
         }
         hard += bad;
