@@ -64,6 +64,28 @@ def _cream(r, g, b):
     return r >= 247 and abs(g - 239) <= 10 and abs(b - 215) <= 12
 
 
+def _banner(get, s, cx):
+    """"GAME IS PAUSED": cream title glyphs, centred, on a dark translucent box. The box takes the scene's tint, so
+    its colour proves nothing; what does is that the glyphs are crisp: nearly every cream pixel of the title row has
+    a dark box pixel within a stroke's width beside it. A muzzle flash or a glowing weapon can be just as cream in
+    the same place, but its cream fades into bright glow (6909, a crossbow's flash: 0 of 477 cream pixels crisp;
+    the banner 0.99, over a bright shop wall too)."""
+    if _frac(get, s, (720, 360, 1200, 465), _cream, cx=cx) < 0.015:
+        return False
+    reach = max(2, int(round(8 * s)))
+    step = max(1, int(round(2 * s)))
+    lum = lambda p: 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+    n = crisp = 0
+    for y in range(int(360 * s), int(398 * s), step):
+        for x in range(int(cx - 240 * s), int(cx + 240 * s), step):
+            if not _cream(*get(x, y)):
+                continue
+            n += 1
+            if any(lum(get(xx, y)) <= 100 for d in range(1, reach + 1) for xx in (x - d, x + d)):
+                crisp += 1
+    return n > 0 and crisp / n >= 0.6
+
+
 def _lums(get, s, box):
     x0, y0, x1, y1 = (int(v * s) for v in box)
     step = max(1, int(round(2 * s)))
@@ -110,8 +132,8 @@ def blockers(get, w, h):
     """What covers the game in a picture whose pixel (x, y) is `get(x, y)` -> (r, g, b)."""
     s = h / 1080.0
     out = []
-    # "GAME IS PAUSED" in cream over a dark box, centred: 4% of the box at 1080p; a game frame 0.02% at most
-    if _frac(get, s, (720, 360, 1200, 465), _cream, cx=w / 2.0) >= 0.015:
+    # "GAME IS PAUSED" in crisp cream glyphs over a dark box, centred: 4% of the box at 1080p
+    if _banner(get, s, w / 2.0):
         out.append("the pause banner (GAME IS PAUSED)")
     # the menu hint at the bottom left: a key cap (ESC) of translucent grey, so its hue follows what is behind it,
     # far brighter than the ring around it and even across, with BACK beside it in the same grey
