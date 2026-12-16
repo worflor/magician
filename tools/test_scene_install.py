@@ -193,8 +193,12 @@ class Installers(Scratch):
 def paste(block, cwd, game):
     """The block as a player pastes it: the text itself, run by a fresh Windows PowerShell (no script file)."""
     enc = base64.b64encode(block.encode("utf-16-le")).decode()
+    # as a player opens it: started from PowerShell 7 (CI's step shell), Windows PowerShell inherits 7's PSModulePath,
+    # cannot load its own Microsoft.PowerShell.Utility and has no Get-FileHash
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["DEADLOCK_GAME"] = game
     return subprocess.run([PS, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc], cwd=cwd, capture_output=True,
-                          text=True, env=dict(os.environ, DEADLOCK_GAME=game))
+                          text=True, env=env)
 
 
 class PastedBlock(Scratch):
