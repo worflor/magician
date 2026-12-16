@@ -334,9 +334,13 @@ def log_size():
 
 
 def log_since(offset):
-    with open(LOG, "rb") as f:
-        f.seek(offset)
-        return f.read().decode("utf-8", "replace")
+    """console.log from `offset` on; "" when there is no log (no game on this machine, as log_size reads it)."""
+    try:
+        with open(LOG, "rb") as f:
+            f.seek(offset)
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def wait_log(text, timeout, offset):
