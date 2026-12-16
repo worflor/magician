@@ -128,9 +128,13 @@ class Bundle(unittest.TestCase):
             os.makedirs(rel)
             with open(os.path.join(rel, "hero-page-scene.vpk"), "wb") as fh:
                 fh.write(data)
+            # Windows PowerShell 5.1 as a player opens it: started from PowerShell 7 (CI's step shell), it inherits 7's
+            # PSModulePath, cannot load its own Microsoft.PowerShell.Utility and has no Get-FileHash
+            env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+            env["DEADLOCK_GAME"] = g
             run = lambda block, cwd: subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
                                                      base64.b64encode(block.encode("utf-16-le")).decode()],
-                                                    cwd=cwd, capture_output=True, text=True, env=dict(os.environ, DEADLOCK_GAME=g))
+                                                    cwd=cwd, capture_output=True, text=True, env=env)
             rr = run(blocks[0], rel)
             self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
             target = os.path.join(g, "citadel", "addons", "maps", "ui", "hero_prefabs", "lash.vpk")
