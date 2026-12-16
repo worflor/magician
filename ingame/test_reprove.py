@@ -122,5 +122,58 @@ class Passes(unittest.TestCase):
             S.install_status, S.magician, R.gamepaths.build = saved
 
 
+class Plan(unittest.TestCase):
+    """How a run is cut into games: no game launched, the mods and the install made up here."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.saved = (R.logdiff.pick_base,)
+        R.logdiff.pick_base = lambda build, scene: None   # no vanilla log on this build for anyone
+
+    def tearDown(self):
+        (R.logdiff.pick_base,) = self.saved
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def mod(self, slug, hero, pak=b"", passes='["angles"]'):
+        m = os.path.join(self.d, slug)
+        os.makedirs(m)
+        with open(os.path.join(m, "mod.toml"), "w", encoding="utf-8") as f:
+            f.write(f'[mod]\nslug = "{slug}"\nhero = "{hero}"\n[ingame]\npass = {passes}\n')
+        if pak:
+            with open(os.path.join(m, "pak10_dir.vpk"), "wb") as f:
+                f.write(pak)
+        return os.path.join(m, "mod.toml")
+
+    def row(self, slug, pak):
+        import zlib
+        return ("pak%02d_dir.vpk" % (10 + len(slug)), "%08x" % zlib.crc32(pak), slug.replace("-", "_"), "installed")
+
+    def test_mods_for_different_heroes_share_a_game_and_their_baselines_another(self):
+        tomls = [self.mod("witch", "hero_baba", b"w"), self.mod("cat", "hero_viscous", b"c"),
+                 self.mod("pants", "hero_lash", b"p"), self.mod("maid", "hero_lash", b"m")]
+        rows = [self.row("witch", b"w"), self.row("cat", b"c"), self.row("pants", b"p"), self.row("maid", b"OTHER")]
+        failed, vanilla, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
+        self.assertEqual(failed, [])
+        self.assertEqual([m["slug"] for m, _ in vanilla], ["witch", "cat", "pants"], "one baseline a hero and map")
+        self.assertEqual([[m["slug"] for m in g] for g in games], [["witch", "cat", "pants"]])
+        self.assertEqual([m["slug"] for m in alone], ["maid"], "its pak is not the installed one: a game of its own")
+
+    def test_a_mod_with_nothing_installed_is_not_filmed_as_the_hero_it_replaces(self):
+        tomls = [self.mod("witch", "hero_baba", b"w"), self.mod("ghost", "hero_lash"), self.mod("cat", "hero_viscous", b"c")]
+        rows = [self.row("witch", b"w"), self.row("cat", b"c")]
+        _, _, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
+        self.assertEqual([[m["slug"] for m in g] for g in games], [["witch", "cat"]])
+        self.assertEqual([m["slug"] for m in alone], ["ghost"])
+        self.assertTrue(alone[0]["stale"])
+
+    def test_solo_gives_every_mod_its_own_game_and_a_missing_scenario_fails_before_any(self):
+        tomls = [self.mod("witch", "hero_baba", b"w"), self.mod("cat", "hero_viscous", b"c"),
+                 self.mod("nope", "hero_haze", b"n", passes='["no_such_scenario"]')]
+        rows = [self.row("witch", b"w"), self.row("cat", b"c"), self.row("nope", b"n")]
+        failed, _, games, alone = R.plan(tomls, "6913", self.d, "x", solo=True, rows=rows)
+        self.assertEqual([(m["slug"], "not found" in why) for m, why in failed], [("nope", True)])
+        self.assertEqual((games, [m["slug"] for m in alone]), ([], ["witch", "cat"]))
+
+
 if __name__ == "__main__":
     unittest.main()

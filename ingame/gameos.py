@@ -320,6 +320,12 @@ class _Win:
         if names:
             self._send(*[self._keyin(n, up) for n in names])
 
+    def stroke(self, events):
+        """[(name, up), ...] in one SendInput: one typed character (its shift, its key down and up) arrives as one
+        batch the game cannot split."""
+        if events:
+            self._send(*[self._keyin(n, u) for n, u in events])
+
     _BUTTONS = {1: (0x0002, 0x0004, 0), 2: (0x0008, 0x0010, 0), 3: (0x0020, 0x0040, 0), 4: (0x0080, 0x0100, 1),
                 5: (0x0080, 0x0100, 2)}
 
@@ -738,6 +744,12 @@ class _X11:
     def keys(self, names, up):
         for n in names:
             self.xt.XTestFakeKeyEvent(self.d, self._keycode(n), 0 if up else 1, 0)
+        self.x.XFlush(self.d)
+
+    def stroke(self, events):
+        """[(name, up), ...] sent together and flushed once (the Windows backend's one SendInput)."""
+        for n, u in events:
+            self.xt.XTestFakeKeyEvent(self.d, self._keycode(n), 0 if u else 1, 0)
         self.x.XFlush(self.d)
 
     _BUTTONS = {1: 1, 2: 3, 3: 2, 4: 8, 5: 9}   # left, right, middle, back, forward as X numbers them

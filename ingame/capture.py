@@ -15,6 +15,7 @@ and write files only, and run anywhere.
 """
 import os
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -38,20 +39,144 @@ def grab(x, y, w, h, hwnd=None):
 
 
 def write_png(path, w, h, bgra):
-    rows = bytearray()
+    rows = []
     for y in range(h):
         row = bgra[y * w * 4:(y + 1) * w * 4]
         rgb = bytearray(w * 3)
         rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
-        rows += b"\x00" + rgb
+        rows.append(rgb)
+    write_png_rgb(path, w, h, rows)
 
+
+def write_png_rgb(path, w, h, rows):
+    """An 8-bit RGB PNG from `h` rows of `w*3` bytes each."""
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
 
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+                + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def no_frames():
+    """MAGICIAN_NO_FRAMES=1: a pass that only needs the game's log (a vanilla baseline) films nothing. Shots are
+    skipped and a burst takes as long as it would have, so the scenario runs on the same clock."""
+    return os.environ.get("MAGICIAN_NO_FRAMES", "") not in ("", "0")
+
+
+ENCODING = ".encoding-"   # marker of a burst whose frames are still being written; holds the encoder's pid
+
+
+def half(px, w, h, step):
+    """BGRA pixels at 1/step size, nearest sample."""
+    ow, oh = w // step, h // step
+    rows = bytearray()
+    for y in range(0, oh * step, step):
+        row = px[y * w * 4:(y + 1) * w * 4]
+        line = bytearray(ow * 4)
+        for c in range(4):
+            line[c::4] = row[c::4 * step][:ow]
+        rows += line
+    return bytes(rows), ow, oh
+
+
+def encode_frames(out_dir, frames, w, h, step):
+    """The burst's PNGs, f000.png on, from its grabbed BGRA frames."""
+    for i, px in enumerate(frames):
+        if step > 1:
+            px, ow, oh = half(px, w, h, step)
+        else:
+            ow, oh = w, h
+        write_png(os.path.join(out_dir, f"f{i:03d}.png"), ow, oh, px)
+
+
+def encode_later(out_dir, frames, w, h, step):
+    """Hand the grabbed frames to an encoder process and return at once: the game is not kept waiting while PNGs are
+    compressed (a 14-frame full-size burst was about 3 s of it). The frames go to a spool file in the temp folder,
+    the encoder runs below normal priority, and a `.encoding-<id>` marker (made before the encoder starts, holding its
+    pid once it runs) sits in the burst's folder until every frame is written; `wait_encoded` waits for it.
+    MAGICIAN_SYNC_ENCODE=1 encodes in place, as before."""
+    import tempfile
+    token = f"{os.getpid()}-{time.time_ns()}"
+    spool = os.path.join(tempfile.gettempdir(), f"magician-burst-{token}.raw")
+    marker = os.path.join(out_dir, ENCODING + token)
+    with open(spool, "wb") as f:
+        f.write(struct.pack("<IIII", w, h, step, len(frames)))
+        for px in frames:
+            f.write(px)
+    open(marker, "w").close()
+    flags = 0x00004000 | 0x08000000 if os.name == "nt" else 0   # BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW
+    p = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "encode", spool, out_dir, marker],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=flags, close_fds=True)
+    try:   # the pid goes in only while the marker is there: an encoder already done has removed it
+        fd = os.open(marker, os.O_WRONLY | os.O_APPEND)
+        os.write(fd, str(p.pid).encode())
+        os.close(fd)
+    except FileNotFoundError:
+        pass
+    return p.pid
+
+
+def encode_spool(spool, out_dir, marker):
+    """The encoder's half of encode_later: read the spool, write the frames, remove spool and marker."""
+    try:
+        with open(spool, "rb") as f:
+            w, h, step, n = struct.unpack("<IIII", f.read(16))
+            frames = [f.read(w * h * 4) for _ in range(n)]
+        encode_frames(out_dir, frames, w, h, step)
+    except BaseException as e:
+        with open(os.path.join(out_dir, "encode_failed.txt"), "a", encoding="utf-8") as f:
+            f.write(f"{spool}: {e!r}\n")
+        raise
+    finally:
+        for p in (spool, marker):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def pending(root):
+    """Markers of bursts under `root` whose frames are still being written: [(marker path, encoder pid or 0)]."""
+    found = []
+    for d, _, files in os.walk(root):
+        for f in files:
+            if f.startswith(ENCODING):
+                try:
+                    with open(os.path.join(d, f), encoding="utf-8") as fh:
+                        pid = fh.read().strip()
+                except OSError:
+                    continue   # gone between the listing and the read: written
+                found.append((os.path.join(d, f), int(pid) if pid.isdigit() else 0))
+    return found
+
+
+def wait_encoded(root, timeout=600):
+    """Wait until every burst under `root` is written. A marker whose encoder has died is reported, and so is one
+    still there at the timeout: (ok, [problems])."""
+    end = time.time() + timeout
+    while True:
+        left = pending(root)
+        if not left:
+            failed = []
+            for d, _, files in os.walk(root):
+                if "encode_failed.txt" in files:
+                    with open(os.path.join(d, "encode_failed.txt"), encoding="utf-8") as f:
+                        failed += [f"{d}: {line.strip()}" for line in f if line.strip()]
+            return not failed, failed
+        dead = [(m, pid) for m, pid in left if pid and not gameos.process_alive(pid)]
+        if dead:
+            time.sleep(0.3)   # it may have finished between the two looks
+            dead = [(m, pid) for m, pid in dead if os.path.exists(m)]
+            if dead:
+                return False, [f"{os.path.dirname(m)}: the encoder (pid {pid}) died before writing every frame"
+                               for m, pid in dead]
+        if time.time() > end:
+            return False, [f"{os.path.dirname(m)}: frames still being written after {timeout} s" for m, _ in left]
+        time.sleep(0.2)
 
 
 def read_png_rgb(path):
@@ -81,6 +206,9 @@ def window_or_die():
 
 
 def shot(out):
+    if no_frames():
+        print(f"CAPTURE {out} skipped (MAGICIAN_NO_FRAMES)")
+        return
     x, y, w, h, hwnd = window_or_die()
     write_png(out, w, h, grab(x, y, w, h, hwnd))
     print(f"CAPTURE {out} {w}x{h}")
@@ -97,6 +225,10 @@ def frame_times(grabbed, wall0):
 
 
 def burst(out_dir, frames, fps):
+    if no_frames():
+        time.sleep(max(0, frames - 1) / fps)
+        print(f"BURST {out_dir} skipped (MAGICIAN_NO_FRAMES), {frames} frames' time")
+        return
     x, y, w, h, hwnd = window_or_die()
     os.makedirs(out_dir, exist_ok=True)
     grabbed, t0, wall0 = [], time.perf_counter(), time.time()
@@ -106,21 +238,15 @@ def burst(out_dir, frames, fps):
             time.sleep(0.001)
         grabbed.append((time.perf_counter() - t0, grab(x, y, w, h, hwnd)))
     step = 1 if "--full" in sys.argv else 2   # bursts feed contact sheets: half resolution is 4x less disk (D: is tight)
-    ow, oh = w // step, h // step
-    for i, (t, px) in enumerate(grabbed):
-        if step > 1:
-            rows = bytearray()
-            for y in range(0, oh * step, step):
-                row = px[y * w * 4:(y + 1) * w * 4]
-                line = bytearray(ow * 4)
-                for c in range(4):
-                    line[c::4] = row[c::4 * step][:ow]
-                rows += line
-            px = bytes(rows)
-        write_png(os.path.join(out_dir, f"f{i:03d}.png"), ow, oh, px)
     with open(os.path.join(out_dir, "frames.tsv"), "w", encoding="utf-8") as f:
         f.write(frame_times(grabbed, wall0))
-    print(f"BURST {out_dir} {frames} frames {ow}x{oh}, {grabbed[-1][0]:.2f}s")
+    pixels = [px for _, px in grabbed]
+    if os.environ.get("MAGICIAN_SYNC_ENCODE", "") not in ("", "0"):
+        encode_frames(out_dir, pixels, w, h, step)
+        how = "written"
+    else:
+        how = f"encoding in pid {encode_later(out_dir, pixels, w, h, step)}"
+    print(f"BURST {out_dir} {frames} frames {w // step}x{h // step}, {grabbed[-1][0]:.2f}s, {how}")
 
 
 def sheet(in_dir, out, cols, scale, prefix=""):
@@ -134,22 +260,30 @@ def sheet(in_dir, out, cols, scale, prefix=""):
     W, H = w * cols, h * rows_n
     canvas = [bytearray(W * 3) for _ in range(H)]
     for k, (iw, ih, rows) in enumerate(imgs):
-        ox, oy = (k % cols) * w, (k // cols) * h
-        # frames may differ in size (crops from different shots): sample each into the cell by its own scale
-        sx, sy = iw / w, ih / h
-        for yy in range(h):
-            src = rows[min(ih - 1, int(yy * sy))]
-            line = canvas[oy + yy]
-            for xx in range(w):
-                s = min(iw - 1, int(xx * sx)) * 3
-                line[(ox + xx) * 3:(ox + xx) * 3 + 3] = src[s:s + 3]
-    bgra = bytearray()
-    for line in canvas:
-        px = bytearray(W * 4)
-        px[0::4], px[1::4], px[2::4] = line[2::3], line[1::3], line[0::3]
-        bgra += px
-    write_png(out, W, H, bytes(bgra))
+        place(canvas, (k % cols) * w, (k // cols) * h, w, h, iw, ih, rows)
+    write_png_rgb(out, W, H, canvas)
     print(f"SHEET {out} {len(imgs)} frames")
+
+
+def place(canvas, ox, oy, w, h, iw, ih, rows):
+    """Sample a frame (`ih` RGB rows of `iw` pixels) into the `w`x`h` cell at (ox, oy), nearest sample. A frame whose
+    size is a whole multiple of the cell's is sampled by slicing whole rows (a 14-frame sheet: 0.2 s, not 2.9 s);
+    any other size (crops from different shots) a pixel at a time, by its own scale."""
+    if iw % w == 0 and ih % h == 0:
+        s, t = iw // w, ih // h
+        for yy in range(h):
+            src = rows[yy * t]
+            line = canvas[oy + yy]
+            for c in range(3):
+                line[ox * 3 + c:(ox + w) * 3:3] = src[c::3 * s][:w]
+        return
+    sx, sy = iw / w, ih / h
+    for yy in range(h):
+        src = rows[min(ih - 1, int(yy * sy))]
+        line = canvas[oy + yy]
+        for xx in range(w):
+            p = min(iw - 1, int(xx * sx)) * 3
+            line[(ox + xx) * 3:(ox + xx) * 3 + 3] = src[p:p + 3]
 
 
 if __name__ == "__main__":
@@ -193,5 +327,12 @@ if __name__ == "__main__":
         print(f"CROP {a[2]} {W}x{H}")
     elif a[0] == "sheet":
         sheet(a[1], a[2], opt("--cols", 6), opt("--scale", 0), a[a.index("--prefix") + 1] if "--prefix" in a else "")
+    elif a[0] == "encode":   # encode <spool> <out_dir> <marker>: the background half of a burst (encode_later starts it)
+        encode_spool(a[1], a[2], a[3])
+    elif a[0] == "wait":     # wait <dir> [--timeout S]: until every burst under it is written
+        ok, problems = wait_encoded(a[1], opt("--timeout", 600))
+        for p in problems:
+            print("capture:", p)
+        sys.exit(0 if ok else 1)
     else:
         sys.exit(__doc__)

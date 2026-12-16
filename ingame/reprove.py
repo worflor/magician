@@ -1,16 +1,21 @@
 """Patch day in game, in one command: every mod that needs a re-prove gets its pass, and one report says where to look.
 
-    python -I reprove.py [--mod DIR|mod.toml]... [--out DIR] [--skip-vanilla] [--plan] [--json]
+    python -I reprove.py [--mod DIR|mod.toml]... [--out DIR] [--skip-vanilla] [--solo] [--plan] [--json]
     python -I reprove.py accept <pass dir>
 
 With no --mod it asks `magician patchday --capture --json` which mods must be re-proven on the installed build (run
 it from the folder you run patchday from). That is the patch-day check itself: it writes the new build's baseline
-when there is none, and when it finds something BROKEN nothing is launched. For each mod, one after another, holding the game seat only while it plays:
+when there is none, and when it finds something BROKEN nothing is launched. Then, holding the game seat only while
+a game is up:
 
-  1. a vanilla pass, when this build has no vanilla log for the mod's hero and map yet (mod_session.py qa --vanilla
-     --restore: the mod's paks out, the same scenarios, the log kept as the baseline, the paks put back exactly);
-  2. the mod's pass (mod_session.py qa: its [ingame] pass list, contact sheets, crash dumps, warnings);
-  3. the pass's console warnings against that baseline (logdiff.py).
+  1. the vanilla logs this build lacks, one for each hero and map, all in one game: those mods' paks out, the same
+     scenarios, nothing filmed (a baseline is a log, not pictures), the log kept, the paks put back exactly;
+  2. the mods' passes (mod_session.py qa: the [ingame] pass list, contact sheets, crash dumps, warnings), in as few
+     games as the heroes allow: mods for different heroes whose paks are the installed ones share a game
+     (mod_session.py group), each with its own pass folder and its own part of the log; the rest get one each;
+  3. each pass's console warnings against its hero's baseline (logdiff.py).
+
+--solo gives every mod a game of its own, as before.
 
 Passes are kept under <reference>\\work\\passes\\<slug>\\<build>-<date>-<time>\\ (or under --out). The report
 (reprove-<build>-<date>-<time>.md and .json beside them) gives each mod one of three states (--json also prints the .json document, alone, on stdout; everything else then
@@ -194,6 +199,98 @@ def run(o):
     return rc
 
 
+def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None):
+    """What the run will do, before anything is launched: (failed, vanilla, games, alone).
+
+    - failed: [(mod, why)] for mods that cannot run (no [ingame] pass, a scenario not found).
+    - vanilla: [(mod, scene)] one mod for each hero and map with no vanilla log on this build. They are taken in one
+      game, with every one of those mods' paks out and nothing filmed (MAGICIAN_NO_FRAMES): a baseline is a log.
+    - games: [[mod, ...]] mods for different heroes whose own paks are the installed ones, one game each list.
+    - alone: [mod] the rest, each in a game of its own (a mod whose pak is not the installed one fails there, as
+      before, and says so).
+
+    A launch is 25 s to 4.5 minutes and its stop about a minute, so the six mods of 6909's patch day, each with a
+    vanilla pass, took twelve games and over three hours; this asks for as few as the heroes allow."""
+    rows = S.status_rows(S.install_status()) if rows is None else rows
+    failed, ready, vanilla, seen = [], [], [], set()
+    for toml in tomls:
+        mod = S.read_mod(toml)
+        missing = [i for i in mod["pass"] if not S.resolve_item(i, mod["dir"])]
+        why = ("its mod.toml has no [ingame] pass list: nothing to run" if not mod["pass"]
+               else "not found: " + ", ".join(missing) if missing else None)
+        if why:
+            failed.append((mod, why))
+            continue
+        mod["scene"] = logdiff.scene_name(mod["hero"], mod["map"] or "new_player_basics")
+        base = logdiff.pick_base(build, mod["scene"])
+        if not (base and base[2]) and not skip_vanilla and mod["scene"] not in seen:
+            seen.add(mod["scene"])
+            vanilla.append((mod, mod["scene"]))
+        # its own paks must be the installed bytes, and something of it must be installed at all: a mod with no pak in
+        # its folder and none in the game would otherwise be filmed as the hero it replaces
+        mine = [r for r in rows if r[2] in mod["owners"] and r[0].endswith("_dir.vpk")]
+        mod["stale"] = bool(S.not_installed(mod["paks"], rows, mod["owners"])) or not mine
+        ready.append(mod)
+    games, alone = [], []
+    for mod in ready:
+        if solo or mod["stale"]:
+            alone.append(mod)
+            continue
+        for g in games:
+            if all(m["hero"] != mod["hero"] and (m["map"] or "") == (mod["map"] or "") for m in g):
+                g.append(mod)
+                break
+        else:
+            games.append([mod])
+    alone += [g[0] for g in games if len(g) == 1]
+    games = [g for g in games if len(g) > 1]
+    return failed, vanilla, games, alone
+
+
+def _vanilla(vanilla, root, build, stamp, holder):
+    """The baselines: one game for all of them (a single one runs as before). Returns (ok, results for failures)."""
+    if not vanilla:
+        return True, []
+    if len(vanilla) == 1 or len({m["hero"] for m, _ in vanilla}) != len(vanilla):
+        out = []
+        for mod, scene in vanilla:
+            vdir = pass_dir(root, mod["slug"], build, stamp, vanilla=True)
+            say(f"{mod['slug']}: no vanilla log for {scene} on build {build}: taking one into {vdir} (nothing filmed)")
+            os.environ["MAGICIAN_NO_FRAMES"] = "1"
+            try:
+                rc = S.main(["qa", "--vanilla", "--restore", "--holder", holder, "--mod", mod["dir"], "--out", vdir])
+            finally:
+                os.environ.pop("MAGICIAN_NO_FRAMES", None)
+            if rc == 3:
+                raise S.Stop(3, "the game seat is someone else's")
+            if rc != 0:
+                out.append(vanilla_failed(mod, vdir, rc))
+                return False, out
+        return True, out
+    specs = [(m["toml"], pass_dir(root, m["slug"], build, stamp, vanilla=True), None) for m, _ in vanilla]
+    say("vanilla logs for " + ", ".join(sc for _, sc in vanilla) + f" on build {build}: one game, those mods' paks out, "
+        "nothing filmed")
+    o = {"holder": holder, "vanilla": True, "restore": True, "no-frames": True,
+         "without": ",".join(sorted({w for m, _ in vanilla[1:] for w in m["owners"]}))}
+    try:
+        rcs = S.group(o, specs)
+    finally:
+        os.environ.pop("MAGICIAN_NO_FRAMES", None)
+    first = S.load(specs[0][1]) if os.path.isfile(S.state_path(specs[0][1])) else {}
+    if first.get("restore_error") or (first.get("restore") and not first.get("restore_verified")):
+        return False, [vanilla_failed(vanilla[0][0], specs[0][1], rcs.get(specs[0][1], 1))]
+    bad = [(m, d) for (m, _), (_, d, _) in zip(vanilla, specs) if rcs.get(d)]
+    for m, d in bad:
+        say(f"{m['slug']}: the vanilla pass failed (code {rcs[d]}); its warnings will not be compared")
+    return True, []
+
+
+def vanilla_failed(mod, vdir, rc):
+    return {"slug": mod["slug"], "state": "failed", "pass": vdir, "sheets": [],
+            "reasons": [f"the vanilla pass ended with code {rc}: check `magician install --status` against "
+                        f"{vdir}\\installed_before.txt before anything else"]}
+
+
 def _run(o, keep=None):
     build = gamepaths.build()
     if not build:
@@ -207,49 +304,43 @@ def _run(o, keep=None):
         return 0
     stamp = time.strftime("%Y%m%d-%H%M")
     pipeline = os.environ.get("MAGICIAN_GAME_HOLDER")
-    results = []
-    for toml in tomls:
-        mod = S.read_mod(toml)
-        slug = mod["slug"]
-        holder = holder_for(mod, pipeline)
-        scene = logdiff.scene_name(mod["hero"], mod["map"] or "new_player_basics")
-        base = logdiff.pick_base(build, scene)
-        need_vanilla = not (base and base[2]) and not o.get("skip-vanilla")
-        missing = [i for i in mod["pass"] if not S.resolve_item(i, mod["dir"])]
-        why = ("its mod.toml has no [ingame] pass list: nothing to run" if not mod["pass"]
-               else "not found: " + ", ".join(missing) if missing else None)
-        if o.get("plan"):
-            say(f"{slug}: " + (f"WOULD FAIL, {why}" if why else
-                               f"{'a vanilla pass, then ' if need_vanilla else ''}{', '.join(mod['pass'])} as {mod['hero']} on "
-                               f"{mod['map'] or 'new_player_basics'}, into {pass_dir(root, slug, build, stamp)}"))
-            continue
-        if why:
-            results.append({"slug": slug, "state": "failed", "reasons": [why], "sheets": []})
-            say(f"{slug}: failed: {why}")
-            continue
-        if need_vanilla:
-            vdir = pass_dir(root, slug, build, stamp, vanilla=True)
-            say(f"{slug}: no vanilla log for {scene} on build {build}: taking one into {vdir}")
-            rc = S.main(["qa", "--vanilla", "--restore", "--holder", holder, "--mod", mod["dir"], "--out", vdir])
-            if rc == 3:
-                raise S.Stop(3, "the game seat is someone else's")
-            if rc != 0:
-                results.append({"slug": slug, "state": "failed", "pass": vdir, "sheets": [],
-                                "reasons": [f"the vanilla pass ended with code {rc}: check `magician install --status` against {vdir}\\installed_before.txt before anything else"]})
-                say(f"{slug}: the vanilla pass failed (code {rc}); stopping here")
-                break
-        pdir = pass_dir(root, slug, build, stamp)
-        say(f"{slug}: the mod's pass into {pdir}")
-        rc = S.main(["qa", "--holder", holder, "--mod", mod["dir"], "--out", pdir])
+    failed, vanilla, games, alone = plan(tomls, build, root, stamp, o.get("skip-vanilla"), o.get("solo"))
+    if o.get("plan"):
+        for mod, why in failed:
+            say(f"{mod['slug']}: WOULD FAIL, {why}")
+        if vanilla:
+            say(f"game 1, vanilla logs, nothing filmed: " + ", ".join(f"{m['slug']} ({sc})" for m, sc in vanilla))
+        for k, g in enumerate(games, 2 if vanilla else 1):
+            say(f"game {k}: " + "; ".join(f"{m['slug']} as {m['hero']}: {', '.join(m['pass'])}" for m in g))
+        for k, m in enumerate(alone, (2 if vanilla else 1) + len(games)):
+            say(f"game {k}: {m['slug']} as {m['hero']}: {', '.join(m['pass'])}"
+                + (" (its pak is not the installed one, or none is: this fails, as it says)" if m.get("stale") else ""))
+        say(f"passes into {os.path.join(root, '<slug>', f'{build}-{stamp}')}")
+        return 0
+    results = [{"slug": m["slug"], "state": "failed", "reasons": [why], "sheets": []} for m, why in failed]
+    for m, why in failed:
+        say(f"{m['slug']}: failed: {why}")
+    holder = pipeline or (vanilla[0][0] if vanilla else (games[0][0] if games else alone[0]))["holder"] or "reprove"
+    ok, bad = _vanilla(vanilla, root, build, stamp, holder)
+    results += bad
+    if not ok:
+        say("the vanilla pass did not put the install back as it was: stopping here")
+        games, alone = [], []
+    for g in games:
+        specs = [(m["toml"], pass_dir(root, m["slug"], build, stamp), None) for m in g]
+        say("one game for " + ", ".join(f"{m['slug']} ({m['hero']})" for m in g))
+        rcs = S.group({"holder": pipeline or holder}, specs)
+        for m, (_, pdir, _) in zip(g, specs):
+            results.append(result(pdir, build, m["slug"], rcs.get(pdir, 1)))
+        if 3 in rcs.values():
+            raise S.Stop(3, "the game seat is someone else's")
+    for m in alone:
+        pdir = pass_dir(root, m["slug"], build, stamp)
+        say(f"{m['slug']}: the mod's pass into {pdir}")
+        rc = S.main(["qa", "--holder", holder_for(m, pipeline), "--mod", m["dir"], "--out", pdir])
         if rc == 3:
             raise S.Stop(3, "the game seat is someone else's")
-        f = findings(pdir, build, slug) if os.path.isfile(S.state_path(pdir)) else {"pass": pdir, "slug": slug, "runs": [], "sheets": []}
-        f["session_rc"] = rc
-        f["state"], f["reasons"] = classify(f)
-        results.append(f)
-        say(f"{slug}: {f['state']}" + (": " + "; ".join(f["reasons"]) if f["reasons"] else ""))
-    if o.get("plan"):
-        return 0
+        results.append(result(pdir, build, m["slug"], rc))
     os.makedirs(root, exist_ok=True)
     base_name = os.path.join(root, f"reprove-{build}-{stamp}")
     with open(base_name + ".md", "w", encoding="utf-8", newline="\n") as fh:
@@ -262,6 +353,14 @@ def _run(o, keep=None):
     say(f"report: {base_name}.md")
     states = {r["state"] for r in results}
     return 1 if "failed" in states else 4 if "look" in states else 0
+
+
+def result(pdir, build, slug, rc):
+    f = findings(pdir, build, slug) if os.path.isfile(S.state_path(pdir)) else {"pass": pdir, "slug": slug, "runs": [], "sheets": []}
+    f["session_rc"] = rc
+    f["state"], f["reasons"] = classify(f)
+    say(f"{slug}: {f['state']}" + (": " + "; ".join(f["reasons"]) if f["reasons"] else ""))
+    return f
 
 
 def main(argv):
@@ -283,7 +382,7 @@ def main(argv):
                 else:
                     o["out"] = argv[i + 1]
                 i += 2
-            elif a in ("--skip-vanilla", "--json", "--plan"):
+            elif a in ("--skip-vanilla", "--json", "--plan", "--solo"):
                 o[a[2:]] = True
                 i += 1
             else:

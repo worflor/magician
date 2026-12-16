@@ -170,6 +170,48 @@ class Status(unittest.TestCase):
             G.LOCK, G.game_pids, G.read = saved
 
 
+class SharedGame(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_each_pass_of_a_shared_game_gets_the_start_and_its_own_part_of_the_log(self):
+        log = b"boot\nmap loaded\n" + b"A: hero_baba\n" + b"B: hero_lash\n" + b"C: hero_viscous\nquit\n"
+        head = len(b"boot\nmap loaded\n")
+        a, b, c = (os.path.join(self.d, n) for n in "abc")
+        for p in (a, b, c):
+            os.makedirs(p)
+        with open(os.path.join(a, "console_full.log"), "wb") as f:
+            f.write(log)
+        prim = {"out": a, "log_map": head}
+        members = [{"out": b, "log_from": log.index(b"B:")}, {"out": c, "log_from": log.index(b"C:")}]
+        S.split_log(prim, members)
+        read = lambda p: open(os.path.join(p, "console_full.log"), "rb").read()
+        self.assertEqual(read(a), b"boot\nmap loaded\nA: hero_baba\n")
+        self.assertEqual(read(b), b"boot\nmap loaded\nB: hero_lash\n")
+        self.assertEqual(read(c), b"boot\nmap loaded\nC: hero_viscous\nquit\n")
+
+    def test_group_refuses_two_mods_for_one_hero_before_launching(self):
+        mods = []
+        for slug in ("one", "two"):
+            m = os.path.join(self.d, slug)
+            write(os.path.join(m, "mod.toml"), f'[mod]\nslug = "{slug}"\nhero = "hero_lash"\n[ingame]\npass = ["angles"]\n')
+            mods.append(m)
+        rc = S.main(["group", "--out", os.path.join(self.d, "out"), "--mods", ",".join(mods)])
+        self.assertEqual(rc, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "out")), "nothing made, nothing launched")
+
+    def test_join_needs_a_session_with_its_game_up(self):
+        prim = os.path.join(self.d, "prim")
+        os.makedirs(prim)
+        S.save({"out": prim, "holder": "x", "up": False, "held": False, "slug": "p"})
+        with self.assertRaises(S.Stop) as e:
+            S.join({"session": prim, "out": os.path.join(self.d, "m")})
+        self.assertEqual(e.exception.code, 2)
+
+
 EXE = S.magician_exe()
 
 

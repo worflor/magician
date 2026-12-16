@@ -93,11 +93,13 @@ M reprove --plan       # what would run, and what cannot; launches nothing
 M reprove              # the mods `patchday` says to re-prove (or --mod <folder> for each one you name)
 ```
 
-It runs the patch-day check itself first (`patchday --capture --json`, so a build seen for the first time gets its baseline, and nothing is launched while something is BROKEN). Then, one mod after another, holding the game seat only while it plays:
+It runs the patch-day check itself first (`patchday --capture --json`, so a build seen for the first time gets its baseline, and nothing is launched while something is BROKEN). Then, holding the game seat only while a game is up:
 
-1. a vanilla pass, when this build has no vanilla log for the mod's hero and map yet: the mod's paks out, the same scenarios, the log saved as `vanilla_<build>_<hero>_<map>.log`, the paks put back exactly (`install --status` is compared with before; a pass that cannot put them back stops the whole run);
-2. the mod's pass: the `[ingame] pass` list of its `mod.toml`, into `<reference>/work/passes/<slug>/<build>-<date>-<time>/` with contact sheets, crash dumps and `index.md`;
-3. the pass's console warnings against the vanilla log (`logdiff.py`).
+1. the vanilla logs the build lacks, one for each hero and map, all in one game: those mods' paks out, the same scenarios, nothing filmed (a baseline is a log), each log saved as `vanilla_<build>_<hero>_<map>.log`, the paks put back exactly (`install --status` is compared with before; a pass that cannot put them back stops the whole run);
+2. the mods' passes, in as few games as the heroes allow: mods for different heroes whose paks are the installed ones share one game (`session group`: the hero is swapped in the sandbox, after the last pass's bots, slow motion and camera are put back), each into its own `<reference>/work/passes/<slug>/<build>-<date>-<time>/` with contact sheets, crash dumps, `index.md` and its own part of console.log; a mod whose pak is not the installed one gets a game of its own (and fails there, saying so); `--solo` gives every mod one;
+3. each pass's console warnings against its hero's vanilla log (`logdiff.py`).
+
+`M reprove --plan` prints the games before any is launched.
 
 The report (`reprove-<build>-<date>-<time>.md`, and `.json`, schema `magician.reprove/1`, in the passes folder) gives each mod a state:
 
@@ -117,7 +119,7 @@ M reprove accept <pass folder>
 
 `accept` refuses a vanilla pass, a pass with a failed scenario, a pass filmed on another build, and a pass whose paks are not the ones installed now. Otherwise it runs `magician prove <mod.toml> --evidence <pass folder>` for the pass's mod, which records the proof against the bytes of the paks installed now, and leaves an `ACCEPTED` note in the folder. Commit the mod's `mod.toml` and `proofs.tsv` afterwards.
 
-About 5 minutes of game time for a pass of four scenarios; a mod's first pass on a build costs two (the vanilla one). The pieces can be run by hand: `M session qa --mod <mod folder> --out <dir> [--vanilla --restore]`, `python -I ingame/logdiff.py --build N --scene <hero>_<map> --mod <console log>`. `M reprove` is `ingame/reprove.py` and `M session` is `ingame/mod_session.py`; [ingame/README.md](../ingame/README.md) describes both. A scenario is looked up in the mod's own folders first, then in `ingame/scenarios` (the stock-hero examples `enter_haze.txt`, `angles.txt`, `motion.txt`).
+Build 6913, six mods: one vanilla game for four heroes (13 minutes, nothing filmed), one game for the four mods whose paks were installed (21 minutes), then Maid Lash and the Ghost Gauntlet alone, each with its pak installed first (7 and 4 minutes): 44 minutes of game time where 6909 took twelve games and over three hours. The pieces can be run by hand: `M session qa --mod <mod folder> --out <dir> [--vanilla --restore]`, `python -I ingame/logdiff.py --build N --scene <hero>_<map> --mod <console log>`. `M reprove` is `ingame/reprove.py` and `M session` is `ingame/mod_session.py`; [ingame/README.md](../ingame/README.md) describes both. A scenario is looked up in the mod's own folders first, then in `ingame/scenarios` (the stock-hero examples `enter_haze.txt`, `angles.txt`, `motion.txt`).
 
 What a pass does not cover: the hero-page scene is a map archive, re-proved by hovering the hero in the menu (the first hover can draw nothing for about 8 s; give it one warm-up hover). When drift touched geometry, a rig or hero data, run every scenario the mod keeps, not only its pass list.
 
@@ -181,4 +183,4 @@ What a drill has to know:
 
 ## Time
 
-The check is seconds. The game is the cost: about 5 minutes for a pass of four scenarios, 20 for a pass of seven with bursts, and a mod's first pass on a build is two (the vanilla one), so two skins took about 50 minutes on a patch that changed nothing under them. Reading the sheets and `accept` is 5 to 10 minutes a skin. A rebuild after a bone rename or a moved path adds the mod's `release` and a full pass: hours, and the creative work is the cost, not the toolkit.
+The check is seconds. The game is the cost, and it is mostly launches and typing: a launch is 25 s on a warm disk cache and up to 4.5 minutes cold, its stop about a minute, and a console command used to cost 1.5 to 6 s of typing (half a second since 2026-12-16). On 6913 a pass of four scenarios was under 7 minutes with its launch, and six mods with their vanilla logs were 44 minutes in four games (above). Reading the sheets and `accept` is 5 to 10 minutes a skin. A rebuild after a bone rename or a moved path adds the mod's `release` and a full pass: hours, and the creative work is the cost, not the toolkit.

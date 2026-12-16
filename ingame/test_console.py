@@ -46,6 +46,11 @@ class Display:
         for n in names:
             self.key(n, up)
 
+    def stroke(self, events):
+        self.strokes = getattr(self, "strokes", 0) + 1
+        for n, up in events:
+            self.key(n, up)
+
     def button(self, n, up):
         self.sent.append((f"button{n}", up))
 
@@ -96,6 +101,20 @@ class Focus(unittest.TestCase):
         for caps in (False, True):
             for text in ("magician_probe_23008_16487", "Ab1 setpos 1375 -1360 20", "@shot XOXO/selfie"):
                 self.assertEqual(self.typed(text, caps), text, f"caps lock {'on' if caps else 'off'}")
+
+    def test_each_character_goes_out_as_one_batch_with_its_shift(self):
+        self.d.strokes = 0
+        self.assertEqual(self.typed("sv_Cheats 1", False), "sv_Cheats 1")
+        self.assertEqual(self.d.strokes, len("sv_Cheats 1"), "one stroke a character, shifts inside it")
+        self.assertEqual(self.d.sent[4:8], [("rshift", False), ("-", False), ("-", True), ("rshift", True)])
+
+    def test_typing_stops_when_another_window_comes_in_front(self):
+        self.d.caps_lock = lambda: False
+        self.d.steal_after = 3
+        with self.assertRaises(C.FocusLost):
+            C.type_text("noclip")
+        self.assertEqual("".join(n for n, up in self.d.sent if not up), "noc", "nothing after the steal")
+        self.assertFalse(any(n.startswith("LEAKED") for n, _ in self.d.sent))
 
     def test_a_key_down_is_refused_while_another_window_is_in_front_and_a_key_up_still_goes(self):
         self.d.front = BROWSER

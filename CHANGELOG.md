@@ -2,6 +2,24 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+Lint rules, rubric and policy unchanged.
+
+- **Patch day in a fraction of the games.** `reprove` takes every missing vanilla log in one game, with nothing filmed
+  (a baseline is a log), then plays the mods for different heroes whose paks are installed together in one game,
+  each with its own pass folder and its own part of console.log. Build 6909 took twelve games for six mods; 6913 took
+  four. `--solo` gives each mod its own game, as before.
+- `session join` runs another mod's pass in a game a session already holds, after putting back what the last pass may
+  have left (bots, slow motion, the camera). `session group --mods A,B,...` does the whole of it.
+  `--no-frames` (`MAGICIAN_NO_FRAMES=1`) films nothing.
+- **Typing is twenty times faster.** Each character goes into the console as one batch of key events, and the console
+  is watched open instead of waited for: a command costs about half a second, where a long camera line took 6 s.
+  A scenario that leaned on the old slowness to hold an action must say its time with `@wait`.
+- Bursts are written by a background encoder below normal priority, so the game is not kept waiting while PNGs are
+  compressed; a session waits for them before it reads a scenario's frames. Contact sheets are three times faster
+  and cut several at once.
+
 ## 0.7.1 (2026-12-11)
 
 Lint rules, rubric and policy unchanged.

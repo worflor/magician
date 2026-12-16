@@ -14,6 +14,9 @@ back, cut contact sheets. Standard library only; no Git Bash.
     python -I mod_session.py qa     --out DIR [up options] [<item>...]    all, then crash dumps, the mod's warnings and
                                                                       logdiff.py into <out>/index.md
     python -I mod_session.py where  [--mod DIR] <item>                    which file an item resolves to
+    python -I mod_session.py join   --out DIR --session DIR [--mod DIR]   another mod's pass in that session's game
+    python -I mod_session.py group  --out DIR --mods A,B[,...] [up options] [--no-frames]
+                                                                      one game, each mod's qa pass into DIR/<slug>
 
 The mod is --mod, else the mod.toml in the working folder or above it. From it: the hero to select ([mod] hero), the
 ledger owner its paks install under (the slug with '-' as '_'), and an optional [ingame] table:
@@ -42,6 +45,14 @@ nothing is installed: what is in the addons folder is what is filmed (listed in 
 mod's own paks ([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the
 installed bytes: when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing
 about them. `--as-installed` films what is installed anyway, and `up` says so.
+
+One game serves several mods when their heroes differ: `join` selects another mod's hero in a game a session holds,
+after putting back what the last pass may have left (bots, slow motion, the camera), and gives it its own pass
+folder; at `down` each folder gets the game's start and its own part of console.log. `group` does the whole of it
+(up, the first mod's pass, join and pass for each other mod, down, every index): a launch costs from 25 s (a warm
+disk cache) to 4.5 minutes (cold), and a game shared saves it, and the stop, for every mod after the first. With
+--vanilla, group takes every mod's paks out (and puts them back). --no-frames (MAGICIAN_NO_FRAMES) films nothing:
+for a pass that only needs the game's log, a vanilla baseline.
 
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
 this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
@@ -462,31 +473,51 @@ def _up(st, o, mod):
                 raise Stop(1, "the console does not answer")
             say("the console does not answer yet; waiting")
             time.sleep(10)
+    st["log_map"] = C.log_size()   # the game's start, up to the map: the part every pass of a shared game has in common
     if st["hero"] and game_map:
-        start = C.log_size()
-        con.run("sv_cheats 1")
-        con.run("selecthero " + st["hero"])
-        loaded = re.compile(r"Loaded hero \d+/" + re.escape(st["hero"]) + r"\b")
-        t = time.time()
-        while time.time() - t < 360 and not loaded.search(C.log_since(start)):   # a cold load took 4 minutes
-            time.sleep(2)
-        if not loaded.search(C.log_since(start)):
-            shot(os.path.join(st["out"], "harness_fail_enter.png"))
-            raise Stop(7, f"{st['hero']} never loaded")
-        say(f"{st['hero']} loaded")
-        # from 6880 the sandbox hero spawns with no ability learned, and +in_abilityN casts nothing until one is:
-        # the testing tools' All Upgrades (their own console command) learns and upgrades every ability
-        con.run("giveallupgrades")
-    # nothing may cover the game before the first scenario: a probe that missed the console paused 6909 here once
+        enter_hero(st, con)
+    else:
+        clear(st, con)
+    st["take"] = newest_take(st["launched_at"]) if not (o.get("no-tv") or o.get("menu")) else None
+    st["up"] = True
+    save(st)
+    say(f"UP: holder {holder}, game pid {st['game_pid']}" + (f", take {st['take']}" if st["take"] else ""))
+
+
+def enter_hero(st, con, reset=False):
+    """Select the session's hero in the sandbox, wait until the game has loaded it, learn every ability, and clear
+    the screen. `reset` (a hero after another in one game) first puts back what an earlier pass may have left: bots,
+    slow motion, the camera overrides and inspect mode."""
+    import console as C
+    start = C.log_size()
+    con.run("sv_cheats 1")
+    if reset:
+        con.run("bot_kick_all;host_timescale 1;citadel_camera_inspect_mode 0;citadel_camera_overrides_enabled 0;"
+                "citadel_camera_override_x_offset -135;citadel_camera_override_y_offset -34;"
+                "citadel_camera_override_z_offset 0;citadel_camera_override_fov 90")
+    con.run("selecthero " + st["hero"])
+    loaded = re.compile(r"Loaded hero \d+/" + re.escape(st["hero"]) + r"\b")
+    t = time.time()
+    while time.time() - t < 360 and not loaded.search(C.log_since(start)):   # a cold load took 4 minutes
+        time.sleep(1)
+    if not loaded.search(C.log_since(start)):
+        shot(os.path.join(st["out"], "harness_fail_enter.png"))
+        raise Stop(7, f"{st['hero']} never loaded")
+    say(f"{st['hero']} loaded")
+    # from 6880 the sandbox hero spawns with no ability learned, and +in_abilityN casts nothing until one is:
+    # the testing tools' All Upgrades (their own console command) learns and upgrades every ability
+    con.run("giveallupgrades")
+    clear(st, con)
+
+
+def clear(st, con):
+    """Nothing may cover the game before the first scenario: a probe that missed the console paused 6909 here once."""
+    import console as C
     try:
         C.clear_ui(con)
     except C.UIBlocked as e:
         shot(os.path.join(st["out"], "harness_fail_ui.png"))
         raise Stop(1, f"the game is not clear to drive: {e}")
-    st["take"] = newest_take(st["launched_at"]) if not (o.get("no-tv") or o.get("menu")) else None
-    st["up"] = True
-    save(st)
-    say(f"UP: holder {holder}, game pid {st['game_pid']}" + (f", take {st['take']}" if st["take"] else ""))
 
 
 def shot(path):
@@ -553,8 +584,15 @@ def run(o, items):
                 rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode
         with open(os.path.join(st["out"], f"console_{n}.txt"), "w", encoding="utf-8") as f:
             f.write(C.log_since(off))
-        # the frames themselves: a pause banner, a menu nobody meant, or a burst that stood still fails the scenario
+        # the frames themselves: a pause banner, a menu nobody meant, or a burst that stood still fails the scenario.
+        # Bursts are written in the background (capture.py encode_later): wait for them before reading them.
         if not blocked:
+            import capture
+            ok, problems = capture.wait_encoded(d)
+            if not ok:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write("".join(f"  {x}\n" for x in problems) + "FRAMES NOT WRITTEN\n")
+                rc = rc or 1
             meant = []
             if os.path.exists(os.path.join(d, C.MENU_SHOTS)):
                 with open(os.path.join(d, C.MENU_SHOTS), encoding="utf-8") as f:
@@ -628,6 +666,9 @@ def down_state(st):
         shutil.copy2(gamepaths.console_log(), os.path.join(st["out"], "console_full.log"))
     except OSError:
         pass
+    members = [load(m) for m in st.get("members", [])]
+    if members:
+        split_log(st, members)
     if not gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say):
         raise Stop(9, "the seat was taken during the hand-back")
     if gamelock.game_running():
@@ -661,9 +702,29 @@ def down_state(st):
     save(st)
     say(f"DOWN: game closed, seat released ({'free' if gamelock.is_stale(gamelock.read(), gamelock.game_running()) else 'taken by another holder'})")
     sheets(st["out"])
+    for m in members:
+        m = load(m["out"])
+        m["up"] = False
+        save(m)
+        sheets(m["out"])
     if failed:
         raise failed
     return 0
+
+
+def split_log(st, members):
+    """One game, several mods' passes: each pass folder gets the game's start (launch to the map, before any hero) and
+    its own part of console.log, so its warnings and the vanilla baseline it is read against cover only its hero."""
+    path = os.path.join(st["out"], "console_full.log")
+    with open(path, "rb") as f:
+        full = f.read()
+    head = full[:st.get("log_map", 0)]
+    starts = [m["log_from"] for m in members] + [len(full)]
+    with open(path, "wb") as f:
+        f.write(full[:starts[0]])
+    for m, a, b in zip(members, starts, starts[1:]):
+        with open(os.path.join(m["out"], "console_full.log"), "wb") as f:
+            f.write(head + full[a:b])
 
 
 def burst_dirs(out):
@@ -694,18 +755,24 @@ def turn_sets(out):
 
 
 def sheets(out):
+    import capture
+    ok, problems = capture.wait_encoded(out)
+    for p in problems:
+        say(f"frames: {p}")
+    jobs = [(d.rstrip("\\/") + "_sheet.png", [d, d.rstrip("\\/") + "_sheet.png", "--cols", "6"]) for d in burst_dirs(out)]
+    jobs += [(os.path.join(d, f"{tag}_sheet.png"), [d, os.path.join(d, f"{tag}_sheet.png"), "--cols", "4" if n <= 8 else "6",
+                                                    "--prefix", f"{tag}_"]) for d, tag, n in turn_sets(out)]
     made = []
-    for d in burst_dirs(out):
-        sheet = d.rstrip("\\/") + "_sheet.png"
-        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "sheet", d, sheet, "--cols", "6"],
-                           capture_output=True, text=True)
-        if r.returncode == 0:
-            made.append(sheet)
-    for d, tag, n in turn_sets(out):
-        sheet = os.path.join(d, f"{tag}_sheet.png")
-        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "sheet", d, sheet, "--cols", "4" if n <= 8 else "6",
-                            "--prefix", f"{tag}_"], capture_output=True, text=True)
-        if r.returncode == 0:
+    # one process a sheet, several at once (the game is closed by now): a pass's 40 sheets took minutes one by one
+    width = max(2, min(8, (os.cpu_count() or 4) // 2))
+    running = []
+    for sheet, args in jobs:
+        running.append((sheet, subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "capture.py"), "sheet", *args],
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
+        while len([p for _, p in running if p.poll() is None]) >= width:
+            time.sleep(0.05)
+    for sheet, p in running:
+        if p.wait() == 0:
             made.append(sheet)
     films = sorted(glob.glob(os.path.join(out, "film", "*.mkv")))
     if films and shutil.which("ffmpeg"):
@@ -815,12 +882,112 @@ def warning_lines(hits, vanilla, have_base, limit=40):
     return out
 
 
+# ---- several mods in one game --------------------------------------------------------------------------------------
+
+def join(o):
+    """Another mod's pass in a game a session already holds (`--session` names that session's folder): no launch of
+    its own. Its hero is selected after a reset of what an earlier pass may have left, it gets a pass folder and
+    session.json of its own (so `reprove accept` reads it like any other), and its part of console.log is cut out
+    for it at the session's `down`. The mod's paks must be in the game as launched (none of them in a vanilla
+    session): a game cannot take a pak in after it has started."""
+    prim = load(os.path.abspath(o["session"]))
+    if prim.get("primary"):
+        prim = load(prim["primary"])
+    if not prim.get("up") or not prim.get("held"):
+        raise Stop(2, f"{prim['out']} is not a session with the game up (its `up` first)")
+    toml = find_mod_toml(o.get("mod") or os.getcwd())
+    if not toml:
+        raise Stop(2, "no mod.toml here or above (give --mod DIR)")
+    mod = read_mod(toml)
+    os.environ["MAGICIAN_GAME_HOLDER"] = prim["holder"]
+    out = os.path.abspath(o["out"])
+    os.makedirs(out, exist_ok=True)
+    hero = o.get("hero") or mod["hero"]
+    if hero and not hero.startswith("hero_"):
+        hero = "hero_" + hero.lower()
+    filmed = prim.get("installed_filmed") or prim.get("installed_before", "")
+    rows = status_rows(filmed)
+    vanilla = bool(prim.get("vanilla"))
+    if vanilla:
+        left = [f"{n} {c}" for n, c, own, _ in rows if own in mod["owners"] and re.fullmatch(r"pak\d\d_dir\.vpk", n)]
+        if left:
+            raise Stop(4, f"a vanilla pass for {mod['slug']}, but its paks are in this game: {', '.join(left)} "
+                          "(take them out at the session's up: --without)")
+    else:
+        stale = not_installed(mod["paks"], rows, mod["owners"])
+        if stale and not o.get("as-installed"):
+            raise Stop(4, f"{mod['slug']}: its own pak is not the one in this game: "
+                       + "; ".join(f"{os.path.basename(p)} crc {c}" for p, c, _ in stale))
+    st = {"out": out, "holder": prim["holder"], "mod": mod["toml"], "mod_dir": mod["dir"], "slug": mod["slug"],
+          "owner": mod["owner"], "owners": mod["owners"], "hero": hero, "key": prim.get("key"), "runs": [],
+          "up": True, "held": False, "primary": prim["out"], "map": prim.get("map"), "build": prim.get("build"),
+          "launched_at": prim.get("launched_at"), "game_pid": prim.get("game_pid"), "take": prim.get("take"),
+          "installed_before": prim.get("installed_before"), "installed_filmed": filmed,
+          "stale": [] if vanilla else [{"pak": p, "crc": c, "installed": h} for p, c, h in not_installed(mod["paks"], rows, mod["owners"])]}
+    if vanilla:
+        st["vanilla"] = True
+    with open(os.path.join(out, "installed_before.txt"), "w", encoding="utf-8") as f:
+        f.write(st["installed_before"] or "")
+    ours(st)
+    import console as C
+    st["log_from"] = C.log_size()
+    save(st)
+    say(f"JOIN: {mod['slug']} as {hero} in {prim['slug']}'s game (pid {prim.get('game_pid')})")
+    enter_hero(st, C.Console(st["key"]), reset=True)
+    save(st)
+    prim = load(prim["out"])
+    prim.setdefault("members", []).append(out)
+    save(prim)
+    return 0
+
+
+def group(o, specs):
+    """Several mods' passes in one game: `up` for the first, `join` and its pass for each of the others, one `down`,
+    then each pass folder's index as `qa` writes it. `specs`: [(mod folder or mod.toml, pass folder, items or None for
+    the mod's [ingame] pass)]. Mods for different heroes only (a hero is one player's at a time); each mod's paks must
+    be the installed ones, or, with --vanilla, all of them out (--without for every mod after the first). A member
+    that cannot join or fails is that member's result; the others carry on. Returns {pass folder: exit code}."""
+    if o.get("no-frames"):
+        os.environ["MAGICIAN_NO_FRAMES"] = "1"
+    rcs = {}
+    first_mod, first_out, first_items = specs[0]
+    o1 = dict(o, mod=first_mod, out=first_out)
+    up(o1)
+    try:
+        for i, (mod, out, items) in enumerate(specs):
+            if items is None:
+                items = read_mod(find_mod_toml(mod))["pass"]
+            try:
+                if i:
+                    join(dict(o, mod=mod, out=out, session=first_out))
+                rcs[out] = run(dict(o, out=out), items)
+            except Stop as e:
+                say(f"{os.path.basename(out)}: {e}")
+                rcs[out] = e.code
+                if e.code == 9:
+                    break   # the game is no longer ours: nothing more goes in
+    finally:
+        st = load(first_out)
+        if st.get("held"):
+            try:
+                down_state(st)
+            except Stop as e:
+                say(f"hand-back: {e}")
+                rcs[first_out] = rcs.get(first_out) or e.code
+    for _, out, _ in specs:
+        if os.path.isfile(state_path(out)):
+            st = load(out)
+            write_index(st, qa_findings(st) if os.path.isfile(os.path.join(out, "console_full.log")) else [])
+    return rcs
+
+
 # ---- the command line ----------------------------------------------------------------------------------------------
 
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
-          "--take", "--marks", "--w0", "--actor", "--fps", "--without"}
-FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed"}
-VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where")
+          "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
+FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed",
+         "--no-frames"}
+VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where", "join", "group")
 
 
 def parse(argv):
@@ -869,7 +1036,35 @@ def main(argv):
             print(p)
             return 0
         if verb == "up":
+            if o.get("no-frames"):
+                os.environ["MAGICIAN_NO_FRAMES"] = "1"
             return up(o)
+        if verb == "join":
+            if not o.get("session"):
+                raise Stop(2, "join needs --session <the folder of the session whose game it joins>")
+            return join(o)
+        if verb == "group":
+            mods = [m for m in (o.get("mods") or "").split(",") if m]
+            if len(mods) < 2:
+                raise Stop(2, "group needs --mods A,B[,...]: two or more mods, for different heroes")
+            tomls = [find_mod_toml(m) for m in mods]
+            if None in tomls:
+                raise Stop(2, "no mod.toml for " + ", ".join(m for m, t in zip(mods, tomls) if not t))
+            infos = [read_mod(t) for t in tomls]
+            heroes = [i["hero"] for i in infos]
+            if len(set(heroes)) != len(heroes):
+                raise Stop(2, "group: two mods for one hero (" + ", ".join(heroes) + "): one game holds one of each")
+            missing = [f"{i['slug']}: {x}" for i in infos for x in i["pass"] if not resolve_item(x, i["dir"])]
+            if missing or not all(i["pass"] for i in infos):
+                raise Stop(2, "not found before launching: " + (", ".join(missing) or "a mod with no [ingame] pass"))
+            if o.get("vanilla"):
+                o["restore"] = True
+                o["without"] = ",".join(sorted({w for i in infos[1:] for w in i["owners"]}))
+            out = os.path.abspath(o["out"])
+            rcs = group(o, [(t, os.path.join(out, i["slug"]), None) for t, i in zip(tomls, infos)])
+            for d, rc in rcs.items():
+                say(f"{os.path.basename(d)}: {'ok' if rc == 0 else f'rc {rc}'}")
+            return max(rcs.values(), default=1)
         if verb == "run":
             if not rest:
                 raise Stop(2, "run needs at least one item")

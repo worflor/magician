@@ -139,6 +139,33 @@ def _shifted(base):
         press("rshift", True)
 
 
+KEY_GAP = float(os.environ.get("MAGICIAN_KEY_GAP", "0") or 0)   # seconds between typed characters (0: none)
+
+
+def _stroke(events):
+    """One typed character as one batch of key events (gameos `stroke`: one SendInput), refused like `press` while
+    another window is in front. Typing a key at a time with a sleep around each took 2 s for 60 characters; one batch
+    a character takes 0.09 s, and 25 lines of 224 characters (five commands each, shifts and underscores) all arrived
+    exact in the game's console (build 6913, 2026-12-16). MAGICIAN_KEY_GAP puts a pause back between characters."""
+    for name, _ in events:
+        if name not in SC:
+            raise ValueError(f"no key named {name!r}")
+    if _FRONT["hwnd"] and not D().in_front(_FRONT["hwnd"]):
+        raise FocusLost(f"the game is not in front ({_describe(D().foreground())} is); key {events[0][0]} not sent")
+    D().stroke(events)
+    if KEY_GAP:
+        time.sleep(KEY_GAP)
+
+
+def _plain(base):
+    return [(base, False), (base, True)]
+
+
+def _with_shift(base):
+    # Right Shift, as _shifted says why
+    return [("rshift", False), (base, False), (base, True), ("rshift", True)]
+
+
 def type_text(text):
     # Keys go in as scancodes, so Caps Lock flips the case of every letter: with it on, "magician_probe" arrived as
     # "MAGICIAN_PROBE" and the probe never matched (2026-12-08). A letter is shifted exactly when the case it needs
@@ -146,16 +173,13 @@ def type_text(text):
     caps = caps_lock()
     for ch in text:
         if ch == " ":
-            tap("space", 0.01)
+            _stroke(_plain("space"))
         elif ch.isascii() and ch.isalpha():
-            if ch.isupper() != caps:
-                _shifted(ch.lower())
-            else:
-                tap(ch.lower(), 0.01)
+            _stroke(_with_shift(ch.lower()) if ch.isupper() != caps else _plain(ch.lower()))
         elif ch in SC and len(ch) == 1:
-            tap(ch, 0.01)
+            _stroke(_plain(ch))
         elif ch in SHIFTED:
-            _shifted(SHIFTED[ch])
+            _stroke(_with_shift(SHIFTED[ch]))
         else:
             raise ValueError(f"no scancode for {ch!r}")
 
@@ -419,7 +443,14 @@ class Console:
             if console_open() == want:
                 return
             tap(self.key)
-            time.sleep(0.6)   # the panel animates; keys sent sooner are lost
+            # The panel animates in. A fixed 0.6 s after every toggle was most of a command's cost; the screen reads
+            # it open after about 0.12 s, and keys typed from that moment on all arrived (2026-12-16, build 6913, 90
+            # lines). Watch for it, for up to the old wait and a little more, then tap again.
+            t = time.time()
+            while time.time() - t < 1.0:
+                time.sleep(0.02)
+                if console_open() == want:
+                    return
         if console_open() != want:
             raise RuntimeError(f"console would not {'open' if want else 'close'}")
 
