@@ -700,6 +700,10 @@ def _directives(lines, con, state, proven, out_dir):
                 if "bot" not in where or "me" not in where or "entity" not in variables:
                     raise RuntimeError("@turntable: needs @entity, then `ent_setpos {entity} x y z` and the player's "
                                        "`setpos x y z` before it")
+                # a small turn does not move the body (turn-in-place starts past some angle), so a bot that roughly
+                # faced <yaw> kept its own facing, a different one each run: swing the aim well away first, then back
+                con.run(f"ent_setang {variables['entity']} 0 {(face + 150) % 360:.1f} 0")
+                time.sleep(1.5)
                 con.run(f"ent_setang {variables['entity']} 0 {face % 360:.1f} 0")
                 time.sleep(2.5)                                  # the body's turn-in-place
                 pitch = where.get("ang", (0.0, 0.0, 0.0))[0]
