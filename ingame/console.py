@@ -603,12 +603,44 @@ def _run_script(lines, key, out_dir, probe):
                 print(f"console: could not draw the HUD again ({e}); `r_drawpanorama 1` puts it back")
 
 
+def track(line, entity, where):
+    """Remember where a script put things, from the commands it typed (one line, `;`-separated, variables already
+    filled in): the player's `setpos` and `setang` as where["me"] / where["ang"], and `ent_setpos <entity> x y z` of
+    the @entity bot as where["bot"]. @turntable reads them."""
+    for cmd in line.split(";"):
+        w = cmd.split()
+        try:
+            if len(w) >= 4 and w[0] == "setpos":
+                where["me"] = tuple(float(x) for x in w[1:4])
+            elif len(w) >= 4 and w[0] == "setang":
+                where["ang"] = tuple(float(x) for x in w[1:4])
+            elif len(w) >= 5 and w[0] == "ent_setpos" and entity is not None and w[1] == entity:
+                where["bot"] = tuple(float(x) for x in w[2:5])
+        except ValueError:
+            continue
+
+
+def ring(centre, start, steps):
+    """A turntable as a camera move: `steps` places on the circle round `centre` (x, y) through `start` (x, y), from
+    `start` counter-clockwise. Returns [(turn degrees, x, y, yaw facing the centre)]."""
+    import math
+    dx, dy = start[0] - centre[0], start[1] - centre[1]
+    r, a0 = math.hypot(dx, dy), math.atan2(dy, dx)
+    out = []
+    for k in range(steps):
+        turn = 360.0 * k / steps
+        a = a0 + math.radians(turn)
+        out.append((turn, centre[0] + r * math.cos(a), centre[1] + r * math.sin(a), (math.degrees(a) + 180.0) % 360.0))
+    return out
+
+
 CLEAN, UNCLEAN = "r_drawpanorama 0", "r_drawpanorama 1"
 MENU_SHOTS = "menu_shots.txt"   # the shots a scenario took with a menu meant to be in them (`@shot <name> menu`)
 
 
 def _directives(lines, con, state, proven, out_dir):
     variables = {}
+    where = {}
     script_start = log_size()
     for raw in lines:
         line = raw.strip()
@@ -658,16 +690,30 @@ def _directives(lines, con, state, proven, out_dir):
                 variables["entity"] = found[-1]
                 print(f"@entity {parts[1]} -> {variables['entity']}")
             elif op == "turntable":   # @turntable <steps> <yaw facing the camera> <tag>
+                # A bot cannot be turned: ent_setang turns only its aim, and its body follows by turn-in-place, so a
+                # turned bot drifts back (on 6913 an eight-frame turntable of Maid Lash was three sides). So the
+                # camera goes round instead: the bot is aimed at <yaw> once and given time to turn its body, then
+                # the player walks the circle through where it stands, at the same distance and pitch, facing the
+                # bot (the camera overrides of the scenario keep framing it). Frame <tag>_<deg>: deg is how far the
+                # camera has gone round, counter-clockwise, which shows the bot as turned by that much.
                 steps, face, tag = int(parts[1]), float(parts[2]), parts[3]
-                for k in range(steps):
-                    turn = 360.0 * k / steps
-                    cmd = f"ent_setang {variables['entity']} 0 {(face + turn) % 360:.1f} 0"
-                    con.run(cmd)
-                    time.sleep(0.5)
-                    con.run(cmd)   # the bot's look-at drifts it back toward the player; pin it again
-                    time.sleep(0.35)
+                if "bot" not in where or "me" not in where or "entity" not in variables:
+                    raise RuntimeError("@turntable: needs @entity, then `ent_setpos {entity} x y z` and the player's "
+                                       "`setpos x y z` before it")
+                con.run(f"ent_setang {variables['entity']} 0 {face % 360:.1f} 0")
+                time.sleep(2.5)                                  # the body's turn-in-place
+                pitch = where.get("ang", (0.0, 0.0, 0.0))[0]
+                me = where["me"]
+                for turn, x, y, yaw in ring(where["bot"][:2], me[:2], steps):
+                    con.run(f"setpos {x:.1f} {y:.1f} {me[2]:.1f};setang {pitch:.1f} {yaw:.1f} 0")
+                    time.sleep(0.9)
+                    if "setpos into world" in log_since(start):
+                        print(f"@turntable {turn:.0f}: blocked by world geometry, skipped")
+                        start = log_size()
+                        continue
                     subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
                                     os.path.join(out_dir, tag, f"{tag}_{int(turn):03d}.png")], check=True)
+                con.run(f"setpos {me[0]:.1f} {me[1]:.1f} {me[2]:.1f}")
             elif op == "orbit":   # @orbit <steps> <radius> <cx> <cy> <z> <pitch> <tag>: walk the player round a point
                 import math
                 steps, radius, cx, cy, z, pitch, tag = int(parts[1]), *map(float, parts[2:7]), parts[7]
@@ -715,6 +761,7 @@ def _directives(lines, con, state, proven, out_dir):
         else:
             for k, v in variables.items():
                 line = line.replace("{" + k + "}", v)
+            track(line, variables.get("entity"), where)
             proven()
             con.run(line)
             time.sleep(0.3)

@@ -210,5 +210,29 @@ class Clean(unittest.TestCase):
         self.assertEqual(broken.ran, ["citadel_hud_visible 0;r_drawpanorama 0", "r_drawpanorama 1"])
 
 
+class Turntable(unittest.TestCase):
+    """@turntable walks the camera round the bot: where the script put the player and the bot, and the ring."""
+
+    def test_the_script_s_setpos_setang_and_the_bot_s_ent_setpos_are_remembered(self):
+        where = {}
+        C.track("setpos 1375 -1360 20;setang 6 54 0", "420", where)
+        C.track("ent_setpos 420 1494 -1196 1", "420", where)
+        C.track("ent_setpos 421 0 0 0", "420", where)          # another entity's move is not the bot's
+        C.track("citadel_camera_override_x_offset 20", "420", where)
+        self.assertEqual(where, {"me": (1375.0, -1360.0, 20.0), "ang": (6.0, 54.0, 0.0), "bot": (1494.0, -1196.0, 1.0)})
+
+    def test_the_ring_starts_where_the_player_stands_and_keeps_the_distance_facing_the_bot(self):
+        import math
+        places = C.ring((0.0, 0.0), (100.0, 0.0), 4)
+        self.assertEqual([p[0] for p in places], [0.0, 90.0, 180.0, 270.0])
+        for turn, x, y, yaw in places:
+            self.assertAlmostEqual(math.hypot(x, y), 100.0, places=6)
+            # facing the centre: the yaw points from (x, y) back to (0, 0)
+            self.assertAlmostEqual(math.cos(math.radians(yaw)), -x / 100.0, places=6)
+            self.assertAlmostEqual(math.sin(math.radians(yaw)), -y / 100.0, places=6)
+        self.assertAlmostEqual(places[1][1], 0.0, places=6)
+        self.assertAlmostEqual(places[1][2], 100.0, places=6)   # counter-clockwise
+
+
 if __name__ == "__main__":
     unittest.main()

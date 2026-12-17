@@ -22,6 +22,8 @@ Lint rules, rubric and policy unchanged.
   baseline never played reads `look` and names it.
 - `session join` runs another mod's pass in a game a session already holds, after putting back what the last pass may
   have left (bots, slow motion, the camera). `session group --mods A,B,...` does the whole of it.
+- `@turntable` walks the camera round the bot, at the player's distance and pitch, instead of turning the bot: a bot's
+  body only follows its aim by turn-in-place, so a turned bot drifted back, and eight frames showed three sides.
 - A pass can film a candidate in the slot a `--without` mod frees (`qa --pak X --as pak10_dir.vpk --without
   lash_grey_sweatpants`): the mods are taken out before the candidate goes in, where it used to be refused.
   `--no-frames` (`MAGICIAN_NO_FRAMES=1`) films nothing.
