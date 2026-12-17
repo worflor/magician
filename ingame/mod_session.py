@@ -11,11 +11,12 @@ back, cut contact sheets. Standard library only; no Git Bash.
     python -I mod_session.py down   --out DIR
     python -I mod_session.py sheets --out DIR
     python -I mod_session.py all    --out DIR [up options] <item>...      up, run, down, sheets; the seat always comes back
-    python -I mod_session.py qa     --out DIR [up options] [<item>...]    all, then crash dumps, the mod's warnings and
+    python -I mod_session.py qa     --out DIR [up options] [<item>... | --quick]
+                                                                      all, then crash dumps, the mod's warnings and
                                                                       logdiff.py into <out>/index.md
     python -I mod_session.py where  [--mod DIR] <item>                    which file an item resolves to
     python -I mod_session.py join   --out DIR --session DIR [--mod DIR]   another mod's pass in that session's game
-    python -I mod_session.py group  --out DIR --mods A,B[,...] [up options] [--no-frames]
+    python -I mod_session.py group  --out DIR --mods A,B[,...] [up options] [--no-frames] [--quick]
                                                                       one game, each mod's qa pass into DIR/<slug>
 
 The mod is --mod, else the mod.toml in the working folder or above it. From it: the hero to select ([mod] hero), the
@@ -23,7 +24,9 @@ ledger owner its paks install under (the slug with '-' as '_'), and an optional 
 
     [ingame]
     holder = "my-skin"                 # the game-seat holder (default: $MAGICIAN_GAME_HOLDER, else the slug)
-    pass   = ["angles", "motion"]      # what `qa` runs when no item is given
+    pass   = ["angles", "lv_look", "motion", "lv_kit"]   # what `qa` runs when no item is given
+    quick  = ["angles", "motion"]      # the short check (`qa --quick`): what reprove runs when nothing under the mod
+                                       # changed in a game update. No list: the whole pass, always
     map    = "new_player_basics"       # the map `up` loads (default new_player_basics; --menu for none)
 
 An item is a console.py scenario (`.txt`), a live timed plan (`.plan`: keys on a clock while capture.py films) or a
@@ -115,6 +118,7 @@ def read_mod(path):
         d = tomllib.load(f)
     ing = d.get("ingame", {}) if isinstance(d.get("ingame"), dict) else {}
     passes = ing.get("pass", [])
+    quick = ing.get("quick", [])
     here = os.path.dirname(os.path.abspath(path))
     result = subprocess.run([gamepaths.magician(), "project", "--mod", os.path.abspath(path), "--json"],
                             capture_output=True, text=True, encoding="utf-8")
@@ -123,7 +127,23 @@ def read_mod(path):
         raise ValueError(f"{path}: {project.get('error', result.stderr.strip())}")
     project["paks"] = [os.path.normpath(p) for p in project["paks"]]
     return dict(project, toml=os.path.abspath(path), dir=here, holder=ing.get("holder"), map=ing.get("map"),
+                quick=[quick] if isinstance(quick, str) else list(quick),
                 **{"pass": [passes] if isinstance(passes, str) else list(passes)})
+
+
+def items_for(mod, quick=False):
+    """What a mod's pass runs: its [ingame] pass list, or with `quick` its short check ([ingame] quick)."""
+    if quick and not mod["quick"]:
+        raise Stop(2, f"{mod['slug']}: --quick, but its mod.toml has no [ingame] quick list")
+    return mod["quick"] if quick else mod["pass"]
+
+
+def mark_quick(out, mod):
+    """Say in the pass's state that it ran the short check, and what the whole pass would have run."""
+    st = load(out)
+    st["check"] = "quick"
+    st["full_pass"] = list(mod["pass"])
+    save(st)
 
 
 def resolve_item(name, mod_dir=None):
@@ -796,6 +816,8 @@ def write_index(st, extra=()):
              f"- holder `{st['holder']}`, hero `{st['hero']}`, take `{st.get('take') or 'none'}`",
              "- installed: see installed_before.txt" + (" (restoration verified)" if restored else ""),
              *([f"- filmed without: {', '.join(st['without'])}"] if st.get("without") else []),
+             *([f"- the short check ([ingame] quick), not the whole pass ({', '.join(st.get('full_pass', []))})"]
+               if st.get("check") == "quick" else []),
              *([f"- restoration failed: {st['restore_error']}"] if st.get("restore_error") else []), ""]
     for r in st.get("runs", []):
         lines.append(f"- {r['name']}: {'ok' if r['rc'] == 0 else 'FROZEN HERO' if r['rc'] == 8 else 'rc %d' % r['rc']}")
@@ -810,8 +832,10 @@ def sheets_list(out):
     return sorted(glob.glob(os.path.join(out, "**", "*_sheet.png"), recursive=True))
 
 
-def all_(o, items, qa=False):
+def all_(o, items, qa=False, quick_of=None):
     up(o)
+    if quick_of:
+        mark_quick(o["out"], quick_of)
     rc = 0
     try:
         rc = run(o, items)
@@ -844,10 +868,16 @@ def qa_findings(st):
         build, scene = st.get("build") or gamepaths.build() or "0", logdiff.scene_name(st.get("hero"), st.get("map"))
         if st.get("vanilla"):
             # A pass with the mod's paks out is the baseline every later pass on this build is read against.
-            dst = logdiff.save_vanilla(log, build, scene)
-            return out + ["", "## Vanilla baseline", "", f"- saved for build {build}, scene `{scene}`: {dst}"]
+            played = [r["name"] for r in st.get("runs", [])]
+            dst = logdiff.save_vanilla(log, build, scene, scenarios=played)
+            return out + ["", "## Vanilla baseline", "", f"- saved for build {build}, scene `{scene}`, "
+                          f"scenarios {', '.join(played) or 'none'}: {dst}"]
         base = logdiff.pick_base(build, scene)
         vanilla = logdiff.warnings(base[0]) if base else {}
+        bare = logdiff.uncovered(base[0], [r["name"] for r in st.get("runs", [])]) if base else []
+        if bare:
+            out += ["", "## Not in the vanilla baseline", "",
+                    f"- {', '.join(bare)}: the baseline was not played with them; their warnings read as the mod's"]
         with open(log, encoding="utf-8", errors="replace") as f:
             hits = [line.rstrip() for line in f if pat.search(line) and "PredictionError" not in line]
         out += ["", "## Console warnings touching the mod's files or rendering", ""] + warning_lines(hits, vanilla, bool(base))
@@ -944,7 +974,7 @@ def join(o):
 def group(o, specs):
     """Several mods' passes in one game: `up` for the first, `join` and its pass for each of the others, one `down`,
     then each pass folder's index as `qa` writes it. `specs`: [(mod folder or mod.toml, pass folder, items or None for
-    the mod's [ingame] pass)]. Mods for different heroes only (a hero is one player's at a time); each mod's paks must
+    the mod's [ingame] pass, or "quick" for its short check)]. Mods for different heroes only (a hero is one player's at a time); each mod's paks must
     be the installed ones, or, with --vanilla, all of them out (--without for every mod after the first). A member
     that cannot join or fails is that member's result; the others carry on. Returns {pass folder: exit code}."""
     if o.get("no-frames"):
@@ -955,11 +985,15 @@ def group(o, specs):
     up(o1)
     try:
         for i, (mod, out, items) in enumerate(specs):
-            if items is None:
-                items = read_mod(find_mod_toml(mod))["pass"]
+            info = read_mod(find_mod_toml(mod))
+            quick = items == "quick"
+            if items is None or quick:
+                items = items_for(info, quick)
             try:
                 if i:
                     join(dict(o, mod=mod, out=out, session=first_out))
+                if quick:
+                    mark_quick(out, info)
                 rcs[out] = run(dict(o, out=out), items)
             except Stop as e:
                 say(f"{os.path.basename(out)}: {e}")
@@ -986,7 +1020,7 @@ def group(o, specs):
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
           "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
 FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed",
-         "--no-frames"}
+         "--no-frames", "--quick"}
 VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where", "join", "group")
 
 
@@ -1054,14 +1088,15 @@ def main(argv):
             heroes = [i["hero"] for i in infos]
             if len(set(heroes)) != len(heroes):
                 raise Stop(2, "group: two mods for one hero (" + ", ".join(heroes) + "): one game holds one of each")
-            missing = [f"{i['slug']}: {x}" for i in infos for x in i["pass"] if not resolve_item(x, i["dir"])]
-            if missing or not all(i["pass"] for i in infos):
+            lists = [items_for(i, o.get("quick")) for i in infos]
+            missing = [f"{i['slug']}: {x}" for i, li in zip(infos, lists) for x in li if not resolve_item(x, i["dir"])]
+            if missing or not all(lists):
                 raise Stop(2, "not found before launching: " + (", ".join(missing) or "a mod with no [ingame] pass"))
             if o.get("vanilla"):
                 o["restore"] = True
                 o["without"] = ",".join(sorted({w for i in infos[1:] for w in i["owners"]}))
             out = os.path.abspath(o["out"])
-            rcs = group(o, [(t, os.path.join(out, i["slug"]), None) for t, i in zip(tomls, infos)])
+            rcs = group(o, [(t, os.path.join(out, i["slug"]), "quick" if o.get("quick") else None) for t, i in zip(tomls, infos)])
             for d, rc in rcs.items():
                 say(f"{os.path.basename(d)}: {'ok' if rc == 0 else f'rc {rc}'}")
             return max(rcs.values(), default=1)
@@ -1079,10 +1114,14 @@ def main(argv):
             sheets(os.path.abspath(o["out"]))
             return 0
         if verb in ("all", "qa"):
-            items = rest
+            items, quick_of = rest, None
+            if o.get("quick") and (verb != "qa" or rest):
+                raise Stop(2, "--quick runs the mod's [ingame] quick list: give it to qa, with no items")
             if verb == "qa" and not items:
                 toml = find_mod_toml(o.get("mod") or os.getcwd())
-                items = read_mod(toml)["pass"] if toml else []
+                info = read_mod(toml) if toml else None
+                items = items_for(info, o.get("quick")) if info else []
+                quick_of = info if o.get("quick") else None
                 if not items:
                     raise Stop(2, "qa: no items given and the mod.toml has no [ingame] pass")
             if not items:
@@ -1091,7 +1130,7 @@ def main(argv):
             missing = [i for i in items if not resolve_item(i, read_mod(toml)["dir"] if toml else None)]
             if missing:
                 raise Stop(2, "not found before launching: " + ", ".join(missing))
-            return all_(o, items, qa=verb == "qa")
+            return all_(o, items, qa=verb == "qa", quick_of=quick_of)
     except Stop as e:
         print(str(e) if str(e) == __doc__ else f"session: {e}", flush=True)
         return e.code

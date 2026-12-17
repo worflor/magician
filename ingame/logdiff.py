@@ -16,7 +16,9 @@ the hero and the map (`scene_name`), because another hero's vanilla log says not
 and --scene the baseline of that build is used; when the build has none (the day of a game update), the newest
 older build's for the same scene is, and the first line of the output says so: warnings Valve added or dropped in
 the update then show up as the mod's, so take a new baseline (`mod_session.py qa --vanilla --restore`). A scene
-with no baseline on any build is not compared.
+with no baseline on any build is not compared. Beside a baseline, vanilla_<build>_<scene>.scenarios lists the
+scenarios it was played with (a short check plays fewer than the whole pass); a second vanilla pass on the same build
+adds its log and its scenarios to the first. A baseline with no list predates it and reads as covering everything.
 
 Exit codes: 0 nothing new, 1 new warnings with the mod, 3 not compared (no baseline for the scene).
 """
@@ -88,10 +90,47 @@ def pick_base(build, scene, bases=None):
     return p, str(b), False
 
 
-def save_vanilla(log, build, scene, bases=None):
+def covers_path(base):
+    return os.path.splitext(base)[0] + ".scenarios"
+
+
+def covers(base):
+    """The scenarios a baseline was played with (a set), or None when it does not say: a baseline from before the
+    list was kept, taken with a mod's whole pass list, which is read as covering everything."""
+    try:
+        with open(covers_path(base), encoding="utf-8") as f:
+            return {line.strip() for line in f if line.strip()}
+    except OSError:
+        return None
+
+
+def uncovered(base, scenarios):
+    """Of `scenarios`, the ones `base` was not played with (sorted): their warnings have no vanilla to be read against."""
+    have = covers(base)
+    return [] if have is None else sorted(set(scenarios) - have)
+
+
+def save_vanilla(log, build, scene, bases=None, scenarios=None):
+    """Keep `log` as the build's vanilla baseline for the scene. A baseline the build already has is added to, not
+    replaced: one game may play a mod's short check and another its whole pass, and the warnings vanilla prints in
+    either are vanilla's. `scenarios` (the names played) are added to the list beside it; with none given the list
+    goes, and the baseline reads as covering everything, as before the list was kept."""
     dst = baseline_path(build, scene, bases)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copyfile(log, dst)
+    had = os.path.isfile(dst)
+    before = covers(dst) if had else set()
+    if had:
+        with open(log, "rb") as src, open(dst, "ab") as out:
+            out.write(b"\n")
+            shutil.copyfileobj(src, out)
+    else:
+        shutil.copyfile(log, dst)
+    if scenarios is None or before is None:
+        if os.path.isfile(covers_path(dst)):
+            os.remove(covers_path(dst))
+    else:
+        with open(covers_path(dst), "w", encoding="utf-8", newline="\n") as f:
+            f.write("".join(f"{n}\n" for n in sorted(before | set(scenarios))))
     return dst
 
 

@@ -54,6 +54,24 @@ class Mod(unittest.TestCase):
         self.assertEqual(m["pass"], ["angles", "own_pass"])
         self.assertIsNone(S.find_mod_toml(os.path.join(self.d, "elsewhere")), "no mod.toml in it or above it")
 
+    def test_the_short_check_is_the_mods_own_quick_list_and_none_is_not_the_whole_pass(self):
+        m = S.read_mod(os.path.join(self.mod, "mod.toml"))
+        self.assertEqual((m["quick"], S.items_for(m)), ([], ["angles", "own_pass"]))
+        with self.assertRaises(S.Stop):
+            S.items_for(m, quick=True)
+        with open(os.path.join(self.mod, "mod.toml"), "a", encoding="utf-8") as f:
+            f.write('quick = ["angles"]\n')
+        m = S.read_mod(os.path.join(self.mod, "mod.toml"))
+        self.assertEqual(S.items_for(m, quick=True), ["angles"])
+        out = os.path.join(self.d, "pass")
+        os.makedirs(out)
+        S.save({"out": out, "slug": "example-skin", "holder": "h", "hero": "hero_haze", "runs": []})
+        S.mark_quick(out, m)
+        S.write_index(S.load(out))
+        with open(os.path.join(out, "index.md"), encoding="utf-8") as f:
+            self.assertIn("the short check ([ingame] quick), not the whole pass (angles, own_pass)", f.read())
+        self.assertEqual(S.main(["qa", "--out", out, "--mod", self.mod, "--quick", "angles"]), 2, "--quick takes no items")
+
     def test_an_item_is_a_path_or_the_mods_own_file_before_the_toolkits(self):
         own = S.resolve_item("angles", self.mod)
         self.assertEqual(own, os.path.join(self.mod, "source", "ingame", "scenarios", "angles.txt"), "the mod's own wins")

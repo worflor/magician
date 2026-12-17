@@ -57,6 +57,23 @@ class Baselines(unittest.TestCase):
         self.assertEqual(L.pick_base("6866", "haze_new_player_basics", self.d), (exact, "6866", True))
         self.assertIsNone(L.pick_base("6866", "haze_street_test", self.d))
 
+    def test_a_baseline_says_what_it_was_played_with_and_a_second_pass_adds_to_it(self):
+        short = self.put("short.log", VANILLA)
+        more = self.put("more.log", "11/24 19:00:00 [Particles] unable to find system foo\n")
+        dst = L.save_vanilla(short, "6913", "lash_new_player_basics", self.d, scenarios=["lash_angles", "lash_motion"])
+        self.assertEqual(L.covers(dst), {"lash_angles", "lash_motion"})
+        self.assertEqual(L.uncovered(dst, ["lash_angles", "lash_abilities"]), ["lash_abilities"])
+        L.save_vanilla(more, "6913", "lash_new_player_basics", self.d, scenarios=["lash_abilities"])
+        self.assertEqual(L.covers(dst), {"lash_angles", "lash_motion", "lash_abilities"})
+        both = L.warnings(dst)
+        self.assertTrue(any("unable to find system foo" in k for k in both) and any("error texture" in k for k in both),
+                        "both games' warnings are vanilla's")
+        old = L.save_vanilla(short, "6913", "haze_new_player_basics", self.d)
+        self.assertIsNone(L.covers(old), "no list: a baseline from before the lists, read as covering everything")
+        self.assertEqual(L.uncovered(old, ["anything"]), [])
+        L.save_vanilla(more, "6913", "haze_new_player_basics", self.d, scenarios=["look"])
+        self.assertIsNone(L.covers(old), "adding to one that covers everything still covers everything")
+
     def test_the_command_says_when_the_baseline_is_an_older_builds_and_when_there_is_none(self):
         mod = self.put("modded.log", MODDED)
         env = dict(os.environ, MAGICIAN_REFERENCE=self.d)

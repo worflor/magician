@@ -134,11 +134,11 @@ class Plan(unittest.TestCase):
         (R.logdiff.pick_base,) = self.saved
         shutil.rmtree(self.d, ignore_errors=True)
 
-    def mod(self, slug, hero, pak=b"", passes='["angles"]'):
+    def mod(self, slug, hero, pak=b"", passes='["angles"]', quick=None):
         m = os.path.join(self.d, slug)
         os.makedirs(m)
         with open(os.path.join(m, "mod.toml"), "w", encoding="utf-8") as f:
-            f.write(f'[mod]\nslug = "{slug}"\nhero = "{hero}"\n[ingame]\npass = {passes}\n')
+            f.write(f'[mod]\nslug = "{slug}"\nhero = "{hero}"\n[ingame]\npass = {passes}\n' + (f"quick = {quick}\n" if quick else ""))
         if pak:
             with open(os.path.join(m, "pak10_dir.vpk"), "wb") as f:
                 f.write(pak)
@@ -154,7 +154,8 @@ class Plan(unittest.TestCase):
         rows = [self.row("witch", b"w"), self.row("cat", b"c"), self.row("pants", b"p"), self.row("maid", b"OTHER")]
         failed, vanilla, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
         self.assertEqual(failed, [])
-        self.assertEqual([m["slug"] for m, _ in vanilla], ["witch", "cat", "pants"], "one baseline a hero and map")
+        self.assertEqual([m["slug"] for m, _, _ in vanilla], ["witch", "cat", "pants"], "one baseline a hero and map")
+        self.assertEqual(vanilla[2][0]["also"], ["maid"], "the other Lash mod comes out for Lash's baseline too")
         self.assertEqual([[m["slug"] for m in g] for g in games], [["witch", "cat", "pants"]])
         self.assertEqual([m["slug"] for m in alone], ["maid"], "its pak is not the installed one: a game of its own")
 
@@ -173,6 +174,68 @@ class Plan(unittest.TestCase):
         failed, _, games, alone = R.plan(tomls, "6913", self.d, "x", solo=True, rows=rows)
         self.assertEqual([(m["slug"], "not found" in why) for m, why in failed], [("nope", True)])
         self.assertEqual((games, [m["slug"] for m in alone]), ([], ["witch", "cat"]))
+
+
+    def doc(self, *slugs, **over):
+        """patchday's answer: each mod proven on 6909, every pak ok since, the hero's names kept."""
+        d = {"engine": [{"from": "6909", "to": "6913", "state": "engine-too", "added": [], "removed": [],
+                         "changed": ["bin/win64/engine2.dll", "citadel/bin/win64/client.dll", "citadel/bin/win64/server.dll"]}],
+             "mods": [{"owner": x.replace("-", "_"), "state": "ok", "from": "6909"} for x in slugs],
+             "manifests": [{"slug": x, "proven": ["6909"], "missing_targets": [], "hero_data": {"state": "names-unchanged"}}
+                           for x in slugs]}
+        for k, v in over.items():
+            slug, key = k.split("__")
+            for row in d["mods"] if key == "state" else d["manifests"]:
+                if row.get("slug", row.get("owner", "").replace("_", "-")) == slug.replace("_", "-"):
+                    row[key] = v
+        return d
+
+    def test_the_short_check_only_when_the_update_touched_nothing_under_the_mod(self):
+        quick = '["angles", "motion"]'
+        tomls = [self.mod("witch", "hero_baba", b"w", passes='["angles", "look", "motion"]', quick=quick),
+                 self.mod("cat", "hero_viscous", b"c", passes='["angles", "look", "motion"]', quick=quick),
+                 self.mod("pants", "hero_lash", b"p", passes='["angles", "look"]')]
+        rows = [self.row("witch", b"w"), self.row("cat", b"c"), self.row("pants", b"p")]
+        _, _, games, _ = R.plan(tomls, "6913", self.d, "x", rows=rows, doc=self.doc("witch", "cat", "pants", cat__state="re-prove"))
+        got = {m["slug"]: (m["check"], m["items"]) for g in games for m in g}
+        self.assertEqual(got["witch"], ("quick", ["angles", "motion"]))
+        self.assertEqual(got["cat"], ("full", ["angles", "look", "motion"]), "a changed original under it: the whole pass")
+        self.assertEqual(got["pants"], ("full", ["angles", "look"]), "no quick list: the whole pass")
+        _, _, games, _ = R.plan(tomls, "6913", self.d, "x", rows=rows, doc=self.doc("witch", "cat", "pants"), full=True)
+        self.assertEqual({m["check"] for g in games for m in g}, {"full"}, "--full: every mod the whole pass")
+
+    def test_each_doubt_about_the_update_is_the_whole_pass_and_says_why(self):
+        mod = {"slug": "witch", "owners": ["witch"], "quick": ["angles"]}
+        self.assertEqual(R.check_for(mod, self.doc("witch"))[0], "quick")
+        for doc, why in [(None, "patchday did not say"),
+                         (self.doc("witch", witch__proven=[]), "never proven"),
+                         (self.doc("witch", witch__missing_targets=[{"key": "model"}]), "gone"),
+                         (self.doc("witch", witch__hero_data={"state": "moved"}), "hero's data"),
+                         (self.doc("witch", witch__state="broken"), "witch broken"),
+                         (self.doc("other"), "did not read")]:
+            check, said = R.check_for(mod, doc)
+            self.assertEqual(check, "full", why)
+            self.assertIn(why, said)
+        self.assertEqual(R.check_for(mod, self.doc("witch", witch__hero_data=None))[0], "quick", "no hero data asked: same era")
+        shaders = self.doc("witch")
+        shaders["engine"][0]["changed"] += ["citadel/shaders_vulkan_dir.vpk", "bin/win64/rendersystemvulkan.dll"]
+        self.assertIn("rendersystemvulkan.dll, citadel/shaders_vulkan_dir.vpk", R.check_for(mod, shaders)[1])
+        self.assertEqual(R.check_for(mod, shaders)[0], "full", "the renderer or the shaders replaced: the whole pass")
+        self.assertIn("no engine record", R.check_for(mod, dict(self.doc("witch"), engine=[]))[1])
+        self.assertIn("no [ingame] quick", R.check_for(dict(mod, quick=[]), self.doc("witch"))[1])
+
+    def test_a_vanilla_game_plays_only_what_this_builds_baseline_lacks(self):
+        bases = os.path.join(self.d, "bases")
+        listed = R.logdiff.save_vanilla(__file__, "6913", "baba_new_player_basics", bases, scenarios=["angles"])
+        R.logdiff.save_vanilla(__file__, "6913", "viscous_new_player_basics", bases)      # no list: covers all
+        R.logdiff.pick_base = lambda build, scene: (lambda p: (p, "6913", True) if os.path.isfile(p) else None)(
+            R.logdiff.baseline_path(build, scene, bases))
+        tomls = [self.mod("witch", "hero_baba", b"w", passes='["angles", "motion"]'),
+                 self.mod("cat", "hero_viscous", b"c", passes='["angles", "motion"]')]
+        rows = [self.row("witch", b"w"), self.row("cat", b"c")]
+        _, vanilla, _, _ = R.plan(tomls, "6913", self.d, "x", rows=rows)
+        self.assertEqual([(m["slug"], [S.item_name(p) for p in items]) for m, _, items in vanilla], [("witch", ["motion"])])
+        self.assertTrue(os.path.isfile(listed))
 
 
 if __name__ == "__main__":

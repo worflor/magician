@@ -10,6 +10,16 @@ Lint rules, rubric and policy unchanged.
   (a baseline is a log), then plays the mods for different heroes whose paks are installed together in one game,
   each with its own pass folder and its own part of console.log. Build 6909 took twelve games for six mods; 6913 took
   four. `--solo` gives each mod its own game, as before.
+- **The short check.** A mod's `[ingame] quick` list (its angles and a motion clip) is what `reprove` runs when the
+  update touched nothing under it: its installed bytes proven on an earlier build, every pak `ok` since, nothing it
+  replaces gone, the hero's names kept, and the engine's renderer, shaders, animation, particles and loading the same
+  (an update to the game's code alone, as most are). Anything else is the whole pass; `--full` forces it. Filmed,
+  read against vanilla and looked at like any pass, and the report, `index.md` and `ACCEPTED` say which it was.
+  `session qa --quick` and `session group --quick` run it by hand.
+- A vanilla baseline lists the scenarios it was played with (`.scenarios` beside the log), and a second vanilla pass on
+  the same build adds to it. `reprove` plays only what the build's baseline lacks, takes every mod of that hero and map
+  out for it (two Lash skins: the other's pak no longer stays in Lash's baseline), and a pass with a scenario the
+  baseline never played reads `look` and names it.
 - `session join` runs another mod's pass in a game a session already holds, after putting back what the last pass may
   have left (bots, slow motion, the camera). `session group --mods A,B,...` does the whole of it.
   `--no-frames` (`MAGICIAN_NO_FRAMES=1`) films nothing.
