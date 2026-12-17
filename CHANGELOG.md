@@ -22,6 +22,8 @@ Lint rules, rubric and policy unchanged.
   baseline never played reads `look` and names it.
 - `session join` runs another mod's pass in a game a session already holds, after putting back what the last pass may
   have left (bots, slow motion, the camera). `session group --mods A,B,...` does the whole of it.
+- A pass can film a candidate in the slot a `--without` mod frees (`qa --pak X --as pak10_dir.vpk --without
+  lash_grey_sweatpants`): the mods are taken out before the candidate goes in, where it used to be refused.
   `--no-frames` (`MAGICIAN_NO_FRAMES=1`) films nothing.
 - **Typing is twenty times faster.** Each character goes into the console as one batch of key events, and the console
   is watched open instead of waited for: a command costs about half a second, where a long camera line took 6 s.
