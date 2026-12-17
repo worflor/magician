@@ -229,7 +229,8 @@ def install_for(st, pak, slot, holder, restore, force=False):
     before = status_rows(st["installed_before"])
     if restore:
         held = [r for r in before if r[0] == slot]
-        keep_copies(st, held)
+        if slot not in {r["name"] for r in st.get("restore", [])}:   # a slot --without emptied was copied then
+            keep_copies(st, held)
         if not held:
             st.setdefault("added", []).append(slot)
     want = crc_of(pak)
@@ -414,6 +415,18 @@ def _up(st, o, mod):
     rows = status_rows(st["installed_before"])
     for name, crc, owner, state in rows:
         say(f"installed {name} {crc} {owner}")
+    # --without first: a mod taken out frees its slot, which --pak --as may name (a skin filmed in the slot of
+    # another skin of the same hero)
+    without = [w for w in (o.get("without") or "").split(",") if w]
+    if without:
+        taken, unpaked, missing = sort_without(rows, without)
+        if missing:
+            say("WITHOUT: not installed, nothing to take out: " + ", ".join(missing))
+        if unpaked:
+            say("WITHOUT: no pak to take out, left as they are: " + ", ".join(unpaked) + " (a UI scene map: the passes never film the hero page)")
+        uninstall_mod(st, holder, True, owners=taken)
+        st["without"] = taken
+        say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
     if o.get("pak"):
         slot = o.get("as") or slot_of(rows, st["owner"])
         if not slot:
@@ -433,16 +446,6 @@ def _up(st, o, mod):
         for p, c, h in stale:
             say(f"AS INSTALLED: {os.path.basename(p)} crc {c} is not installed; filming {', '.join(h) or 'nothing of the mod'}")
         st["stale"] = [{"pak": p, "crc": c, "installed": h} for p, c, h in stale]
-    without = [w for w in (o.get("without") or "").split(",") if w]
-    if without:
-        taken, unpaked, missing = sort_without(rows, without)
-        if missing:
-            say("WITHOUT: not installed, nothing to take out: " + ", ".join(missing))
-        if unpaked:
-            say("WITHOUT: no pak to take out, left as they are: " + ", ".join(unpaked) + " (a UI scene map: the passes never film the hero page)")
-        uninstall_mod(st, holder, True, owners=taken)
-        st["without"] = taken
-        say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
     # what this pass films: the install after --pak, --vanilla and --without (installed_before is the state up found)
     st["installed_filmed"] = install_status()
     save(st)

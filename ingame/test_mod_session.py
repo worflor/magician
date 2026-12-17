@@ -318,6 +318,19 @@ class InstallAndRestore(unittest.TestCase):
         now = {r[0]: r[2] for r in S.status_rows(S.install_status())}
         self.assertEqual(now, {"pak12_dir.vpk": "example_skin", "pak06_dir.vpk": "example_voice", "pak20_dir.vpk": "example_other"})
 
+    def test_a_candidate_can_go_into_the_slot_a_without_mod_freed(self):
+        # Maid Lash filmed in pak10, the slot the sweatpants skin holds: `--without` takes it out, `--pak --as` puts the
+        # candidate there, and down puts the skin back (the slot was copied once, by the --without step)
+        rows = S.status_rows(self.st["installed_before"])
+        st = dict(self.st, owner="example_other", owners=["example_other"])
+        S.uninstall_mod(st, "drill", True, owners=["example_skin"])
+        S.install_for(st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+        self.assertIn(("pak12_dir.vpk", S.crc_of(self.paks["new"]), "example_other"), {r[:3] for r in S.status_rows(S.install_status())})
+        self.assertEqual([r["name"] for r in st["restore"]], ["pak12_dir.vpk"], "one kept copy of the slot")
+        self.assertNotIn("pak12_dir.vpk", st.get("added", []), "the slot was not free before the session")
+        S.restore_installs(st, "drill")
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
+
     def test_a_vanilla_pass_uninstalls_every_pak_of_the_mod_and_restores_them(self):
         rows = S.status_rows(self.st["installed_before"])
         S.uninstall_mod(self.st, "drill", restore=True)
