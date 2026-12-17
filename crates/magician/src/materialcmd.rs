@@ -670,6 +670,12 @@ struct Match {
 }
 
 fn compare(src: &mark::image::Image, sc: usize, tex: &[u8], tc: usize) -> Option<Match> {
+    compare_weighted(src, sc, tex, tc, false)
+}
+
+/// `compare`, each texel weighted by the compiled alpha when `covered`: a colour under alpha that is coverage is drawn
+/// only as far as it is covered, and BC7 spends its bits where it is (a texel at coverage 0 is never seen).
+fn compare_weighted(src: &mark::image::Image, sc: usize, tex: &[u8], tc: usize, covered: bool) -> Option<Match> {
     let t = resource::texture::info(tex)?;
     let mut pick = 0;
     for mip in 0..t.mips.max(1) as u32 {
@@ -681,18 +687,24 @@ fn compare(src: &mark::image::Image, sc: usize, tex: &[u8], tc: usize) -> Option
     let (w, h, px) = mark::addon::decode_mip(tex, pick)?;
     let chan: Vec<u8> = src.rgba.chunks(4).map(|p| p[sc]).collect();
     let s = if (src.w, src.h) == (w, h) { chan } else { mark::image::resample_nearest(&chan, src.w, src.h, w, h) };
-    let (mut sum, mut sum_i, mut max, mut max_i) = (0u64, 0u64, 0u8, 0u8);
+    let (mut sum, mut sum_i, mut n, mut max, mut max_i) = (0f64, 0f64, 0f64, 0u8, 0u8);
     for (i, p) in px.chunks(4).enumerate() {
         let (a, b) = (s[i], p[tc]);
+        let wt = if covered { p[3] as f64 / 255.0 } else { 1.0 };
         let d = a.abs_diff(b);
         let di = (255 - a).abs_diff(b);
-        sum += d as u64;
-        sum_i += di as u64;
-        max = max.max(d);
-        max_i = max_i.max(di);
+        sum += d as f64 * wt;
+        sum_i += di as f64 * wt;
+        n += wt;
+        if wt > 0.5 || !covered {
+            max = max.max(d);
+            max_i = max_i.max(di);
+        }
     }
-    let n = (w * h).max(1) as f64;
-    let (m, mi) = (sum as f64 / n, sum_i as f64 / n);
+    if n < 1.0 {
+        return None;
+    }
+    let (m, mi) = (sum / n, sum_i / n);
     Some(if mi + 1.0 < m { Match { mean: mi, max: max_i, inverted: true } } else { Match { mean: m, max, inverted: false } })
 }
 
@@ -908,11 +920,13 @@ fn verify_one(rel: &str, content: &Path, read_compiled: &dyn Fn(&str) -> Option<
             push(Level::Warn, k, format!("{img} is {}x{}: roughness mips are filtered only at power-of-two sizes (the compile fails otherwise)", image.w, image.h));
         }
         let mut worst: Option<(char, Match)> = None;
+        // under translucency or alpha test the colour's alpha is coverage, and the colour is judged where it is drawn
+        let covered = route.input == "TextureColor" && ["F_TRANSLUCENT", "F_ALPHA_TEST"].iter().any(|f| src.int(f).unwrap_or(0) != 0);
         let grey = image.rgba.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]);
         for (i, ch) in chans.chars().enumerate() {
             let Some(tc) = CHANNELS.iter().position(|x| *x == ch) else { continue };
             let sc = if grey { 0 } else { i.min(3) };
-            if let Some(mm) = compare(&image, sc, &tdata, tc) {
+            if let Some(mm) = compare_weighted(&image, sc, &tdata, tc, covered) {
                 if worst.as_ref().is_none_or(|w| mm.mean > w.1.mean) {
                     worst = Some((ch, mm));
                 }
@@ -1009,5 +1023,21 @@ mod tests {
         assert!(i.inverted && i.mean <= CHANNEL_TOLERANCE, "{}", i.mean);
         let g = compare(&mark::image::Image::new(8, 8, plain), 0, &tex, 1).unwrap().mean;
         assert!(g > 50.0, "a flat channel is not the pattern: {g}");
+    }
+
+    #[test]
+    fn a_colour_under_coverage_is_judged_where_it_is_drawn() {
+        // left half covered and matching, right half at coverage 0 with its colour gone (as BC7 may leave it)
+        let (mut px, mut src) = (Vec::new(), Vec::new());
+        for i in 0..64 {
+            let shown = i % 8 < 4;
+            px.extend_from_slice(&if shown { [200, 90, 160, 255] } else { [0, 0, 0, 0] });
+            src.extend_from_slice(&[200, 90, 160, 255]);
+        }
+        let tex = mark::bc::vtex_c(&[mark::image::Image::new(8, 8, px)], mark::bc::Format::Bc3);
+        let img = mark::image::Image::new(8, 8, src);
+        assert!(compare(&img, 0, &tex, 0).unwrap().mean > 50.0);
+        let w = compare_weighted(&img, 0, &tex, 0, true).unwrap();
+        assert!(w.mean <= CHANNEL_TOLERANCE && w.max <= 8, "{} {}", w.mean, w.max);
     }
 }

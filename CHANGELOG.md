@@ -66,6 +66,8 @@ Lint rules, rubric and policy unchanged.
   (`installed_filmed`), and accept compares the install with that, not with what `up` found.
 - `material verify` and `inspect` know that `F_ALPHA_TEST` sends `TextureMetalness` to `g_tMetalness` r, as
   `F_TRANSLUCENT` does: an alpha-tested material's metalness no longer fails verify for landing there.
+- `material verify` judges a translucent or alpha-tested colour where it is drawn, each texel weighted by its
+  coverage: BC7 lets the colour drift under coverage 0, and a smoke texture failed by 6 levels it never shows.
 
 ## 0.7.0 (2026-12-11)
 
