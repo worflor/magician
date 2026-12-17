@@ -43,8 +43,8 @@ pub struct Route {
     /// The slot it lands in, and the channels of that slot it fills (`rgb`, `a`, `r`...).
     pub slot: &'static str,
     pub channels: &'static str,
-    /// The feature that sends it elsewhere, when one does: under it the input is in `alt_slot`.`alt_channels`.
-    pub unless: &'static str,
+    /// The features that send it elsewhere, when any does: under one the input is in `alt_slot`.`alt_channels`.
+    pub unless: &'static [&'static str],
     pub alt_slot: &'static str,
     pub alt_channels: &'static str,
     /// What the channel means to the shader.
@@ -52,20 +52,20 @@ pub struct Route {
 }
 
 const fn r(input: &'static str, slot: &'static str, channels: &'static str, meaning: &'static str) -> Route {
-    Route { input, slot, channels, unless: "", alt_slot: "", alt_channels: "", meaning }
+    Route { input, slot, channels, unless: &[], alt_slot: "", alt_channels: "", meaning }
 }
 
 /// Deadlock `pbr.vfx`'s packing, measured on CSDK 13 (probe materials with one pattern per input, every compiled
 /// channel matched against every input channel; docs/reference/engine.md, Materials).
 pub const ROUTES: &[Route] = &[
     r("TextureColor", "g_tColor", "rgb", "albedo (sRGB)"),
-    Route { input: "TextureMetalness", slot: "g_tColor", channels: "a", unless: "F_TRANSLUCENT", alt_slot: "g_tMetalness", alt_channels: "r", meaning: "metalness" },
+    Route { input: "TextureMetalness", slot: "g_tColor", channels: "a", unless: &["F_TRANSLUCENT", "F_ALPHA_TEST"], alt_slot: "g_tMetalness", alt_channels: "r", meaning: "metalness" },
     r("TextureTranslucency", "g_tColor", "a", "coverage (alpha)"),
     r("TextureNormal", "g_tNormalRoughness", "rg", "normal, hemi-octahedral"),
     r("TextureRoughness", "g_tNormalRoughness", "b", "roughness (mips filtered by the normal's variance)"),
     r("TextureSheenColor", "g_tSheen", "rgb", "sheen colour"),
     r("TextureSheenRoughness", "g_tSheen", "a", "sheen roughness"),
-    Route { input: "TextureTintMask", slot: "g_tTintMaskRimLightMask", channels: "r", unless: "F_TRANSLUCENT", alt_slot: "g_tTintMask", alt_channels: "r", meaning: "colour-tint mask" },
+    Route { input: "TextureTintMask", slot: "g_tTintMaskRimLightMask", channels: "r", unless: &["F_TRANSLUCENT"], alt_slot: "g_tTintMask", alt_channels: "r", meaning: "colour-tint mask" },
     r("TextureRimLightMask", "g_tTintMaskRimLightMask", "g", "rim-light mask (the rim's strength is the scene's)"),
     r("TextureSelfIllumMask", "g_tSelfIllumMask", "r", "self-illumination mask"),
     r("TextureAmbientOcclusion", "g_tAmbientOcclusion", "r", "ambient occlusion"),
@@ -76,7 +76,7 @@ pub const ROUTES: &[Route] = &[
 impl Route {
     /// The slot and channels under the material's features.
     pub fn place(&self, m: &Material) -> (&'static str, &'static str) {
-        if !self.unless.is_empty() && m.int(self.unless).unwrap_or(0) != 0 {
+        if self.unless.iter().any(|f| m.int(f).unwrap_or(0) != 0) {
             (self.alt_slot, self.alt_channels)
         } else {
             (self.slot, self.channels)
@@ -395,6 +395,11 @@ mod tests {
         m.ints.push(("F_TRANSLUCENT".into(), 1));
         assert_eq!(expected_slot(&m, "TextureMetalness1").map(|x| (x.0, x.1)), Some(("g_tMetalness", "r")));
         assert_eq!(expected_slot(&m, "TextureTranslucency1").map(|x| x.0), Some("g_tColor"));
+        // alpha test frees the colour's alpha for coverage too, but leaves the tint mask with the rim light (CSDK 13)
+        let mut cut = from_source(MAID).unwrap();
+        cut.ints.push(("F_ALPHA_TEST".into(), 1));
+        assert_eq!(expected_slot(&cut, "TextureMetalness1").map(|x| (x.0, x.1)), Some(("g_tMetalness", "r")));
+        assert_eq!(expected_slot(&cut, "TextureTintMask1").map(|x| x.0), Some("g_tTintMaskRimLightMask"));
         assert!(expected_slot(&m, "TextureMagic1").is_none());
         assert_eq!(input_role("TextureColor12"), "TextureColor");
     }
