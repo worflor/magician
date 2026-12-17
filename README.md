@@ -129,7 +129,7 @@ Everything goes through `magician`. The parts written in Python run through it t
 
 | Verb | Runs | For |
 |---|---|---|
-| `magician session qa --mod <folder> --out <dir>` | `ingame/mod_session.py` | a mod's in-game session: seat, install, launch, scenarios, takes, stop, contact sheets (`up`, `run`, `film`, `down`, `all`, `qa`) |
+| `magician session qa --mod <folder> --out <dir>` | `ingame/mod_session.py` | a mod's in-game session: seat, install, launch, scenarios, takes, stop, contact sheets (`up`, `run`, `film`, `down`, `all`, `qa`; `index` rewrites a pass's report) |
 | `magician reprove [--plan]`, `magician reprove accept <pass>` | `ingame/reprove.py` | patch day in game: every mod that needs a re-prove gets its pass, one report says where to look; `accept` records a pass that was looked at |
 | `magician bundle <bundle.json> [--zip] [--target divine]` | `tools/bundle.py` | the release: one zip of the paks, readme, changelog and pictures that the store, DMM and Divine Skins all take, with its facts beside it ([docs/reference/release.md](docs/reference/release.md)); `--target divine`, the Divine Skins page kit for that zip ([docs/reference/divine-skins.md](docs/reference/divine-skins.md)) |
 | `magician source <source.json>` | `tools/source.py` | a static Deadlock Mod Manager mod source, with its pages, from bundles |

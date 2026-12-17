@@ -113,5 +113,10 @@ class Baselines(unittest.TestCase):
         self.assertTrue(every[0].strip().startswith("x2 ") and "error texture" in every[0], every[0])
         self.assertEqual(S.warning_lines([], vanilla, True), ["    none"])
 
+class Norm(unittest.TestCase):
+    def test_a_spawn_group_numbered_differently_on_another_load_is_the_same_line(self):
+        w = "[SpawnGroup] WARNING: Received SpawnGroup_LoadCompleted for an unknown spawngrouphandle({}) from client 'x'"
+        self.assertEqual(L.norm(w.format(3)), L.norm(w.format(12)))
+
 if __name__ == "__main__":
     unittest.main()

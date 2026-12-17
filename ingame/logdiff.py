@@ -48,6 +48,7 @@ def norm(line):
     s = re.sub(r"#\d{4,}", "#<n>", s)                                       # per-launch connection ids
     s = re.sub(r"\b\d+(\.\d+)?\s*(ms|s|MB|KB|bytes)\b", r"<n>\2", s)
     s = re.sub(r"(entity|entindex|player slot|hero) \d+", r"\1 <n>", s)
+    s = re.sub(r"(spawngrouphandle)\(\d+\)", r"\1(<n>)", s)               # the map's spawn groups, numbered per load
     s = re.sub(r"\d+/hero_", "<n>/hero_", s)
     return s
 

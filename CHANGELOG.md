@@ -26,6 +26,9 @@ Lint rules, rubric and policy unchanged.
   body only follows its aim by turn-in-place, so a turned bot drifted back, and eight frames showed three sides.
   The bot is aimed well away and back first: a small turn never starts turn-in-place, so a bot that roughly faced
   the yaw kept its own facing, and two passes of one mod were framed apart.
+- `session index --out <pass>` writes a pass's `index.md` again, its log read against vanilla anew, and the index is
+  dated by the game's launch. The log diff counts the map's spawn groups as one line whatever their number on a load
+  (two passes of Maid Lash on 6913 showed vanilla's `spawngrouphandle(12)` as new at 3 and 6).
 - A pass can film a candidate in the slot a `--without` mod frees (`qa --pak X --as pak10_dir.vpk --without
   lash_grey_sweatpants`): the mods are taken out before the candidate goes in, where it used to be refused.
   `--no-frames` (`MAGICIAN_NO_FRAMES=1`) films nothing.

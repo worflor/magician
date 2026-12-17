@@ -10,6 +10,7 @@ back, cut contact sheets. Standard library only; no Git Bash.
                                 [--actor NAME] [--fps 30]
     python -I mod_session.py down   --out DIR
     python -I mod_session.py sheets --out DIR
+    python -I mod_session.py index  --out DIR                         index.md again, the log read against vanilla anew
     python -I mod_session.py all    --out DIR [up options] <item>...      up, run, down, sheets; the seat always comes back
     python -I mod_session.py qa     --out DIR [up options] [<item>... | --quick]
                                                                       all, then crash dumps, the mod's warnings and
@@ -815,7 +816,8 @@ def sheets(out):
 
 def write_index(st, extra=()):
     restored = st.get("restore_verified", False)
-    lines = [f"# In-game session: {st['slug']} ({time.strftime('%Y-%m-%d %H:%M')})", "",
+    when = time.localtime(st["launched_at"]) if isinstance(st.get("launched_at"), (int, float)) else None
+    lines = [f"# In-game session: {st['slug']} ({time.strftime('%Y-%m-%d %H:%M', when) if when else time.strftime('%Y-%m-%d %H:%M')})", "",
              f"- holder `{st['holder']}`, hero `{st['hero']}`, take `{st.get('take') or 'none'}`",
              "- installed: see installed_before.txt" + (" (restoration verified)" if restored else ""),
              *([f"- filmed without: {', '.join(st['without'])}"] if st.get("without") else []),
@@ -1024,7 +1026,7 @@ VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--w
           "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
 FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed",
          "--no-frames", "--quick"}
-VERBS = ("up", "run", "film", "down", "sheets", "all", "qa", "where", "join", "group")
+VERBS = ("up", "run", "film", "down", "sheets", "index", "all", "qa", "where", "join", "group")
 
 
 def parse(argv):
@@ -1115,6 +1117,11 @@ def main(argv):
             return down(o)
         if verb == "sheets":
             sheets(os.path.abspath(o["out"]))
+            return 0
+        if verb == "index":                              # after a logdiff fix, a filmed pass's report without refilming
+            st = load(os.path.abspath(o["out"]))
+            write_index(st, qa_findings(st) if os.path.isfile(os.path.join(st["out"], "console_full.log")) else [])
+            say(f"index: {os.path.join(st['out'], 'index.md')}")
             return 0
         if verb in ("all", "qa"):
             items, quick_of = rest, None
