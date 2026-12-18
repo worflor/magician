@@ -125,6 +125,39 @@ fn m171_finds_a_reversed_finger_hinge_on_either_axis_sign() {
 }
 
 #[test]
+fn m171_reads_flexion_from_the_hand_when_the_stock_clip_only_opens_a_finger() {
+    use ::mesh::synth::{nm_clip, nm_skeleton};
+    const CLIP: &str = "test/trigger.vnmclip_c";
+    const SKEL: &str = "test/hand2.vnmskel";
+    let id = [0.0, 0.0, 0.0, 1.0];
+    let about = |axis: [f32; 3], degrees: f32| {
+        let h = degrees.to_radians() / 2.0;
+        [axis[0] * h.sin(), axis[1] * h.sin(), axis[2] * h.sin(), h.cos()]
+    };
+    // a hand along -X with the index toward +Y and the palm (the thumb's side) toward -Z: a finger closes about -Y
+    let rig = nm_skeleton(SKEL, &[
+        ("hand_R", -1, [0.0; 3], id),
+        ("finger_middle_0_R", 0, [-3.5, 0.0, 0.0], id),
+        ("finger_index_0_R", 0, [-3.4, 1.0, 0.0], id),
+        ("finger_pinky_0_R", 0, [-3.0, -1.2, 0.0], id),
+        ("finger_thumb_0_R", 0, [-1.0, 1.0, -1.0], id),
+        ("finger_index_1_R", 2, [-1.5, 0.0, 0.0], id),
+        ("finger_index_2_R", 5, [-1.2, 0.0, 0.0], id),
+    ]);
+    let frame = |index_1: [f32; 4]| vec![(id, [0.0f32; 3]), (id, [-3.5, 0.0, 0.0]), (id, [-3.4, 1.0, 0.0]), (id, [-3.0, -1.2, 0.0]),
+        (id, [-1.0, 1.0, -1.0]), (index_1, [-1.5, 0.0, 0.0]), (id, [-1.2, 0.0, 0.0])];
+    let close = |deg: f32| about([0.0, -1.0, 0.0], deg);
+    let stock = nm_clip(SKEL, &[frame(id), frame(close(-25.0))], false);     // the trigger finger laid open along the frame
+    let g = base("6861", &[(CLIP, 1), ("test/hand2.vnmskel_c", 2)]);
+    let fake = Fake { files: HashMap::from([(CLIP.into(), stock.clone()), ("test/hand2.vnmskel_c".into(), rig.clone())]), ..Default::default() };
+    let check = |data| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, data)], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT });
+    let m171 = |data| check(data).into_iter().filter(|f| f.code == "M171").count();
+    assert_eq!(m171(stock.clone()), 0);
+    assert_eq!(m171(nm_clip(SKEL, &[frame(id), frame(close(60.0))], false)), 0, "a curl round a stock is no backbend");
+    assert_eq!(m171(nm_clip(SKEL, &[frame(id), frame(close(-50.0))], false)), 1, "opening 25 degrees past the stock clip is");
+}
+
+#[test]
 fn m172_finds_a_wrist_past_its_range_and_an_elbow_off_its_hinge() {
     use ::mesh::synth::{nm_clip, nm_skeleton};
     const CLIP: &str = "test/hold.vnmclip_c";

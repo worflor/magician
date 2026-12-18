@@ -4,7 +4,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-**Judgement changed in the lint rules (94 rules: M172 is new). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
+**Judgement changed in the lint rules (94 rules: M172 is new, M171 reads flexion from the hand). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
 
 - **New deep lint rule M172 joint-past-human-range (warning).** A replacement clip in which an elbow or knee turns
   more than 13 degrees off its hinge, or a wrist goes past a relaxed body's reach (flexion 75, extension 65, toward
@@ -13,6 +13,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   whatever turn is left at the wrist; a Venator skin's first hero page held its gun with the wrist bent back 88
   degrees and turned 157, and the elbow twisted 26 off its hinge. Additive clips and clips on a skeleton the mod
   replaces are not judged.
+- **M171 reads which way a finger closes from the hand.** Where the skeleton has a hand and its fingers' first joints,
+  a middle joint's flexion is the turn toward the palm (the thumb's side of the knuckles), not the stock clip's
+  largest turn. A stock clip that only opens a finger, a trigger finger laid along a gun's frame, taught the opening
+  as flexion, so a finger curled round a gun's stock read as bent backwards.
 - **Patch day in a fraction of the games.** `reprove` takes every missing vanilla log in one game, with nothing filmed
   (a baseline is a log), then plays the mods for different heroes whose paks are installed together in one game,
   each with its own pass folder and its own part of console.log. Build 6909 took twelve games for six mods; 6913 took

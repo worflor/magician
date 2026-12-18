@@ -675,8 +675,34 @@ pub(super) fn finger_backbends(ours: &Value, stock: &Value, read: &dyn Fn(&str) 
                 samples.push(rotation_delta(*bind, pose));
             }
         }).ok()?;
+        // The flexion axis from the hand's own shape where the skeleton has one: a finger closes toward the palm,
+        // and the palm is on the thumb's side of the knuckles. A stock clip that only opens a finger (a trigger
+        // finger laid along a gun's frame) would otherwise teach the opening as the flexion and call a curl a backbend.
+        let parents: Vec<i64> = data.get("m_parentIndices").map(Value::numbers).unwrap_or_default().iter().map(|&x| x as i64).collect();
+        let reference: Vec<Pose> = bind.iter().map(|t| Pose::from_reference(&t.numbers())).collect();
+        let names_s: Vec<&str> = names.iter().map(|n| n.as_str().unwrap_or("")).collect();
+        let shaped = |name: &str| -> Option<V> {
+            if parents.len() != reference.len() {
+                return None;
+            }
+            let model = model_reference(&parents, &reference);
+            let side = name.rsplit('_').next()?;
+            let finger = name.split('_').nth(1)?;
+            let at = |n: String| names_s.iter().position(|x| x.eq_ignore_ascii_case(&n)).and_then(|i| model[i]);
+            let (jq, jp) = at(format!("finger_{finger}_1_{side}"))?;
+            let (_, tip) = at(format!("finger_{finger}_2_{side}"))?;
+            let palm = palm_side(&|n: &str| at(n.to_string()).map(|m| m.1), side)?;
+            let seg = sub(tip, jp);
+            let k = cross3(seg, palm);
+            let l = norm(k);
+            (l > 1e-9).then(|| rotate([-jq[0], -jq[1], -jq[2], jq[3]], k.map(|x| x / l)))
+        };
         let mut limits: Vec<_> = hinges.iter().map(|hinge| {
             let (name, bind, samples) = hinge.as_ref()?;
+            if let Some(axis) = shaped(name) {
+                let lower = samples.iter().map(|v| project(*v, axis)).fold(0.0, f64::min);
+                return Some((*name, *bind, axis, lower, None::<(usize, f64)>));
+            }
             let peak = samples.iter().max_by(|a, b| norm(**a).total_cmp(&norm(**b)))?;
             let extent = norm(*peak);
             if extent < MIN_STOCK_FLEXION {
@@ -742,23 +768,7 @@ pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> 
         {
             return None;
         }
-        // the reference pose in model space
-        let mut model: Vec<Option<([f64; 4], V)>> = vec![None; names.len()];
-        fn place(i: usize, parents: &[i64], bind: &[Pose], model: &mut Vec<Option<([f64; 4], V)>>, depth: usize) -> Option<([f64; 4], V)> {
-            if let Some(m) = model[i] {
-                return Some(m);
-            }
-            let p = bind[i];
-            let m = match parents[i] {
-                j if j >= 0 && (j as usize) < bind.len() && depth < 512 => {
-                    let (q, o) = place(j as usize, parents, bind, model, depth + 1)?;
-                    (qmul(q, p.rot), add(o, rotate(q, p.pos)))
-                }
-                _ => (p.rot, p.pos),
-            };
-            model[i] = Some(m);
-            Some(m)
-        }
+        let model = model_reference(&parents, &bind);
         let index = |n: &str| names.iter().position(|x| x.eq_ignore_ascii_case(n));
         let unit = |v: V| { let l = norm(v).max(1e-12); v.map(|x| x / l) };
         let cross = |a: V, b: V| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -790,14 +800,14 @@ pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> 
         for side in ["L", "R"] {
             let finger = |f: &str| index(&format!("finger_{f}_0_{side}"));
             if let (Some(h), Some(m), Some(ix), Some(px), Some(th)) = (index(&format!("hand_{side}")), finger("middle"), finger("index"), finger("pinky"), finger("thumb")) {
-                let (hq, hp) = place(h, &parents, &bind, &mut model, 0)?;
+                let (hq, hp) = model[h]?;
                 let inv = [-hq[0], -hq[1], -hq[2], hq[3]];
-                let local = |j: usize, model: &mut Vec<Option<([f64; 4], V)>>| place(j, &parents, &bind, model, 0).map(|(_, p)| rotate(inv, sub(p, hp)));
-                let length = unit(local(m, &mut model)?);
-                let across = sub(local(ix, &mut model)?, local(px, &mut model)?);
+                let local = |j: usize| model[j].map(|(_, p)| rotate(inv, sub(p, hp)));
+                let length = unit(local(m)?);
+                let across = sub(local(ix)?, local(px)?);
                 let across = unit(sub(across, length.map(|x| x * dot(across, length))));
                 let mut palm = cross(length, across);
-                if dot(local(th, &mut model)?, palm) < 0.0 {
+                if dot(local(th)?, palm) < 0.0 {
                     palm = palm.map(|x| -x);
                 }
                 // flexion turns the fingers toward the palm, radial deviation toward the index
@@ -887,6 +897,51 @@ fn swing_twist(q: [f64; 4], axis: V) -> (f64, V) {
     let ang = 2.0 * sl.atan2(s[3]).to_degrees();
     let twist = 2.0 * (t[0] * axis[0] + t[1] * axis[1] + t[2] * axis[2]).atan2(t[3]).to_degrees();
     (twist, if sl > 1e-12 { sv.map(|x| x / sl * ang) } else { [0.0; 3] })
+}
+
+/// Every bone's reference pose in model space (rotation, position); `None` where a parent chain is broken.
+fn model_reference(parents: &[i64], bind: &[Pose]) -> Vec<Option<([f64; 4], V)>> {
+    let mut model: Vec<Option<([f64; 4], V)>> = vec![None; bind.len()];
+    for start in 0..bind.len() {
+        let mut chain = vec![start];
+        while let Some(&i) = chain.last() {
+            match parents.get(i) {
+                Some(&j) if j >= 0 && (j as usize) < bind.len() && model[j as usize].is_none() && chain.len() < bind.len() => chain.push(j as usize),
+                _ => break,
+            }
+        }
+        for &i in chain.iter().rev() {
+            if model[i].is_some() {
+                continue;
+            }
+            let p = bind[i];
+            model[i] = match parents.get(i) {
+                Some(&j) if j >= 0 && (j as usize) < bind.len() => model[j as usize].map(|(q, o)| (qmul(q, p.rot), add(o, rotate(q, p.pos)))),
+                _ => Some((p.rot, p.pos)),
+            };
+        }
+    }
+    model
+}
+
+fn cross3(a: V, b: V) -> V {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The palm's normal in model space, out of the palm (the side the thumb's base sits on), from the reference
+/// positions of a hand and its fingers' first joints: `pos` gives a bone's model-space position by name.
+fn palm_side(pos: &dyn Fn(&str) -> Option<V>, side: &str) -> Option<V> {
+    let hand = pos(&format!("hand_{side}"))?;
+    let length = sub(pos(&format!("finger_middle_0_{side}"))?, hand);
+    let across = sub(pos(&format!("finger_index_0_{side}"))?, pos(&format!("finger_pinky_0_{side}"))?);
+    let thumb = sub(pos(&format!("finger_thumb_0_{side}"))?, hand);
+    let n = cross3(length, across);
+    let l = norm(n);
+    if l < 1e-9 {
+        return None;
+    }
+    let n = n.map(|x| x / l);
+    Some(if n[0] * thumb[0] + n[1] * thumb[1] + n[2] * thumb[2] < 0.0 { n.map(|x| -x) } else { n })
 }
 
 fn project(delta: V, axis: V) -> f64 {
