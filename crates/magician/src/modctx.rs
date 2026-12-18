@@ -223,7 +223,7 @@ impl ModCtx {
                 // the files of the owner's installed paks: whose hero they are, when that is clear
                 let files: Vec<String> = ledger
                     .iter()
-                    .filter(|r| &r.owner == o && install::is_pak_name(&r.name))
+                    .filter(|r| install::same_mod(&r.owner, o) && install::is_pak_name(&r.name))
                     .filter_map(|r| vpk::Vpk::open(ip.addons().join(&r.name)).ok())
                     .flat_map(|p| p.entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>())
                     .collect();
@@ -503,7 +503,7 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
         }
         "uninstall" => {
             let ledger = game.as_deref().map(|g| install::read_installed(&install::Paths { citadel: g.join("citadel") }.ledger())).unwrap_or_default();
-            let owners: Vec<String> = ctx.owners().into_iter().filter(|o| ledger.iter().any(|r| &r.owner == o)).collect();
+            let owners: Vec<String> = ctx.owners().into_iter().filter(|o| ledger.iter().any(|r| install::same_mod(&r.owner, o))).collect();
             if owners.is_empty() {
                 return Err(Stop::Refused(format!("the install ledger holds nothing for {} (its owners: {}); nothing to uninstall", ctx.label(), ctx.owners().join(", "))));
             }

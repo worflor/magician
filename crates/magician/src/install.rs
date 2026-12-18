@@ -267,6 +267,13 @@ fn check_owner(owner: &str) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Whether two mod names are the same mod. `--mod`, mod.toml and a bundle spell one mod `venator-grey-sweatpants`,
+/// `venator_grey_sweatpants` or with capitals; the ledger keeps whichever installed it first.
+pub fn same_mod(a: &str, b: &str) -> bool {
+    let key = |s: &str| s.chars().map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() }).collect::<String>();
+    key(a) == key(b)
+}
+
 /// `pakNN_dir.vpk` with NN in 01..99, lowercase.
 pub fn is_pak_name(n: &str) -> bool {
     let b = n.as_bytes();
@@ -411,7 +418,7 @@ pub fn check_slot(ledger: &[Installed], rel: &str, new_crc: &str, owner: &str, o
     if row.crc != disk {
         return Slot::Foreign { why: format!("it changed since magician installed it (ledger crc {}, file crc {disk})", row.crc) };
     }
-    if row.owner != UNKNOWN_OWNER && row.owner == owner {
+    if row.owner != UNKNOWN_OWNER && same_mod(&row.owner, owner) {
         return if disk == new_crc { Slot::Same } else { Slot::Update };
     }
     Slot::OtherMod { owner: row.owner.clone(), crc: row.crc.clone() }
@@ -502,7 +509,7 @@ fn install_locked(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &st
         notes.push(format!("ledger: {old} is now {new} (the same bytes, renamed by another tool)"));
     }
     // The mod's pak was renamed under the ledger: a second copy under the old name would load beside it.
-    if let Some(row) = moved.iter().filter_map(|(_, new)| ledger.iter().find(|r| &r.name == new)).find(|r| r.owner == owner && r.name != rel && matches!(route, Route::Pak(_))) {
+    if let Some(row) = moved.iter().filter_map(|(_, new)| ledger.iter().find(|r| &r.name == new)).find(|r| same_mod(&r.owner, owner) && r.name != rel && matches!(route, Route::Pak(_))) {
         if row.crc == new_crc {
             write_installed(&ip.ledger(), &ledger).map_err(|e| e.to_string())?;
             notes.push(format!("{owner} is already installed as {} with these exact bytes; nothing copied", row.name));
@@ -585,7 +592,7 @@ pub fn uninstall(ip: &Paths, name: &str, force: bool) -> Result<PathBuf, Stop> {
 /// the ledger are never touched. Returns the paths removed. `gameinfo.gi` is left alone: with no addon paks the
 /// `Game citadel/addons` mount is an empty folder and costs nothing; restoring it is the runbook's optional last step.
 pub fn uninstall_matching(ip: &Paths, owner: Option<&str>, force: bool) -> Result<Vec<PathBuf>, Stop> {
-    match remove_rows(ip, force, &mut |r, _| owner.is_none_or(|o| r.owner == o), "") {
+    match remove_rows(ip, force, &mut |r, _| owner.is_none_or(|o| same_mod(&r.owner, o)), "") {
         Err(Stop::Refused(e)) if e.is_empty() => Ok(Vec::new()),
         other => other,
     }
@@ -1054,6 +1061,8 @@ mod tests {
         assert!(matches!(check_slot(&led, "pak12_dir.vpk", "bbbb", "x", Some("dddd")), Slot::Foreign { .. }), "someone else's file");
         let legacy = vec![row("pak10_dir.vpk", "aaaa", UNKNOWN_OWNER)];
         assert!(matches!(check_slot(&legacy, "pak10_dir.vpk", "bbbb", UNKNOWN_OWNER, Some("aaaa")), Slot::OtherMod { .. }), "an unknown owner is not assumed to be us");
+        assert_eq!(check_slot(&led, "pak10_dir.vpk", "bbbb", "Maid-Lash", Some("aaaa")), Slot::Update, "one mod, spelled with a dash and capitals");
+        assert!(!same_mod("maid_lash", "maid_lash_2"));
     }
 
     #[test]
