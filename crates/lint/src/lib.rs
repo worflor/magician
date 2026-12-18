@@ -257,6 +257,8 @@ pub const RULES: &[Rule] = &[
         in_game: "Which compiler built the mod's files: a compiled file's edit info names each compiler with a version it raises when what it writes changes, and the game's own files of each kind carry one version on a build (6880: models 3, clips 21, graphs 27, animation skeletons 14, particles 2, layouts 16, styles 11, sound events 11). Files of another version were built by an older compiler or kit, named where its effect is known (CSDK 12 compiles AnimGraph 2 files in an outdated form, the community pages say). A note, not a fault: whether the game reads an older version as it was made is UNVERIFIED." },
     Rule { code: "M171", name: "finger-hinge-backbend", severity: Severity::Warn,
         in_game: "A finger's middle joint in a replacement animation clip bends opposite the flexion seen in the stock clip. The stock clip must show a clear bend on the same skeleton. Absolute primary tracks only: additive clips, runtime blending and IK need separate checks. This is a pose-review warning." },
+    Rule { code: "M172", name: "joint-past-human-range", severity: Severity::Warn,
+        in_game: "A wrist, elbow or knee in a replacement animation clip goes past what a body does, further than the stock clip at the same path: an elbow or knee turned off its hinge (twisted or bent sideways), or a wrist flexed, bent back, bent toward either edge of the hand or turned by the forearm past a relaxed body's reach. A hand placed by IK takes whatever turn is left at the wrist, and nothing in the compiler stops it. Absolute primary tracks on the stock skeleton only; runtime IK and constraints need a look in game. This is a pose-review warning." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -1078,6 +1080,9 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     let unchanged_skeleton = |s: &str| (!by_path.contains_key(s)).then(|| game_read(s)).flatten();
                     for message in carry::finger_backbends(&ours, &stock, &unchanged_skeleton) {
                         out.push(finding("M171", Some(p), message));
+                    }
+                    for message in carry::joint_strains(&ours, &stock, &unchanged_skeleton) {
+                        out.push(finding("M172", Some(p), message));
                     }
                 }
             }

@@ -4,8 +4,15 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-Lint rules, rubric and policy unchanged.
+**Judgement changed in the lint rules (94 rules: M172 is new). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
 
+- **New deep lint rule M172 joint-past-human-range (warning).** A replacement clip in which an elbow or knee turns
+  more than 13 degrees off its hinge, or a wrist goes past a relaxed body's reach (flexion 75, extension 65, toward
+  the thumb 22, toward the little finger 35, the forearm's turn 90) by more than 10 degrees and further than the
+  stock clip at the same frame, is reported with the joint, the measure and the frame. A hand placed by IK takes
+  whatever turn is left at the wrist; a Venator skin's first hero page held its gun with the wrist bent back 88
+  degrees and turned 157, and the elbow twisted 26 off its hinge. Additive clips and clips on a skeleton the mod
+  replaces are not judged.
 - **Patch day in a fraction of the games.** `reprove` takes every missing vanilla log in one game, with nothing filmed
   (a baseline is a log), then plays the mods for different heroes whose paks are installed together in one game,
   each with its own pass folder and its own part of console.log. Build 6909 took twelve games for six mods; 6913 took

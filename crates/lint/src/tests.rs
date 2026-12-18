@@ -49,7 +49,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M160", "M170", "M171",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M160", "M170", "M171", "M172",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -122,6 +122,58 @@ fn m171_finds_a_reversed_finger_hinge_on_either_axis_sign() {
         assert!(!check(stock).iter().any(|f| f.code == "M171"));
         assert!(!check(clip(-sign * 40.0, true)).iter().any(|f| f.code == "M171"));
     }
+}
+
+#[test]
+fn m172_finds_a_wrist_past_its_range_and_an_elbow_off_its_hinge() {
+    use ::mesh::synth::{nm_clip, nm_skeleton};
+    const CLIP: &str = "test/hold.vnmclip_c";
+    const SKEL: &str = "test/arm.vnmskel";
+    let id = [0.0, 0.0, 0.0, 1.0];
+    let about = |axis: [f32; 3], degrees: f32| {
+        let h = degrees.to_radians() / 2.0;
+        [axis[0] * h.sin(), axis[1] * h.sin(), axis[2] * h.sin(), h.cos()]
+    };
+    let elbow_bind = about([0.0, 0.0, 1.0], 30.0);
+    // an arm along -X, the elbow bent 30 degrees about Z at bind, the hand with its fingers' first joints: length -X,
+    // the index toward +Y, the thumb on the palm's side (-Z)
+    let rig = nm_skeleton(SKEL, &[
+        ("arm_upper_R", -1, [0.0; 3], id),
+        ("arm_lower_R", 0, [-14.0, 0.0, 0.0], elbow_bind),
+        ("hand_R", 1, [-13.0, 0.0, 0.0], id),
+        ("finger_middle_0_R", 2, [-3.5, 0.0, 0.0], id),
+        ("finger_index_0_R", 2, [-3.4, 1.0, 0.0], id),
+        ("finger_pinky_0_R", 2, [-3.0, -1.2, 0.0], id),
+        ("finger_thumb_0_R", 2, [-1.0, 1.0, -1.0], id),
+    ]);
+    let frame = |elbow: [f32; 4], hand: [f32; 4]| vec![(id, [0.0f32; 3]), (elbow, [-14.0, 0.0, 0.0]), (hand, [-13.0, 0.0, 0.0]),
+        (id, [-3.5, 0.0, 0.0]), (id, [-3.4, 1.0, 0.0]), (id, [-3.0, -1.2, 0.0]), (id, [-1.0, 1.0, -1.0])];
+    let rest = frame(elbow_bind, id);
+    let stock = nm_clip(SKEL, &[rest.clone(), frame(about([0.0, 0.0, 1.0], 90.0), about([0.0, 1.0, 0.0], 20.0))], false);
+    let g = base("6861", &[(CLIP, 1), ("test/arm.vnmskel_c", 2)]);
+    let fake = Fake { files: HashMap::from([(CLIP.into(), stock.clone()), ("test/arm.vnmskel_c".into(), rig.clone())]), ..Default::default() };
+    let check = |data| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, data)], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT });
+    let m172 = |data| check(data).into_iter().filter(|f| f.code == "M172").map(|f| f.message).collect::<Vec<_>>();
+    assert!(m172(stock.clone()).is_empty());
+    // the elbow bent further about its hinge and the wrist within reach: nothing
+    assert!(m172(nm_clip(SKEL, &[rest.clone(), frame(about([0.0, 0.0, 1.0], 120.0), about([0.0, 1.0, 0.0], -40.0))], false)).is_empty());
+    // the elbow twisted 30 degrees about the forearm: off its hinge
+    let twisted = nm_clip(SKEL, &[rest.clone(), frame(qmul_f(elbow_bind, about([1.0, 0.0, 0.0], 30.0)), id)], false);
+    let found = m172(twisted);
+    assert!(found.len() == 1 && found[0].contains("'arm_lower_R'") && found[0].contains("off its hinge") && found[0].contains("frame 1"), "{found:?}");
+    // the wrist bent 60 degrees toward the thumb (about the palm's normal, toward +Y): past a wrist's reach
+    let found = m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([0.0, 0.0, -1.0], 60.0))], false));
+    assert!(found.iter().any(|m| m.contains("'hand_R'") && m.contains("toward the thumb")), "{found:?}");
+    // turned 150 degrees by the forearm: past it too
+    let found = m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([1.0, 0.0, 0.0], 150.0))], false));
+    assert!(found.iter().any(|m| m.contains("'hand_R'") && m.contains("turned")), "{found:?}");
+    // an additive clip is not judged
+    assert!(m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([1.0, 0.0, 0.0], 150.0))], true)).is_empty());
+}
+
+fn qmul_f(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
+    [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx, aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
 }
 
 #[test]

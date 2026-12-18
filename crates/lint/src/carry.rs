@@ -702,6 +702,193 @@ pub(super) fn finger_backbends(ours: &Value, stock: &Value, read: &dyn Fn(&str) 
     analyze().unwrap_or_default()
 }
 
+/// M172: the wrists, elbows and knees of a replacement clip, against what a body does and what the stock clip at the
+/// same path already does. A hand placed in the world by IK takes whatever turn is left over at the wrist, and a
+/// shortest-arc IK leaves the elbow twisted off its hinge; nothing in the compiler stops either.
+///
+/// An elbow or knee (`arm_lower_*`, `leg_lower_*`) turns about one axis: the axis of its reference rotation (Valve's
+/// bind pose bends both about it), or the stock clip's largest turn when the reference is nearly straight. Turning off
+/// that axis is the joint twisting or bending sideways. A wrist (`hand_*`) is read in the hand's own frame, taken from
+/// the reference pose of its fingers' first joints: its length toward the middle finger, the knuckle line from the
+/// little finger to the index, and the palm on the thumb's side. Flexion is about the knuckle line, deviation about
+/// the palm's normal (toward the index, radial) and the forearm's turn about the hand's length. Each is reported
+/// past the larger of a relaxed body's reach and the stock clip's own at that frame, by a margin.
+pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    // degrees: what a relaxed wrist reaches (a little inside a clinic's active range), and how far an elbow or knee
+    // may turn off its hinge; MARGIN beyond the larger of these and the stock clip before a warning
+    const FLEXION: f64 = 75.0;
+    const EXTENSION: f64 = 65.0;
+    const RADIAL: f64 = 22.0;
+    const ULNAR: f64 = 35.0;
+    const TURN: f64 = 90.0;
+    const OFF_HINGE: f64 = 3.0;
+    const MARGIN: f64 = 10.0;
+    const MIN_HINGE: f64 = 10.0;
+
+    let analyze = || -> Option<Vec<String>> {
+        let skeleton = ours.get("m_skeleton")?.as_str()?;
+        if stock.get("m_skeleton")?.as_str()? != skeleton
+            || [ours, stock].iter().any(|clip| clip.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false))
+        {
+            return None;
+        }
+        let skel = read(&super::deep::compiled(skeleton))?;
+        let data = resource::kv3_block(&skel, b"DATA")?.ok()?;
+        let names: Vec<String> = data.get("m_boneIDs")?.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+        let parents: Vec<i64> = data.get("m_parentIndices")?.numbers().iter().map(|&x| x as i64).collect();
+        let bind: Vec<Pose> = data.get("m_parentSpaceReferencePose")?.as_array().iter().map(|t| Pose::from_reference(&t.numbers())).collect();
+        if names.len() != bind.len() || parents.len() != bind.len()
+            || [ours, stock].iter().any(|clip| clip.get("m_trackCompressionSettings").map(Value::as_array).unwrap_or(&[]).len() != names.len())
+        {
+            return None;
+        }
+        // the reference pose in model space
+        let mut model: Vec<Option<([f64; 4], V)>> = vec![None; names.len()];
+        fn place(i: usize, parents: &[i64], bind: &[Pose], model: &mut Vec<Option<([f64; 4], V)>>, depth: usize) -> Option<([f64; 4], V)> {
+            if let Some(m) = model[i] {
+                return Some(m);
+            }
+            let p = bind[i];
+            let m = match parents[i] {
+                j if j >= 0 && (j as usize) < bind.len() && depth < 512 => {
+                    let (q, o) = place(j as usize, parents, bind, model, depth + 1)?;
+                    (qmul(q, p.rot), add(o, rotate(q, p.pos)))
+                }
+                _ => (p.rot, p.pos),
+            };
+            model[i] = Some(m);
+            Some(m)
+        }
+        let index = |n: &str| names.iter().position(|x| x.eq_ignore_ascii_case(n));
+        let unit = |v: V| { let l = norm(v).max(1e-12); v.map(|x| x / l) };
+        let cross = |a: V, b: V| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        enum Joint { Hinge(V), Wrist { length: V, flex: V, radial: V } }
+        // a hinge's axis: its reference turn, or where the reference is nearly straight the stock clip's largest turn
+        let hinges: Vec<(usize, String)> = ["L", "R"].iter().flat_map(|side| ["arm_lower", "leg_lower"].map(|k| format!("{k}_{side}")))
+            .filter_map(|n| index(&n).map(|i| (i, n))).collect();
+        let mut peak: HashMap<usize, V> = HashMap::new();
+        visit_clip_poses(stock, |_, i, pose| {
+            if hinges.iter().any(|(h, _)| *h == i) {
+                let d = rotation_delta(bind[i], pose);
+                let e = peak.entry(i).or_insert([0.0; 3]);
+                if norm(d) > norm(*e) {
+                    *e = d;
+                }
+            }
+        }).ok()?;
+        let mut joints: Vec<(usize, String, Joint)> = Vec::new();
+        for (i, name) in hinges {
+            let axis = rotation_delta(Pose::IDENTITY, bind[i]);
+            let stock_turn = peak.get(&i).copied().unwrap_or([0.0; 3]);
+            if norm(axis) >= MIN_HINGE {
+                joints.push((i, name, Joint::Hinge(unit(axis))));
+            } else if norm(stock_turn) >= 2.0 * MIN_HINGE {
+                joints.push((i, name, Joint::Hinge(unit(stock_turn))));
+            }
+        }
+        for side in ["L", "R"] {
+            let finger = |f: &str| index(&format!("finger_{f}_0_{side}"));
+            if let (Some(h), Some(m), Some(ix), Some(px), Some(th)) = (index(&format!("hand_{side}")), finger("middle"), finger("index"), finger("pinky"), finger("thumb")) {
+                let (hq, hp) = place(h, &parents, &bind, &mut model, 0)?;
+                let inv = [-hq[0], -hq[1], -hq[2], hq[3]];
+                let local = |j: usize, model: &mut Vec<Option<([f64; 4], V)>>| place(j, &parents, &bind, model, 0).map(|(_, p)| rotate(inv, sub(p, hp)));
+                let length = unit(local(m, &mut model)?);
+                let across = sub(local(ix, &mut model)?, local(px, &mut model)?);
+                let across = unit(sub(across, length.map(|x| x * dot(across, length))));
+                let mut palm = cross(length, across);
+                if dot(local(th, &mut model)?, palm) < 0.0 {
+                    palm = palm.map(|x| -x);
+                }
+                // flexion turns the fingers toward the palm, radial deviation toward the index
+                joints.push((h, format!("hand_{side}"), Joint::Wrist { length, flex: cross(length, palm), radial: cross(length, across) }));
+            }
+        }
+        if joints.is_empty() {
+            return None;
+        }
+        // (off the hinge) or (flexion, radial, turn) of a local rotation
+        let measure = |j: &Joint, bind: Pose, pose: Pose| -> [f64; 3] {
+            let [x, y, z, w] = bind.rot;
+            match j {
+                Joint::Hinge(axis) => {
+                    // the bind turn is about the hinge too, so what is off it is off in either frame
+                    let (_, swing) = swing_twist(qmul([-x, -y, -z, w], pose.rot), *axis);
+                    [norm(swing), 0.0, 0.0]
+                }
+                Joint::Wrist { length, flex, radial } => {
+                    let (twist, swing) = swing_twist(qmul([-x, -y, -z, w], pose.rot), *length);
+                    [dot(swing, *flex), dot(swing, *radial), twist]
+                }
+            }
+        };
+        let mut stock_at: HashMap<(usize, usize), [f64; 3]> = HashMap::new();
+        let wanted: HashMap<usize, usize> = joints.iter().enumerate().map(|(k, (i, _, _))| (*i, k)).collect();
+        visit_clip_poses(stock, |frame, i, pose| {
+            if let Some(&k) = wanted.get(&i) {
+                stock_at.insert((k, frame), measure(&joints[k].2, bind[i], pose));
+            }
+        }).ok()?;
+        // the stock clip's furthest, for a replacement with more frames than it
+        let mut stock_max: HashMap<usize, [f64; 6]> = HashMap::new();
+        for ((k, _), m) in &stock_at {
+            let e = stock_max.entry(*k).or_insert([0.0; 6]);
+            for (a, v) in m.iter().enumerate() {
+                e[2 * a] = e[2 * a].max(*v);
+                e[2 * a + 1] = e[2 * a + 1].max(-*v);
+            }
+        }
+        // per joint and measure, the worst: (over, degrees, stock, frame)
+        let mut worst: BTreeMap<(usize, &'static str), (f64, f64, f64, usize)> = BTreeMap::new();
+        visit_clip_poses(ours, |frame, i, pose| {
+            let Some(&k) = wanted.get(&i) else { return };
+            let m = measure(&joints[k].2, bind[i], pose);
+            let s = stock_at.get(&(k, frame)).copied();
+            let sm = stock_max.get(&k).copied().unwrap_or([0.0; 6]);
+            let stock_of = |a: usize, sign: f64| s.map_or(if sign > 0.0 { sm[2 * a] } else { sm[2 * a + 1] }, |s| sign * s[a]).max(0.0);
+            let checks: &[(&'static str, usize, f64, f64)] = match joints[k].2 {
+                Joint::Hinge(_) => &[("off its hinge", 0, 1.0, OFF_HINGE)],
+                Joint::Wrist { .. } => &[("flexed", 0, 1.0, FLEXION), ("bent back", 0, -1.0, EXTENSION), ("bent toward the thumb", 1, 1.0, RADIAL),
+                                         ("bent toward the little finger", 1, -1.0, ULNAR), ("turned", 2, 1.0, TURN), ("turned", 2, -1.0, TURN)],
+            };
+            for &(what, a, sign, limit) in checks {
+                let deg = sign * m[a];
+                let st = stock_of(a, sign);
+                let over = deg - limit.max(st) - MARGIN;
+                if over > 0.0 && worst.get(&(k, what)).is_none_or(|w| over > w.0) {
+                    worst.insert((k, what), (over, deg, st, frame));
+                }
+            }
+        }).ok()?;
+        Some(worst.into_iter().map(|((k, what), (_, deg, st, frame))| {
+            let name = &joints[k].1;
+            match joints[k].2 {
+                Joint::Hinge(_) => format!("'{name}' turns {deg:.0} degrees off its hinge at frame {frame} (zero-based; the stock clip {st:.0}): the joint twists or bends sideways"),
+                Joint::Wrist { .. } => format!("'{name}' is {what} {deg:.0} degrees at frame {frame} (zero-based; the stock clip {st:.0}): past what a wrist does"),
+            }
+        }).collect())
+    };
+    analyze().unwrap_or_default()
+}
+
+/// Split a rotation into its turn about `axis` (degrees) and the swing left over (a rotation vector, degrees).
+fn swing_twist(q: [f64; 4], axis: V) -> (f64, V) {
+    let q = if q[3] < 0.0 { q.map(|x| -x) } else { q };
+    let along = q[0] * axis[0] + q[1] * axis[1] + q[2] * axis[2];
+    let t = [axis[0] * along, axis[1] * along, axis[2] * along, q[3]];
+    let tl = t.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let t = if tl > 1e-12 { t.map(|x| x / tl) } else { [0.0, 0.0, 0.0, 1.0] };
+    let mut s = qmul(q, [-t[0], -t[1], -t[2], t[3]]);
+    if s[3] < 0.0 {
+        s = s.map(|x| -x);
+    }
+    let sv = [s[0], s[1], s[2]];
+    let sl = norm(sv);
+    let ang = 2.0 * sl.atan2(s[3]).to_degrees();
+    let twist = 2.0 * (t[0] * axis[0] + t[1] * axis[1] + t[2] * axis[2]).atan2(t[3]).to_degrees();
+    (twist, if sl > 1e-12 { sv.map(|x| x / sl * ang) } else { [0.0; 3] })
+}
+
 fn project(delta: V, axis: V) -> f64 {
     delta.iter().zip(axis).map(|(d, a)| d * a).sum()
 }
