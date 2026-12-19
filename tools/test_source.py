@@ -24,6 +24,14 @@ def png(color):
     return buf.getvalue()
 
 
+def webp_loop(colors=("red", "blue", "green"), size=(64, 40)):
+    buf = io.BytesIO()
+    frames = [Image.new("RGB", size, c) for c in colors]
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=[400] + [80] * (len(frames) - 1),
+                   loop=0, quality=80)
+    return buf.getvalue()
+
+
 class Source(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="magician-source-")
@@ -444,6 +452,76 @@ class Source(unittest.TestCase):
                     f.write(png("green"))
             r = self.run_source(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "pictures": bad}]))
             self.assertNotEqual(r.returncode, 0, bad)
+
+    def test_a_moving_picture_is_served_as_itself_with_its_still_beside_it(self):
+        if not Image:
+            self.skipTest("needs Pillow")
+        z = self.bundle()
+        loop = webp_loop()
+        with open(os.path.join(self.d, "cover.webp"), "wb") as f:
+            f.write(loop)
+        with open(os.path.join(self.d, "detail.png"), "wb") as f:
+            f.write(png("blue"))
+        pics = [{"image": "cover.webp", "made": "blender"}, {"image": "detail.png", "made": "game"}]
+        self.ok(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z, "pictures": pics}]))
+        listing = self.doc("mods", "test-skin.json")
+        self.assertEqual([u.rsplit("/", 1)[1] for u in listing["images"]], ["cover.webp", "detail.jpg"],
+                         "DMM gets the loop itself and plays it")
+        with open(os.path.join(self.out, "media", "test-skin", "cover.webp"), "rb") as f:
+            self.assertEqual(f.read(), loop, "a loop is served byte for byte, never re-encoded")
+        with Image.open(os.path.join(self.out, "media", "test-skin", "cover.jpg")) as still:
+            self.assertEqual((still.format, still.size), ("JPEG", (64, 40)))
+            self.assertGreater(still.getpixel((32, 20))[0], 200, "the still is the first frame")
+        page = self.text("test-skin", "index.html")
+        self.assertIn('<picture><source srcset="../media/test-skin/cover.jpg" media="(prefers-reduced-motion: reduce)">'
+                      '<img src="../media/test-skin/cover.webp"', page)
+        self.assertIn('data-still="../media/test-skin/cover.jpg"><img src="../media/test-skin/cover.jpg"', page,
+                      "the thumbnail is the still; the stage plays the loop")
+        self.assertIn('<meta property="og:image" content="https://example.github.io/skins/media/test-skin/cover.jpg">',
+                      page, "link previews get a still")
+        front = self.text("index.html")
+        self.assertIn('<source srcset="media/test-skin/cover.jpg" media="(prefers-reduced-motion: reduce)">', front)
+        manifest = self.text(source.MANIFEST).splitlines()
+        self.assertIn("media/test-skin/cover.webp", manifest)
+        self.assertIn("media/test-skin/cover.jpg", manifest)
+
+    def test_a_webp_picture_must_move_and_fit_what_dmm_fetches(self):
+        if not Image:
+            self.skipTest("needs Pillow")
+        z = self.bundle()
+        still = io.BytesIO()
+        Image.new("RGB", (64, 40), "red").save(still, "WEBP")
+        big = webp_loop(size=(2000, 1000))
+        for name, data, says in (("still.webp", still.getvalue(), "is not an animated WebP"),
+                                 ("wide.webp", big, "at most 1920 px")):
+            with open(os.path.join(self.d, name), "wb") as f:
+                f.write(data)
+            r = self.run_source(self.source(z, mods=[{"bundle": "package/bundle.json", "zip": z,
+                                                      "pictures": [{"image": name, "made": "blender"}]}]))
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn(says, r.stderr + r.stdout)
+        self.assertTrue(source.animated_webp(webp_loop()))
+        self.assertFalse(source.animated_webp(still.getvalue()))
+        self.assertFalse(source.animated_webp(png("red")))
+
+    def test_a_see_through_icon_keeps_its_corners_as_a_png(self):
+        if not Image:
+            self.skipTest("needs Pillow")
+        z = self.bundle()
+        round_icon = Image.new("RGBA", (150, 150), (0, 0, 0, 0))
+        round_icon.paste((255, 140, 0, 255), (25, 25, 125, 125))
+        with open(os.path.join(self.d, "icon.png"), "wb") as f:
+            round_icon.save(f, "PNG")
+        self.ok(self.source(z, icon="icon.png"))
+        self.assertEqual(self.doc("dmm-source.json")["iconUrl"], "./media/icon.png")
+        with Image.open(os.path.join(self.out, "media", "icon.png")) as im:
+            self.assertEqual(im.convert("RGBA").getpixel((0, 0))[3], 0, "the corner stays see-through")
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "media", "icon.jpg")), "the old address keeps working")
+        self.assertIn('<link rel="icon" href="media/icon.png">', self.text("index.html"))
+        with open(os.path.join(self.d, "icon.png"), "wb") as f:
+            f.write(png("red"))
+        self.ok(self.source(z, icon="icon.png"))
+        self.assertEqual(self.doc("dmm-source.json")["iconUrl"], "./media/icon.jpg", "an opaque icon stays a JPEG")
 
     def test_pictures_that_do_not_say_get_no_badge_and_a_number_run_reads_as_one(self):
         self.assertEqual(source.pictures_line([("blender", False), ("game", False), ("game", False), ("game", False),

@@ -49,6 +49,15 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - Bursts are written by a background encoder below normal priority, so the game is not kept waiting while PNGs are
   compressed; a session waits for them before it reads a scenario's frames. Contact sheets are three times faster
   and cut several at once.
+- **A mod source's pictures can move.** A listing picture, a bundle preview or an upcoming card's image may be an
+  animated WebP (at most 2 MiB, DMM's limit per picture, and 1920 px). It is served byte for byte, never re-encoded,
+  with a JPEG of its first frame beside it. DMM plays it on the card, the mod's page and its source directory; the
+  pages play it too, show the still to people who asked their system for less motion, use the still for link
+  previews, and show stills in the thumbnail row so only the picked picture moves.
+- A source icon with see-through pixels is also written as a PNG, and the descriptor and pages name it, so a round
+  icon keeps its corners on DMM's dark cards instead of a white or black square. `icon.jpg` stays written.
+- The mod-source reference says what DMM shows today, read from its code: the source directory, how a source gets
+  listed there and re-checked (a publisher's ping), and the picture formats and sizes DMM takes.
 
 ## 0.7.1 (2026-12-11)
 

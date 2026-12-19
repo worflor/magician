@@ -35,7 +35,9 @@ is where the folder is served (`--base-url` overrides it). Each mod is a `bundle
 wrote (`zip`, or `bundle_dir` and the zip is found beside it). `sections` are README sections copied into the
 listing's description (default none); `preselect` ticks optional mods by default; `pictures`
 (`[{image, made, edited}]`) are the listing's own pictures, shown on its page and in DMM in place of the bundle's
-previews, so new pictures need no new release and DMM offers no update for them. Optional keys:
+previews, so new pictures need no new release and DMM offers no update for them. A picture is a JPEG, a PNG, or an
+animated WebP (at most 2 MiB and 1920 px), which is served as itself beside a JPEG of its first frame: DMM and the
+pages play it, and link previews and people who asked their system for less motion get the still. Optional keys:
 `downloads_url` (default `base_url` + `files/`; may hold `{id}` and `{version}`), `media_url`, `download_origins`,
 `icon`, `description` (one plain line up to 300 characters, which DMM's source directory shows under the name), `homepage`, `taxonomy` (a copy of `https://deadlockmods.app/v1/taxonomy.json`, to check hero and content-type
 ids). The full list is at the top of `tools/source.py`.
@@ -177,14 +179,23 @@ swaps the big picture when a thumbnail is clicked.
 
 ## What DMM shows of a source
 
-Read from DMM's code at commit `d0c8f78`, the 2.4.0 line.
+Read from DMM's code at commit `7634a34` (December 2026).
 
-- The source is an entry in the Mods Store's source menu beside GameBanana, with its `iconUrl` (a raster image up to
-  128 KiB; the tool writes `icon` as a 256 px JPEG) and `name`. Nothing else of the descriptor is shown: there is no
-  description, banner, colour or link for a source.
-- A card is the first image, the title, the author and `updatedAt`. Only the first four `images` are fetched; the
-  first is also the wide banner of the mod's page, cropped hard top and bottom, so lead with a picture that survives
-  a letterbox. Listings appear in catalog order; there is no sorting, featuring or hero filter for a source.
+- The source is an entry in the Mods Store's source menu beside GameBanana, with its `iconUrl` (a PNG, JPEG, WebP or
+  GIF up to 128 KiB; the tool writes `icon` as a 256 px JPEG, or a PNG when it has see-through pixels, so a round icon
+  keeps its corners on DMM's dark cards) and `name`. There is no banner, colour, font or theme for a source.
+- DMM's source directory (the Mod Sources page) lists public sources players can add with one click: a card with the
+  icon, name, `description` (two lines), the first picture of the first three listings that are not NSFW, in catalog
+  order, the mod count, and how many players added it. A source gets there when a player adds it with "Suggest to the
+  directory" ticked, or when its publisher pings `POST https://api.deadlockmods.app/api/v2/source-directory/ping`
+  with `{"descriptorUrl": ...}` (unauthenticated, rate-limited; it also queues a re-check, which otherwise comes every
+  six hours). Listing there needs a sha256 and size on every artifact, `isNsfw` on every listing and DMM's taxonomy
+  ids, all of which this tool writes. A moderator's approval adds a Verified badge.
+- A card is the first image, the title, the author and `updatedAt`. Only the first four `images` are fetched, each
+  up to 2 MiB, as PNG, JPEG, WebP or GIF, and shown as a plain image, so an animated WebP plays on the card, on the
+  mod's page and in the directory. The first is also the wide banner of the mod's page, cropped hard top and bottom,
+  so lead with a picture that survives a letterbox. Listings appear in catalog order; there is no sorting, featuring
+  or hero filter for a source.
 - The description is Markdown (GitHub flavour) with links; images and HTML in it are dropped. No video, donation
   links, author pages, download counts, likes or comments: those are GameBanana's.
 - An update is any change of release id or `contentRevision`. DMM looks every five minutes while it is open, for

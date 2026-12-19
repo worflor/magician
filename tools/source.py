@@ -12,7 +12,8 @@ on any static host (GitHub Pages is the worked case):
     catalog.json            one page, every listing, a snapshotId that changes whenever anything listed changes
     mods/<id>.json          the full listing: metadata, images and the current release with its artifact and plan
     mods/<id>/releases.json release history, newest first (kept across runs: earlier releases are read back)
-    media/<id>/*.jpg        the bundle's previews, as JPEG under the protocol's 2 MiB per image
+    media/<id>/*.jpg        the bundle's previews, as JPEG under the protocol's 2 MiB per image; an animated WebP is
+                            served as itself (*.webp, under 2 MiB, at most 1920 px) beside a JPEG of its first frame
     files/<zip>             the release zip, when downloads live on the same host (see downloads_url)
     index.html              the front page: the Add to Deadlock Mod Manager button, a card per mod, what is coming
     <id>/index.html         a page per mod: its pictures, Install with DMM, the description DMM shows, every release
@@ -31,7 +32,8 @@ folder: the builds its proof ledger, proofs.tsv beside it, proves the zip's own 
 re-prove after a game update shows without a new release; [proven] builds, which names no bytes, is not read)}].
 Optional: homepage (default base_url), downloads_url (default base_url + "files/"; may hold {id} and {version}, e.g.
 https://github.com/<user>/<repo>/releases/download/{id}-{version}/), media_url (default base_url + "media/"),
-download_origins (more origins artifacts may come from or redirect to), icon (an image; a 256 px square JPEG),
+download_origins (more origins artifacts may come from or redirect to), icon (an image; a 256 px square JPEG, and a PNG
+the descriptor names instead when the icon has see-through pixels, so a round icon keeps its corners),
 description (one plain sentence about the source, up to 300 characters: DMM's source directory shows it under the
 name, clamped to two lines),
 taxonomy (DMM's taxonomy.json, to check hero and content-type ids), dmm_url (the Get DMM link).
@@ -42,8 +44,9 @@ Mods page), "video" that it is a video of it, and the pages' structured data say
 are also a Videos section of the description. A bundle preview's made and edited (bundle.py) put a quiet badge on the
 picture saying how it was made ("In game", "Blender render"), so a player can tell the skin as it looks in their game
 from a staged picture; the description says it in one sentence for DMM, which shows pictures without badges.
-pictures [{image, made, edited}] (per mod): the listing's own pictures, shown on its page and in DMM in place of the
-bundle's previews, which stay in the zip and remain served at their original URLs. Changing listing pictures needs no new release and
+pictures [{image, made, edited}] (per mod): the listing's own pictures (JPEG, PNG, or an animated WebP, which DMM
+and the pages play; the pages show its first frame to people who asked for less motion, and link previews use it too),
+shown on its page and in DMM in place of the bundle's previews, which stay in the zip and remain served at their original URLs. Changing listing pictures needs no new release and
 DMM offers no update for it.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
 page {title, intro, css, head, header, footer, front}: the pages' own look. css is a stylesheet appended to the built-in
@@ -494,6 +497,76 @@ def jpeg(data, max_side, limit, square=False):
             die("an image does not fit its size limit even at 64 px")
 
 
+def icon_png(data):
+    """An icon with see-through pixels as a 256 px square PNG within DMM's icon limit; None for an opaque one."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(data))
+    if "A" not in im.getbands() and "transparency" not in im.info:
+        return None
+    im = im.convert("RGBA")
+    if im.getextrema()[3][0] == 255:
+        return None
+    s = min(im.size)
+    l, t = (im.size[0] - s) // 2, (im.size[1] - s) // 2
+    im = im.crop((l, t, l + s, t + s))
+    im.thumbnail((256, 256), Image.LANCZOS)
+    for colours in (None, 256, 128, 64):
+        cur = im if colours is None else im.quantize(colours, method=Image.Quantize.FASTOCTREE)
+        buf = io.BytesIO()
+        cur.save(buf, "PNG", optimize=True)
+        if buf.tell() <= MAX_ICON:
+            return buf.getvalue()
+    die("the icon does not fit DMM's icon limit as a PNG even at 64 colours")
+
+
+def animated_webp(data):
+    """Whether the bytes are an animated WebP: a RIFF WEBP whose VP8X header sets the animation flag."""
+    return (len(data) > 20 and data[:4] == b"RIFF" and data[8:12] == b"WEBP" and data[12:16] == b"VP8X"
+            and bool(data[20] & 0x02))
+
+
+def put_picture(tree, rel_stem, data, where, max_side=1920, target=MEDIA_TARGET):
+    """Writes a picture into the tree and returns (rel, size): the rel DMM and the pages show, and its pixel size.
+
+    A still becomes `<stem>.jpg` (jpeg). An animated WebP is served as itself, `<stem>.webp`, byte for byte, since it
+    was encoded for its size and re-encoding a loop loses more than a still; beside it goes `<stem>.jpg`, its first
+    frame, for what cannot move: link previews, and the pages' stand-in for people who asked for less motion. DMM plays
+    an animated WebP as the picture (its limit is 2 MiB a picture; it fetches four per listing on every refresh)."""
+    if not animated_webp(data):
+        jpg, size = jpeg(data, max_side, target)
+        tree.put(rel_stem + ".jpg", jpg)
+        return rel_stem + ".jpg", size
+    from PIL import Image
+    if len(data) > MAX_MEDIA:
+        die(f"{where}: an animated WebP of {len(data)} bytes is over DMM's {MAX_MEDIA} per picture; encode it smaller")
+    try:
+        im = Image.open(io.BytesIO(data))
+        size, frames = im.size, getattr(im, "n_frames", 1)
+    except Exception as ex:  # Pillow raises several kinds for a damaged file
+        die(f"{where}: not a WebP Pillow can read ({ex})")
+    if max(size) > max_side:
+        die(f"{where}: an animated WebP is {size[0]}x{size[1]}; encode it at most {max_side} px on the long side")
+    if frames < 2:
+        die(f"{where}: says it is animated and has one frame; save a still as JPEG or PNG")
+    tree.put(rel_stem + ".webp", data)
+    tree.put(rel_stem + ".jpg", jpeg(data, max_side, target)[0])
+    return rel_stem + ".webp", size
+
+
+def still_src(src):
+    """The still that stands in for a picture: an animated WebP's first frame, written beside it; a still is itself."""
+    return src[:-5] + ".jpg" if src.lower().endswith(".webp") else src
+
+
+def img_html(src, alt="", attrs=' loading="lazy"'):
+    """An <img>; for an animated picture, a <picture> that shows its still to people who asked for less motion."""
+    e = html.escape
+    i = f'<img src="{e(src)}" alt="{e(alt)}"{attrs}>'
+    if src == still_src(src):
+        return i
+    return f'<picture><source srcset="{e(still_src(src))}" media="(prefers-reduced-motion: reduce)">{i}</picture>'
+
+
 def site_name(url):
     host = urllib.parse.urlsplit(url).hostname or url
     return {"gamebanana.com": "GameBanana", "www.nexusmods.com": "Nexus Mods", "nexusmods.com": "Nexus Mods"}.get(host, host)
@@ -848,15 +921,14 @@ def main():
         legacy_previews = [(name, data, False) for name, data in b["legacy_previews"]]
         for name, data, listed in listed_previews + legacy_previews:
             stem = os.path.splitext(name)[0]
-            target = media_url + f"{b['id']}/{stem}.jpg"
+            target = media_url + f"{b['id']}/{stem}"
             if not re.fullmatch(r"[A-Za-z0-9._-]+", stem):
                 die(f"{b['id']}: preview {name!r} needs a plain name (letters, digits, . _ -)")
             if target.startswith(base_url):
-                rel = target[len(base_url):]
-                if not listed and rel in tree.files:
+                rel_stem = target[len(base_url):]
+                if not listed and (rel_stem + ".jpg" in tree.files or rel_stem + ".webp" in tree.files):
                     continue
-                jpg, size = jpeg(data, 1920, MEDIA_TARGET)
-                tree.put(rel, jpg)
+                rel, size = put_picture(tree, rel_stem, data, f"{b['id']}: {name}")
                 if listed:
                     image_rels.append(rel)
                     b["image_sizes"][rel] = size
@@ -938,11 +1010,11 @@ def main():
             ip = resolve(base, u["image"])
             if not os.path.isfile(ip):
                 die(f"upcoming image {ip} does not exist")
-            u["image_rel"] = f"media/{uid}/teaser.jpg" if uid else f"media/upcoming-{n + 1}.jpg"
-            if not (media_url + u["image_rel"][len("media/"):]).startswith(base_url):
+            rel_stem = f"media/{uid}/teaser" if uid else f"media/upcoming-{n + 1}"
+            if not (media_url + rel_stem[len("media/"):]).startswith(base_url):
                 die("an upcoming image is written into the tree, so media_url must be under base_url")
-            jpg, u["image_size"] = jpeg(open(ip, "rb").read(), 1920, MEDIA_TARGET)
-            tree.put(u["image_rel"], jpg)
+            u["image_rel"], u["image_size"] = put_picture(tree, rel_stem, open(ip, "rb").read(),
+                                                          f"upcoming {u['title']!r}")
             media.add(origin(base_url))
         where = f"upcoming {u['title']!r}"
         u["links"] = u.get("links", [])
@@ -1001,7 +1073,14 @@ def main():
         if not icon_target.startswith(base_url):
             die("the icon is written into the tree, so media_url must be under base_url")
         icon_rel = icon_target[len(base_url):]
-        tree.put(icon_rel, jpeg(open(ip, "rb").read(), 256, MAX_ICON, square=True)[0])
+        icon_data = open(ip, "rb").read()
+        tree.put(icon_rel, jpeg(icon_data, 256, MAX_ICON, square=True)[0])
+        clear = icon_png(icon_data)
+        if clear:
+            # A round or cut-out icon keeps its see-through corners: a JPEG would fill them in white or black on
+            # DMM's dark cards. icon.jpg stays written, so an address already handed out keeps working.
+            icon_rel = icon_rel[:-len(".jpg")] + ".png"
+            tree.put(icon_rel, clear)
         media.add(origin(icon_target))
 
     items = [{"id": l["id"], "title": l["title"], "availability": l["availability"], "isNsfw": l["isNsfw"],
@@ -1123,6 +1202,7 @@ PAGE_CSS = """
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--font); }
 img { max-width: 100%; height: auto; display: block; }
+picture { display: contents; }
 a { color: inherit; text-underline-offset: 0.2em; }
 a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .wrap { width: 100%; max-width: var(--width); margin-inline: auto; padding-inline: clamp(1rem, 4vw, 1.5rem); }
@@ -1221,6 +1301,8 @@ document.querySelectorAll('.gallery').forEach(function (g) {
     a.addEventListener('click', function (ev) {
       ev.preventDefault();
       img.src = a.href; img.alt = a.querySelector('img').alt; shot.href = a.href;
+      var still = shot.querySelector('source');
+      if (still) still.srcset = a.getAttribute('data-still') || a.href;
       if (made) {
         var label = a.getAttribute('data-made-label');
         made.textContent = label || ''; made.hidden = !label; made.setAttribute('data-made', a.getAttribute('data-made') || '');
@@ -1267,18 +1349,21 @@ def listing_pictures(pictures, base, lid):
     for n, p in enumerate(pictures):
         where = f"{lid}: pictures[{n}]"
         if not isinstance(p, dict) or not isinstance(p.get("image"), str):
-            die(f"{where} needs an image: a JPEG or PNG file")
+            die(f"{where} needs an image: a JPEG, PNG or animated WebP file")
         path = resolve(base, p["image"])
         name = os.path.basename(path)
-        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:jpe?g|png)", name, flags=re.I):
-            die(f"{where}: {name!r} needs a plain name (letters, digits, . _ -) ending .jpg or .png")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.(?:jpe?g|png|webp)", name, flags=re.I):
+            die(f"{where}: {name!r} needs a plain name (letters, digits, . _ -) ending .jpg, .png or .webp")
         if any(os.path.splitext(name)[0].lower() == os.path.splitext(o)[0].lower() for o, _ in out):
-            die(f"{where}: two pictures would both be media/{lid}/{os.path.splitext(name)[0]}.jpg")
+            die(f"{where}: two pictures would both be media/{lid}/{os.path.splitext(name)[0]}.*")
         if not os.path.isfile(path):
             die(f"{where}: no {path}")
         with open(path, "rb") as f:
             data = f.read()
-        if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n")):
+        if name.lower().endswith(".webp"):
+            if not animated_webp(data):
+                die(f"{where}: {name} is not an animated WebP; save a still as JPEG or PNG")
+        elif not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n")):
             die(f"{where}: {name} is not a JPEG or PNG")
         out.append((name, data))
         made.append(made_of(p, where))
@@ -1532,7 +1617,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
     cards = []
     for b, l, dl_url, image_rels, hero_name, history in entries:
         spec = b["spec"]
-        img = (f'<img src="{e(image_rels[0])}" alt="" loading="lazy">' + made_badge(b["made"][0])) if image_rels else ""
+        img = (img_html(image_rels[0]) + made_badge(b["made"][0])) if image_rels else ""
         cards.append(f"""
 <article class="card" id="{e(l['id'])}">
   <a class="card-shot" href="{e(l['id'])}/" tabindex="-1" aria-hidden="true">{img}</a>
@@ -1545,7 +1630,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
 </article>""")
     soon = []
     for u in upcoming:
-        img = (f'<img src="{e(u["image_rel"])}" alt="" loading="lazy">' + made_badge(u["made"])) if u.get("image_rel") else ""
+        img = (img_html(u["image_rel"]) + made_badge(u["made"])) if u.get("image_rel") else ""
         bits = " &middot; ".join(e(x) for x in (u.get("hero"), u.get("when")) if x)
         href = f"{u['id']}/" if u.get("page_rel") else None
         shot = (f'<a class="card-shot" href="{e(href)}" tabindex="-1" aria-hidden="true">{img}</a>' if href
@@ -1586,7 +1671,7 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
   <p class="small">{by_hand} Or download a zip: its README has the steps.</p>
   <code class="url">{e(desc_url)}</code>
 </section>"""
-    og = base_url + entries[0][3][0] if entries and entries[0][3] else None
+    og = base_url + still_src(entries[0][3][0]) if entries and entries[0][3] else None
     og_size = entries[0][0]["image_sizes"].get(entries[0][3][0]) if og else None
     ld = {"@context": "https://schema.org", "@type": "CollectionPage", "@id": base_url, "url": base_url, "name": title,
           "description": plain_text(intro), "inLanguage": "en",
@@ -1605,10 +1690,17 @@ def gallery_html(name, srcs, made):
     alt = lambda i: name + (f", picture {i + 1}" if len(srcs) > 1 else "") + (f", {made_words(made[i])}" if made[i] else "")
     tip = lambda i: (f' data-made="{made[i][0]}" data-made-label="{e(made_label(made[i]))}" title="{e(made_label(made[i]))}"'
                      if made[i] else "")
-    thumbs = "".join(f'<a href="{e(r)}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}><img src="{e(r)}" '
-                     f'alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(srcs))
+    # A moving picture's thumbnail is its still: the row stays calm and light, and the stage plays the one picked.
+    still = lambda r: f' data-still="{e(still_src(r))}"' if still_src(r) != r else ""
+    thumbs = "".join(f'<a href="{e(r)}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}{still(r)}>'
+                     f'<img src="{e(still_src(r))}" alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(srcs))
+    main = f'<img src="{e(srcs[0])}" alt="{e(alt(0))}">'
+    if any(still_src(r) != r for r in srcs):
+        # The stand-in for less motion is there whenever any picture moves, so the script can swap it with the shot.
+        main = (f'<picture><source srcset="{e(still_src(srcs[0]))}" media="(prefers-reduced-motion: reduce)">'
+                f'{main}</picture>')
     return (f'<figure class="gallery"><div class="stage"><a class="shot" href="{e(srcs[0])}">'
-            f'<img src="{e(srcs[0])}" alt="{e(alt(0))}"></a>{made_badge(made[0], hidden=any(made))}</div>'
+            f'{main}</a>{made_badge(made[0], hidden=any(made))}</div>'
             + (f'<div class="thumbs">{thumbs}</div>' if len(srcs) > 1 else "") + "</figure>")
 
 
@@ -1671,7 +1763,7 @@ Without it, download the zip: its README has the steps, by hand or by import.</p
   <dl class="facts"><dt>Download</dt><dd>{e(b['zip_name'])}, {b['size'] / 1e6:.1f} MB</dd>
   <dt>SHA-256</dt><dd><code>{e(b['sha256'])}</code></dd></dl>
 </section>"""
-    og = base_url + image_rels[0] if image_rels else None
+    og = base_url + still_src(image_rels[0]) if image_rels else None
     ld = mod_ld(src, base_url, desc_url, entry)
     return shell(f"{spec['name']} | {title}", plain_text(blurb_of(b)), f"{base_url}{l['id']}/", og, root, body, theme,
                  icon_rel, b["image_sizes"].get(image_rels[0]) if image_rels else None,
@@ -1709,7 +1801,7 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
     images = [(u["image_rel"], u["image_size"], u["made"])] if u.get("image_rel") else []
     ld = page_ld(src, base_url, url, u["title"], blurb, u.get("author"), u.get("tags"), images, u["links"],
                  creativeWorkStatus="Upcoming")
-    return shell(f"{u['title']} | {title}", blurb, url, base_url + u["image_rel"] if u.get("image_rel") else None, root,
+    return shell(f"{u['title']} | {title}", blurb, url, base_url + still_src(u["image_rel"]) if u.get("image_rel") else None, root,
                  body, theme, icon_rel, u.get("image_size"),
                  ("Deadlock Mod Manager listing", f"mods/{uid}.json") if u.get("in_manager") else None, ld)
 
