@@ -2,7 +2,7 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
-## Unreleased
+## 0.8.0 (2026-12-19)
 
 **Judgement changed in the lint rules (94 rules: M172 is new, M171 reads flexion from the hand). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
 
