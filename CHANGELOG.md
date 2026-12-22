@@ -2,9 +2,9 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
-## Unreleased
+## 0.9.0 (2026-12-22)
 
-**Judgement changed in the lint rules (95 rules: M154 is new). The grading rubric and the built-in policy are unchanged.**
+**Judgement changed in the lint rules (95 rules: M154 is new). The grading rubric and the built-in policy are unchanged.** Re-run `lint` on mods with a sheet read through a texture transform.
 
 - **New lint rule M154 texture-window-split (warning).** A `pbr.vfx` material that shows one cell of a sheet through
   a texture transform, with an offset that leaves the window across two cells, is reported with the offset that lands
@@ -20,7 +20,6 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A session refuses to film a mod that another one hides.** When a mod in a lower pak number holds the same files
   with other bytes, `session up` and `qa` stop before the launch, name it and give the `--without` that takes it out
   for the pass. `--as-installed` films the two together on purpose.
-
 - **`made: drawn` reads "Digitally illustrated".** The badge on the picture said "Drawn", which sounds like pencil and
   paper. The sentence under a listing says "a digital illustration"; the word in the manifest stays `drawn`.
 
