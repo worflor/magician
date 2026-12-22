@@ -165,6 +165,26 @@ class Focus(unittest.TestCase):
 
 
 class HeldButtons(Focus):
+    def test_a_console_that_draws_late_is_waited_for_and_not_toggled_shut(self):
+        con = C.Console.__new__(C.Console)
+        con.key, con.blind = "grave", None
+        clock, drawn, state = [0.0], [], [False]
+        saved = C.tap, C.time.time
+
+        def tap_late(name, hold=0.03):      # the panel changes on screen 1.5 s after its key
+            state[0] = not state[0]
+            drawn.append((clock[0] + 1.5, state[0]))
+        C.tap = tap_late
+        C.time.time = lambda: clock[0]
+        C.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+        C.console_open = lambda name=None: next((up for at, up in reversed(drawn) if at <= clock[0]), False)
+        try:
+            con.set_open(True)
+            clock[0] += 10
+            self.assertTrue(C.console_open(), "no second tap is on its way to shut it")
+        finally:
+            C.tap, C.time.time = saved
+
     def test_a_mouse_button_holds_like_a_key_and_is_let_go_when_the_script_ends(self):
         C.press("mouse1", False)
         C.HELD.update({"mouse1", "w"})

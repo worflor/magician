@@ -14,6 +14,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A slow machine no longer fails a filmed scenario.** A burst's frames take their names only once they are whole,
   and the wait for them gives up when no frame has been written for ten minutes, where it used to give up ten
   minutes in, mid-frame, on a machine that was still writing.
+- **A starved game's console is waited for.** Each press of the console key is a toggle, and four of them a second
+  apart opened and shut a panel that took longer than that to draw. The key is pressed again only once
+  it must have been lost.
 - **A session refuses to film a mod that another one hides.** When a mod in a lower pak number holds the same files
   with other bytes, `session up` and `qa` stop before the launch, name it and give the `--without` that takes it out
   for the pass. `--as-installed` films the two together on purpose.

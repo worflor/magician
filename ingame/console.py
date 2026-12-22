@@ -434,6 +434,8 @@ class Console:
                 ensure_focus()
         raise RuntimeError("commands do not reach the game's console (the probe never appeared in console.log)")
 
+    PANEL_WAITS = (4.0, 8.0, 12.0)     # seconds to watch for the panel after each tap of the console key
+
     def set_open(self, want):
         """Toggle until the console's on-screen state matches; a lost keypress otherwise desyncs every later
         command (typed text lands in the game, shots get the console panel in them)."""
@@ -443,15 +445,17 @@ class Console:
                 time.sleep(0.6)
                 self._track(want)
             return
-        for _ in range(4):
+        for patience in self.PANEL_WAITS:
             if console_open() == want:
                 return
             tap(self.key)
             # The panel animates in. A fixed 0.6 s after every toggle was most of a command's cost; the screen reads
             # it open after about 0.12 s, and keys typed from that moment on all arrived (2026-12-16, build 6913, 90
-            # lines). Watch for it, for up to the old wait and a little more, then tap again.
+            # lines). Watch for it, and tap again only when the key must have been lost: a tap is a toggle, and a
+            # game starved of the GPU by a render drew the panel later than a second, and four
+            # taps a second apart opened and shut it without ever being seen (2026-12-21).
             t = time.time()
-            while time.time() - t < 1.0:
+            while time.time() - t < patience:
                 time.sleep(0.02)
                 if console_open() == want:
                     return
