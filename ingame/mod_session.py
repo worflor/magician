@@ -240,6 +240,18 @@ def magician(*args):
     return r.returncode, r.stdout + r.stderr
 
 
+def magician_when_free(*args, patience=30.0, step=0.5):
+    """`magician` on a pak the game has only just let go of: Windows holds a closing process's files for a moment after it
+    is gone from the process list, and the answer then is "in use by another process" (os error 32). Asked again until
+    the file is free, `patience` seconds at most; any other failure is returned as it is."""
+    end = time.monotonic() + patience
+    while True:
+        rc, out = magician(*args)
+        if rc == 0 or "os error 32" not in out or time.monotonic() >= end:
+            return rc, out
+        time.sleep(step)
+
+
 def install_status():
     rc, out = magician("install", "--status")
     if rc != 0:
@@ -319,14 +331,14 @@ def restore_installs(st, holder):
     """Take out a --pak put into a free slot, put back every pak kept at `up` (as the same slot, for the same owner),
     then compare the status with before."""
     for slot in st.get("added", []):
-        rc, out = magician("uninstall", slot, "--holder", holder)
+        rc, out = magician_when_free("uninstall", slot, "--holder", holder)
         say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"uninstall rc {rc}"))
     for r in st.get("restore", []):
         # a --pak put over a slot another mod held is this session's own install: take it out before the kept copy goes back
         if any(x[0] == r["name"] and (x[1], x[2]) != (r["crc"], r["owner"]) for x in status_rows(install_status())):
-            rc, out = magician("uninstall", r["name"], "--holder", holder)
+            rc, out = magician_when_free("uninstall", r["name"], "--holder", holder)
             say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"uninstall rc {rc}"))
-        rc, out = magician("install", r["copy"], "--as", r["name"], "--mod", r["owner"], "--holder", holder)
+        rc, out = magician_when_free("install", r["copy"], "--as", r["name"], "--mod", r["owner"], "--holder", holder)
         say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"rc {rc}"))
     want = {(n, c, o) for n, c, o, _ in status_rows(st["installed_before"])}
     have = {(n, c, o) for n, c, o, _ in status_rows(install_status())}

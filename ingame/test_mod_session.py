@@ -338,6 +338,17 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(self.st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
 
+    def test_a_pak_the_closing_game_still_holds_is_asked_for_again(self):
+        busy = (1, "magician: pak17_dir.vpk: The process cannot access the file (os error 32)")
+        with patch.object(S, "magician", side_effect=[busy, busy, (0, "removed")]) as m:
+            self.assertEqual(S.magician_when_free("uninstall", "pak17_dir.vpk", step=0), (0, "removed"))
+            self.assertEqual(m.call_count, 3)
+        with patch.object(S, "magician", return_value=busy):
+            self.assertEqual(S.magician_when_free("uninstall", "x", patience=0), busy, "patience is bounded")
+        with patch.object(S, "magician", return_value=(1, "lint failed")) as m:
+            self.assertEqual(S.magician_when_free("install", "x")[0], 1)
+            self.assertEqual(m.call_count, 1, "another failure is not asked again")
+
     def test_another_mods_paks_come_out_for_the_pass_and_go_back(self):
         # a weapon filmed over vanilla while an outfit for its hero is installed: `up --without example_skin --restore`
         rows = S.status_rows(self.st["installed_before"])
