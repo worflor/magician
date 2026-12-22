@@ -14,6 +14,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **M083 is right about `C_OP_RenderMaterialProxy`.** It can tint the hero it is attached to; its material variables and
   its override material are the parts that do nothing.
 - **A mod's second game session waits for its first** instead of joining it and filming over it.
+- **A session no longer waits ten minutes on a frame encoder that was stopped** when Windows had given its process number
+  to something else.
 
 ## 0.9.1 (2026-12-22)
 

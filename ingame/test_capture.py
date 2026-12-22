@@ -57,6 +57,14 @@ class Encoding(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("died", problems[0])
 
+    def test_a_dead_encoders_pid_given_to_another_process_does_not_pass_for_it(self):
+        marker = os.path.join(self.dir, capture.ENCODING + "x")
+        with open(marker, "w") as f:
+            f.write(f"{os.getpid()} 1000.000")   # alive, but started long after that encoder did
+        ok, problems = capture.wait_encoded(self.dir, timeout=30)
+        self.assertFalse(ok)
+        self.assertIn("died", problems[0])
+
     def test_no_frames_skips_shots_and_keeps_a_bursts_time(self):
         os.environ["MAGICIAN_NO_FRAMES"] = "1"
         try:

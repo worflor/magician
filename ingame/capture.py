@@ -99,7 +99,7 @@ def encode_later(out_dir, frames, w, h, step):
     """Hand the grabbed frames to an encoder process and return at once: the game is not kept waiting while PNGs are
     compressed (a 14-frame full-size burst was about 3 s of it). The frames go to a spool file in the temp folder,
     the encoder runs below normal priority, and a `.encoding-<id>` marker (made before the encoder starts, holding its
-    pid once it runs) sits in the burst's folder until every frame is written; `wait_encoded` waits for it.
+    pid and start time once it runs) sits in the burst's folder until every frame is written; `wait_encoded` waits for it.
     MAGICIAN_SYNC_ENCODE=1 encodes in place, as before."""
     import tempfile
     token = f"{os.getpid()}-{time.time_ns()}"
@@ -116,7 +116,7 @@ def encode_later(out_dir, frames, w, h, step):
                          creationflags=flags, close_fds=True)
     try:   # the pid goes in only while the marker is there: an encoder already done has removed it
         fd = os.open(marker, os.O_WRONLY | os.O_APPEND)
-        os.write(fd, str(p.pid).encode())
+        os.write(fd, f"{p.pid} {gameos.process_started(p.pid) or 0:.3f}".encode())
         os.close(fd)
     except FileNotFoundError:
         pass
@@ -143,17 +143,22 @@ def encode_spool(spool, out_dir, marker):
 
 
 def pending(root):
-    """Markers of bursts under `root` whose frames are still being written: [(marker path, encoder pid or 0)]."""
+    """Markers of bursts under `root` whose frames are still being written: [(marker path, encoder pid or 0, when it started
+    or None)]. The start time tells the encoder from a later process that was given a dead one's pid."""
     found = []
     for d, _, files in os.walk(root):
         for f in files:
             if f.startswith(ENCODING):
                 try:
                     with open(os.path.join(d, f), encoding="utf-8") as fh:
-                        pid = fh.read().strip()
+                        pid, _, started = fh.read().strip().partition(" ")
                 except OSError:
                     continue   # gone between the listing and the read: written
-                found.append((os.path.join(d, f), int(pid) if pid.isdigit() else 0))
+                try:
+                    started = float(started) or None
+                except ValueError:
+                    started = None
+                found.append((os.path.join(d, f), int(pid) if pid.isdigit() else 0, started))
     return found
 
 
@@ -171,18 +176,18 @@ def wait_encoded(root, timeout=600):
                     with open(os.path.join(d, "encode_failed.txt"), encoding="utf-8") as f:
                         failed += [f"{d}: {line.strip()}" for line in f if line.strip()]
             return not failed, failed
-        dead = [(m, pid) for m, pid in left if pid and not gameos.process_alive(pid)]
+        dead = [(m, pid) for m, pid, started in left if pid and not gameos.process_alive(pid, started)]
         if dead:
             time.sleep(0.3)   # it may have finished between the two looks
             dead = [(m, pid) for m, pid in dead if os.path.exists(m)]
             if dead:
                 return False, [f"{os.path.dirname(m)}: the encoder (pid {pid}) died before writing every frame"
                                for m, pid in dead]
-        now = sum(f.endswith(".png") for m, _ in left for f in os.listdir(os.path.dirname(m)))
+        now = sum(f.endswith(".png") for m, _, _ in left for f in os.listdir(os.path.dirname(m)))
         if now != written:
             end, written = time.time() + timeout, now
         if time.time() > end:
-            return False, [f"{os.path.dirname(m)}: no frame written for {timeout} s" for m, _ in left]
+            return False, [f"{os.path.dirname(m)}: no frame written for {timeout} s" for m, _, _ in left]
         time.sleep(0.2)
 
 
