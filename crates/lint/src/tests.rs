@@ -49,7 +49,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M160", "M170", "M171", "M172",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M160", "M170", "M171", "M172",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -1898,6 +1898,35 @@ fn m081_reads_the_radius_an_initializer_writes() {
     // the true catch: the same smoke drawn at up to 80 is twice Valve's size
     let big = deep::particle_profile(&smoke("", 80.0));
     assert!(deep::particle_energy(&big, &valve, &policy::DEFAULT).iter().any(|m| m.contains("radius 80")), "{:?}", deep::particle_energy(&big, &valve, &policy::DEFAULT));
+}
+
+#[test]
+fn m154_a_one_cell_window_left_across_two_cells() {
+    let g = game();
+    let mat = |scale: &str, offset: &str, on: u8, driven: bool| {
+        let dynamic = if driven { "m_dynamicParams = [ { m_name = \"g_vAlbedoTexcoordOffset1\" m_value = #[00 01 02 03] } ]" } else { "" };
+        res_kv(&[], &[(b"DATA", kv(&format!("{{ m_shaderName = \"pbr.vfx\" m_intParams = [ {{ m_name = \"F_ENABLE_TEXTURE_TRANSFORMS\" m_nValue = {on} }} ] m_vectorParams = [ {{ m_name = \"g_vAlbedoTexcoordScale1\" m_value = [ {scale}, 0.0, 0.0 ] }}, {{ m_name = \"g_vAlbedoTexcoordOffset1\" m_value = [ {offset}, 0.0, 0.0 ] }} ] {dynamic} }}")))])
+    };
+    let found = |scale: &str, offset: &str, on: u8, driven: bool| run_game(vec![file("materials/x/tube.vmat_c", mat(scale, offset, on, driven))], &g, &Fake::default()).into_iter().filter(|f| f.code == "M154").collect::<Vec<_>>();
+    // the light tube as it was: one of eight columns, moved by an expression from offset 0, so columns 3.5 to 4.5
+    let f = found("0.125, 1.0", "0.0, 0.0", 1, true);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].message.contains("one cell of 8 wide") && f[0].message.contains("-0.0625 is on a cell") && f[0].message.contains("an expression drives it"), "{}", f[0].message);
+    // a still window two whole columns along is half a column off as well
+    let f = found("0.125, 1.0", "0.25, 0.0", 1, false);
+    assert!(f.len() == 1 && !f[0].message.contains("an expression"), "{f:#?}");
+    // on a cell: the first column, and the fifth
+    assert!(found("0.125, 1.0", "-0.4375, 0.0", 1, true).is_empty());
+    assert!(found("0.125, 1.0", "0.0625, 0.0", 1, false).is_empty());
+    // Valve's own: a pattern stretched with no offset, one nudged by no whole cell, one stretched by half and scrolled
+    assert!(found("1.0, 0.25", "0.0, 0.0", 1, false).is_empty());
+    assert!(found("1.0, 0.1", "0.0, -0.294", 1, false).is_empty());
+    assert!(found("0.5, 2.0", "0.0, 0.0", 1, true).is_empty());
+    // an odd count sits on its middle cell at offset 0; a tile and a whole sheet have no cells; the feature off reads none of it
+    assert!(found("0.333333, 1.0", "0.0, 0.0", 1, true).is_empty());
+    assert!(found("4.0, 1.0", "1.0, 0.0", 1, true).is_empty());
+    assert!(found("1.0, 1.0", "0.3, 0.0", 1, true).is_empty());
+    assert!(found("0.125, 1.0", "0.0, 0.0", 0, true).is_empty());
 }
 
 #[test]

@@ -15,6 +15,40 @@ pub fn header(build: &str) -> String {
     format!("# magician material params build={build} rev=2")
 }
 
+/// Texture windows that show parts of two cells of their sheet (M154). `pbr.vfx` scales a sheet about its middle, so a
+/// window one cell of `n` wide (scale `1/n`) with no offset spans the middle of the sheet: with an even `n` it starts
+/// half a cell in. A stretched pattern has the same scale and no cells, so only a window someone aimed is judged: an
+/// offset of whole cells, or an expression that moves a window of three or more (Valve stretches and scrolls patterns by
+/// a half, a quarter and a tenth in ten materials of build 6916, none of them aimed at a cell).
+/// `(input, axis, n, offset, the nearest offset that lands on a cell)`.
+pub fn split_windows(m: &resource::material::Material) -> Vec<(String, char, u32, f64, f64)> {
+    let on = |f: &str| m.ints.iter().any(|(n, v)| n == f && *v != 0);
+    if !m.shader.eq_ignore_ascii_case("pbr.vfx") || !on("F_ENABLE_TEXTURE_TRANSFORMS") {
+        return Vec::new();
+    }
+    let vector = |name: &str| m.vectors.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+    let mut out = Vec::new();
+    for (name, scale) in &m.vectors {
+        let Some((input, layer)) = name.split_once("TexcoordScale") else { continue };
+        let offset_name = format!("{input}TexcoordOffset{layer}");
+        let offset = vector(&offset_name).unwrap_or([0.0; 4]);
+        for (i, axis) in ['u', 'v'].into_iter().enumerate() {
+            let n = (1.0 / scale[i]).round();
+            if !(2.0..=64.0).contains(&n) || (scale[i] * n - 1.0).abs() > 1e-3 {
+                continue; // a whole sheet, a tile, or no grid
+            }
+            let cell = (0.5 - 0.5 * scale[i] + offset[i]) * n;
+            let steps = offset[i] * n;
+            let aimed = steps.abs() > 0.5 && (steps - steps.round()).abs() < 0.01
+                || n >= 3.0 && m.dynamic.iter().any(|(d, _)| *d == offset_name);
+            if aimed && (cell - cell.round()).abs() > 0.05 {
+                out.push((offset_name.clone(), axis, n as u32, offset[i], offset[i] + (cell.floor() - cell) / n));
+            }
+        }
+    }
+    out
+}
+
 /// Every name a compiled material sets, with the kind it is stored as: `feature`, `int`, `float`, `vector`,
 /// `texture`, `dynamic`.
 pub fn names(m: &resource::material::Material) -> Vec<(&'static str, String)> {

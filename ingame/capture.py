@@ -49,15 +49,18 @@ def write_png(path, w, h, bgra):
 
 
 def write_png_rgb(path, w, h, rows):
-    """An 8-bit RGB PNG from `h` rows of `w*3` bytes each."""
+    """An 8-bit RGB PNG from `h` rows of `w*3` bytes each. It takes its name only once it is whole: a burst is read
+    while its encoder is still writing."""
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
 
     raw = b"".join(b"\x00" + bytes(r) for r in rows)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "wb") as f:
+    part = f"{path}.{os.getpid()}.part"
+    with open(part, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
                 + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+    os.replace(part, path)
 
 
 def no_frames():
@@ -156,8 +159,9 @@ def pending(root):
 
 def wait_encoded(root, timeout=600):
     """Wait until every burst under `root` is written. A marker whose encoder has died is reported, and so is one
-    still there at the timeout: (ok, [problems])."""
-    end = time.time() + timeout
+    whose burst gained no frame for `timeout` seconds: (ok, [problems]). A loaded machine writes slowly (15 s a
+    full-size frame with a compile and a render beside it), so it is the standstill that is timed, not the whole."""
+    end, written = time.time() + timeout, -1
     while True:
         left = pending(root)
         if not left:
@@ -174,8 +178,11 @@ def wait_encoded(root, timeout=600):
             if dead:
                 return False, [f"{os.path.dirname(m)}: the encoder (pid {pid}) died before writing every frame"
                                for m, pid in dead]
+        now = sum(f.endswith(".png") for m, _ in left for f in os.listdir(os.path.dirname(m)))
+        if now != written:
+            end, written = time.time() + timeout, now
         if time.time() > end:
-            return False, [f"{os.path.dirname(m)}: frames still being written after {timeout} s" for m, _ in left]
+            return False, [f"{os.path.dirname(m)}: no frame written for {timeout} s" for m, _ in left]
         time.sleep(0.2)
 
 

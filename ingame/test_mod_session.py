@@ -353,6 +353,21 @@ class InstallAndRestore(unittest.TestCase):
         rows = [("pak12_dir.vpk", "aa", "example_skin", "installed"), ("maps/ui/hero_prefabs/x.vpk", "bb", "example_scene", "installed")]
         self.assertEqual(S.sort_without(rows, ["example_skin", "example_scene", "gone"]), (["example_skin"], ["example_scene"], ["gone"]))
 
+    def test_a_lower_pak_of_another_mod_hides_ours(self):
+        rows = [("pak17_dir.vpk", "aa", "example_weapon", "installed"), ("pak12_dir.vpk", "bb", "example_skin", "installed"),
+                ("pak20_dir.vpk", "cc", "example_card", "installed"), ("maps/ui/hero_prefabs/x.vpk", "dd", "example_scene", "installed")]
+        held = {"pak17_dir.vpk": {"a": "1", "b": "2", "c": "3"}, "pak12_dir.vpk": {"a": "9", "b": "2", "z": "5"},
+                "pak20_dir.vpk": {"c": "8"}}
+        self.assertEqual(S.covered(rows, ["example_weapon"], held.__getitem__), [("example_skin", "pak12_dir.vpk", ["a"])],
+                         "the same bytes hide nothing, and neither does a higher number")
+        self.assertEqual(S.covered(rows, ["example_weapon", "example_skin"], held.__getitem__), [], "a mod's own paks may stack")
+        self.assertEqual(S.covered(rows, ["example_skin"], held.__getitem__), [])
+        self.assertEqual(S.covered(rows, ["gone"], held.__getitem__), [], "nothing of ours installed, nothing to hide")
+
+    def test_ls_rows(self):
+        text = "2 files\nmaterials/a b.vmat_c\t028eafd5\t6143\r\nmodels/x.vmdl_c\teff3ae2d\t10\n"
+        self.assertEqual(dict(S.LS_ROW.findall(text)), {"materials/a b.vmat_c": "028eafd5", "models/x.vmdl_c": "eff3ae2d"})
+
     def test_without_is_only_for_a_pass_that_puts_them_back(self):
         with self.assertRaises(S.Stop) as e:
             S.parse(["up", "--out", "x", "--without", "example_skin"])

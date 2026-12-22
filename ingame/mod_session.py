@@ -48,7 +48,8 @@ while an outfit for the same hero is installed, then again without it, over that
 nothing is installed: what is in the addons folder is what is filmed (listed in <out>/installed_before.txt). The
 mod's own paks ([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the
 installed bytes: when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing
-about them. `--as-installed` films what is installed anyway, and `up` says so.
+about them. A mod in a lower pak number that holds this mod's files with other bytes hides them, and `up` refuses the
+same way, naming it for `--without`. `--as-installed` films what is installed anyway, and `up` says so.
 
 One game serves several mods when their heroes differ: `join` selects another mod's hero in a game a session holds,
 after putting back what the last pass may have left (bots, slow motion, the camera), and gives it its own pass
@@ -202,6 +203,32 @@ def not_installed(paks, rows, owners):
         if all(c != crc for _, c in held):
             out.append((p, crc, sorted(f"{n} {c}" for n, c in held)))
     return out
+
+
+LS_ROW = re.compile(r"^(\S.*?)\t([0-9a-f]{8})\t\d+\s*$", re.M)
+
+
+def covered(rows, owners, files):
+    """What other mods' paks hide of ours: the lowest pak number holding a file is the one the game reads. `files(slot)`
+    is a pak's {path: crc}. -> [(owner, slot, our files it hides)], a file of the same bytes not counted."""
+    paks = sorted((n, own) for n, _, own, _ in rows if re.fullmatch(r"pak\d\d_dir\.vpk", n))
+    held = {n: files(n) for n, _ in paks} if any(own in owners for _, own in paks) else {}
+    hidden = {}
+    for slot, own in paks:
+        if own not in owners:
+            continue
+        for path, crc in held[slot].items():
+            first = next((n, o) for n, o in paks if path in held[n])
+            if first[1] not in owners and held[first[0]][path] != crc:
+                hidden.setdefault((first[1], first[0]), []).append(path)
+    return [(o, n, sorted(p)) for (o, n), p in sorted(hidden.items())]
+
+
+def pak_files(slot):
+    rc, out = magician("ls", os.path.join(addons_dir(), slot))
+    if rc != 0:
+        raise Stop(1, f"magician ls {slot} failed: " + out.strip()[-300:])
+    return dict(LS_ROW.findall(out))
 
 
 def magician_exe():
@@ -450,6 +477,13 @@ def _up(st, o, mod):
     # what this pass films: the install after --pak, --vanilla and --without (installed_before is the state up found)
     st["installed_filmed"] = install_status()
     save(st)
+    hidden = [] if o.get("vanilla") else covered(status_rows(st["installed_filmed"]), st["owners"], pak_files)
+    for owner, slot, paths in hidden:
+        say(f"HIDDEN: {slot} ({owner}) wins {len(paths)} of this mod's files, so the game reads that mod's: {paths[0]}"
+            + (" ..." if len(paths) > 1 else ""))
+    if hidden and not o.get("as-installed"):
+        raise Stop(4, "this pass would film another mod's files. Take it out for the pass with --restore --without "
+                   + ",".join(dict.fromkeys(h[0] for h in hidden)) + ", or pass --as-installed to film the two together on purpose")
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
     game_map = None if o.get("menu") else (o.get("map") or mod["map"] or "new_player_basics")
     if game_map:

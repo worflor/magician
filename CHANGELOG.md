@@ -2,6 +2,22 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+**Judgement changed in the lint rules (95 rules: M154 is new). The grading rubric and the built-in policy are unchanged.**
+
+- **New lint rule M154 texture-window-split (warning).** A `pbr.vfx` material that shows one cell of a sheet through
+  a texture transform, with an offset that leaves the window across two cells, is reported with the offset that lands
+  on one. The shader scales a sheet about its middle, so the first of eight columns is at -0.4375, not 0. A light
+  tube showed half of one colour and half of its unlit column for months of passes. Only an aimed window is judged, an
+  offset of whole cells or one an expression moves, so all 4,601 of Valve's materials on 6916 are silent.
+- **A slow machine no longer fails a filmed scenario.** A burst's frames take their names only once they are whole,
+  and the wait for them gives up when no frame has been written for ten minutes, where it used to give up ten
+  minutes in, mid-frame, on a machine that was still writing.
+- **A session refuses to film a mod that another one hides.** When a mod in a lower pak number holds the same files
+  with other bytes, `session up` and `qa` stop before the launch, name it and give the `--without` that takes it out
+  for the pass. `--as-installed` films the two together on purpose.
+
 ## 0.8.0 (2026-12-19)
 
 **Judgement changed in the lint rules (94 rules: M172 is new, M171 reads flexion from the hand). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
