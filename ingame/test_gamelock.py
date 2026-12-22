@@ -26,6 +26,16 @@ class Lock(unittest.TestCase):
         self.assertTrue(g.acquire("pipeline-a", "lash_motion", path=self.path, running=lambda: True, say=print))
         self.assertEqual(g.read(self.path)["what"], "lash_motion")
 
+    def test_a_new_session_waits_for_a_live_one_of_the_same_name(self):
+        # 2026-12-22: a mod's second session, queued while its first was filming, took the seat as its own
+        self.assertTrue(self.take("mod-a"))
+        lock = dict(g.read(self.path), pid=os.getpid() + 1)
+        g._write(self.path, lock, exclusive=False)
+        self.assertFalse(self.take("mod-a", fresh=True, alive=lambda pid, started=None: True))
+        self.assertTrue(self.take("mod-a", alive=lambda pid, started=None: True), "a tool of the session itself joins it")
+        self.assertTrue(self.take("mod-a", fresh=True, alive=lambda pid, started=None: False), "one that crashed is taken over")
+        self.assertEqual(g.read(self.path)["pid"], os.getpid())
+
     def test_no_game_running_means_the_lock_is_stale(self):
         self.assertTrue(self.take("pipeline-a"))
         self.age_lock(g.FRESH_GRACE + 1)

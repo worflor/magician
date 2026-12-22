@@ -422,7 +422,7 @@ def up(o):
         gameos.steam_command()
     except gameos.Unsupported as e:
         raise Stop(2, f"can't launch the game on this machine: {e}")
-    if not gamelock.acquire(holder, f"session {mod['slug']}", float(o.get("wait", 1800)), launching=True, say=say):
+    if not gamelock.acquire(holder, f"session {mod['slug']}", float(o.get("wait", 1800)), launching=True, say=say, fresh=True):
         raise Stop(3, "the game seat is someone else's (see above)")
     st["held"] = True
     save(st)

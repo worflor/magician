@@ -140,10 +140,12 @@ def _write(path, lock, exclusive):
 
 
 def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_running,
-            say=print, poll=2.0, hold=0.0, alive=None):
+            say=print, poll=2.0, hold=0.0, alive=None, fresh=False):
     """True when `holder` now holds the game. False when someone else does (after waiting `wait` seconds).
     `hold`: the lock stays held for that many seconds even with no game running (a hand-back that closes the game
-    and then uninstalls a pak keeps the seat until it releases it)."""
+    and then uninstalls a pak keeps the seat until it releases it).
+    `fresh`: a session that starts from nothing. When the process that took the lock under the same name is still
+    running, that is another session of the same mod, still filming: it is waited for like anybody else's."""
     path = path or LOCK
     deadline = time.time() + wait
     said = 0.0
@@ -164,8 +166,10 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
                 return True
             except FileExistsError:
                 continue   # someone took it between our remove and write: look again
-        elif lock["holder"] == holder:
+        elif lock["holder"] == holder and not (fresh and isinstance(lock.get("pid"), int) and lock["pid"] != os.getpid() and (alive or process_alive)(lock["pid"])):
             lock.update({"what": what or lock.get("what", ""), "launching": launching})
+            if fresh:
+                lock["pid"] = os.getpid()
             if hold:
                 lock["busy_until"] = time.time() + hold
             _write(path, lock, exclusive=False)
