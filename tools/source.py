@@ -1783,8 +1783,8 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
     figure = gallery_html(u["title"], [root + u["image_rel"]], [u["made"]]) if u.get("image_rel") else ""
     links = links_html(u["links"])
     tagline = tagline_html(u.get("tagline"))
-    note = ("It is in the mod manager's store already, and installs from there the day it is out." if u.get("in_manager")
-            else "Add the source, and it shows up in the mod manager's store the day it is out.")
+    note = ("Adds every mod here. This one is listed already, and installs the day it is out." if u.get("in_manager")
+            else "Adds every mod here, and this one shows up the day it is out.")
     add = add_source_block(page, desc_url, src.get("dmm_url") or DMM_URL, note)
     body = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="{root}">&larr; {e(title)}</a></nav>
 <header class="top">
