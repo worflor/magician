@@ -94,6 +94,13 @@ class Stop(Exception):
         self.code = code
 
 
+# The game's log can hold any character, and a console or a log file on Windows takes only its own code page: what it
+# can't write is shown as `?`. A pass never stops over a line it wanted to print.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, 'reconfigure'):
+        _stream.reconfigure(errors='replace')
+
+
 def say(*a):
     print("session:", *a, flush=True)
 
