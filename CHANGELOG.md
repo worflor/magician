@@ -14,6 +14,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **New lint rule M157 recolour-not-drawn (warning).** A recolour of a material whose model is replaced by one that
   doesn't name it, found across paks as well as in one.
 - **A missing part of a split pak is named.** It said that the system could not find the file, and not which.
+- **`install --status` lists a shared path only when the copies differ.** Two mods with the same file, byte for byte, were
+  told that one of them does not show.
 - **`install` puts a split pak in whole.** It copied the list and left the parts behind, which is a mod that can't be
   read. It now joins the parts into one file, or refuses when one is missing.
 - **M051 no longer warns about a pak in numbered parts.** Valve's own are made that way.

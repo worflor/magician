@@ -3280,14 +3280,14 @@ fn cmd_install(args: &[String]) -> R {
         let who = |p: &str| ledger.iter().find(|r| r.name == p).map_or("not installed by magician".to_string(), |r| format!("for {}", r.owner));
         let (shared, unread) = install::collisions(&ip.addons());
         if shared.is_empty() {
-            say!("shared paths: none (no two installed paks hold the same file)");
+            say!("shared paths: none (no two installed paks hold different versions of a file)");
         }
         for c in &shared {
             let paks: Vec<String> = c.paks.iter().map(|p| format!("{p} ({})", who(p))).collect();
             let sample: Vec<&str> = c.paths.iter().take(3).map(String::as_str).collect();
             let more = if c.paths.len() > 3 { format!(" and {} more", c.paths.len() - 3) } else { String::new() };
             say!(
-                "shared paths: {} hold {} of the same paths ({}{more}): the game reads them from {}, the lowest number, and the others' copies do not show; move one with `--as`, or leave it if that is the order you want",
+                "shared paths: {} hold {} of the same paths with different bytes ({}{more}): the game reads them from {}, the lowest number, and the others' copies do not show; move one with `--as`, or leave it if that is the order you want",
                 paks.join(" and "),
                 c.paths.len(),
                 sample.join(", "),

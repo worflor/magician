@@ -280,9 +280,10 @@ pub fn is_pak_name(n: &str) -> bool {
     n.len() == 13 && n.starts_with("pak") && n.ends_with("_dir.vpk") && b[3].is_ascii_digit() && b[4].is_ascii_digit() && &n[3..5] != "00"
 }
 
-/// Paths that two or more installed paks both hold. The game mounts `addons/` as one search path and reads a path
+/// Paths that two or more installed paks both hold with different bytes. The game mounts `addons/` as one search path and reads a path
 /// from the pak with the lowest number, so each group's first pak wins and the others' copies of those paths are
-/// never seen. One group per set of paks, its paths sorted.
+/// never seen. Where every copy is the same it makes no difference which is read, so those paths are not here. One
+/// group per set of paks, its paths sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collision {
     /// The paks that share these paths, lowest number (the winner) first.
@@ -295,20 +296,24 @@ pub struct Collision {
 pub fn collisions(addons: &Path) -> (Vec<Collision>, Vec<String>) {
     let mut names: Vec<String> = std::fs::read_dir(addons).map(|d| d.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).filter(|n| is_pak_name(n)).collect()).unwrap_or_default();
     names.sort();
-    let mut by_path: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut by_path: std::collections::BTreeMap<String, Vec<(String, u32, u64)>> = Default::default();
     let mut unread = Vec::new();
     for n in &names {
         match vpk::Vpk::open(addons.join(n)) {
             Ok(v) => {
                 for e in &v.entries {
-                    by_path.entry(e.path.to_ascii_lowercase()).or_default().push(n.clone());
+                    by_path.entry(e.path.to_ascii_lowercase()).or_default().push((n.clone(), e.crc, e.size()));
                 }
             }
             Err(_) => unread.push(n.clone()),
         }
     }
     let mut groups: std::collections::BTreeMap<Vec<String>, Vec<String>> = Default::default();
-    for (p, mut paks) in by_path {
+    for (p, copies) in by_path {
+        if copies.iter().all(|c| (c.1, c.2) == (copies[0].1, copies[0].2)) {
+            continue;
+        }
+        let mut paks: Vec<String> = copies.into_iter().map(|c| c.0).collect();
         paks.dedup();
         if paks.len() >= 2 {
             groups.entry(paks).or_default().push(p);
@@ -1051,7 +1056,10 @@ mod tests {
         let (d, ip) = scratch("collisions");
         let a = ip.addons();
         std::fs::create_dir_all(&a).unwrap();
-        let put = |n: &str, paths: &[&str]| vpk::write(a.join(n), &paths.iter().map(|p| (p.to_string(), b"x".to_vec())).collect::<Vec<_>>()).unwrap();
+        let put = |n: &str, paths: &[&str]| vpk::write(a.join(n), &paths.iter().map(|p| (p.to_string(), if p.ends_with("logo.vsvg_c") { vec![1] } else { n.as_bytes().to_vec() })).collect::<Vec<_>>()).unwrap();
+        // the same bytes in both: no difference which is read
+        put("pak20_dir.vpk", &["panorama/images/logo.vsvg_c"]);
+        put("pak21_dir.vpk", &["panorama/images/logo.vsvg_c"]);
         put("pak10_dir.vpk", &["models/heroes_wip/lash/lash.vmdl_c", "models/heroes_wip/lash/materials/lash_body.vmat_c"]);
         put("pak12_dir.vpk", &["models/heroes_wip/lash/lash.vmdl_c", "models/heroes_wip/lash/materials/lash_body.vmat_c", "sounds/vo/lash/lash_select_01.vsnd_c"]);
         put("pak06_dir.vpk", &["sounds/vo/lash/lash_select_01.vsnd_c"]);
