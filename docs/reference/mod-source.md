@@ -109,7 +109,7 @@ say it is early says so in its description too.
 
 Every picture can say how it was made. A preview in `bundle.json` takes `made`, one of a closed list (`game` In game,
 `viewer` Source 2 Viewer, `tools` Workshop Tools, `sfm` Source Filmmaker, `blender` Blender render, `render` 3D
-render, `drawn` Drawn, `ai` AI-generated), and `edited: true` when it was retouched or put together from several. A
+render, `drawn` Digitally illustrated, `ai` AI-generated), and `edited: true` when it was retouched or put together from several. A
 picture an AI model changed is `ai`, whatever it started as. The pages show it as a small badge in the corner of the
 big picture and the card's cover (the gallery's script changes it with the picture), in each picture's alt text, and
 in the data. DMM shows the pictures with nothing on them, so the description carries one sentence: "How the pictures

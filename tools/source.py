@@ -1333,7 +1333,7 @@ MADE = {
     "sfm": ("Source Filmmaker", "a Source Filmmaker render", "Source Filmmaker renders", "digitalCreation"),
     "blender": ("Blender render", "a Blender render", "Blender renders", "digitalCreation"),
     "render": ("3D render", "a 3D render", "3D renders", "digitalCreation"),
-    "drawn": ("Drawn", "drawn", "drawn", "digitalCreation"),
+    "drawn": ("Digitally illustrated", "a digital illustration", "digital illustrations", "digitalCreation"),
     "ai": ("AI-generated", "AI-generated", "AI-generated", "trainedAlgorithmicMedia"),
 }
 IPTC_SOURCE = "http://cv.iptc.org/newscodes/digitalsourcetype/"

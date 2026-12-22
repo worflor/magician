@@ -21,6 +21,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   with other bytes, `session up` and `qa` stop before the launch, name it and give the `--without` that takes it out
   for the pass. `--as-installed` films the two together on purpose.
 
+- **`made: drawn` reads "Digitally illustrated".** The badge on the picture said "Drawn", which sounds like pencil and
+  paper. The sentence under a listing says "a digital illustration"; the word in the manifest stays `drawn`.
+
 ## 0.8.0 (2026-12-19)
 
 **Judgement changed in the lint rules (94 rules: M172 is new, M171 reads flexion from the hand). The grading rubric and the built-in policy are unchanged.** Re-run `lint --deep` on mods that replace clips.
