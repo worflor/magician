@@ -19,7 +19,7 @@ Hero-model materials (the ones the mod's hero model references), against Valve's
                        AO map: no occlusion in folds and linings (flat panels). Note.
   V07 transmissive     an opaque fabric material carrying the hero's skin transmissive colour (light through
                        thin skin): linings and folds glow lilac at grazing light. Note.
-  V08 outline-tint     g_vSolidOutlineTint differs from every Valve hero material. Note.
+  V08 outline-tint     g_vSolidOutlineTint1 differs from every Valve hero material. Note.
 
 Effect materials (on particles or props the mod ships):
   V20 particle-model-unlit  an opaque, lit pbr.vfx material drawn by a particle's C_OP_RenderModels without
@@ -90,7 +90,9 @@ def audit_hero(vpk, game, model):
     every_proxy = valve and all(flag(m, "F_USE_STATUS_EFFECTS_PROXY") for m in valve.values())
     npr_valve = vopaque and all(flag(m, "F_USE_NPR_LIGHTING") for m in vopaque.values())
     valve_illum = any(flag(m, "F_SELF_ILLUM") for m in vopaque.values())
-    valve_tints = {tuple(round(x, 3) for x in m["vec"].get("g_vSolidOutlineTint", [])) for m in valve.values()}
+    def outline_tint(m):  # build 6909 renamed the input: a pak compiled before it still has the old name
+        return tuple(round(x, 3) for x in m["vec"].get("g_vSolidOutlineTint1", m["vec"].get("g_vSolidOutlineTint", [])))
+    valve_tints = {outline_tint(m) for m in valve.values()}
     valve_ao = any(not m["tex"].get("g_tAmbientOcclusion", DEFAULT_AO).startswith(DEFAULT_AO) for m in vopaque.values())
     skin_trans = {tuple(round(x, 3) for x in m["vec"].get("TextureNprTramsissiveColor1", [0, 0, 0, 0])[:3]) for m in vopaque.values()}
     F = []
@@ -119,7 +121,7 @@ def audit_hero(vpk, game, model):
         fabric = re.search(r"cloth|lace|ribbon|satin|fabric|silk|velvet", p.split("/")[-1]) and p not in valve
         if not translucent and any(tr) and tr in skin_trans and fabric:
             add("V07", "note", p, "carries Valve's transmissive colour %s (light through thin skin/gear) on a fabric material" % (list(tr),))
-        tint = tuple(round(x, 3) for x in m["vec"].get("g_vSolidOutlineTint", []))
+        tint = outline_tint(m)
         if tint and valve_tints and tint not in valve_tints:
             add("V08", "note", p, "outline tint %s matches no Valve material on this model" % (list(tint),))
     return F, {"ours": sorted(ours), "valve": sorted(valve)}

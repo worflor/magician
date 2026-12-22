@@ -362,7 +362,7 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
                     lbl(j),
                     if wraps.len() > 1 { format!(" and {} other piece(s)", wraps.len() - 1) } else { String::new() }
                 ),
-                "Remove the shell and draw the line with the material's own outline: F_SOLID_COLOR_OUTLINE (Valve's hero materials set it), coloured by g_vSolidOutlineTint, and for a heavier line F_OVERRIDE_NPR_OUTLINE with g_flOverrideNprOutlineThickness",
+                "Remove the shell and draw the line with the material's own outline: F_SOLID_COLOR_OUTLINE (Valve's hero materials set it), coloured by g_vSolidOutlineTint1, and for a heavier line F_OVERRIDE_NPR_OUTLINE with g_flOverrideNprOutlineThickness1",
             ),
             None => (
                 ". The game culls them from outside and draws the far inner wall instead, lit from within: the piece reads hollow or flat black (Blender and Source 2 Viewer draw back faces, so they show it right)".to_string(),
