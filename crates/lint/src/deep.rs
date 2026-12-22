@@ -872,7 +872,7 @@ pub fn particle_class_problems(v: &Value, valve: &ParticleClasses) -> Vec<String
             } else if !home.is_empty() {
                 format!("{list}[{i}] is {c}, which Valve only uses in {}; here the game doesn't find it (not found while loading): it is skipped or crashes", home.join(", "))
             } else {
-                format!("{list}[{i}] is {c}: the game doesn't know this class (not found while loading); it will be skipped or crash")
+                format!("{list}[{i}] is {c}, which no Valve effect uses: a class the engine doesn't have is skipped or crashes, and one it has can still do nothing in Deadlock (C_OP_RenderMaterialProxy loads, and its writes to the hero are empty functions)")
             };
             out.push(msg);
         }

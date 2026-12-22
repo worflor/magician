@@ -720,7 +720,7 @@ fn m083_particle_class_in_the_wrong_list() {
     assert!(misplaced[0].message.contains("which Valve only uses in m_Initializers"), "{misplaced:?}");
 
     let unknown = run_game(vec![file(p, sys(r#"{ _class = "C_OP_MadeUpThing" }"#))], &g, &fake);
-    assert!(unknown[0].message.contains("the game doesn't know this class"), "{unknown:?}");
+    assert!(unknown[0].message.contains("which no Valve effect uses"), "{unknown:?}");
 
     let fine = run_game(vec![file(p, sys(r#"{ _class = "C_OP_Decay" }, { _class = "C_OP_BasicMovement" }"#))], &g, &fake);
     assert!(fine.is_empty(), "{fine:?}");
