@@ -355,7 +355,9 @@ pub fn cmd_init(args: &[String]) -> R {
         }
     }
     if addon_dir.is_none() && paks.is_empty() {
-        return Err(Stop::Usage(format!("no pak in {}: nothing to describe", sources.iter().map(|s| s.display().to_string()).collect::<Vec<_>>().join(", "))));
+        // what the archives did hold, and what is odd about it: a zip in a zip is why there is no pak
+        let held: String = from_lines.iter().map(|l| format!("\n  {l}")).collect();
+        return Err(Stop::Usage(format!("no pak in {}: nothing to describe{held}", sources.iter().map(|s| s.display().to_string()).collect::<Vec<_>>().join(", "))));
     }
     let (paks, left_out, pak_notes) = sort_paks(&paks)?;
     let mut left_lines = Vec::new();
