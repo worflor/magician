@@ -18,7 +18,7 @@ mod's build). Testing in it is invalid, so it is refused (exit 4) unless the cal
 its own instance, which binds it.
 
 Exit codes: 0 launched, 1 timed out, 2 this machine can't drive the game (said why), 3 someone else holds the game,
-4 a game it did not start is running.
+4 a game it did not start is running, 5 Steam has to verify or update the game first (which resets gameinfo.gi: install again).
 """
 import os
 import re
@@ -48,6 +48,12 @@ def log_tail(path, size=2 << 20):
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def steam_says(busy):
+    return ("STEAM FIRST: Steam has the game down as " + " and ".join(busy) + ". It checks the whole install before it starts the "
+            "game, and puts its own gameinfo.gi back, so mods stay off until the next `magician install`. Let it finish, "
+            "install again, then launch.")
 
 
 def started_game(t0, need_window):
@@ -109,6 +115,11 @@ def main(argv):
         return 2
     if not gamelock.acquire(holder, "launch", o["wait"], launching=True):
         return 3
+    busy = gamepaths.steam_busy()    # asked once the seat is ours: the last holder's game may be what flagged it
+    if busy:
+        gamelock.release(holder)
+        say(steam_says(busy))
+        return 5
     try:
         log = gamepaths.console_log()
     except LookupError as e:
@@ -152,6 +163,10 @@ def main(argv):
                     return 3
                 say(f"LAUNCHED after {t}s (pid {pid})")
                 return 0
+        if t % 30 == 0 and not gameos.game_pids() and (busy := gamepaths.steam_busy()):
+            gamelock.release(holder)
+            say(steam_says(busy))
+            return 5
     # A game this launch started but that never reached the menu is still ours: bind it and keep the seat, so its
     # stop (stop_game.py) is allowed and nobody launches beside it.
     pid = started_game(t0, need_window=False)

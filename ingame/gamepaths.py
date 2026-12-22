@@ -19,6 +19,7 @@ The config file is MAGICIAN_CONFIG, else %APPDATA%/magician/config.txt on Window
 prints the path, or exits 2 with the reason on stderr. Standard library only.
 """
 import os
+import re
 import sys
 
 
@@ -148,6 +149,24 @@ def build():
     except (OSError, LookupError):
         pass
     return None
+
+
+# appmanifest_1422450.acf's StateFlags: what Steam does before it will start the game again
+STEAM_BUSY = {2: "an update waiting", 32: "files missing", 128: "files corrupt", 256: "an update running", 1024: "an update started"}
+
+
+def steam_busy(manifest=None):
+    """What Steam still has to do to the game's files before it starts it, in words; [] when nothing (or it can't be
+    read). The game itself asks for "files corrupt" when a mod's file can't be read as what its path says (a picture
+    renamed to .vtex_c, seen on 6916): Steam then verifies the whole install and puts its own gameinfo.gi back, which
+    turns every mod off until the next `magician install`."""
+    try:
+        path = manifest or os.path.join(game(), "..", "..", "..", "appmanifest_1422450.acf")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            m = re.search(r'"StateFlags"\s+"(\d+)"', f.read())
+    except (OSError, LookupError):
+        return []
+    return [w for bit, w in STEAM_BUSY.items() if m and int(m[1]) & bit]
 
 
 def console_log():

@@ -48,7 +48,7 @@ Without `--pak` or `--vanilla` a session films what is installed, so `up` first 
 | `gameos.py` | What this machine's harness can do: processes, display backend, Steam (above). Tests: `python test_gameos.py`. |
 | `qa_run.ps1 -Mod <mod folder> [-Scenarios a,b] [-Wait]` | An older PowerShell entry point that runs `mod_session.py qa` (`magician session qa` is the same on any system), into a dated folder under `<reference>/work/<slug>/ingame/`. |
 
-Exit codes a script can act on: `launch.py` 0 launched, 1 timed out, 2 this machine can't drive the game (said why), 3 someone else holds the game, 4 a game it did not start is running; `console.py` 0 ok, 1 the run stopped (no game window, the probe got no answer, a `--wait-log` timed out), 2 this machine can't drive the game, 3 the game is held, or is not the one this holder launched; `stop_game.py` 0 stopped, 1 still running (the seat stays held), 3 not this holder's game; `mod_session.py` and `qa_run.ps1` as `mod_session.py --help` lists them.
+Exit codes a script can act on: `launch.py` 0 launched, 1 timed out, 2 this machine can't drive the game (said why), 3 someone else holds the game, 4 a game it did not start is running, 5 Steam has to verify or update the game first (it resets `gameinfo.gi`: `magician install` again before launching); `console.py` 0 ok, 1 the run stopped (no game window, the probe got no answer, a `--wait-log` timed out), 2 this machine can't drive the game, 3 the game is held, or is not the one this holder launched; `stop_game.py` 0 stopped, 1 still running (the seat stays held), 3 not this holder's game; `mod_session.py` and `qa_run.ps1` as `mod_session.py --help` lists them.
 
 ## One user of the game at a time
 

@@ -724,10 +724,13 @@ def down_state(st):
     holder = st["holder"]
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
     lock = gamelock.read()
-    if lock is None or lock["holder"] != holder:
+    pending = st.get("restore") or st.get("added")
+    # a launch that failed gave the seat back already (2026-12-22: Steam verifying the game): when nobody took it since,
+    # take it again, so the paks this session moved still go back
+    if (lock is None or lock["holder"] != holder) and not (pending and gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say)):
         st["held"] = False
         save(st)
-        if st.get("restore") or st.get("added"):
+        if pending:
             raise Stop(9, f"the seat is no longer {holder}'s: the kept paks in {os.path.join(st['out'], 'restore')} were NOT put back"
                        + (f", and {', '.join(st['added'])} was NOT taken out" if st.get("added") else ""))
         say("the seat is not this session's any more; nothing to stop")

@@ -338,6 +338,20 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(self.st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
 
+    def test_a_failed_launch_that_gave_the_seat_back_still_puts_the_paks_back(self):
+        rows = S.status_rows(self.st["installed_before"])
+        S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+        self.st.update(holder="drill", held=True)
+        with patch.object(S.gamelock, "read", return_value=None), patch.object(S.gamelock, "game_running", return_value=False), \
+                patch.object(S.gamelock, "acquire", return_value=False):
+            with self.assertRaisesRegex(S.Stop, "NOT put back"):
+                S.down_state(self.st)          # someone else took it: their game, so nothing is moved under it
+        with patch.object(S.gamelock, "read", return_value=None), patch.object(S.gamelock, "game_running", return_value=False), \
+                patch.object(S.gamelock, "acquire", return_value=True), patch.object(S.gamelock, "release", return_value=True), \
+                patch.object(S.gamelock, "bound_alive", return_value=False), patch.object(S.gamelock, "is_stale", return_value=True):
+            self.assertEqual(S.down_state(self.st), 0)
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
+
     def test_a_pak_the_closing_game_still_holds_is_asked_for_again(self):
         busy = (1, "magician: pak17_dir.vpk: The process cannot access the file (os error 32)")
         with patch.object(S, "magician", side_effect=[busy, busy, (0, "removed")]) as m:
