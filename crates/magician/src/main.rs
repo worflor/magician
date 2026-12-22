@@ -3314,8 +3314,13 @@ fn cmd_install(args: &[String]) -> R {
         game_seat(args)?;
         let content_paks: Vec<_> = plan.iter().filter(|(_, route, _)| matches!(route, install::Route::Pak(_))).map(|(p, _, _)| p.clone()).collect();
         let force = args.iter().any(|a| a == "--force");
-        if !content_paks.is_empty() && print_lint(&lint_group(&content_paks, args)?)? != ExitCode::SUCCESS && !force {
-            return Err(Stop::Refused("lint errors: not installing the archive group (use --force to override)".into()));
+        if !content_paks.is_empty() {
+            let run = lint_group(&content_paks, args)?;
+            let code = print_lint(&run)?;
+            refuse_fakes(&run)?;
+            if code != ExitCode::SUCCESS && !force {
+                return Err(Stop::Refused("lint errors: not installing the archive group (use --force to override)".into()));
+            }
         }
         for (src, route, _) in &plan {
             if let install::Route::UiScene(file) = route { install::validate_scene(src, file)?; }
@@ -3338,7 +3343,9 @@ fn cmd_install(args: &[String]) -> R {
     // resources: it is checked for being the hero's own scene instead.
     match &route {
         install::Route::Pak(slot) => {
-            let code = lint_vpk(&src, args)?;
+            let run = lint_run(&src, args)?;
+            let code = print_lint(&run)?;
+            refuse_fakes(&run)?;
             if code != ExitCode::SUCCESS && !force {
                 return Err(Stop::Refused("lint errors: not installing (use --force to override)".into()));
             }
@@ -3360,6 +3367,19 @@ fn cmd_install(args: &[String]) -> R {
     }
     say!("installed {} for {owner} (crc {}); lower pak numbers win collisions", done.dst.display(), done.crc);
     Ok(ExitCode::SUCCESS)
+}
+
+/// `--force` overrides a judgement, not this: a compiled file that is not one costs the player a verify of the whole game
+/// and every other mod until the search path is back, so it never goes in.
+fn refuse_fakes(run: &LintOut) -> Result<(), Stop> {
+    let fakes: Vec<&str> = run.r.kept.iter().filter(|f| f.code == "M021").filter_map(|f| f.path.as_deref()).collect();
+    match fakes.first() {
+        None => Ok(()),
+        Some(first) => Err(Stop::Refused(format!(
+            "not installing, with --force or without: {} file(s) named as compiled resources are not ones ({first}). The game takes one for a corrupt install, and Steam then verifies the whole game and resets gameinfo.gi, which switches every mod off",
+            fakes.len()
+        ))),
+    }
 }
 
 fn cmd_uninstall(args: &[String]) -> R {

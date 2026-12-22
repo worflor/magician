@@ -2,6 +2,19 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+**Judgement changed in the lint rules: M020 is a warning (it was an error).** Re-run `lint` on mods that failed on a checksum alone.
+
+- **`install` never lets a fake compiled file in, not even with `--force`.** A PNG renamed to `.vtex_c` made Steam verify
+  the whole game at the next launch, which puts gameinfo.gi back to Valve's and so switches every mod off. M021 now
+  says so too.
+- **M020 crc-mismatch says what the game does with a wrong checksum: nothing.** An icon whose stored checksum is wrong
+  loads and shows on 6916.
+- **M083 is right about `C_OP_RenderMaterialProxy`.** It can tint the hero it is attached to; its material variables and
+  its override material are the parts that do nothing.
+- **A mod's second game session waits for its first** instead of joining it and filming over it.
+
 ## 0.9.1 (2026-12-22)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.9.0.**
