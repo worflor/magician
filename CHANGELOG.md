@@ -2,6 +2,13 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## 0.9.1 (2026-12-22)
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.9.0.**
+
+- **`source build`: a coming-soon page says what its button does.** The button adds the whole source, so the line under
+  it now reads "Adds every mod here", then says whether this one is listed already or shows up the day it is out.
+
 ## 0.9.0 (2026-12-22)
 
 **Judgement changed in the lint rules (95 rules: M154 is new). The grading rubric and the built-in policy are unchanged.** Re-run `lint` on mods with a sheet read through a texture transform.
