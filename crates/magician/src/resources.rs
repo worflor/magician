@@ -88,15 +88,19 @@ impl View {
         ordered.sort_by_key(|path| slot(path));
         let mut view = Self { archives: Vec::new(), files: Vec::new(), providers: BTreeMap::new(), shadowed: Vec::new() };
         let mut unread = Vec::new();
+        let mut read = Vec::new();
         for path in ordered {
-            let files = match super::open(&path).and_then(|pak| ModFile::from_vpk(&pak).map_err(|e| format!("{}: {e}", path.display()))) {
-                Ok(files) => files,
-                Err(e) => { unread.push((path, e)); continue; }
-            };
-            let name = super::name_for_json(&path);
+            match super::open(&path).and_then(|pak| ModFile::from_vpk(&pak).map_err(|e| format!("{}: {e}", path.display()))) {
+                Ok(files) => read.push((super::name_for_json(&path), path, files)),
+                Err(e) => unread.push((path, e)),
+            }
+        }
+        let shared = lint::shared_paths(&read.iter().map(|(name, _, files)| (name.as_str(), files.as_slice())).collect::<Vec<_>>());
+        for (name, path, files) in read {
             let new = view.archives.len();
             let len = files.len();
-            let diagnostics = lint::archive_findings(&name, &files);
+            let mut diagnostics = lint::archive_findings(&name, &files);
+            diagnostics.extend(shared.iter().filter(|(at, _)| *at == new).map(|(_, f)| f.clone()));
             for f in files {
                 match view.providers.entry(f.path.clone()) {
                     std::collections::btree_map::Entry::Occupied(winner) => {

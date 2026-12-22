@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 pub struct Unpacked {
     pub vpks: Vec<PathBuf>,
     pub left: Vec<String>,
+    /// What a maker or a manager should know about the archive itself: an entry that leads outside its folder, a link,
+    /// a program, an archive in the archive, a gameinfo.gi. None of them is ever taken out.
+    pub notes: Vec<String>,
 }
 
 /// The largest member taken out: a VPK past this is not a mod, and a member that claims more is refused before it is read.
@@ -30,7 +33,39 @@ fn base(name: &str) -> &str {
 }
 
 fn is_vpk(name: &str) -> bool {
-    base(name).to_ascii_lowercase().ends_with(".vpk")
+    base(name).to_ascii_lowercase().ends_with(".vpk") && !is_mac_note(name)
+}
+
+/// What macOS puts beside a file in a zip: `__MACOSX/._pak01_dir.vpk` has a pak's name and holds the Finder's notes.
+fn is_mac_note(name: &str) -> bool {
+    base(name).starts_with("._") || name.split(['/', '\\']).any(|p| p == "__MACOSX")
+}
+
+/// What to say of an entry that is not a pak, by its name.
+fn note(name: &str) -> Option<String> {
+    let lower = base(name).to_ascii_lowercase();
+    let ends = |list: &[&str]| list.iter().any(|e| lower.ends_with(e));
+    let outside = name.starts_with(['/', '\\']) || name.get(1..2) == Some(":") || name.split(['/', '\\']).any(|p| p == "..");
+    let why = match () {
+        _ if outside => "leads outside the folder it is unpacked into: no tool writes such a name by accident",
+        _ if is_mac_note(name) => return None,
+        _ if ends(&[".zip", ".7z", ".rar"]) => "is an archive of its own: unpack it and give init that one, if the paks are in it",
+        _ if ends(&[".exe", ".bat", ".cmd", ".ps1", ".msi", ".scr", ".vbs", ".dll"]) => "is a program: a mod has no use for one",
+        _ if lower == "gameinfo.gi" => "is a file of the game's, which its updates change: an old copy can stop it from starting",
+        _ => return None,
+    };
+    Some(format!("{name} {why}"))
+}
+
+/// What a file that is not a zip is, by its first bytes.
+fn not_a_zip(d: &[u8]) -> String {
+    match d {
+        [0x34, 0x12, 0xAA, 0x55, ..] => "not a zip: it is a pak with the wrong extension, so rename it to pakNN_dir.vpk".into(),
+        [b'P', b'K', 3, 4, ..] => "not a whole zip: its list of files, which comes last, is missing, so the download stopped early".into(),
+        [b'7', b'z', 0xBC, 0xAF, ..] => "not a zip: it is a 7z with the wrong extension, so rename it to .7z".into(),
+        [b'R', b'a', b'r', b'!', ..] => "not a zip: it is a RAR with the wrong extension, so rename it to .rar".into(),
+        _ => "not a zip (no end of central directory)".into(),
+    }
 }
 
 /// Members of one name in two places would be written over each other: say which, and stop.
@@ -53,6 +88,11 @@ pub fn unpack_vpks(archive: &Path, into: &Path) -> Result<Unpacked, String> {
         one_of_each(&members.iter().map(|m| m.name.clone()).collect::<Vec<_>>())?;
         let mut out = Unpacked::default();
         for m in &members {
+            if m.link {
+                out.notes.push(format!("{} is a link, and a mod has no use for one", m.name));
+                continue;
+            }
+            out.notes.extend(note(&m.name));
             if m.name.ends_with('/') {
                 continue;
             }
@@ -80,6 +120,8 @@ pub(crate) struct Member {
     packed: u64,
     size: u64,
     local: u64,
+    /// Made on Unix, with the mode of a symbolic link.
+    link: bool,
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
@@ -93,7 +135,7 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
 pub(crate) fn zip_members(d: &[u8]) -> Result<Vec<Member>, String> {
     // The end record is in the last 64 KiB + 22 bytes (its comment is at most 64 KiB).
     let lo = d.len().saturating_sub(0xFFFF + 22);
-    let eocd = (lo..d.len().saturating_sub(21)).rev().find(|&i| u32_at(d, i) == Some(0x0605_4b50)).ok_or("not a zip (no end of central directory)")?;
+    let eocd = (lo..d.len().saturating_sub(21)).rev().find(|&i| u32_at(d, i) == Some(0x0605_4b50)).ok_or_else(|| not_a_zip(d))?;
     let count = u16_at(d, eocd + 10).ok_or("truncated end record")? as usize;
     let mut at = u32_at(d, eocd + 16).ok_or("truncated end record")? as usize;
     if count == 0xFFFF || at == 0xFFFF_FFFF {
@@ -116,7 +158,8 @@ pub(crate) fn zip_members(d: &[u8]) -> Result<Vec<Member>, String> {
         if flags & 1 != 0 && is_vpk(&name) {
             return Err(format!("{name} is encrypted: unpack it yourself"));
         }
-        out.push(Member { name, method, crc, packed, size, local });
+        let link = field(4)? >> 8 == 3 && word(38)? >> 28 == 0o12;
+        out.push(Member { name, method, crc, packed, size, local, link });
         at += 46 + name_len + extra_len + comment_len;
     }
     Ok(out)
@@ -168,7 +211,7 @@ fn with_bsdtar(archive: &Path, into: &Path) -> Result<Unpacked, String> {
     }
     let names: Vec<String> = listed.out.lines().map(str::to_string).filter(|n| !n.is_empty()).collect();
     one_of_each(&names)?;
-    let mut out = Unpacked { left: names.iter().filter(|n| !n.ends_with('/') && !is_vpk(n)).cloned().collect(), ..Default::default() };
+    let mut out = Unpacked { left: names.iter().filter(|n| !n.ends_with('/') && !is_vpk(n)).cloned().collect(), notes: names.iter().filter_map(|n| note(n)).collect(), ..Default::default() };
     let wanted: Vec<&String> = names.iter().filter(|n| is_vpk(n) && !n.ends_with('/')).collect();
     if wanted.is_empty() {
         return Ok(out);
@@ -286,6 +329,29 @@ pub(crate) mod tests {
         assert_eq!(unpack_vpks(&d.join("d.zip"), &into).unwrap().vpks, vec![into.join("escape.vpk")]);
         assert!(!d.join("escape.vpk").exists());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_a_mac_leaves_beside_a_pak_is_no_pak() {
+        let d = scratch("mac");
+        let into = d.join("out");
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(d.join("a.zip"), zip(&[("pak01_dir.vpk", b"1", false), ("__MACOSX/._pak01_dir.vpk", b"notes", false)])).unwrap();
+        let u = unpack_vpks(&d.join("a.zip"), &into).unwrap();
+        assert_eq!((u.vpks, u.notes), (vec![into.join("pak01_dir.vpk")], vec![]));
+        assert_eq!(std::fs::read(into.join("pak01_dir.vpk")).unwrap(), b"1");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_odd_entry_is_named_and_an_ordinary_one_is_not() {
+        for (name, says) in [("../../x.txt", "outside"), ("/x.txt", "outside"), ("C:/x.txt", "outside"), ("mod.zip", "archive of its own"), ("Install.EXE", "program"), ("citadel/gameinfo.gi", "the game's")] {
+            assert!(note(name).is_some_and(|n| n.contains(says)), "{name}: {:?}", note(name));
+        }
+        for name in ["readme.txt", "My Mod/preview.png", "a..b.txt", "addons/", "gameinfo.txt"] {
+            assert_eq!(note(name), None, "{name}");
+        }
+        assert!(not_a_zip(&[0x34, 0x12, 0xAA, 0x55, 2]).contains("a pak") && not_a_zip(b"PK\x03\x04rest").contains("stopped early"));
     }
 
     #[test]

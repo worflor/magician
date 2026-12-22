@@ -107,8 +107,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A replaced Panorama layout lacks an element id that Valve's layout at the same path has on this build: the mod's copy is of an older layout, and it masks Valve's new one. The game's code finds panels by id, so an id its client code names (read from the installed client library) is an error: the game stops at launch ('FATAL ERROR: Unable to find child', seen on 6880). An id the code does not name is a warning: Valve's scripts may still look it up. A layout that uses a panel type the game no longer registers (in neither Valve's layout nor the client or Panorama UI library) is an error too: the game cannot parse it, and a required layout such as hud.xml stops the game at launch ('FATAL ERROR: Unable to load layout file') and has Steam mark the install corrupt and verify it, which resets gameinfo.gi. Rebuild the layout from Valve's current file and apply the mod's change to it again." },
     Rule { code: "M050", name: "vpk-name", severity: Severity::Warn,
         in_game: "Addon VPKs are mounted as pakNN_dir.vpk (NN = 01..99, lowest wins). Other names are skipped by the addons search path and by mod managers' load-order logic." },
-    Rule { code: "M051", name: "vpk-chunked", severity: Severity::Warn,
-        in_game: "Data stored in chunk files (_000.vpk...) is easy to ship incomplete. Single-file VPKs are the safe form for addons." },
+    Rule { code: "M051", name: "vpk-chunked", severity: Severity::Info,
+        in_game: "The pak keeps its data in numbered parts beside it (pakNN_000.vpk). Valve's own paks are made that way and the game reads them. The parts have to travel with it and take its number when it is renamed, and a player who copies only the _dir file has a mod that does nothing. One file is simpler to ship, and `magician install` makes it one. A part that is missing is an error of its own: the pak can't be read." },
     Rule { code: "M052", name: "vpk-empty", severity: Severity::Error,
         in_game: "An empty VPK changes nothing." },
     Rule { code: "M013", name: "build-artifact", severity: Severity::Warn,
@@ -255,6 +255,12 @@ pub const RULES: &[Rule] = &[
         in_game: "A draw call at LOD0 has no material, the engine's error material, or a bare name with no folder that is no material in the mod or the game (a modelling tool's slot exported without one, a .001 duplicate): the game draws its error material there, the solid red or checkered piece the community pages report (UNVERIFIED here). None of Valve's hero models has one (6880); Valve's error and dev materials sit on effect models particles draw with their own material, and a draw Valve's model at the same path makes is not said." },
     Rule { code: "M154", name: "texture-window-split", severity: Severity::Warn,
         in_game: "A pbr material shows one cell of a sheet through a texture transform (a scale of 1/n), and its offset leaves the window across two cells: half of each is drawn. The shader scales a sheet about its middle, so the first cell of n is not at offset 0 but at -(n-1)/2n. Seen in game on 6897 and 6916: a light tube on an eight-column sheet, scale 0.125 and offset 0, drew half of its fourth column and half of its fifth. Only an aimed window is judged: an offset of whole cells, or an expression that moves a window of three cells or more. A pattern stretched to a fraction with no offset is Valve's own habit (ten materials on 6916), so a first cell left at offset 0 with nothing driving it is not seen. Where an expression drives the offset, the static value is what is judged: keep it on the cell the expression starts from, and take the same shift in the expression." },
+    Rule { code: "M155", name: "shared-path", severity: Severity::Warn,
+        in_game: "Two paks linted together hold the same path with different bytes. The game reads the one in the pak with the lower number, and the other is never drawn or heard (seen on 6916). When every path of the lower-numbered pak is one the other has as well, and the other has more, it is an add-on made for it (a second colour) and this is a note. The same bytes in both are not reported: whichever is read, the result is the same." },
+    Rule { code: "M156", name: "sound-events-not-loaded", severity: Severity::Warn,
+        in_game: "A sound event file that no manifest lists. The game loads the event files its soundevents/soundevents_manifest.vrman_c names, and those that the manifests in it name, so the events in this one do not exist: starting one plays nothing (seen on 6916 with soundevents/soundevents_addon.vsndevts_c, which other Source 2 games do load). Put the events into a file the game loads. Being in the game's own paks does not make a file loaded: Valve ships that one too, and 13 more in citadel that no manifest reaches." },
+    Rule { code: "M157", name: "recolour-not-drawn", severity: Severity::Warn,
+        in_game: "A replacement of one of Valve's materials that nothing draws any more. The model that drew it is replaced as well, by this mod or by one linted with it, and the new model names other materials; no other model or effect of the same heroes, abilities and items names it either. The material is never asked for, so the recolour does not show (seen on 6916). Needs the users index." },
     Rule { code: "M170", name: "compiled-by", severity: Severity::Info,
         in_game: "Which compiler built the mod's files: a compiled file's edit info names each compiler with a version it raises when what it writes changes, and the game's own files of each kind carry one version on a build (6880: models 3, clips 21, graphs 27, animation skeletons 14, particles 2, layouts 16, styles 11, sound events 11). Files of another version were built by an older compiler or kit, named where its effect is known (CSDK 12 compiles AnimGraph 2 files in an outdated form, the community pages say). A note, not a fault: whether the game reads an older version as it was made is UNVERIFIED." },
     Rule { code: "M171", name: "finger-hinge-backbend", severity: Severity::Warn,
@@ -278,10 +284,10 @@ pub const SEEN: &[&str] = &["on the hero", "effects, sound", "other heroes", "fr
 pub fn seen(code: &str) -> &'static str {
     let n: u32 = code.strip_prefix('M').and_then(|x| x.parse().ok()).unwrap_or(0);
     match n {
-        33 | 61..=65 | 72 | 81..=84 | 134 => "effects, sound",
+        33 | 61..=65 | 72 | 81..=84 | 134 | 156 => "effects, sound",
         90..=92 => "other heroes",
         120 | 122 | 123 | 127 | 128 | 146 => "frame cost",
-        1 | 2 | 10 | 20 | 21 | 30 | 32 | 40..=42 | 50..=52 | 70 | 71 | 170 => "loading",
+        1 | 2 | 10 | 20 | 21 | 30 | 32 | 40..=42 | 50..=52 | 70 | 71 | 155 | 170 => "loading",
         11..=13 | 31 | 60 | 100 | 144 => "the pak",
         _ => "on the hero",
     }
@@ -579,6 +585,51 @@ pub fn archive_findings(vpk_name: &str, files: &[ModFile]) -> Vec<Finding> {
         out.push(finding("M051", Some(&f.path), "data stored outside the _dir.vpk".into()));
     }
     out
+}
+
+/// M155: the paths two of `paks` hold with different bytes. The paks come in the order the game reads them, lowest number
+/// first; each finding comes with the place in `paks` of the one whose copy loses.
+pub fn shared_paths(paks: &[(&str, &[ModFile])]) -> Vec<(usize, Finding)> {
+    let mut out = Vec::new();
+    let mut held: HashMap<&str, (usize, &ModFile)> = HashMap::new();
+    let sets: Vec<HashSet<&str>> = paks.iter().map(|(_, files)| files.iter().map(|f| f.path.as_str()).collect()).collect();
+    for (at, (name, files)) in paks.iter().enumerate() {
+        for f in files.iter() {
+            let Some(&(winner, first)) = held.get(f.path.as_str()) else {
+                held.insert(&f.path, (at, f));
+                continue;
+            };
+            // a file the game never reads is no loss, and neither is the same file twice
+            if first.data == f.data || !f.path.ends_with("_c") {
+                continue;
+            }
+            let add_on = sets[winner].len() < sets[at].len() && sets[winner].is_subset(&sets[at]);
+            let wins = paks[winner].0;
+            let found = finding("M155", Some(&f.path), format!("{wins} has this file too, with other bytes, and its number is lower: the copy in {name} is never read"));
+            out.push((at, match add_on {
+                true => Finding { severity: Severity::Info, message: format!("{wins} replaces this file of {name}, and holds nothing {name} does not: an add-on for it"), ..found },
+                false => found,
+            }));
+        }
+    }
+    out
+}
+
+/// Every sound event file the game loads at its start: what its first manifest names, and what the manifests in that
+/// name. `read` gives a file as the game would see it, the mod's copy first. `None` when there is no manifest to read.
+fn loaded_events(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<HashSet<String>> {
+    let (mut listed, mut todo) = (HashSet::new(), vec!["soundevents/soundevents_manifest.vrman_c".to_string()]);
+    let mut any = false;
+    while let Some(m) = todo.pop() {
+        let Some(r) = read(&m).and_then(|d| resource::parse(&d).ok()) else { continue };
+        any = true;
+        for t in ref_targets(&r) {
+            if listed.insert(t.clone()) && t.ends_with(".vrman_c") {
+                todo.push(t);
+            }
+        }
+    }
+    any.then_some(listed)
 }
 
 pub fn lint(input: &Input) -> Vec<Finding> {
@@ -1320,6 +1371,16 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 out.push(finding("M091", None, format!("the {n} file(s) this mod replaces were not checked for other users (M090): {why}")));
             }
         }
+        // M156: sound events in a file nothing loads
+        let events: Vec<&str> = input.files.iter().map(|f| f.path.as_str()).filter(|p| p.starts_with("soundevents/") && p.ends_with(".vsndevts_c")).collect();
+        if !events.is_empty() {
+            let ours = |p: &str| input.files.iter().find(|f| f.path == p).map(|f| f.data.clone());
+            if let Some(loaded) = loaded_events(&|p| ours(p).or_else(|| g.read(p))) {
+                for p in events.into_iter().filter(|p| !loaded.contains(*p)) {
+                    out.push(finding("M156", Some(p), "no sound event manifest lists this file, so the game never loads its events: put them in a file it loads".into()));
+                }
+            }
+        }
         let users_of = |p: &str| {
             let mut u = g.users(p);
             u.sort();
@@ -1327,6 +1388,22 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             u
         };
         // the heroes this mod is about: those whose model it replaces, read from the users index
+        // M157: a material whose model is replaced by one that does not name it
+        let undrawn: Vec<(&str, &str)> = input.files.iter().map(|f| f.path.as_str()).filter(|p| p.ends_with(".vmat_c") && replaces(p)).filter_map(|p| {
+            let model = input.files.iter().find(|m| m.path.ends_with(".vmdl_c") && input.original_refs.get(&m.path).is_some_and(|r| r.iter().any(|t| t == p)))?;
+            let names = |d: &[u8]| resource::parse(d).is_ok_and(|r| ref_targets(&r).iter().any(|t| t == p));
+            if input.files.iter().any(|f| f.path.ends_with("_c") && names(&f.data)) {
+                return None;
+            }
+            let owners = users_of(p);
+            let shares = |q: &str| (q.ends_with(".vmdl_c") || q.ends_with(".vpcf_c")) && users_of(q).iter().any(|u| owners.contains(u));
+            let ours: HashSet<&str> = input.files.iter().map(|f| f.path.as_str()).collect();
+            let elsewhere = input.base.is_none_or(|b| b.files.keys().filter(|q| !ours.contains(q.as_str()) && shares(q)).any(|q| g.read(q).is_none_or(|d| names(&d))));
+            (!owners.is_empty() && !elsewhere).then_some((p, model.path.as_str()))
+        }).collect();
+        for (p, model) in undrawn {
+            out.push(finding("M157", Some(p), format!("'{model}' drew this material, and the model that replaces it names others: nothing asks for this file, so it does not show")));
+        }
         let only_hero = |p: &str| Some(users_of(p)).filter(|u| u.len() == 1 && u[0].starts_with("hero_")).and_then(|mut u| u.pop());
         let heroes: std::collections::BTreeSet<String> = input.files.iter().filter(|f| replaces(&f.path) && f.path.ends_with(".vmdl_c")).filter_map(|f| only_hero(&f.path)).collect();
         for f in &input.files {
@@ -1335,7 +1412,9 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 continue;
             }
             let users = users_of(p);
-            if users.len() >= 2 {
+            // an engine default with Valve's own pixels changes nothing for anyone, and M071 has said so
+            let same = p.starts_with("materials/default/") && g.read(p).is_some_and(|valve| same_picture(&f.data, &valve));
+            if users.len() >= 2 && !same {
                 let shown: Vec<&str> = users.iter().take(8).map(String::as_str).collect();
                 let more = if users.len() > 8 { format!(" and {} more", users.len() - 8) } else { String::new() };
                 out.push(finding("M090", Some(p), format!("used by {} owners: {}{more}", users.len(), shown.join(", "))));

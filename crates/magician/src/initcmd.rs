@@ -333,6 +333,7 @@ pub fn cmd_init(args: &[String]) -> R {
                 placed.len(),
                 if u.left.is_empty() { String::new() } else { format!("; left in it: {}", u.left.join(", ")) }
             ));
+            from_lines.extend(u.notes.iter().map(|n| format!("{label}: careful, {n}")));
             let chunks = placed.clone();
             for p in placed.into_iter().filter(|p| !is_chunk(p, &chunks)) {
                 origin.insert(p.clone(), format!("from {label}"));

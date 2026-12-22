@@ -254,6 +254,22 @@ impl Vpk {
         PathBuf::from(format!("{base}_{index:03}.vpk"))
     }
 
+    /// The file an entry's bytes are in: this one, or the numbered part beside it. A part that is not there is named,
+    /// since the system's own words ("cannot find the file") leave a reader looking for the pak.
+    fn part(&self, e: &Entry) -> Result<File> {
+        if e.is_inline() {
+            return Ok(File::open(&self.dir_path)?);
+        }
+        let path = self.chunk_path(e.archive_index);
+        File::open(&path).map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Error::Format(format!("{name} is missing: this pak is only the list, and {} is in that part of it", e.path))
+            }
+            _ => Error::Io(err),
+        })
+    }
+
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(e.preload.len());
         out.extend_from_slice(&e.preload);
@@ -263,8 +279,7 @@ impl Vpk {
             let f = match handles.entry(e.archive_index) {
                 std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => {
-                    let path = if e.is_inline() { self.dir_path.clone() } else { self.chunk_path(e.archive_index) };
-                    let f = File::open(&path)?;
+                    let f = self.part(e)?;
                     let len = f.metadata()?.len();
                     v.insert((f, len))
                 }
@@ -311,8 +326,7 @@ impl Vpk {
             let f = match handles.entry(e.archive_index) {
                 std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
                 std::collections::hash_map::Entry::Vacant(v) => {
-                    let path = if e.is_inline() { self.dir_path.clone() } else { self.chunk_path(e.archive_index) };
-                    let f = File::open(&path)?;
+                    let f = self.part(e)?;
                     let len = f.metadata()?.len();
                     v.insert((f, len))
                 }
@@ -397,6 +411,19 @@ pub fn fits_one_file(total: usize) -> Result<()> {
 /// Paths are written exactly as given; normalisation is the caller's (and the linter's) job.
 /// Output is deterministic: entries are sorted, so identical inputs give byte-identical archives.
 pub fn write(out: impl AsRef<Path>, files: &[(String, Vec<u8>)]) -> Result<()> {
+    // before the file is made, so a refusal leaves nothing behind
+    fits_one_file(files.iter().map(|f| f.1.len()).sum())?;
+    write_to(&mut File::create(out)?, files)
+}
+
+/// The bytes `write` writes.
+pub fn to_bytes(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    write_to(&mut out, files)?;
+    Ok(out)
+}
+
+fn write_to(f: &mut impl Write, files: &[(String, Vec<u8>)]) -> Result<()> {
     fits_one_file(files.iter().map(|f| f.1.len()).sum())?;
     // ext -> dir -> [(name, index into files)]
     let mut tree: BTreeMap<String, BTreeMap<String, Vec<(String, usize)>>> = BTreeMap::new();
@@ -431,7 +458,6 @@ pub fn write(out: impl AsRef<Path>, files: &[(String, Vec<u8>)]) -> Result<()> {
         t.push(0);
     }
     t.push(0);
-    let mut f = File::create(out)?;
     f.write_all(&SIGNATURE.to_le_bytes())?;
     f.write_all(&2u32.to_le_bytes())?;
     f.write_all(&(t.len() as u32).to_le_bytes())?;

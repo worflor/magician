@@ -4,7 +4,26 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-**Judgement changed in the lint rules: M020 is a warning (it was an error).** Re-run `lint` on mods that failed on a checksum alone.
+**Judgement changed in the lint rules (98 rules: M155, M156 and M157 are new; M020 is a warning, it was an error; M051 is a note, it was a warning).** Re-run `lint` on mods of more than one pak, on mods with sound events, and on mods that failed on a checksum alone.
+
+- **New lint rule M155 shared-path (warning).** Two paks linted together that hold one path with different bytes: the
+  lower number wins and the other copy is never read. It was a line of text no program could act on. The same bytes in
+  both are silent, and a pak whose every path the other has too is noted as an add-on made for it.
+- **New lint rule M156 sound-events-not-loaded (warning).** A sound event file that no manifest lists never loads, and
+  its events don't exist. `soundevents_addon`, which other Source 2 games load for mods, is one of them.
+- **New lint rule M157 recolour-not-drawn (warning).** A recolour of a material whose model is replaced by one that
+  doesn't name it, found across paks as well as in one.
+- **A missing part of a split pak is named.** It said that the system could not find the file, and not which.
+- **`install` puts a split pak in whole.** It copied the list and left the parts behind, which is a mod that can't be
+  read. It now joins the parts into one file, or refuses when one is missing.
+- **M051 no longer warns about a pak in numbered parts.** Valve's own are made that way.
+- **M090 is silent on an engine default that is the same as Valve's.** It warned about 259 users of a picture that
+  M071, in the same breath, called unchanged.
+- **`build` compiles layouts and style sheets.** An `.xml` or a `.css` under `panorama/` was counted as a file it doesn't
+  know and left out, without a word that the mod was missing its layout.
+- **`init` knows what a Mac leaves in a zip.** `__MACOSX/._pak01_dir.vpk` has a pak's name and is no pak. It also names
+  an entry that leads outside the folder, a link, a program, an archive in the archive and a gameinfo.gi, and says what
+  a file that calls itself a zip really is.
 
 - **`install` never lets a fake compiled file in, not even with `--force`.** A PNG renamed to `.vtex_c` made Steam verify
   the whole game at the next launch, which puts gameinfo.gi back to Valve's and so switches every mod off. M021 now

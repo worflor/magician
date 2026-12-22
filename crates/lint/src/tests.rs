@@ -49,7 +49,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M160", "M170", "M171", "M172",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M160", "M170", "M171", "M172",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -1481,6 +1481,67 @@ fn m082_particle_light_caps() {
     ];
     let f = run_game(files, &g, &fake);
     assert!(f.iter().any(|x| x.code == "M082" && x.message.contains("children")), "{f:?}");
+}
+
+#[test]
+fn m155_two_paks_with_one_path() {
+    let icon = "panorama/images/hud/abilities/lash/lash_death_slam_psd.vtex_c";
+    let (red, blue) = (vec![file(icon, tex(128, 128, 28))], vec![file(icon, tex(64, 64, 28))]);
+    let f = shared_paths(&[("pak01_dir.vpk", &red), ("pak02_dir.vpk", &blue)]);
+    assert_eq!(f.iter().map(|(at, x)| (*at, x.code, x.severity)).collect::<Vec<_>>(), [(1, "M155", Severity::Warn)]);
+    assert!(f[0].1.message.contains("the copy in pak02_dir.vpk is never read"));
+    assert!(shared_paths(&[("pak01_dir.vpk", &red), ("pak02_dir.vpk", &red)]).is_empty(), "the same bytes");
+    // a pak whose every path the other has, with more beside it: a second colour for it
+    let whole = [blue.clone(), clean()].concat();
+    let f = shared_paths(&[("pak01_dir.vpk", &red), ("pak02_dir.vpk", &whole)]);
+    assert_eq!(f.iter().map(|(at, x)| (*at, x.code, x.severity)).collect::<Vec<_>>(), [(1, "M155", Severity::Info)]);
+    // the other way round the small pak is the one that does nothing
+    assert_eq!(shared_paths(&[("pak01_dir.vpk", &whole), ("pak02_dir.vpk", &red)])[0].1.severity, Severity::Warn);
+}
+
+#[test]
+fn m156_sound_events_no_manifest_lists() {
+    let (root, heroes, known) = ("soundevents/soundevents_manifest.vrman_c", "soundevents/soundevents_manifest_heroes.vrman_c", "soundevents/hero/lash.vsndevts_c");
+    let mut g = game();
+    with(&mut g, &[root, heroes, known]);
+    let mut fake = Fake::default();
+    let events = || resource::synth_with(&[], &[]);
+    let hit = |files: Vec<ModFile>, fake: &Fake| run_game(files, &g, fake).iter().any(|x| x.code == "M156");
+    let ours = "soundevents/soundevents_addon.vsndevts_c";
+    assert!(!hit(vec![file(ours, events())], &fake), "no manifest to read: nothing is said");
+    fake.files.insert(root.into(), res(&["soundevents/soundevents_manifest_heroes.vrman"]));
+    fake.files.insert(heroes.into(), res(&["soundevents/hero/lash.vsndevts"]));
+    assert!(hit(vec![file(ours, events())], &fake));
+    assert!(!hit(vec![file(known, events())], &fake), "one that is loaded");
+    let mut shipped = g.clone();
+    with(&mut shipped, &[ours]);
+    assert!(run_game(vec![file(ours, events())], &shipped, &fake).iter().any(|x| x.code == "M156"), "in the game's paks, and loaded by nothing");
+    fake.files.insert(heroes.into(), res(&["soundevents/hero/lash.vsndevts", "soundevents/soundevents_addon.vsndevts"]));
+    assert!(!hit(vec![file(ours, events())], &fake), "listed by a manifest in the manifest");
+}
+
+#[test]
+fn m157_a_recolour_its_new_model_does_not_name() {
+    let originals = HashMap::from([(MODEL.to_string(), vec![MAT.to_string()])]);
+    let other = "models/heroes_wip/lash/lash_ragdoll.vmdl_c";
+    let mut g = game();
+    with(&mut g, &[other]);
+    let mut fake = Fake::default();
+    for p in [MODEL, MAT, other] {
+        fake.users.insert(p.into(), vec!["hero_lash".into()]);
+    }
+    fake.files.insert(other.into(), res(&["models/heroes_wip/lash/materials/other.vmat"]));
+    let hit = |model: &[&str], fake: &Fake| {
+        let files = vec![file(MODEL, res(model)), clean().remove(0)];
+        lint(&Input { vpk_name: "pak03_dir.vpk".into(), files, base: Some(&g), built_against: None, original_refs: &originals, game: Some(fake), deep: false, fair_play: &policy::DEFAULT }).iter().any(|x| x.code == "M157")
+    };
+    assert!(hit(&["models/lash/new.vmat"], &fake));
+    assert!(!hit(&["models/heroes_wip/lash/materials/lash_body.vmat"], &fake), "the new model draws it");
+    fake.files.insert(other.into(), res(&["models/heroes_wip/lash/materials/lash_body.vmat"]));
+    assert!(!hit(&["models/lash/new.vmat"], &fake), "another model of the hero's draws it");
+    fake.files.insert(other.into(), res(&[]));
+    fake.users.remove(MAT);
+    assert!(!hit(&["models/lash/new.vmat"], &fake), "no users index: nothing is said");
 }
 
 #[test]

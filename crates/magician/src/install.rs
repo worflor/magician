@@ -496,11 +496,30 @@ pub fn install_group(ip: &Paths, build: &str, plan: &[(PathBuf, Route, String)],
     result
 }
 
+/// A pak that keeps its data in numbered parts, as one file, and how many parts it had. The slot and the ledger hold one
+/// file per mod, and a list without its parts is a mod that can't be read. `None` for a pak that is one file already.
+fn joined(src: &Path) -> Result<Option<(Vec<u8>, usize)>, String> {
+    let at = |e: vpk::Error| format!("{}: {e}", src.display());
+    let Ok(v) = vpk::Vpk::open(src) else { return Ok(None) };
+    let parts: std::collections::BTreeSet<u16> = v.entries.iter().filter(|e| !e.is_inline()).map(|e| e.archive_index).collect();
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let files = v.entries.iter().map(|e| Ok((e.path.clone(), v.read(e)?))).collect::<vpk::Result<Vec<_>>>().map_err(at)?;
+    Ok(Some((vpk::to_bytes(&files).map_err(at)?, parts.len())))
+}
+
 fn install_locked(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &str, force: bool) -> Result<Done, Stop> {
     check_owner(owner)?;
     let mut notes = Vec::new();
     let rel = route.rel();
-    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let bytes = match joined(src)? {
+        Some((whole, n)) => {
+            notes.push(format!("{} keeps its data in {n} numbered part(s): installed as one file with all of it", crate::name_for_json(src)));
+            whole
+        }
+        None => std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?,
+    };
     let new_crc = format!("{:08x}", vpk::crc32(&bytes));
     let dst = ip.addons().join(&rel);
     let mut ledger = read_installed(&ip.ledger());
@@ -998,6 +1017,31 @@ mod tests {
         let p = d.join(name);
         vpk::write(&p, &[("particles/x.vpcf_c".to_string(), body.as_bytes().to_vec())]).unwrap();
         p
+    }
+
+    #[test]
+    fn a_pak_in_parts_goes_in_whole_or_not_at_all() {
+        let (d, ip) = scratch("parts");
+        let src = d.join("pak07_dir.vpk");
+        // the one file of a pak we write, moved into part 000: its entry names that part, and the data is there alone
+        vpk::write(&src, &[("particles/x.vpcf_c".to_string(), b"the data".to_vec())]).unwrap();
+        let mut b = std::fs::read(&src).unwrap();
+        let at = b.len() - b"the data".len();
+        let data = b.split_off(at);
+        let inline = b.windows(2).rposition(|w| w == [0xFF, 0x7F]).unwrap();
+        b[inline..inline + 2].fill(0);
+        std::fs::write(&src, &b).unwrap();
+        let go = || install_vpk(&ip, "6916", &src, &route_for(&src, None).unwrap(), "split", false);
+        let e = go().err().unwrap();
+        assert!(e.to_string().contains("pak07_000.vpk is missing"), "{e}");
+        assert!(!ip.addons().join("pak07_dir.vpk").exists());
+        std::fs::write(d.join("pak07_000.vpk"), &data).unwrap();
+        let done = go().unwrap();
+        let v = vpk::Vpk::open(&done.dst).unwrap();
+        assert!(v.entries.iter().all(|e| e.is_inline()));
+        assert_eq!(v.read(&v.entries[0]).unwrap(), b"the data");
+        assert!(go().unwrap().notes.iter().any(|n| n.contains("already holds this exact file")), "the same bytes every time");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

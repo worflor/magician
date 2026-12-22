@@ -28,6 +28,12 @@ pub const ROOT_EXTS: &[&str] = &[
     "vdata", "vpost", "vrr", "vmix", "vsndstck", "vsurf",
 ];
 
+/// Whether resourcecompiler compiles this source by itself. A layout and a style sheet keep their web extensions, which
+/// mean nothing outside `panorama/`: an .xml elsewhere is somebody's notes.
+fn is_root(rel: &str, ext: &str) -> bool {
+    ROOT_EXTS.contains(&ext) || (matches!(ext, "xml" | "css") && rel.to_ascii_lowercase().starts_with("panorama/"))
+}
+
 /// Compiled outputs that are build-only: never packaged.
 pub fn build_only(path: &str) -> Option<&'static str> {
     if path.starts_with("materials/default/") {
@@ -104,7 +110,7 @@ pub fn classify(files: &[String]) -> Sources {
     }
     for f in files {
         let ext = f.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-        if ROOT_EXTS.contains(&ext.as_str()) {
+        if is_root(f, &ext) {
             s.roots.push(f.clone());
         } else if is_verbatim(f) {
             s.verbatim.push(f.clone());
@@ -813,6 +819,15 @@ mod tests {
         assert_eq!(distance_fields_left_out(&addon, &rels, &valve), vec![("models/b.vmdl".to_string(), 2)], "a.vmdl asks for its own");
         assert!(distance_fields_left_out(&addon, &rels, &|_: &str| None).is_empty(), "no Valve model there: nothing to lose");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_layout_and_a_style_sheet_are_compiled_and_other_xml_is_not() {
+        let files: Vec<String> = ["panorama/layout/hud_health.xml", "Panorama/styles/hud.css", "panorama/scripts/a.js", "notes/rig.xml"].map(String::from).to_vec();
+        let s = classify(&files);
+        assert_eq!(s.roots.len(), 3, "{:?}", s.roots);
+        assert_eq!(s.ignored.get("xml"), Some(&1));
+        assert!(source_of("panorama/layout/hud_health.vxml_c", &s.all).is_some());
     }
 
     #[test]
