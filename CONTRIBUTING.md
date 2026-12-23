@@ -73,6 +73,10 @@ crates/grade      hero footprint, the rubric (rubric.rs is the only home for eve
                   the record and label, the policy reader, the mod.toml reader, SHA-256 and the JSON writer
 crates/expr       DynamicParams parser and interval proof
 crates/mark       maker's mark: keyed invisible authorship watermark in a mod's colour textures (sign and detect)
+crates/specimens  the labelled set `magician specimens` makes out of working mods: breaks.rs (each thing that goes wrong,
+                  as code that finds its own place in any mod), release.rs (a release as its maker put it out), conflicts.rs
+                  (two mods at once), page.rs and text/ (labels, index, schema, scorer), pak.rs and zip.rs (writers that
+                  can be wrong on purpose, used nowhere else), check.rs (the linter's word on a case), write.rs
 crates/fuzz       the fuzz harness, a dev-dependency only: seeded cases, byte and text mutators, a hang watchdog and an
                   allocation cap; each crate's tests/fuzz.rs holds its targets and tests/fuzz-cases/ the inputs they found
 crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit codes, the nearest real name for a typo),

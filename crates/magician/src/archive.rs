@@ -165,6 +165,15 @@ pub(crate) fn zip_members(d: &[u8]) -> Result<Vec<Member>, String> {
     Ok(out)
 }
 
+/// Every file of a zip with its bytes, in the zip's order. Folders are left out; a link or an encrypted pak is an error.
+pub(crate) fn zip_files(d: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let members = zip_members(d)?;
+    if let Some(l) = members.iter().find(|m| m.link) {
+        return Err(format!("{} is a link", l.name));
+    }
+    members.iter().filter(|m| !m.name.ends_with('/')).map(|m| Ok((m.name.clone(), zip_read(d, m).map_err(|e| format!("{}: {e}", m.name))?))).collect()
+}
+
 pub(crate) fn zip_read(d: &[u8], m: &Member) -> Result<Vec<u8>, String> {
     if m.size > MAX_MEMBER || m.packed > MAX_MEMBER {
         return Err(format!("{} bytes: larger than any mod", m.size.max(m.packed)));

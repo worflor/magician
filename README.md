@@ -411,6 +411,7 @@ The update source is the repository's latest release unless you name another: an
 | `magician prove <mod.toml> [--evidence DIR] [--build BUILD] [--date DATE] [--pak FILE]...` | Record a proof of the mod's installed bytes (or the files `--pak` names) on a build in its `proofs.tsv`; refused when nothing is installed for it (exit 3) |
 | `magician lint <mod.vpk>` / `rules` | Every rule against the installed build (exit 1 on errors); the catalogue, with what each rule means in game and its record on this build |
 | `magician witness <pak>... --log FILE [--vanilla FILE]` / `corpus` | A mod's findings held against what the game said in a pass (confirmed, contradicted, not reached); the rules calibrated on Valve's own content. Both are kept per build and `rules` shows them |
+| `magician specimens --mod RELEASE --out DIR` | Real mods broken on purpose, with labels, for people who build mod tools. Finds by itself every place a mod can go wrong, breaks a copy there, and writes down what it did, what the game does with it and what a manager should do. The only command that writes a broken mod. [A set made from released skins](https://github.com/worflor/deadlock-mod-specimens) is public |
 | `magician mesh <vpk> <model>` / `cloth <vpk> <model>` | One compiled model's mesh verdict, or its cloth, beside Valve's model at the same path. Each chain row ends in how it moves: its rebound (frequency and damping ratio) and how hard the hero's fall presses it against its leash |
 | `magician grade <pak>... --hero HERO \| --mod mod.toml` / `rubric` / `footprint HERO` | Grade a hero mod (what it makes its own, identity, fair play, freshness, release gate); the rubric in force; everything a hero is made of |
 | `magician policy` | Every judgement value in force, where it came from, and its fingerprint |
@@ -429,7 +430,7 @@ The update source is the repository's latest release unless you name another: an
 ## Layout
 
 ```
-crates/   vpk, resource, mesh, geom, lint, grade, expr, mark, magician (the CLI)
+crates/   vpk, resource, mesh, geom, lint, grade, expr, mark, specimens, magician (the CLI)
 mcp/      the MCP server: the CLI as JSON tools for agents
 skills/   Agent Skills: using-magician (driving the CLI on a mod), moving-to-magician (bringing an existing mod under it)
 ingame/   drive the retail game: sessions, patch-day passes, console, capture, log diff, crash dumps, example scenarios;

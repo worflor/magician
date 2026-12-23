@@ -353,6 +353,28 @@ class InstallAndRestore(unittest.TestCase):
             self.assertEqual(S.down_state(self.st), 0)
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
 
+    def test_a_game_that_crashed_away_during_the_hand_back_still_gets_its_paks_back(self):
+        rows = S.status_rows(self.st["installed_before"])
+        S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+        self.st.update(holder="drill", held=True)
+        refused = subprocess.CompletedProcess([], 3, "refused\nnot stopping the game (you are 'drill')\n", "")
+        seat = {"holder": "drill"}
+        common = (patch.object(S.gamelock, "read", return_value=seat), patch.object(S.gamelock, "acquire", return_value=True),
+                  patch.object(S.gamelock, "release", return_value=True), patch.object(S.gamelock, "bound_alive", return_value=False),
+                  patch.object(S.gamelock, "is_stale", return_value=True), patch.object(S, "tool", return_value=refused),
+                  patch.object(S, "sheets"))
+        for c in common:
+            c.start()
+            self.addCleanup(c.stop)
+        # another player's own game: nothing is moved under it, and the message says what is still to do
+        with patch.object(S.gamelock, "game_running", return_value=True), patch.object(S, "game_gone", return_value=False):
+            with self.assertRaisesRegex(S.Stop, "not this session's.*NOT put back"):
+                S.down_state(self.st)
+        # ours, gone by the time stop_game looked
+        with patch.object(S.gamelock, "game_running", side_effect=[True, True, False, False]):
+            self.assertEqual(S.down_state(self.st), 0)
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
+
     def test_a_pak_the_closing_game_still_holds_is_asked_for_again(self):
         busy = (1, "magician: pak17_dir.vpk: The process cannot access the file (os error 32)")
         with patch.object(S, "magician", side_effect=[busy, busy, (0, "removed")]) as m:

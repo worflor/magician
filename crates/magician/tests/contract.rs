@@ -167,6 +167,25 @@ fn usage_errors_exit_2() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+#[test]
+fn specimens_never_writes_over_a_folder_that_is_not_an_empty_one() {
+    let d = scratch("specimens");
+    let out = d.join("mine");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("notes.txt"), "keep").unwrap();
+    std::fs::write(d.join("a.vpk"), "x").unwrap();
+    let (out, pak) = (out.to_str().unwrap().to_string(), d.join("a.vpk").to_str().unwrap().to_string());
+    for args in [&["specimens", "--mod", &pak][..], &["specimens", "--out", &out], &["specimens", "--mod", &pak, "--out", "new", "--only", "no-such-case"]] {
+        assert_eq!(magician(&d, args).status.code(), Some(2), "{args:?}");
+    }
+    for more in [&[][..], &["--replace"]] {
+        let o = magician(&d, &[&["specimens", "--mod", &pak, "--out", &out], more].concat());
+        assert!(!o.status.success() && text(&o).contains("not a set of specimens"), "{}", text(&o));
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Every file under `root` with its bytes, by path.
 fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();

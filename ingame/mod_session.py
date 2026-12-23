@@ -743,6 +743,22 @@ def down(o):
     return down_state(st)
 
 
+def kept_back(st):
+    """What a hand-back that stopped early leaves undone, for its message."""
+    said = f": the kept paks in {os.path.join(st['out'], 'restore')} were NOT put back" if st.get("restore") else ""
+    return said + (f"{', and' if said else ':'} {', '.join(st['added'])} was NOT taken out" if st.get("added") else "")
+
+
+def game_gone(seconds):
+    """No game is running any more, or none is within `seconds`."""
+    end = time.time() + seconds
+    while gamelock.game_running():
+        if time.time() >= end:
+            return False
+        time.sleep(0.5)
+    return True
+
+
 def down_state(st):
     holder = st["holder"]
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
@@ -754,8 +770,7 @@ def down_state(st):
         st["held"] = False
         save(st)
         if pending:
-            raise Stop(9, f"the seat is no longer {holder}'s: the kept paks in {os.path.join(st['out'], 'restore')} were NOT put back"
-                       + (f", and {', '.join(st['added'])} was NOT taken out" if st.get("added") else ""))
+            raise Stop(9, f"the seat is no longer {holder}'s" + kept_back(st))
         say("the seat is not this session's any more; nothing to stop")
         return 0
     try:
@@ -771,8 +786,11 @@ def down_state(st):
         try:
             r = tool("stop_game.py", "--holder", holder, "--keep-lock", timeout=360)
             say(last_line(r.stdout))
-            if r.returncode == 3:
-                raise Stop(9, "stop_game refused: the running game is not this session's (left alone)")
+            # a game that crashed can leave between the look above and stop_game's own, which then answers "not this
+            # holder's game" of a process that is on its way out (2026-12-23: six paks stayed out of the install). So
+            # the answer is only final when a game is still running that is not the one bound to the seat
+            if r.returncode == 3 and not game_gone(20):
+                raise Stop(9, "stop_game refused: the running game is not this session's (left alone)" + kept_back(st))
         except subprocess.TimeoutExpired:
             # 2026-12-11: stop_game outlived its 360 s once, and the traceback left the seat held over a game that
             # had already exited; whether the game is gone is the check below, not stop_game's word

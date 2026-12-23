@@ -855,7 +855,8 @@ pub fn parse_particle_classes(text: &str) -> ParticleClasses {
 /// Elements of a system's function lists whose class Valve never uses in that list (M083), each with the
 /// reason: a constraint in the wrong list crashed the game (one skin: 13 particles with C_OP_WorldTraceConstraint
 /// in m_Operators; "Function ... not found while loading particle system", then an access violation executing a
-/// null pointer in particles.dll when the effect played).
+/// null pointer in particles.dll when the effect played). Seen again on build 6947 with C_OP_ConstrainDistance and
+/// C_OP_RopeSpringConstraint, one effect in each of four skins.
 pub fn particle_class_problems(v: &Value, valve: &ParticleClasses) -> Vec<String> {
     let mut out = Vec::new();
     let empty = std::collections::BTreeSet::new();

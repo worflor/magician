@@ -2,7 +2,7 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
-## Unreleased
+## 0.10.0 (2026-12-23)
 
 **Judgement changed in the lint rules (99 rules: M155 to M158 are new; M020 is a warning, it was an error; M051 is a note, it was a warning).** Re-run `lint` on mods of more than one pak, on mods with sound events, and on mods that failed on a checksum alone.
 
@@ -16,6 +16,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **New lint rule M158 particle-format (error).** A particle effect that was taken apart and written again as generic
   data. The game drops it without a word in its log, so a mod that shows nothing also says nothing.
 - **A missing part of a split pak is named.** It said that the system could not find the file, and not which.
+- **A session whose game crashed puts every mod back.** When the game left between two of its checks, the hand-back
+  took it for somebody else's and stopped, with the mods it had set aside still out of the install.
 - **`install --status` lists a shared path only when the copies differ.** Two mods with the same file, byte for byte, were
   told that one of them does not show.
 - **`install` puts a split pak in whole.** It copied the list and left the parts behind, which is a mod that can't be
@@ -45,6 +47,19 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   pass again with it replaces the row that had none.
 - **A session no longer waits ten minutes on a frame encoder that was stopped** when Windows had given its process number
   to something else.
+- **`magician specimens --mod RELEASE --out DIR`** makes a labelled set of broken mods out of working ones, for people
+  who build mod managers, editors and compatibility tools. It finds by itself where each mod can go wrong (a texture, a
+  material, an effect or a sound left out, half a sound event file, an outline from before 6909, capital letters, a pak
+  cut short, awkward zips), does one thing to a copy of the whole download, and writes the label from what it did: what
+  the game does with it, how that is known, what a manager should do, and what lint says. It makes harmless look-alikes
+  too (a pak in two files, a checksum the game never reads), puts mods together two at a time, and pairs a release that
+  an update broke with its fix. `score.py` marks a tool's answers, and holds a pak it repaired against the real one file
+  by file. The same releases make the same bytes, and `--verify`
+  holds a set against an index. The public set made with it is
+  [deadlock-mod-specimens](https://github.com/worflor/deadlock-mod-specimens).
+- **Seen on 6916 while making it**, and now in `docs/reference/engine.md`: the game does not check a pak entry's
+  checksum, reads version 1 paks and preload bytes, and answers a `_c` file that is not a resource by telling Steam its
+  files are corrupt, which verifies the whole game at the next launch and resets `gameinfo.gi`.
 
 ## 0.9.1 (2026-12-22)
 

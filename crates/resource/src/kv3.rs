@@ -286,6 +286,36 @@ struct Ctx<'a> {
     /// Elements typed arrays may still hold. A typed array of constants (null, true, 0, 1.0) costs no bytes per
     /// element, so its length, a number in the file, is bounded by this instead.
     budget: usize,
+    /// The specifier of the value being read, and what was seen of them so far.
+    mark: Option<u8>,
+    marks: Marks,
+}
+
+
+/// What a document says beside its values: the format it names, and which of its strings carry a specifier.
+///
+/// The format: every particle effect names its own (`vpcf` and a version), and one that says "generic" is dropped without
+/// a word in the log (seen on 6942: a rewritten effect never played).
+///
+/// The strings: a specifier is the byte that says a string is a resource's path, a sound event's
+/// name and so on. The game follows only the marked ones, so a file written again without them names nothing: a material
+/// loses its textures and draws as the red error material (seen on 6942).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// The format's id; `None` is the generic one.
+    format: Option<[u8; 16]>,
+    of: std::collections::BTreeMap<String, Option<u8>>,
+    /// Something `encode_marked` could not write again: a mark on a value that is no string, or one string marked in one
+    /// place and not in another.
+    odd: Option<String>,
+}
+
+impl Marks {
+    fn saw(&mut self, text: &str, mark: Option<u8>) {
+        if *self.of.entry(text.to_string()).or_insert(mark) != mark {
+            self.odd = Some(format!("{text:?} is marked in one place and not in another"));
+        }
+    }
 }
 
 /// How many typed-array elements a document whose buffers hold `bytes` may decode to: far more than any real file
@@ -301,8 +331,13 @@ impl<'a> Ctx<'a> {
     fn ty(&mut self) -> Result<u8, String> {
         let t = *self.types.get(self.tp).ok_or("kv3: type stream exhausted")?;
         self.tp += 1;
+        self.mark = None;
         if t & 0x80 != 0 {
-            self.tp += 1; // specifier (resource, soundevent, panorama...): not needed to read the value
+            self.mark = self.types.get(self.tp).copied(); // specifier (resource, soundevent, panorama...)
+            self.tp += 1;
+            if t & 0x3F != 6 {
+                self.marks.odd = Some(format!("a mark on a value of type {}", t & 0x3F));
+            }
         }
         Ok(t & 0x3F)
     }
@@ -324,7 +359,11 @@ impl<'a> Ctx<'a> {
             3 => Value::Int(self.cur().doubles.u64()? as i64),
             4 => Value::UInt(self.cur().doubles.u64()?),
             5 => Value::Double(f64::from_bits(self.cur().doubles.u64()?)),
-            6 => Value::Str(self.string()?),
+            6 => {
+                let text = self.string()?;
+                self.marks.saw(&text, self.mark);
+                Value::Str(text)
+            }
             7 => match &mut self.blobs {
                 Some((sizes, data, at)) => {
                     let n = if sizes.is_empty() { 0 } else { sizes.remove(0) as usize };
@@ -406,6 +445,20 @@ impl<'a> Ctx<'a> {
 
 /// Decode a binary KV3 blob (a block's bytes, starting at the magic).
 pub fn decode(b: &[u8]) -> Result<Value, String> {
+    read(b).map(|(v, _)| v)
+}
+
+/// The same, with the marks `encode_marked` needs to write the document again. An error when it could not.
+pub fn decode_marked(b: &[u8]) -> Result<(Value, Marks), String> {
+    let (v, mut marks) = read(b)?;
+    marks.format = format(b).filter(|f| *f != GENERIC);
+    match &marks.odd {
+        Some(why) => Err(format!("kv3: can't be written again: {why}")),
+        None => Ok((v, marks)),
+    }
+}
+
+fn read(b: &[u8]) -> Result<(Value, Marks), String> {
     if b.len() < 4 {
         return Err("kv3: too short".into());
     }
@@ -466,7 +519,7 @@ fn chained_blobs(method: u32, frame: usize, sizes: &[u32], comp_sizes: &[u16], s
     Ok(out)
 }
 
-fn decode_v5(b: &[u8]) -> Result<Value, String> {
+fn decode_v5(b: &[u8]) -> Result<(Value, Marks), String> {
     let mut s = Stream::new(b);
     s.take(4 + 16)?;
     let method = s.u32()?;
@@ -546,11 +599,12 @@ fn decode_v5(b: &[u8]) -> Result<Value, String> {
         Some((sizes, data, 0))
     };
     let budget = element_budget(buf0.len() + buf1.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget };
-    c.value()
+    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget, mark: None, marks: Marks::default() };
+    let v = c.value()?;
+    Ok((v, c.marks))
 }
 
-fn decode_v4(b: &[u8]) -> Result<Value, String> {
+fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     let mut s = Stream::new(b);
     s.take(4 + 16)?;
     let method = s.u32()?;
@@ -599,8 +653,9 @@ fn decode_v4(b: &[u8]) -> Result<Value, String> {
     };
     let empty = Streams { bytes: Stream::new(&[]), shorts: Stream::new(&[]), ints: Stream::new(&[]), doubles: Stream::new(&[]) };
     let budget = element_budget(buf.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget };
-    c.value()
+    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget, mark: None, marks: Marks::default() };
+    let v = c.value()?;
+    Ok((v, c.marks))
 }
 
 /// Write `v` as uncompressed binary KV3 v5, in the layout Valve's files (and so Source 2 Viewer's reader) use. Lint
@@ -614,7 +669,25 @@ fn decode_v4(b: &[u8]) -> Result<Value, String> {
 /// accepts all three, so a round trip through it proves nothing: `blobs_live_in_blocks_in_the_layout_the_game_uses`
 /// pins the bytes instead, and the layout was checked against Source 2 Viewer 21.1 on a real entity lump.
 pub fn encode(v: &Value) -> Vec<u8> {
-    struct W {
+    write(v, &Marks::default(), false)
+}
+
+/// The same for a file the game will read: each string with the mark it had in the document `marks` came from, and
+/// packed (LZ4) as the compiler does it. Of Valve's 4,260 materials on 6942 the 685 that hold an expression are all
+/// packed: a blob beside unpacked buffers is a form the game never gets from its own compiler.
+pub fn encode_marked(v: &Value, marks: &Marks) -> Vec<u8> {
+    write(v, marks, true)
+}
+
+/// How much of a blob one packed frame holds.
+const FRAME: usize = 16384;
+
+fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
+    struct W<'a> {
+        marks: &'a Marks,
+        /// The compiler's forms: a number in 32 bits where it fits, a list of one kind as a typed array.
+        compact: bool,
+        bytes: Vec<u8>,
         strings: Vec<String>,
         counts: Vec<u8>,
         ints: Vec<u8>,
@@ -624,8 +697,11 @@ pub fn encode(v: &Value) -> Vec<u8> {
         objects: u32,
         arrays: u32,
         members: u32,
+        /// Arrays whose every element names its own type, and how many elements they hold together.
+        loose: u32,
+        elements: u32,
     }
-    impl W {
+    impl W<'_> {
         fn sid(&mut self, s: &str) -> i32 {
             if s.is_empty() {
                 return -1;
@@ -644,6 +720,14 @@ pub fn encode(v: &Value) -> Vec<u8> {
                 Value::Bool(b) => self.types.push(if *b { 13 } else { 14 }),
                 Value::Int(0) => self.types.push(15),
                 Value::Int(1) => self.types.push(16),
+                Value::Int(i) if self.compact && i32::try_from(*i).is_ok() => {
+                    self.types.push(11);
+                    self.raw(v);
+                }
+                Value::UInt(u) if self.compact && u32::try_from(*u).is_ok() => {
+                    self.types.push(12);
+                    self.raw(v);
+                }
                 Value::Int(i) => {
                     self.types.push(3);
                     self.doubles.extend_from_slice(&i.to_le_bytes());
@@ -659,7 +743,10 @@ pub fn encode(v: &Value) -> Vec<u8> {
                     self.doubles.extend_from_slice(&d.to_bits().to_le_bytes());
                 }
                 Value::Str(s) => {
-                    self.types.push(6);
+                    match self.marks.of.get(s).copied().flatten() {
+                        Some(mark) => self.types.extend([0x80 | 6, mark]),
+                        None => self.types.push(6),
+                    }
                     let id = self.sid(s);
                     self.ints.extend_from_slice(&id.to_le_bytes());
                 }
@@ -667,27 +754,77 @@ pub fn encode(v: &Value) -> Vec<u8> {
                     self.types.push(7);
                     self.blobs.push(b.clone());
                 }
+                Value::Array(a) if self.compact && self.kind(a).is_some() => {
+                    self.arrays += 1;
+                    match u8::try_from(a.len()) {
+                        Ok(n) => {
+                            self.types.push(24);
+                            self.bytes.push(n);
+                        }
+                        Err(_) => {
+                            self.types.push(10);
+                            self.ints.extend_from_slice(&(a.len() as u32).to_le_bytes());
+                        }
+                    }
+                    let kind = self.kind(a).unwrap_or_default();
+                    self.types.extend(kind);
+                    a.iter().for_each(|x| self.raw(x));
+                }
                 Value::Array(a) => {
                     self.arrays += 1;
+                    self.loose += 1;
+                    self.elements += a.len() as u32;
                     self.types.push(8);
                     self.ints.extend_from_slice(&(a.len() as u32).to_le_bytes());
                     a.iter().for_each(|x| self.val(x));
                 }
                 Value::Object(m) => {
-                    self.objects += 1;
-                    self.members += m.len() as u32;
                     self.types.push(9);
-                    self.counts.extend_from_slice(&(m.len() as u32).to_le_bytes());
-                    for (k, x) in m {
-                        let id = self.sid(k);
-                        self.ints.extend_from_slice(&id.to_le_bytes());
-                        self.val(x);
-                    }
+                    self.object(m);
                 }
             }
         }
+        /// The type bytes every element of `a` has, when one type (and one mark) fits them all.
+        fn kind(&self, a: &[Value]) -> Option<Vec<u8>> {
+            let mark = |s: &str| self.marks.of.get(s).copied().flatten();
+            let all = |f: &dyn Fn(&Value) -> bool| a.iter().all(f);
+            match a.first()? {
+                Value::Double(_) if all(&|x| matches!(x, Value::Double(_))) => Some(vec![5]),
+                Value::Object(_) if all(&|x| matches!(x, Value::Object(_))) => Some(vec![9]),
+                Value::Int(_) if all(&|x| matches!(x, Value::Int(i) if i32::try_from(*i).is_ok())) => Some(vec![11]),
+                Value::Str(s) if all(&|x| matches!(x, Value::Str(t) if mark(t) == mark(s))) => Some(match mark(s) {
+                    Some(m) => vec![0x80 | 6, m],
+                    None => vec![6],
+                }),
+                _ => None,
+            }
+        }
+        /// A value whose type is already written: a 32-bit number, a double, a string or an object.
+        fn raw(&mut self, v: &Value) {
+            match v {
+                Value::Int(i) => self.ints.extend_from_slice(&(*i as i32).to_le_bytes()),
+                Value::UInt(u) => self.ints.extend_from_slice(&(*u as u32).to_le_bytes()),
+                Value::Double(d) => self.doubles.extend_from_slice(&d.to_bits().to_le_bytes()),
+                Value::Str(s) => {
+                    let id = self.sid(s);
+                    self.ints.extend_from_slice(&id.to_le_bytes());
+                }
+                Value::Object(m) => self.object(m),
+                _ => unreachable!("no typed array holds this"),
+            }
+        }
+        fn object(&mut self, m: &[(String, Value)]) {
+            self.objects += 1;
+            self.members += m.len() as u32;
+            self.counts.extend_from_slice(&(m.len() as u32).to_le_bytes());
+            for (k, x) in m {
+                let id = self.sid(k);
+                self.ints.extend_from_slice(&id.to_le_bytes());
+                self.val(x);
+            }
+        }
     }
-    let mut w = W { strings: vec![], counts: vec![], ints: vec![], doubles: vec![], types: vec![], blobs: vec![], objects: 0, arrays: 0, members: 0 };
+    let mut w = W { marks, compact: packed, bytes: vec![], strings: vec![], counts: vec![], ints: vec![], doubles: vec![], types: vec![], blobs: vec![], objects: 0, arrays: 0, members: 0, loose: 0, elements: 0 };
     w.val(v);
     let pad = |b: &mut Vec<u8>, n: usize| {
         while !b.len().is_multiple_of(n) {
@@ -705,6 +842,7 @@ pub fn encode(v: &Value) -> Vec<u8> {
     b0.extend_from_slice(&(w.strings.len() as u32).to_le_bytes());
     // buffer 1: member counts, ints (aligned 4), doubles (aligned 8), types, blob sizes, end marker
     let mut b1 = w.counts.clone();
+    b1.extend_from_slice(&w.bytes);
     let ni = w.ints.len() / 4;
     let nd = w.doubles.len() / 8;
     if ni > 0 {
@@ -722,7 +860,18 @@ pub fn encode(v: &Value) -> Vec<u8> {
     b1.extend_from_slice(&SENTINEL.to_le_bytes());
     // the blob data follows the buffers and ends on its own marker
     let blob_total: usize = w.blobs.iter().map(Vec::len).sum();
-    let mut blob_data: Vec<u8> = w.blobs.concat();
+    let mut blob_data: Vec<u8> = Vec::new();
+    let mut frames = 0;
+    if packed {
+        // each frame's packed size follows the marker in buffer 1
+        for frame in w.blobs.iter().flat_map(|b| b.chunks(FRAME)).map(lz4::compress) {
+            b1.extend_from_slice(&(frame.len() as u16).to_le_bytes());
+            blob_data.extend_from_slice(&frame);
+            frames += 1;
+        }
+    } else {
+        blob_data = w.blobs.concat();
+    }
     if !w.blobs.is_empty() {
         blob_data.extend_from_slice(&SENTINEL.to_le_bytes());
     }
@@ -730,10 +879,11 @@ pub fn encode(v: &Value) -> Vec<u8> {
     let mut o = Vec::new();
     let u32le = |o: &mut Vec<u8>, x: usize| o.extend_from_slice(&(x as u32).to_le_bytes());
     o.extend_from_slice(b"\x053VK");
-    o.extend_from_slice(&[0x7c, 0x16, 0x12, 0x74, 0xe9, 0x06, 0x98, 0x46, 0xaf, 0xf2, 0xe6, 0x3e, 0xb5, 0x90, 0x37, 0xe7]);
-    u32le(&mut o, 0); // uncompressed
+    o.extend_from_slice(&marks.format.unwrap_or(GENERIC));
+    let (c0, c1) = if packed { (lz4::compress(&b0), lz4::compress(&b1)) } else { (b0.clone(), b1.clone()) };
+    u32le(&mut o, packed as usize); // 0 as it is, 1 LZ4
     o.extend_from_slice(&0u16.to_le_bytes());
-    o.extend_from_slice(&0u16.to_le_bytes());
+    o.extend_from_slice(&(if packed { FRAME as u16 } else { 0 }).to_le_bytes());
     u32le(&mut o, nb0);
     u32le(&mut o, 1);
     u32le(&mut o, 0);
@@ -741,25 +891,25 @@ pub fn encode(v: &Value) -> Vec<u8> {
     o.extend_from_slice(&(w.objects as u16).to_le_bytes());
     o.extend_from_slice(&(w.arrays as u16).to_le_bytes());
     u32le(&mut o, b0.len() + b1.len());
-    u32le(&mut o, b0.len() + b1.len());
+    u32le(&mut o, c0.len() + c1.len());
     u32le(&mut o, w.blobs.len()); // blocks
     u32le(&mut o, blob_total);
     u32le(&mut o, 0); // shorts in buffer 0
-    u32le(&mut o, 0);
+    u32le(&mut o, frames * 2); // bytes of packed frame sizes
     u32le(&mut o, b0.len());
-    u32le(&mut o, b0.len());
+    u32le(&mut o, c0.len());
     u32le(&mut o, b1.len());
-    u32le(&mut o, b1.len());
-    u32le(&mut o, 0); // bytes in buffer 1
+    u32le(&mut o, c1.len());
+    u32le(&mut o, w.bytes.len());
     u32le(&mut o, 0);
     u32le(&mut o, ni);
     u32le(&mut o, nd);
     u32le(&mut o, w.members as usize);
     u32le(&mut o, w.objects as usize);
-    u32le(&mut o, w.arrays as usize);
-    u32le(&mut o, 0);
-    o.extend_from_slice(&b0);
-    o.extend_from_slice(&b1);
+    u32le(&mut o, w.loose as usize);
+    u32le(&mut o, w.elements as usize);
+    o.extend_from_slice(&c0);
+    o.extend_from_slice(&c1);
     o.extend_from_slice(&blob_data);
     o
 }
@@ -1031,6 +1181,56 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b[56..60].try_into().unwrap()), 1, "block count");
         assert_eq!(u32::from_le_bytes(b[60..64].try_into().unwrap()), 3, "block bytes");
         assert!(b.ends_with(&[1, 2, 3, 0x00, 0xDD, 0xEE, 0xFF]), "blob data then the second 0xFFEEDD00");
+    }
+
+    /// The compiler's own form: both buffers and every blob packed, a long blob in frames, their sizes after the marker,
+    /// and the header saying how many elements the arrays hold.
+    #[test]
+    fn a_file_for_the_game_is_packed_as_the_compiler_packs_it() {
+        let long: Vec<u8> = (0..40_000u32).map(|i| (i % 251) as u8).collect();
+        let v = Value::Object(vec![("e".into(), Value::Blob(vec![1, 2, 3])), ("n".into(), Value::Array(vec![Value::Double(0.5), Value::Int(7)])), ("long".into(), Value::Blob(long)), ("none".into(), Value::Blob(vec![]))]);
+        let b = encode_marked(&v, &Marks::default());
+        let at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!((at(20), u16::from_le_bytes([b[26], b[27]])), (1, 16384), "LZ4, in frames of 16 KiB");
+        assert_eq!((at(56), at(60), at(68)), (3, 40_003, 8), "three blobs in four frames");
+        assert_eq!((at(112), at(116)), (1, 2), "one array of two kinds, two elements");
+        assert!(b.ends_with(&0xFFEE_DD00u32.to_le_bytes()));
+        assert_eq!(decode(&b).unwrap(), v);
+        // lists of one kind are typed arrays, whose elements the last two counts leave out
+        let list = |a: Vec<Value>| Value::Array(a);
+        let one = |k: &str, x: Value| Value::Object(vec![(k.into(), x)]);
+        let v = Value::Object(vec![
+            ("colour".into(), list(vec![Value::Int(255), Value::Int(0), Value::Int(1)])),
+            ("scale".into(), list(vec![Value::Double(0.0), Value::Double(1.0), Value::Double(0.25)])),
+            ("children".into(), list(vec![one("a", Value::Int(-7)), one("b", list(vec![])), one("c", Value::UInt(9))])),
+            ("names".into(), list((0..300).map(|i| Value::Str(format!("n{i}"))).collect())),
+            ("wide".into(), Value::Int(1 << 40)),
+        ]);
+        let b = encode_marked(&v, &Marks::default());
+        let at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        assert_eq!((at(112), at(116)), (1, 0), "only the empty one is loose");
+        assert_eq!(decode(&b).unwrap(), v);
+    }
+
+    /// The marks are bytes beside the values, so a round trip that drops them reads the same and is another file to the game.
+    #[test]
+    fn a_document_written_again_keeps_the_marks_on_its_strings() {
+        let text = |t: &str| Value::Str(t.into());
+        let v = Value::Object(vec![("m_pValue".into(), text("materials/a.vtex")), ("m_name".into(), text("g_tColor")), ("list".into(), Value::Array(vec![text("materials/a.vtex")]))]);
+        let marks = Marks { format: Some([7; 16]), of: [("materials/a.vtex".to_string(), Some(1))].into(), odd: None };
+        let b = write(&v, &marks, false);
+        let (again, kept) = decode_marked(&b).unwrap();
+        assert_eq!((&again, kept.of.get("materials/a.vtex"), kept.of.get("g_tColor")), (&v, Some(&Some(1)), Some(&None)));
+        assert_eq!(write(&again, &kept, false), b);
+        assert_eq!((format(&b), format(&encode(&v))), (Some([7; 16]), Some(GENERIC)));
+        assert_eq!(decode_marked(&encode_marked(&v, &marks)).unwrap(), (again, kept));
+        assert_ne!(encode(&v), b);
+        // marked in one place only: there is no writing that again by the string alone
+        let mixed = b.windows(4).position(|w| w == [0x86, 1, 6, 8]).unwrap();
+        let mut torn = b.clone();
+        torn[mixed + 5] = 0x80;
+        assert!(decode_marked(&torn).is_err());
+        assert_eq!(decode(&b).unwrap(), v);
     }
 
     #[test]

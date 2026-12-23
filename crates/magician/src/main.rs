@@ -72,6 +72,7 @@ mod proofs;
 mod rehearse;
 mod resources;
 mod scene;
+mod specimenscmd;
 mod style;
 mod update;
 mod updateapply;
@@ -165,6 +166,19 @@ Every other command:
                                                 rule's test fires on the installed build's heroes, which are known to
                                                 work (cloth in the air, voice line length, attachments); writes
                                                 <reference>/<build>/corpus.tsv, which `rules` reads
+  magician specimens --mod <release>... --out DIR [--only CASE]... [--labels] [--replace] [--seen FILE] [--verify INDEX]
+                                                working mods broken on purpose, with labels, for people who build mod
+                                                tools. Takes releases as players get them (.zip, .vpk or a folder of
+                                                them). The newest of each mod is broken in every way it has a place
+                                                for, one at a time, beside harmless look-alikes; mods are tried two at a
+                                                time; and a release that a game update broke is paired with its fix.
+                                                Each label says what was done, what the game does with it, how that is
+                                                known, what a manager should do and what lint says. The same releases
+                                                on the same build make the same bytes. --labels leaves the zips out,
+                                                --replace takes an older set out of DIR first, --verify compares with
+                                                an index.json, --seen has a line for each pak somebody looked at in
+                                                game (case, the pak's SHA-256, build, what was seen; tabs). Exit 1:
+                                                lint missed a fault it has a rule for, or --verify found a difference
   magician kv <vpk> <prefix> <key> [--block TAG]  every scalar under a key containing <key>, across files (evidence)
   magician textures <vpk> [prefix] [--list]     texture formats and non-power-of-two sizes, per top folder
   magician scan <vpk> [prefix] [--baseline FILE]
@@ -416,7 +430,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse",
 ];
 
@@ -520,6 +534,7 @@ fn dispatch(args: &[String]) -> R {
         Some("kv") => cmd_kv(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("corpus") => cmd_corpus(&args[1..]),
+        Some("specimens") => specimenscmd::cmd_specimens(&args[1..]),
         Some("witness") => cmd_witness(&args[1..]),
         Some("textures") => cmd_textures(&args[1..]),
         Some("mesh") => cmd_mesh(&args[1..]),
@@ -666,13 +681,13 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
-    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
+    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
     "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
-    "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
+    "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
     "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes",
 ];
 

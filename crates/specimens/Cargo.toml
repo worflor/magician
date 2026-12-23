@@ -1,0 +1,20 @@
+[package]
+name = "magician-specimens"
+description = "Real Deadlock mods, broken on purpose and labelled, for people who build mod tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "specimens"
+
+[dependencies]
+magician-vpk = { path = "../vpk" }
+magician-resource = { path = "../resource" }
+magician-mesh = { path = "../mesh" }
+magician-lint = { path = "../lint" }
+magician-grade = { path = "../grade" }
+magician-mark = { path = "../mark" }
+
+[lints]
+workspace = true
