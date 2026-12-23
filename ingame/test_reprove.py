@@ -56,7 +56,7 @@ class Passes(unittest.TestCase):
     def a_pass(self, slug, name, **state):
         p = os.path.join(self.d, slug, name)
         os.makedirs(p)
-        st = {"out": p, "slug": slug, "runs": [{"name": "angles", "rc": 0}], "mod": os.path.join(self.d, slug + ".toml")}
+        st = {"out": p, "slug": slug, "holder": slug, "hero": "hero_x", "runs": [{"name": "angles", "rc": 0}], "mod": os.path.join(self.d, slug + ".toml")}
         st.update(state)
         with open(os.path.join(p, "session.json"), "w", encoding="utf-8") as f:
             json.dump(st, f)
@@ -115,6 +115,8 @@ class Passes(unittest.TestCase):
                             installed_filmed=filmed)
             self.assertEqual(R.accept(p), 0)
             self.assertEqual(calls[0][0], "prove")
+            with open(os.path.join(p, "index.md"), encoding="utf-8") as f:    # a pass stopped before its summary gets it here
+                self.assertIn("example-skin", f.read())
             old = self.a_pass("example-skin", "old", build="6909", owners=["example_skin"], installed_before=before)
             with self.assertRaises(S.Stop, msg="a pass from before installed_filmed: up installed nothing"):
                 R.accept(old)

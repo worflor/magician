@@ -256,6 +256,10 @@ impl Ledger {
             return Err(format!("evidence '{ev}' can't be written as one field (a tab or a line break in it)"));
         }
         let id = mounted_proof_id(build, files, effective);
+        if ev_sha != "-" {
+            // the same pass recorded before its summary was written: these rows say everything those did, and its checksum
+            self.rows.retain(|r| r.proof != id || r.build != build || r.evidence != ev || r.evidence_sha256 != "-");
+        }
         for f in files {
             self.rows.insert(Row { build_n: build.parse().unwrap_or(0), build: build.to_string(), date: date.to_string(), proof: id.clone(), id: f.clone(), evidence: ev.clone(), evidence_sha256: ev_sha.clone(), effective: effective.map(String::from) });
         }
@@ -521,6 +525,18 @@ mod tests {
         assert_eq!(back.text(), text, "the canonical form reads back to itself");
         let p = &back.proofs()[0];
         assert!(p.complete && p.evidence.len() == 1 && p.dates.len() == 1 && p.files.len() == 2, "{p:?}");
+    }
+
+    #[test]
+    fn a_proof_recorded_with_its_summary_replaces_the_one_recorded_without() {
+        let mut l = Ledger::default();
+        let skin = [f("x_skin", "pak10_dir.vpk", "b43")];
+        let sha = "a".repeat(64);
+        l.add("6940", "2026-12-23", &skin, Some(("D:\\passes\\x", None))).unwrap();
+        l.add("6940", "2026-12-23", &skin, Some(("D:\\passes\\other", None))).unwrap();
+        l.add("6940", "2026-12-23", &skin, Some(("D:\\passes\\x", Some(&sha)))).unwrap();
+        let seen: Vec<_> = l.proofs()[0].evidence.iter().cloned().collect();
+        assert_eq!(seen, [("D:\\passes\\other".to_string(), "-".to_string()), ("D:\\passes\\x".to_string(), sha)]);
     }
 
     #[test]

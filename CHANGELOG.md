@@ -38,6 +38,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **Each mod after the first in a shared game starts on the session's own map.** A pass that ended in the hideout left
   the next mod there, where its scenarios set positions with no ground under them. `session join` and `reprove` load the
   map again first.
+- **A pass stopped before its summary was written can still be accepted whole.** The proof was recorded without the
+  summary's checksum, which a mod store asks for. `reprove accept` writes the summary first, and recording the same
+  pass again with it replaces the row that had none.
 - **A session no longer waits ten minutes on a frame encoder that was stopped** when Windows had given its process number
   to something else.
 

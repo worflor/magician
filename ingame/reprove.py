@@ -252,6 +252,9 @@ def accept(pdir):
     then = {(n, c, o) for n, c, o, _ in S.status_rows(filmed) if o in st.get("owners", [])}
     if now != then:
         raise S.Stop(1, "the mod's installed paks are not the ones this pass filmed: " + ", ".join(sorted(f"{n} {c}" for n, c, _ in now ^ then)))
+    if not os.path.isfile(os.path.join(pdir, "index.md")):    # a session stopped before its summary: the proof names it
+        log = os.path.isfile(os.path.join(pdir, "console_full.log"))
+        S.write_index(st, S.qa_findings(st) if log else [])
     rc, text = S.magician("prove", st["mod"], "--evidence", pdir)
     say(text.strip().splitlines()[-1] if text.strip() else f"prove rc {rc}")
     if rc != 0:
