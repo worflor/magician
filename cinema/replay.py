@@ -10,6 +10,9 @@ each shot off the screen in real time through record.py (ffmpeg, lossless FFV1, 
 shot. Each recording opens with the console on screen and the 1.5 s warm-up. The caller holds the game seat (the
 game launched for it); the game window must be in front and uncovered. ingame/mod_session.py film runs this for a mod.
 
+A film hides the HUD and the names and health bars over heads (they are not the HUD, and `r_drawpanorama 0` leaves them
+up) and shows them again at the end, however it ends.
+
 A film stops when the demo has ended: once the log says "Demo playback finished" (or a demo command answers "Not
 currently playing back a demo"), every later shot would record the main menu (one run filmed the menu for three
 shots, 2026-11-24). The shot that was recording when it ended is renamed <shot>.after_end.mkv, the rest are listed as
@@ -117,6 +120,46 @@ def camera(k, tr, t0, tick, default_actor):
 
 # ---- the game ------------------------------------------------------------------------------------------------------
 
+def film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended):
+    """Record every shot off the screen; the game is paused in the take, with the HUD and the names hidden."""
+    import subprocess
+    import time
+    for i, (name, k, flags) in enumerate(plan):
+        t0, tick, dur = shot_ticks(k, beats, w0)
+        scale = float(k.get("scale", 0.5))
+        if tick > tr.total_ticks:
+            print(f"{name}: skipped, tick {tick} is past the take's last ({tr.total_ticks})", flush=True)
+            continue
+        x, y, z, pitch, yaw = camera(k, tr, t0, tick, actor)
+        if ended():
+            left = [n for n, _, _ in plan[i:]]
+            print(f"DEMO ENDED before {name}: not filmed: {', '.join(left)}", flush=True)
+            return 6
+        con.run("demo_pause")
+        off = C.log_size()
+        con.run("demo_gototick %d" % max(1, tick - int(WARM * TICKS)))
+        C.wait_log("Skipping finished", 90, off)
+        time.sleep(1.5)
+        con.run("spec_goto %.1f %.1f %.1f %.1f %.1f" % (x, y, z, pitch, yaw))
+        time.sleep(0.4)
+        secs = 1.0 + (WARM + dur) / scale + 0.5
+        mkv = os.path.join(out, name + ".mkv")
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "record.py"), mkv, "--seconds", "%.1f" % secs,
+                            "--fps", rfps, "--then", "demo_timescale %g;demo_resume" % scale], capture_output=True, text=True)
+        if ended():
+            # the demo ran out while this shot was recording: what it holds after the end is the menu
+            if os.path.exists(mkv):
+                os.replace(mkv, os.path.join(out, name + ".after_end.mkv"))
+            left = [n for n, _, _ in plan[i + 1:]]
+            print(f"DEMO ENDED during {name} (kept as {name}.after_end.mkv)"
+                  + (f"; not filmed: {', '.join(left)}" if left else ""), flush=True)
+            return 6
+        con.run("demo_pause")
+        print(name, (r.stdout.strip().splitlines() or ["?"])[-1], flush=True)
+    print("FILM_DONE", out)
+    return 0
+
+
 def main(a):
     if not a or a[0] not in ("casts", "write", "film") or (a[0] != "casts" and len(a) < 6):
         sys.exit(__doc__)
@@ -137,7 +180,6 @@ def main(a):
     name_of_take = os.path.splitext(os.path.basename(take))[0]
     o = []
     if film:
-        import subprocess
         import time
         sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
         import console as C
@@ -157,10 +199,15 @@ def main(a):
             C.wait_log("Playing Demo", 120, started)
             time.sleep(8)
     o += ["citadel_hud_visible 0", "demo_pause", "spec_mode 6"]
+    plan = read_shots(open(shots, encoding="utf-8").read())
     if film:
         for c in o[-3:]:
             con.run(c)
-    plan = read_shots(open(shots, encoding="utf-8").read())
+        con.run("citadel_unit_status_enabled 0")
+        try:
+            return film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended)
+        finally:
+            con.run("citadel_unit_status_enabled 1;citadel_hud_visible 1")
     for i, (name, k, flags) in enumerate(plan):
         t0, tick, dur = shot_ticks(k, beats, w0)
         scale, fps = float(k.get("scale", 0.5)), int(k.get("fps", 10))
@@ -168,33 +215,6 @@ def main(a):
             print(f"{name}: skipped, tick {tick} is past the take's last ({tr.total_ticks})", flush=True)
             continue
         x, y, z, pitch, yaw = camera(k, tr, t0, tick, actor)
-        if film:
-            if ended():
-                left = [n for n, _, _ in plan[i:]]
-                print(f"DEMO ENDED before {name}: not filmed: {', '.join(left)}", flush=True)
-                return 6
-            con.run("demo_pause")
-            off = C.log_size()
-            con.run("demo_gototick %d" % max(1, tick - int(WARM * TICKS)))
-            C.wait_log("Skipping finished", 90, off)
-            time.sleep(1.5)
-            con.run("spec_goto %.1f %.1f %.1f %.1f %.1f" % (x, y, z, pitch, yaw))
-            time.sleep(0.4)
-            secs = 1.0 + (WARM + dur) / scale + 0.5
-            mkv = os.path.join(out, name + ".mkv")
-            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "record.py"), mkv, "--seconds", "%.1f" % secs,
-                                "--fps", rfps, "--then", "demo_timescale %g;demo_resume" % scale], capture_output=True, text=True)
-            if ended():
-                # the demo ran out while this shot was recording: what it holds after the end is the menu
-                if os.path.exists(mkv):
-                    os.replace(mkv, os.path.join(out, name + ".after_end.mkv"))
-                left = [n for n, _, _ in plan[i + 1:]]
-                print(f"DEMO ENDED during {name} (kept as {name}.after_end.mkv)"
-                      + (f"; not filmed: {', '.join(left)}" if left else ""), flush=True)
-                return 6
-            con.run("demo_pause")
-            print(name, (r.stdout.strip().splitlines() or ["?"])[-1], flush=True)
-            continue
         frames = int(round(dur / scale * fps))
         o += ["# " + name + " " + " ".join(f"{a_}={b_}" for a_, b_ in k.items()),
               "demo_pause", "demo_gototick %d" % max(1, tick - int(WARM * TICKS)), '@log "Skipping finished" 90', "@wait 2",
@@ -203,9 +223,6 @@ def main(a):
               "demo_timescale %g" % scale,
               "@burst %s %d %d%s" % (name, frames, fps, "" if "half" in flags else " full"),
               "demo_pause"]
-    if film:
-        print("FILM_DONE", out)
-        return 0
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(o) + "\n")
     print(out, len(o), "lines")
