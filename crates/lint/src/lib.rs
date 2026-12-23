@@ -261,6 +261,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A sound event file that no manifest lists. The game loads the event files its soundevents/soundevents_manifest.vrman_c names, and those that the manifests in it name, so the events in this one do not exist: starting one plays nothing (seen on 6916 with soundevents/soundevents_addon.vsndevts_c, which other Source 2 games do load). Put the events into a file the game loads. Being in the game's own paks does not make a file loaded: Valve ships that one too, and 13 more in citadel that no manifest reaches." },
     Rule { code: "M157", name: "recolour-not-drawn", severity: Severity::Warn,
         in_game: "A replacement of one of Valve's materials that nothing draws any more. The model that drew it is replaced as well, by this mod or by one linted with it, and the new model names other materials; no other model or effect of the same heroes, abilities and items names it either. The material is never asked for, so the recolour does not show (seen on 6916). Needs the users index." },
+    Rule { code: "M158", name: "particle-format", severity: Severity::Error,
+        in_game: "A particle effect whose data names the generic format. A compiled effect names the particle format and its version (all 18,369 of Valve's do on 6942, in seven versions), and the game drops one that says generic: nothing is drawn and nothing is logged. Seen on 6942: a weapon whose light, badge and shots are particles went dark, its values unchanged. It is what is left of an effect that a tool took apart and wrote again. Compile it, or keep the sixteen bytes after the data's first four as they were." },
     Rule { code: "M170", name: "compiled-by", severity: Severity::Info,
         in_game: "Which compiler built the mod's files: a compiled file's edit info names each compiler with a version it raises when what it writes changes, and the game's own files of each kind carry one version on a build (6880: models 3, clips 21, graphs 27, animation skeletons 14, particles 2, layouts 16, styles 11, sound events 11). Files of another version were built by an older compiler or kit, named where its effect is known (CSDK 12 compiles AnimGraph 2 files in an outdated form, the community pages say). A note, not a fault: whether the game reads an older version as it was made is UNVERIFIED." },
     Rule { code: "M171", name: "finger-hinge-backbend", severity: Severity::Warn,
@@ -1146,6 +1148,9 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     }
                     continue;
                 };
+                if resource::parse(&f.data).ok().and_then(|r| resource::kv3::format(resource::block_bytes(&f.data, r.block(b"DATA")?))) == Some(resource::kv3::GENERIC) {
+                    out.push(finding("M158", Some(p), "its data names the generic format, not a particle one: the game drops the effect without a word in its log".into()));
+                }
                 if let Some(valve) = input.game.and_then(|g| g.particle_classes()) {
                     for m in deep::particle_class_problems(&kv, valve) {
                         out.push(finding("M083", Some(p), m));

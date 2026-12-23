@@ -20,7 +20,17 @@ fn game() -> Baseline {
     base("6861", &[(MODEL, 1), (MAT, 2), (TEX, 3)])
 }
 
-fn file(path: &str, data: Vec<u8>) -> ModFile {
+/// The particle format's id, as 3,149 of Valve's effects have it on 6942.
+const PARTICLE: [u8; 16] = [0xe4, 0x1b, 0x57, 0xdd, 0x6e, 0x58, 0x41, 0x4f, 0x8b, 0x2d, 0x5b, 0xbc, 0x96, 0x9e, 0x1c, 0x53];
+
+fn file(path: &str, mut data: Vec<u8>) -> ModFile {
+    if path.ends_with(".vpcf_c") {
+        // the fixtures write generic data; a compiled effect names the particle format
+        let at = data.windows(16).position(|w| w == resource::kv3::GENERIC);
+        if let Some(i) = at {
+            data[i..i + 16].copy_from_slice(&PARTICLE);
+        }
+    }
     ModFile { path: path.into(), stored_crc: vpk::crc32(&data), inline: true, data }
 }
 
@@ -49,7 +59,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M160", "M170", "M171", "M172",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -687,6 +697,19 @@ fn m033_dev_leftover_in_a_release() {
     let fake = Fake { files: valve_pcf(bolt), sources: Some(["particles/example/magician_bolt.vpcf".to_string()].into_iter().collect()), ..Default::default() };
     let f = run_game(files(), &g, &fake);
     assert_eq!(codes(&f), BTreeSet::from(["M032"]), "{f:?}");
+}
+
+#[test]
+fn m158_an_effect_written_again_as_generic_data() {
+    // Real case, 6942: a light stick's effects taken apart and written again, every value the same, and none of them played.
+    let p = "particles/example/stick_lamps.vpcf_c";
+    let good = file(p, res_kv(&[], &[(b"DATA", kv(r#"{ _class = "CParticleSystemDefinition" }"#))]));
+    assert!(!run(vec![good.clone()], None, None).iter().any(|x| x.code == "M158"));
+    let mut bad = good;
+    let i = bad.data.windows(16).position(|w| w == PARTICLE).unwrap();
+    bad.data[i..i + 16].copy_from_slice(&resource::kv3::GENERIC);
+    bad.stored_crc = vpk::crc32(&bad.data);
+    assert!(run(vec![bad], None, None).iter().any(|x| x.code == "M158" && x.severity == Severity::Error));
 }
 
 #[test]

@@ -418,6 +418,14 @@ pub fn decode(b: &[u8]) -> Result<Value, String> {
     }
 }
 
+/// The format most documents name: "generic".
+pub const GENERIC: [u8; 16] = [0x7c, 0x16, 0x12, 0x74, 0xe9, 0x06, 0x98, 0x46, 0xaf, 0xf2, 0xe6, 0x3e, 0xb5, 0x90, 0x37, 0xe7];
+
+/// The id of the format a document names.
+pub fn format(b: &[u8]) -> Option<[u8; 16]> {
+    is_kv3(b).then(|| b.get(4..20)?.try_into().ok())?
+}
+
 /// True when the bytes start with a KV3 magic this reader knows.
 pub fn is_kv3(b: &[u8]) -> bool {
     b.len() >= 4 && &b[1..4] == b"3VK" && (b[0] == 4 || b[0] == 5)

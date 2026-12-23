@@ -4,7 +4,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-**Judgement changed in the lint rules (98 rules: M155, M156 and M157 are new; M020 is a warning, it was an error; M051 is a note, it was a warning).** Re-run `lint` on mods of more than one pak, on mods with sound events, and on mods that failed on a checksum alone.
+**Judgement changed in the lint rules (99 rules: M155 to M158 are new; M020 is a warning, it was an error; M051 is a note, it was a warning).** Re-run `lint` on mods of more than one pak, on mods with sound events, and on mods that failed on a checksum alone.
 
 - **New lint rule M155 shared-path (warning).** Two paks linted together that hold one path with different bytes: the
   lower number wins and the other copy is never read. It was a line of text no program could act on. The same bytes in
@@ -13,6 +13,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   its events don't exist. `soundevents_addon`, which other Source 2 games load for mods, is one of them.
 - **New lint rule M157 recolour-not-drawn (warning).** A recolour of a material whose model is replaced by one that
   doesn't name it, found across paks as well as in one.
+- **New lint rule M158 particle-format (error).** A particle effect that was taken apart and written again as generic
+  data. The game drops it without a word in its log, so a mod that shows nothing also says nothing.
 - **A missing part of a split pak is named.** It said that the system could not find the file, and not which.
 - **`install --status` lists a shared path only when the copies differ.** Two mods with the same file, byte for byte, were
   told that one of them does not show.
