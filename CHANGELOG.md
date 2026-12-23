@@ -35,6 +35,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **M083 is right about `C_OP_RenderMaterialProxy`.** It can tint the hero it is attached to; its material variables and
   its override material are the parts that do nothing.
 - **A mod's second game session waits for its first** instead of joining it and filming over it.
+- **Each mod after the first in a shared game starts on the session's own map.** A pass that ended in the hideout left
+  the next mod there, where its scenarios set positions with no ground under them. `session join` and `reprove` load the
+  map again first.
 - **A session no longer waits ten minutes on a frame encoder that was stopped** when Windows had given its process number
   to something else.
 

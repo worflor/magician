@@ -561,6 +561,22 @@ def _up(st, o, mod):
     say(f"UP: holder {holder}, game pid {st['game_pid']}" + (f", take {st['take']}" if st["take"] else ""))
 
 
+def load_map(st, con):
+    """The session's map from its start. A pass can end anywhere: two of ours leave for the hideout, and the next
+    mod's scenarios set positions that are only ground on the sandbox."""
+    import console as C
+    if not st.get("map"):
+        return
+    start = C.log_size()
+    con.run("disconnect")
+    time.sleep(2)
+    con.run("map " + st["map"])
+    if not C.wait_log("ChangeGameState: GameInProgress", 300, start):
+        shot(os.path.join(st["out"], "harness_fail_map.png"))
+        raise Stop(7, f"{st['map']} never reached GameInProgress again")
+    time.sleep(3)
+
+
 def enter_hero(st, con, reset=False):
     """Select the session's hero in the sandbox, wait until the game has loaded it, learn every ability, and clear
     the screen. `reset` (a hero after another in one game) first puts back what an earlier pass may have left: bots,
@@ -1021,10 +1037,12 @@ def join(o):
         f.write(st["installed_before"] or "")
     ours(st)
     import console as C
+    con = C.Console(st["key"])
+    say(f"JOIN: {mod['slug']} as {hero} in {prim['slug']}'s game (pid {prim.get('game_pid')})")
+    load_map(st, con)
     st["log_from"] = C.log_size()
     save(st)
-    say(f"JOIN: {mod['slug']} as {hero} in {prim['slug']}'s game (pid {prim.get('game_pid')})")
-    enter_hero(st, C.Console(st["key"]), reset=True)
+    enter_hero(st, con, reset=True)
     save(st)
     prim = load(prim["out"])
     prim.setdefault("members", []).append(out)

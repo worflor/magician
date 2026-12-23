@@ -5,6 +5,7 @@ game folder (a two-file fake Deadlock made here), never the live install; they s
 """
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -410,7 +411,8 @@ class InstallAndRestore(unittest.TestCase):
         import scene_install
         bad = os.path.join(self.d, "bad", "pak50_dir.vpk")
         os.makedirs(os.path.dirname(bad))
-        scene_install.write_vpk(bad, {"sounds/Example/loud.vsnd_c": b"not a compiled resource, at a path with capitals"})
+        # a compiled model under its source name. (A file that only claims to be compiled stays out, forced or not)
+        scene_install.write_vpk(bad, {"models/example/hat.vmdl": struct.pack("<IHHII", 16, 12, 1, 8, 0)})
         rows = S.status_rows(self.st["installed_before"])
         with self.assertRaises(S.Stop) as e:
             S.install_for(dict(self.st), bad, "pak41_dir.vpk", "drill", restore=True)
