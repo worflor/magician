@@ -15,9 +15,11 @@ currently playing back a demo"), every later shot would record the main menu (on
 shots, 2026-11-24). The shot that was recording when it ended is renamed <shot>.after_end.mkv, the rest are listed as
 not filmed, and the run exits 6. A shot that starts past the take's last tick is skipped before seeking.
 
-<marks.tsv> is takes.py stage's (wall time, beat, seconds). <w0> is the wall-clock time of the take's tick 0: take one
-cast whose beat and press time you know, w0 = wall time of the press - tick / 64 (the recording starts a few seconds
-before the log's "Recording SourceTV replay" line, so do not derive it from the log). Use 0 with tick= shots only.
+<marks.tsv> is takes.py stage's (wall time, beat, seconds). <w0> is the wall-clock time of the take's tick 0. `auto`
+reads it off the take: the file is last written when the recording stops, so w0 = its modified time - its length (right
+to about 0.1 s; a copy that did not keep the time, or marks from another take, is refused). To set it by hand, take one
+cast whose beat and press time you know: w0 = wall time of the press - tick / 64 (the recording starts a few seconds
+before the log's "Recording SourceTV replay" line, so do not derive it from the log). tick= shots need none.
 
 <shots.txt>, one shot a line (blank lines and # skipped):
     NAME  beat=large_a | tick=12345   [at=0.5] [dur=6] [actor=Haze#0] [dist=110] [bear=h+90 | 144] [height=45]
@@ -80,6 +82,16 @@ def shot_ticks(k, beats, w0):
     return t0, tick, dur
 
 
+def take_start(modified, total_ticks, beats):
+    """The wall time of tick 0, from when the take's file was last written; refused if a beat falls outside the take."""
+    w0 = modified - total_ticks / TICKS
+    out = [n for n, (t, _) in beats.items() if not w0 - 1 <= t <= modified + 1]
+    if out:
+        raise ValueError(f"these beats are not inside this take: {', '.join(sorted(out))} (its file's modified time is "
+                         "not when it was recorded, or the marks are another take's): give w0 yourself")
+    return w0
+
+
 def demo_ended(log_text):
     return any(s in log_text for s in DEMO_ENDED)
 
@@ -114,9 +126,13 @@ def main(a):
             print(*c)
         print("actors:", ", ".join(tr.names()))
         return 0
-    take, marks, w0, shots, out = a[1], a[2], float(a[3]), a[4], a[5]
+    take, marks, shots, out = a[1], a[2], a[4], a[5]
     actor = a[a.index("--actor") + 1] if "--actor" in a else (tr.names() or ["?"])[0]
     beats = read_marks(open(marks, encoding="utf-8").read()) if os.path.exists(marks) else {}
+    try:
+        w0 = take_start(os.path.getmtime(take), tr.total_ticks, beats) if a[3] == "auto" else float(a[3])
+    except ValueError as e:
+        sys.exit(f"replay: {e}")
     film = a[0] == "film"
     name_of_take = os.path.splitext(os.path.basename(take))[0]
     o = []

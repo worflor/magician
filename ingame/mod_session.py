@@ -720,7 +720,7 @@ def film(o, shots):
         raise Stop(2, "no take: give --take (this session recorded none)")
     marks = o.get("marks") or st.get("marks") or os.path.join(st["out"], "marks.tsv")
     actor = o.get("actor") or hero_display(st["hero"])
-    cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "replay.py"), "film", take, marks, str(o.get("w0", 0)),
+    cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "replay.py"), "film", take, marks, str(o.get("w0", "auto")),
            shots, os.path.join(st["out"], "film")] + (["--actor", actor] if actor else []) + (["--load"] if o.get("load") else [])
     cmd += ["--fps", str(o.get("fps", 30))] + (["--key", st["key"]] if st.get("key") else [])
     rc = subprocess.run(cmd).returncode

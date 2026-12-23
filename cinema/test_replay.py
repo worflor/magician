@@ -25,6 +25,12 @@ class Shots(unittest.TestCase):
         with self.assertRaises(KeyError):
             R.shot_ticks({"beat": "nope"}, beats, 0)
 
+    def test_tick_zero_is_read_off_the_take_and_a_foreign_take_is_refused(self):
+        beats = R.read_marks(MARKS)
+        self.assertEqual(R.take_start(1030.0, 40 * 64, beats), 990.0)
+        with self.assertRaises(ValueError):
+            R.take_start(9000.0, 40 * 64, beats)       # copied later, or the marks of another take
+
     def test_a_camera_given_outright_needs_no_track(self):
         _, k, _ = R.read_shots(SHOTS)[1]
         self.assertEqual(R.camera(k, None, 0, 0, "Haze#0"), (1.0, 2.0, 3.0, 10.0, 90.0))
