@@ -214,11 +214,13 @@ Read from DMM's code at commit `7634a34` (December 2026).
 ## The second reader: Shiv
 
 Read from Shiv's code at v0.33.1 (`5174f52`, December 2026). It takes the descriptor, the static catalogue, relative
-addresses, `snapshotId`, `contentRevision`, sizes and SHA-256 as this tool writes them, and shows the first four
-pictures and the description as plain text. What differs:
+addresses, sizes and SHA-256 as this tool writes them, and shows the first four pictures, still, and the description
+as text, its Markdown marks included. What differs:
 
 - **It refuses every plan but `manual`** (`shiv-api/src/native.rs`, `ReleaseWire::into_release`), and leaves a refused
   listing out of Browse. A source made here can be added and shows nothing until Shiv reads `components`.
+- It tells an update by the listing's `updatedAt`, not by `contentRevision`. That is the release's date, so a second
+  release on one day would not show as an update.
 - It leaves `unavailable` listings out, so what is coming is not shown.
 - It installs every `.vpk` in the zip. `hero-page-scene.vpk` would take a slot and load nothing.
 - It registers DMM's own `deadlock-mod-manager:` scheme and takes only GameBanana links from it. Where Shiv holds the
