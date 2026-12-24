@@ -56,7 +56,9 @@ to the top of the tree, so the same chrome works on the front page and a mod's p
 front page only, at the end of its top block, under the title, the intro and the add-source button (a notice, an
 offer, a sign-up). add_source (default on): the front page's header carries the button that adds the source to DMM,
 with a line saying what it does; {label, note} change its words, false leaves only the address to add by hand at the
-bottom.
+bottom. {shiv: true} splits it 70:30 with Shiv, which reads the same source: Shiv has no link that adds one, so its
+half copies the address and says to press Ctrl+V there. Off by default: Shiv 0.33.1 lists no release whose plan is
+"components", which is what this tool writes (docs/reference/mod-source.md, "The second reader: Shiv").
 upcoming [{title, hero, when, note, image, made, edited, id, page, tagline, links, author, date, tags}]: cards under
 "Coming" on the front page. With in_manager (and id, author, hero_id, nsfw) one is also a listing DMM shows and cannot
 install (availability "unavailable": DMM has no "coming soon" state, so the description says it). With page (its copy,
@@ -97,6 +99,7 @@ CONTENT_TYPES = ("skins", "gameplay", "hud", "models", "music", "maps", "ability
                  "voice-lines", "kill-sounds", "killstreak-music", "other")
 GITHUB_RELEASE_REDIRECT = "https://release-assets.githubusercontent.com"
 DMM_URL = "https://deadlockmods.app/download"
+SHIV_URL = "https://baxter-society.github.io/shiv/"
 
 
 def die(msg):
@@ -1109,11 +1112,11 @@ def main():
         die("page must be an object: title, intro, css, head, header, footer, front, add_source")
     add = page.get("add_source", True)
     if add is not True and add is not False and not (
-            isinstance(add, dict) and set(add) <= {"label", "note"}
-            and all(isinstance(v, str) and v.strip() and "<" not in v for v in add.values())
+            isinstance(add, dict) and set(add) <= {"label", "note", "shiv"} and isinstance(add.get("shiv", False), bool)
+            and all(isinstance(v, str) and v.strip() and "<" not in v for k, v in add.items() if k != "shiv")
             and len(add.get("label", "")) <= 48 and len(add.get("note", "")) <= 200):
-        die("page.add_source must be true, false or {label, note}: plain words, a label up to 48 characters, "
-            "a note up to 200")
+        die("page.add_source must be true, false or {label, note, shiv}: plain words, a label up to 48 characters, "
+            "a note up to 200, and shiv true or false")
     theme = {k: fragment(base, page, k) for k in ("css", "head", "header", "footer", "front")}
     tree.put("index.html", landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming))
     for en in entries:
@@ -1244,10 +1247,20 @@ a.card-title:hover { text-decoration: underline; }
   letter-spacing: -0.005em; }
 .add-glyph { flex: none; width: 1.25em; height: 1.25em; }
 .add-note { color: var(--muted); font-size: 0.92rem; max-width: var(--prose); margin: 0.7rem 0 0; }
-.add-get { font-size: 0.88rem; margin: 0.35rem 0 0; }
+.add-split { display: inline-grid; grid-template-columns: 7fr 3fr; width: min(100%, 21rem); border-radius: var(--radius); }
+.add-split .add-btn { justify-content: center; padding-inline: 0.5rem; white-space: nowrap; }
+.add-split .add-btn:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.add-split .add-btn:last-child { border-start-start-radius: 0; border-end-start-radius: 0; border-inline-start: 1px solid var(--accent-ink); }
+.add-split .add-btn:focus-visible { position: relative; z-index: 1; }
+.add-say { display: grid; }
+.add-say > * { grid-area: 1 / 1; }
+.add-say > :first-child:not(:only-child) { transition: opacity 120ms; }
+.add-say.said > :first-child { opacity: 0; }
+.add-say [role=status] { color: var(--ink); }
+.add-get { color: var(--muted); font-size: 0.88rem; margin: 0.35rem 0 0; }
 .add-get a { color: var(--muted); }
 .add-get a:hover { color: var(--ink); }
-@media (max-width: 30rem) { .add-btn { display: flex; width: 100%; justify-content: center; } }
+@media (max-width: 30rem) { .add-btn { display: flex; width: 100%; justify-content: center; } .add-split { width: 100%; } }
 .more { font-size: 0.95rem; padding: 0.55rem 0.25rem; }
 .small { font-size: 0.88rem; color: var(--muted); margin: 0.5rem 0; max-width: var(--prose); }
 .url { display: block; padding: 0.6rem 0.75rem; border-radius: var(--radius); background: var(--soft); border: 1px solid var(--line);
@@ -1309,6 +1322,28 @@ document.querySelectorAll('.gallery').forEach(function (g) {
       }
       g.querySelectorAll('.thumbs a').forEach(function (b) { b.setAttribute('aria-current', b === a ? 'true' : 'false'); });
     });
+  });
+});
+"""
+
+# Shiv opens a source's address when it is pasted into its window, and has no link of its own. Without this script, or
+# without the clipboard, its half of the button is a link to the address on the front page.
+SHIV_JS = """
+document.querySelectorAll('[data-copy]').forEach(function (a) {
+  if (!navigator.clipboard) return;
+  var box = a.closest('.add-source'), say = box.querySelector('.add-say'), told = say.querySelector('[role=status]');
+  var word = a.querySelector('span'), name = word.textContent, key = /Mac/.test(navigator.platform) ? 'Cmd' : 'Ctrl', back;
+  a.setAttribute('role', 'button');
+  a.addEventListener('keydown', function (ev) { if (ev.key === ' ') { ev.preventDefault(); a.click(); } });
+  a.addEventListener('click', function (ev) {
+    ev.preventDefault();
+    navigator.clipboard.writeText(a.getAttribute('data-copy')).then(function () {
+      told.textContent = 'Address copied. Open Shiv and press ' + key + '+V.';
+      say.classList.add('said');
+      word.textContent = 'Copied';
+      clearTimeout(back);
+      back = setTimeout(function () { word.textContent = name; }, 2000);
+    }, function () { location.href = a.href; });
   });
 });
 """
@@ -1587,22 +1622,36 @@ def buttons(src, desc_url, b, l, dl_href):
             f'<a class="btn" href="{e(dl_href)}" download>Download zip <span class="dim">{b["size"] / 1e6:.0f} MB</span></a>')
 
 
-def add_source_block(page, desc_url, dmm, note=None):
-    """The button that adds the source to DMM, with a line saying what it does, or nothing when the page block
-    turns it off. `note` replaces the default line where a page has its own reason to add the source."""
+def add_source_block(page, desc_url, dmm, note=None, root=""):
+    """The button that adds the source to DMM, and to Shiv when the page block asks for it, with a line saying what it
+    does; or nothing when the block turns it off. `note` replaces the default line where a page has its own reason to
+    add the source; `root` is the way to the front page, which holds the address."""
     e = html.escape
     add = page.get("add_source", True)
     if add is False:
         return ""
     words = add if isinstance(add, dict) else {}
-    label = words.get("label") or "Add to Deadlock Mod Manager"
-    note = note or words.get("note") or "One click adds every mod here to the mod manager's store. It flags each update."
+    shiv = words.get("shiv", False)
+    label = words.get("label") or ("Add to DMM" if shiv else "Add to Deadlock Mod Manager")
+    note = note or words.get("note") or ("One click adds every mod here to the mod manager's store. It flags each update."
+                                         if not shiv else "Adds every mod here to your mod manager, and it flags each update.")
     # A plain link to DMM's own URL scheme: one click, no script. The plus is drawn here, not DMM's artwork.
-    return f"""
+    button = (f'<a class="btn primary add-btn" href="{e(dmm_link("add", url=desc_url))}"><svg class="add-glyph" viewBox="0 0 20 20" '
+              'width="20" height="20" aria-hidden="true" focusable="false"><path d="M10 4v12M4 10h12" fill="none" '
+              f'stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/></svg><span>{e(label)}</span></a>')
+    if not shiv:
+        return f"""
   <div class="add-source">
-    <a class="btn primary add-btn" href="{e(dmm_link('add', url=desc_url))}"><svg class="add-glyph" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"/></svg><span>{e(label)}</span></a>
+    {button}
     <p class="add-note">{md_inline(note)}</p>
     <p class="add-get"><a href="{e(dmm)}">Get the mod manager</a></p>
+  </div>"""
+    return f"""
+  <div class="add-source">
+    <div class="add-split" role="group" aria-label="Add these mods to a mod manager">{button}<a class="btn primary add-btn" href="{root}#source" data-copy="{e(desc_url)}" aria-label="Shiv: copy the address to add"><span>Shiv</span></a></div>
+    <div class="add-say"><p class="add-note">{md_inline(note)}</p><p class="add-note" role="status"></p></div>
+    <p class="add-get">Get <a href="{e(dmm)}">Deadlock Mod Manager</a> or <a href="{SHIV_URL}">Shiv</a></p>
+    <script>{SHIV_JS}</script>
   </div>"""
 
 
@@ -1658,6 +1707,8 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
     by_hand = (f"If the button does nothing, {get} or update it to 2.4.0 or newer, then {paste}" if add is not False
                else f"In Deadlock Mod Manager 2.4.0 or newer ({get}), {paste} Everything here then shows up in its "
                     f"store.")
+    if isinstance(add, dict) and add.get("shiv"):
+        by_hand += f' In <a href="{SHIV_URL}">Shiv</a>, copy it and press <strong>Ctrl+V</strong>.'
     body = f"""<header class="top">
   <h1 class="page-title">{e(title)}</h1>
   <p class="lede">{md_inline(intro)}</p>{add_cta}{front}
@@ -1785,7 +1836,9 @@ def teaser_page(src, base_url, desc_url, u, icon_rel, theme):
     tagline = tagline_html(u.get("tagline"))
     note = ("Adds every mod here. This one is listed already, and installs the day it is out." if u.get("in_manager")
             else "Adds every mod here, and this one shows up the day it is out.")
-    add = add_source_block(page, desc_url, src.get("dmm_url") or DMM_URL, note)
+    if isinstance(page.get("add_source"), dict) and page["add_source"].get("shiv"):
+        note = "Adds every mod here. This one installs the day it is out."  # Shiv lists nothing that can't be installed
+    add = add_source_block(page, desc_url, src.get("dmm_url") or DMM_URL, note, root)
     body = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="{root}">&larr; {e(title)}</a></nav>
 <header class="top">
   <h1 class="page-title">{e(u['title'])}</h1>

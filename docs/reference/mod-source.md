@@ -123,6 +123,12 @@ inline Markdown), so a store of skins can say "every skin here". The default not
 the mod manager's store. It flags each update." DMM never installs an update by itself, so the note does not promise
 that.
 
+`"add_source": {"shiv": true}` splits the button 70:30 with [Shiv](https://github.com/baxter-society/shiv), a second mod
+manager that reads the same `dmm-source.json`. Shiv has no link that adds a source, but its window takes a pasted
+`.json` address and opens it for review, so its half copies the address and says to press Ctrl+V in Shiv (read out by
+a screen reader too). With no script, or no clipboard, that half is a link to the address on the front page. Nothing
+else is written for it: one catalogue, one zip, one plan. It is off by default, for the reason below.
+
 `upcoming` lists what is coming: `title`, `hero`, `when`, `note`, `image`. Each is a card on the front page. With
 `in_manager` (plus `id`, `author`, `hero_id`, `nsfw`) it is also written as a listing with `availability:
 "unavailable"`: DMM shows the card, picture and description and offers nothing to install. DMM has no "coming soon"
@@ -204,6 +210,29 @@ Read from DMM's code at commit `7634a34` (December 2026).
 - There are no release channels, drafts, schedules or unlisted mods. What is not in the catalog does not exist to
   DMM; `unavailable` is the one in-between state.
 - Nothing in DMM helps a player find a source: they need its address or a `sources/add` link.
+
+## The second reader: Shiv
+
+Read from Shiv's code at v0.33.1 (`5174f52`, December 2026). It takes the descriptor, the static catalogue, relative
+addresses, `snapshotId`, `contentRevision`, sizes and SHA-256 as this tool writes them, and shows the first four
+pictures and the description as plain text. What differs:
+
+- **It refuses every plan but `manual`** (`shiv-api/src/native.rs`, `ReleaseWire::into_release`), and leaves a refused
+  listing out of Browse. A source made here can be added and shows nothing until Shiv reads `components`.
+- It leaves `unavailable` listings out, so what is coming is not shown.
+- It installs every `.vpk` in the zip. `hero-page-scene.vpk` would take a slot and load nothing.
+- It registers DMM's own `deadlock-mod-manager:` scheme and takes only GameBanana links from it. Where Shiv holds the
+  scheme, a source's Add and Install links open it and nothing follows.
+
+**Why the plan stays `components` for a mod of one pak**, which `manual` could describe too. Read from DMM at
+`803aa96`:
+
+- The mode is part of a published release: the same `contentRevision` with another mode is refused ("Installable
+  content changed without a new contentRevision"), so changing it means an update with the same bytes.
+- That update fails. DMM sends the installed mod's saved component ids with it, and a `manual` release accepts none
+  ("Manual release cannot accept component selections"). The player has to delete the mod and install it again.
+- With `manual`, DMM remembers the pak by its path in the zip. The top folder carries the version, so every update
+  would ask the player which file to install.
 
 ## Updates
 

@@ -6,7 +6,7 @@ examples/mod-source/check.mjs (and node on the PATH) it also runs DMM's own chec
 
     python -I tools/test_source.py
 """
-import hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, zipfile
+import hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, urllib.parse, zipfile
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.environ.get("DMM_SOURCE_CHECK")
@@ -696,10 +696,44 @@ class Source(unittest.TestCase):
         self.assertNotIn("If the button does nothing", front)
         self.assertIn("https://example.github.io/skins/dmm-source.json</code>", front)
 
-        for bad in ("yes", {"label": "<b>x</b>"}, {"label": "x" * 49}, {"colour": "red"}, {"note": ""}):
+        for bad in ("yes", {"label": "<b>x</b>"}, {"label": "x" * 49}, {"colour": "red"}, {"note": ""}, {"shiv": "yes"}):
             r = self.run_source(self.source(z, page={"add_source": bad}))
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("page.add_source", r.stderr + r.stdout)
+
+    def test_the_button_splits_with_shiv_and_both_halves_lead_to_the_one_source(self):
+        z = self.bundle()
+        address = "https://example.github.io/skins/dmm-source.json"
+        coming = {"title": "Next Skin", "id": "next-skin", "hero": "Abrams", "hero_id": "abrams", "author": "me",
+                  "nsfw": False, "note": "Soon.", "in_manager": True, "page": os.path.join(self.d, "coming.html")}
+        with open(coming["page"], "w", encoding="utf-8") as f:
+            f.write("<h1>Next Skin</h1>\n<p>Soon.</p>\n")
+        self.ok(self.source(z, upcoming=[coming]))
+        plain = {n: self.text(n) for n in ("dmm-source.json", "catalog.json")}
+        self.assertNotIn("Shiv", self.text("index.html"), "Shiv is offered only when the source asks for it")
+        self.assertNotIn("data-copy=", self.text("index.html"))
+
+        self.ok(self.source(z, page={"add_source": {"shiv": True}}, upcoming=[coming]))
+        front, teaser = self.text("index.html"), self.text("next-skin", "index.html")
+        for page, home in ((front, ""), (teaser, "../")):
+            block = page[page.index('<div class="add-source">'):page.index("</header>")]
+            halves = re.findall(r'<a class="btn primary add-btn" href="([^"]+)"', block)
+            self.assertEqual(halves, ["deadlock-mod-manager://sources/add?url=" + urllib.parse.quote(address, safe=""),
+                                      home + "#source"], "DMM's link, then the way to the address without a script")
+            self.assertIn(f'data-copy="{address}"', block, "the script copies the address DMM's half adds")
+            self.assertIn("<span>Add to DMM</span>", block)
+            self.assertIn("<span>Shiv</span>", block)
+            self.assertIn('role="status"', block, "a screen reader hears that it was copied")
+            self.assertIn(source.SHIV_URL, block)
+            self.assertIn(source.DMM_URL, block)
+        self.assertIn('id="source"', front)
+        self.assertIn("press <strong>Ctrl+V</strong>", front[front.index('id="source"'):])
+        self.assertNotIn("listed already", teaser, "Shiv lists nothing that can't be installed")
+        self.assertEqual({n: self.text(n) for n in plain}, plain, "one catalogue: the button changes no document")
+        self.assertEqual(sorted(n for n in os.listdir(self.out) if n.endswith(".json")), ["catalog.json", "dmm-source.json"])
+
+        self.ok(self.source(z, page={"add_source": {"shiv": True, "label": "Get my skins"}}))
+        self.assertIn("<span>Get my skins</span>", self.text("index.html"))
 
     def test_what_is_coming_is_a_card_and_if_asked_a_listing_with_nothing_to_install(self):
         z = self.bundle()

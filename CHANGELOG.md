@@ -2,6 +2,18 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## 0.10.1 (2026-12-23)
+
+No change to the lint rules, the grading rubric or the built-in policy.
+
+- **`source`: the Add button can be split with Shiv.** `page.add_source` takes `"shiv": true`: 70% adds the source to
+  Deadlock Mod Manager as before, 30% copies the same address for Shiv, which takes it with Ctrl+V. The catalogue, the
+  zips and the plan are the same for both. Off by default, since Shiv 0.33.1 lists no release with a `components` plan.
+- **The mod source guide says what Shiv reads and what it doesn't**, and why a mod of one pak keeps its `components`
+  plan: DMM fails the update of an installed mod whose plan turns `manual`.
+- **Filming a take** hides the names and health bars over heads and shows them again however it ends, finds the
+  recording's start by itself, and refuses marks from another take.
+
 ## 0.10.0 (2026-12-23)
 
 **Judgement changed in the lint rules (99 rules: M155 to M158 are new; M020 is a warning, it was an error; M051 is a note, it was a warning).** Re-run `lint` on mods of more than one pak, on mods with sound events, and on mods that failed on a checksum alone.

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "magician"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-expr",
  "magician-fuzz",
@@ -19,22 +19,22 @@ dependencies = [
 
 [[package]]
 name = "magician-expr"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
 ]
 
 [[package]]
 name = "magician-fuzz"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "magician-geom"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "magician-grade"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-geom",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "magician-lint"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-geom",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "magician-mark"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-resource",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "magician-mesh"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-resource",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "magician-resource"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-vpk",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "magician-specimens"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-grade",
  "magician-lint",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "magician-vpk"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "magician-fuzz",
 ]
