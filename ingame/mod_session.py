@@ -338,6 +338,22 @@ def uninstall_mod(st, holder, restore, owners=None):
         raise Stop(4, "uninstall failed: still installed: " + ", ".join(r[0] for r in left))
 
 
+def same_as_filmed(st):
+    """The game is up: the paks this session answers for are still the ones it meant to film. An install is allowed
+    while no game runs, so somebody else's can land between this session's own and the game's start (2026-12-25: a
+    pass filmed another build of the mod)."""
+    want = {(n, c, o) for n, c, o, _ in status_rows(st["installed_filmed"])}
+    have = {(n, c, o) for n, c, o, _ in status_rows(install_status())}
+    changed = want ^ have
+    if not changed:
+        return
+    said = "; ".join(f"{n} {c} ({o}) {'gone' if (n, c, o) in want else 'new'}" for n, c, o in sorted(changed))
+    if any(o in st["owners"] or n in st.get("touched", []) for n, _, o in changed):
+        raise Stop(4, "somebody installed over this session's paks while the game was starting, so this pass would film "
+                      "other bytes: " + said)
+    say("CHANGED BY OTHERS while the game was starting (none of this mod's): " + said)
+
+
 def restore_installs(st, holder):
     """Take out a --pak put into a free slot, put back every pak kept at `up` (as the same slot, for the same owner),
     then compare the status with before."""
@@ -547,7 +563,9 @@ def _up(st, o, mod):
     if r.returncode == 3:
         st["held"] = False
         save(st)
-        raise Stop(3, "the seat was taken during the launch")
+        undone = kept_back(st) if st.get("restore") or st.get("added") else ""
+        raise Stop(3, "the seat was taken during the launch" + undone
+                   + (f"; once it is free, run `down --out {st['out']}`" if undone else ""))
     if r.returncode == 4:
         st["held"] = False
         save(st)
@@ -560,6 +578,7 @@ def _up(st, o, mod):
     st["game_pid"] = lock.get("game_pid") if lock else None
     save(st)
     ours(st)
+    same_as_filmed(st)
     import console as C
     if game_map:
         if not C.wait_log("ChangeGameState: GameInProgress", 300, 0):

@@ -14,8 +14,8 @@ Rules:
   holder did not launch, or one left running by another pipeline, is never driven (`may_drive`). Adopting a game you
   started yourself is explicit (launch.py --adopt).
 - The lock is stale when its bound game has exited and no deadlock.exe is running, so a closed or crashed game frees
-  it. Exceptions: a launch in progress (`launching`, at most LAUNCH_GRACE seconds), a lock taken moments ago
-  (FRESH_GRACE), and a hold (`--hold`: a hand-back still working on the closed game's files).
+  it. Exceptions: a launch in progress (`launching`, for as long as the process launching it runs, at most LAUNCH_MAX
+  seconds, and LAUNCH_GRACE seconds without one), a lock taken moments ago (FRESH_GRACE), and a hold (`--hold`: a hand-back still working on the closed game's files).
 - A holder's release is refused while the game it launched is still running or exiting: the seat is free only once
   the process is gone, so the next holder can never launch beside (or be killed by) a game that is closing.
   `--leave-running` hands the seat back over a live game on purpose; the next holder still cannot drive it.
@@ -42,6 +42,7 @@ import gamepaths  # noqa: E402
 
 LOCK = gamepaths.game_lock()
 LAUNCH_GRACE = 300.0
+LAUNCH_MAX = 3600.0   # the longest a live launcher keeps a seat with no game running (a hung one must not keep it forever)
 FRESH_GRACE = 120.0   # a lock taken moments ago is the holder about to launch, not a stale one
 DEFAULT_HOLDER = "anonymous"
 
@@ -74,6 +75,17 @@ def bound_alive(lock, alive=None):
     """The game bound to this lock is still running (or still exiting: a process is alive until its last thread ends)."""
     alive = alive or process_alive
     return lock is not None and isinstance(lock.get("game_pid"), int) and alive(lock["game_pid"], lock.get("game_started"))
+
+
+def taker_alive(lock, alive=None):
+    """The process that took this lock (a session, or the launcher) is still running."""
+    alive = alive or process_alive
+    return isinstance(lock.get("pid"), int) and alive(lock["pid"], lock.get("pid_started"))
+
+
+def _taker():
+    """This process, as a lock names it: its pid, and its start time to tell it from a later process with that number."""
+    return {"pid": os.getpid(), "pid_started": process_started(os.getpid())}
 
 
 def holder_name(explicit=None):
@@ -123,7 +135,13 @@ def is_stale(lock, running, now=None, alive=None):
     age = now - lock.get("since", 0)
     if age < FRESH_GRACE:
         return False
-    return not (lock.get("launching") and age < LAUNCH_GRACE)
+    if not lock.get("launching"):
+        return True
+    if age < LAUNCH_GRACE:
+        return False
+    # 2026-12-25: on a loaded machine the install and the start took over 5 minutes; the seat read as free, another
+    # session took it mid-launch, and the first one's pak stayed in the install
+    return not (age < LAUNCH_MAX and taker_alive(lock, alive))
 
 
 def describe(lock):
@@ -158,7 +176,7 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
                 os.remove(path)
             except OSError:
                 pass
-            mine = {"holder": holder, "what": what, "since": time.time(), "launching": launching, "pid": os.getpid()}   # pid: the taker, not the game
+            mine = {"holder": holder, "what": what, "since": time.time(), "launching": launching, **_taker()}   # pid: the taker, not the game
             if hold:
                 mine["busy_until"] = time.time() + hold
             try:
@@ -166,10 +184,10 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
                 return True
             except FileExistsError:
                 continue   # someone took it between our remove and write: look again
-        elif lock["holder"] == holder and not (fresh and isinstance(lock.get("pid"), int) and lock["pid"] != os.getpid() and (alive or process_alive)(lock["pid"])):
+        elif lock["holder"] == holder and not (fresh and lock.get("pid") != os.getpid() and taker_alive(lock, alive)):
             lock.update({"what": what or lock.get("what", ""), "launching": launching})
-            if fresh:
-                lock["pid"] = os.getpid()
+            if fresh or (launching and not taker_alive(lock, alive)):   # a launcher takes over from a caller that has gone
+                lock.update(_taker())
             if hold:
                 lock["busy_until"] = time.time() + hold
             _write(path, lock, exclusive=False)

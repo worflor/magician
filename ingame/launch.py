@@ -178,6 +178,7 @@ def main(argv):
     while t < o["timeout"]:
         time.sleep(3)
         t += 3
+        gamelock.acquire(holder, "launch", launching=True, say=lambda *_: None)   # ours to the end, if the caller has gone
         # only this launch counts: the previous session's console.log can still hold a matching line
         if os.path.isfile(log) and os.path.getmtime(log) > t0 and LOADED.search(log_tail(log)):
             pid = started_game(t0, need_window=True)

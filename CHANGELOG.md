@@ -18,6 +18,9 @@ No change to the lint rules, the grading rubric or the built-in policy.
   starts the game once the update is in. The session had left by then, so the game belonged to nobody and blocked every
   session after it. The launch now waits for it, closes it and says to install again. A session refused over someone
   else's game also says which paks it left in, and no longer holds the seat.
+- **A slow launch keeps its seat.** A launch held the game seat for 5 minutes. On a busy machine the install and the
+  start take longer, and the next session took the seat in the middle. The seat now stays held while the launching
+  process runs. A session also checks its paks once the game is up, and stops if somebody installed over them.
 - **`shoot.py encode` removes its frames** once the lossless master holds them (`--keep-frames` keeps them).
 
 ## 0.10.1 (2026-12-23)

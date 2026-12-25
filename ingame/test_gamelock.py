@@ -67,7 +67,17 @@ class Lock(unittest.TestCase):
         self.assertTrue(self.take("pipeline-a", running=False, launching=True))
         self.assertFalse(self.take("pipeline-b", running=False))
         lock = g.read(self.path)
-        self.assertTrue(g.is_stale(lock, False, now=lock["since"] + g.LAUNCH_GRACE + 1), "a launch that never produced a game expires")
+        late = lock["since"] + g.LAUNCH_GRACE + 1
+        self.assertTrue(g.is_stale(lock, False, now=late, alive=lambda *_: False), "a launch that never produced a game expires")
+        self.assertFalse(g.is_stale(lock, False, now=late), "a slow one is waited for while its launcher (this process) runs")
+        self.assertTrue(g.is_stale(dict(lock, pid_started=1.0), False, now=late), "another process with that number is not it")
+        self.assertTrue(g.is_stale(lock, False, now=lock["since"] + g.LAUNCH_MAX + 1), "a hung launcher does not keep it forever")
+
+    def test_a_launcher_answers_for_a_seat_whose_taker_has_gone(self):
+        self.assertTrue(self.take("pipeline-a", running=False, launching=True))
+        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0), exclusive=False)
+        self.assertTrue(self.take("pipeline-a", running=False, launching=True))
+        self.assertEqual(g.read(self.path)["pid"], os.getpid())
 
     def test_release_is_for_the_holder_unless_forced(self):
         self.assertTrue(self.take("pipeline-a"))

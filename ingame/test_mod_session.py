@@ -281,6 +281,17 @@ class InstallAndRestore(unittest.TestCase):
         S.restore_installs(self.st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the same bytes in the same slots (ledger order aside)")
 
+    def test_a_pak_somebody_put_over_the_sessions_own_stops_the_pass(self):
+        self.st["installed_filmed"] = filmed = self.st["installed_before"]
+        S.same_as_filmed(self.st)
+        crc = S.crc_of(self.paks["old"])
+        with patch.object(S, "install_status", return_value=filmed.replace(crc, "0badc0de")):
+            with self.assertRaisesRegex(S.Stop, "other bytes.*0badc0de"):
+                S.same_as_filmed(self.st)
+        other = filmed + "\n  pak30_dir.vpk  crc 11111111  for other_mod  installed\n"
+        with patch.object(S, "install_status", return_value=other):
+            S.same_as_filmed(self.st)      # another mod in a slot of its own is said, not refused
+
     def test_refuses_to_remove_a_pak_the_installer_would_not_restore(self):
         before = S.install_status()
         with patch.object(S, "magician", return_value=(1, "synthetic lint failure")) as preflight:
