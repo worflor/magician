@@ -31,7 +31,7 @@ class Lock(unittest.TestCase):
         # 2026-12-22: a mod's second session, queued while its first was filming, took the seat as its own
         self.assertTrue(self.take("mod-a"))
         lock = dict(g.read(self.path), pid=os.getpid() + 1)
-        g._write(self.path, lock, exclusive=False)
+        g._write(self.path, lock)
         self.assertFalse(self.take("mod-a", fresh=True, alive=lambda pid, started=None: True))
         self.assertTrue(self.take("mod-a", alive=lambda pid, started=None: True), "a tool of the session itself joins it")
         self.assertTrue(self.take("mod-a", fresh=True, alive=lambda pid, started=None: False), "one that crashed is taken over")
@@ -40,7 +40,7 @@ class Lock(unittest.TestCase):
     def test_a_new_session_waits_for_the_game_of_an_earlier_one_of_the_same_name(self):
         # 2026-12-25: between `up` and `down` no process of a session runs, and the same mod's next one walked in
         self.assertTrue(self.take("mod-a", session="first"))
-        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0, game_pid=4242, game_started=5.0), exclusive=False)
+        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0, game_pid=4242, game_started=5.0))
         game = lambda pid, started=None: pid == 4242
         self.assertFalse(self.take("mod-a", fresh=True, alive=game, session="second"))
         self.assertEqual(g.read(self.path)["session"], "first")
@@ -68,7 +68,7 @@ class Lock(unittest.TestCase):
     def age_lock(self, seconds):
         lock = g.read(self.path)
         lock["since"] -= seconds
-        g._write(self.path, lock, exclusive=False)
+        g._write(self.path, lock)
 
     def test_a_lock_just_taken_survives_until_its_holder_launches(self):
         self.assertTrue(self.take("pipeline-a", running=False))
@@ -88,7 +88,7 @@ class Lock(unittest.TestCase):
 
     def test_a_launcher_answers_for_a_seat_whose_taker_has_gone(self):
         self.assertTrue(self.take("pipeline-a", running=False, launching=True))
-        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0), exclusive=False)
+        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0))
         self.assertTrue(self.take("pipeline-a", running=False, launching=True))
         self.assertEqual(g.read(self.path)["pid"], os.getpid())
 
@@ -127,23 +127,63 @@ class Lock(unittest.TestCase):
         self.assertEqual(got, ["first", "second", "third"])
         self.assertEqual(g.line(self.path), [], "nobody is left in the line")
 
+    def test_a_seat_being_refreshed_never_looks_free(self):
+        # 2026-12-25: a launch rewrites its lock every few seconds; a waiter read it half written and took the seat
+        self.assertTrue(self.take("launcher", running=False, launching=True))
+        stop, wrong = threading.Event(), []
+
+        def wait():
+            while not stop.is_set():
+                if g.read(self.path) is None:
+                    wrong.append("read as no lock")
+                if g.acquire("waiter", path=self.path, running=lambda: False, say=lambda *_: None):
+                    wrong.append("taken")
+        waiters = [threading.Thread(target=wait) for _ in range(3)]
+        for w in waiters:
+            w.start()
+        end = time.time() + 2
+        while time.time() < end and not wrong:
+            if not self.take("launcher", running=False, launching=True):
+                wrong.append("lost")
+        stop.set()
+        for w in waiters:
+            w.join()
+        self.assertEqual(wrong, [])
+
+    def test_a_free_seat_goes_to_one_of_those_who_reach_for_it_together(self):
+        for _ in range(20):
+            start, got = threading.Barrier(6), []
+
+            def reach(name):
+                start.wait()
+                if g.acquire(name, path=self.path, running=lambda: False, say=lambda *_: None):
+                    got.append(name)
+            all_ = [threading.Thread(target=reach, args=(f"mod-{n}",)) for n in range(6)]
+            for t in all_:
+                t.start()
+            for t in all_:
+                t.join()
+            self.assertEqual(len(got), 1)
+            self.assertEqual(g.read(self.path)["holder"], got[0])
+            self.assertTrue(g.release(got[0], path=self.path))
+
     def test_a_wait_that_ran_out_keeps_its_place_but_holds_nobody_up(self):
         self.assertTrue(self.take("holder"))
         self.assertFalse(self.take("early", wait=0.05))
         (p, t), = g.line(self.path)
         since = t["since"]
-        g._write(p, dict(t, pid=1, pid_started=1.0), exclusive=False)      # its process has ended
+        g._write(p, dict(t, pid=1, pid_started=1.0))      # its process has ended
         self.assertEqual(g.waiting(self.path), [])
         g.release("holder", path=self.path)
         self.assertTrue(self.take("late", wait=1), "nobody waits for one that is not there")
         self.assertFalse(self.take("early", wait=0.05))
         self.assertEqual([(x["holder"], x["since"]) for _, x in g.line(self.path)], [("early", since)], "it comes back to its place")
         p = g.line(self.path)[0][0]
-        g._write(p, dict(t, seen=time.time() - g.PLACE_KEPT - 1), exclusive=False)
+        g._write(p, dict(t, seen=time.time() - g.PLACE_KEPT - 1))
         self.assertEqual(g.line(self.path), [], "an old ticket is cleared")
 
     def test_a_caller_that_does_not_wait_is_not_held_up_by_the_line(self):
-        g._write(os.path.join(self.path + ".queue", "1.json"), {"holder": "queued", "since": 1.0, "seen": time.time(), **g._taker()}, exclusive=False)
+        g._write(os.path.join(self.path + ".queue", "1.json"), {"holder": "queued", "since": 1.0, "seen": time.time(), **g._taker()})
         self.assertFalse(self.take("newcomer", wait=0.05))
         self.assertIn("next in line is queued", self.said[-1])
         self.assertTrue(self.take("hand-back"), "a hand-back puts its paks away whoever is waiting")

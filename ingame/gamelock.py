@@ -35,9 +35,11 @@ Rules:
 Exit codes: 0 ok, 3 held by someone else, the wait ran out, or refused (the reason is printed).
 `--force` is for a person at the keyboard who has looked at the game; no script passes it.
 """
+import contextlib
 import json
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves the script folder off the path
@@ -112,8 +114,7 @@ def read(path=None):
     """The lock, or None for no lock or one that does not read: not JSON, no holder, or times that are not numbers
     (a lock that can't be judged is stale; a pipeline would otherwise crash reading it, or hold the game forever)."""
     try:
-        with open(path or LOCK, encoding="utf-8") as f:
-            d = json.load(f)
+        d = json.loads(_patiently(lambda: _text(path or LOCK)))
     except (OSError, ValueError):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("holder"), str) or not d["holder"]:
@@ -160,12 +161,74 @@ def describe(lock):
     return f"{lock['holder']} ({lock.get('what') or 'no scenario'}), for {ago // 60}m{ago % 60:02d}s"
 
 
-def _write(path, lock, exclusive):
+def _text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _patiently(do, secs=5.0):
+    """Windows refuses to open, replace or delete a file for the instant another process has it: ask again."""
+    end = time.time() + secs
+    while True:
+        try:
+            return do()
+        except PermissionError:
+            if time.time() >= end:
+                raise
+            time.sleep(0.005)
+
+
+def _write(path, lock):
+    """Written beside the lock and moved into place, so nobody ever reads half of one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else os.O_TRUNC)
-    fd = os.open(path, flags)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(lock, f)
+    try:
+        _patiently(lambda: os.replace(tmp, path))
+    except OSError:
+        os.remove(tmp)
+        raise
+
+
+def _remove(path):
+    try:
+        _patiently(lambda: os.remove(path))
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def _turn(path, secs=60.0):
+    """One process at a time looks at the lock and changes it. The system lets go of `<lock>.turn` when its process
+    ends, however it ends.
+    2026-12-25: a launch refreshes its lock every few seconds, and used to empty the file to do it. A waiter that read
+    it in that instant saw no lock, took the seat mid-launch, and the game came up as nobody's."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path + ".turn", os.O_RDWR | os.O_CREAT)
+    try:
+        end = time.time() + secs
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.005)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
 
 
 def line(path=None):
@@ -215,8 +278,7 @@ def _stamp(mine, ticket):
     """Say this waiter is still here. Written whole and moved into place, so no reader sees half a ticket."""
     ticket["seen"] = time.time()
     try:
-        _write(mine + ".tmp", ticket, exclusive=False)
-        os.replace(mine + ".tmp", mine)
+        _write(mine, ticket)
     except OSError:
         pass   # a reader has it open: the next poll stamps it
 
@@ -253,39 +315,34 @@ def _acquire(holder, what="", wait=0.0, launching=False, path=None, running=game
     deadline = time.time() + wait
     said = 0.0
     while True:
-        lock = read(path)
         ahead = []
         if place:
             _stamp(*place)
             ahead = [t for p, t in waiting(path, alive) if (t["since"], p) < (place[1]["since"], place[0])]
-        stale = is_stale(lock, running(), alive=alive)
-        if stale and not ahead:
-            if lock is not None:
-                say(f"game lock: clearing a stale lock of {describe(lock)} (no deadlock.exe running)")
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-            mine = {"holder": holder, "what": what, "since": time.time(), "launching": launching, **_taker()}   # pid: the taker, not the game
-            if hold:
-                mine["busy_until"] = time.time() + hold
-            if session:
-                mine["session"] = session
-            try:
-                _write(path, mine, exclusive=True)
+        up = running()   # asked outside the turn: it can take a second, and a game it missed is in the lock (bound_alive)
+        with _turn(path):
+            lock = read(path)
+            stale = is_stale(lock, up, alive=alive)
+            if stale and not ahead:
+                if lock is not None:
+                    say(f"game lock: clearing a stale lock of {describe(lock)} (no deadlock.exe running)")
+                mine = {"holder": holder, "what": what, "since": time.time(), "launching": launching, **_taker()}   # pid: the taker, not the game
+                if hold:
+                    mine["busy_until"] = time.time() + hold
+                if session:
+                    mine["session"] = session
+                _write(path, mine)
                 return True
-            except FileExistsError:
-                continue   # someone took it between our remove and write: look again
-        elif not stale and lock["holder"] == holder and not (fresh and lock.get("pid") != os.getpid() and in_use(lock, alive)):
-            lock.update({"what": what or lock.get("what", ""), "launching": launching})
-            if fresh or (launching and not taker_alive(lock, alive)):   # a launcher takes over from a caller that has gone
-                lock.update(_taker())
-            if session:
-                lock["session"] = session
-            if hold:
-                lock["busy_until"] = time.time() + hold
-            _write(path, lock, exclusive=False)
-            return True
+            if not stale and lock["holder"] == holder and not (fresh and lock.get("pid") != os.getpid() and in_use(lock, alive)):
+                lock.update({"what": what or lock.get("what", ""), "launching": launching})
+                if fresh or (launching and not taker_alive(lock, alive)):   # a launcher takes over from a caller that has gone
+                    lock.update(_taker())
+                if session:
+                    lock["session"] = session
+                if hold:
+                    lock["busy_until"] = time.time() + hold
+                _write(path, lock)
+                return True
         by = "free, and next in line is " + describe(ahead[0]) if stale else "in use by " + describe(lock)
         if time.time() >= deadline:
             say(f"game lock: the game is {by}. Wait for it, or ask them to run stop_game.py "
@@ -313,18 +370,15 @@ def release(holder, force=False, path=None, leave_running=False, alive=None, say
     """Clear the lock if `holder` holds it and the game it launched has exited (or `leave_running`, or `force`).
     Returns False, and says why, when the lock stays."""
     path = path or LOCK
-    lock = read(path)
-    why = release_refusal(lock, holder, leave_running, force, alive)
-    if why:
-        if say:
-            say(f"game lock: not released: {why}")
-        return False
-    if lock is None:
-        return True
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    with _turn(path):
+        lock = read(path)
+        why = release_refusal(lock, holder, leave_running, force, alive)
+        if why:
+            if say:
+                say(f"game lock: not released: {why}")
+            return False
+        if lock is not None:
+            _remove(path)
     return True
 
 
@@ -333,15 +387,16 @@ def bind(holder, pid, path=None, alive=None, started=None):
     False when `holder` does not hold the seat or `pid` is no running process."""
     path = path or LOCK
     started = started or process_started
-    lock = read(path)
-    if lock is None or lock["holder"] != holder:
-        return False
-    t = started(pid)
-    if t is None:
-        return False
-    lock.update({"game_pid": pid, "game_started": t, "launching": False})
-    _write(path, lock, exclusive=False)
-    return True
+    with _turn(path):
+        lock = read(path)
+        if lock is None or lock["holder"] != holder:
+            return False
+        t = started(pid)
+        if t is None:
+            return False
+        lock.update({"game_pid": pid, "game_started": t, "launching": False})
+        _write(path, lock)
+        return True
 
 
 def running_game(lock, pids=None):
