@@ -527,9 +527,9 @@ def ui_blockers():
     return overlay.blockers(overlay.from_bgra(grab(x, y, w, h, hwnd), w), w, h)
 
 
-def game_paused():
-    """The game's pause state by its own log (overlay.paused) over this game's console.log."""
-    return overlay.paused(log_since(0))
+def game_paused(since=0):
+    """The game's pause state by its own log (overlay.paused), from offset `since` on. A paused demo is not a paused game."""
+    return bool(overlay.paused(log_since(since))) and not overlay.playing_demo(log_since(0))
 
 
 def clear_ui(con, attempts=3):
@@ -661,6 +661,8 @@ def _directives(lines, con, state, proven, out_dir):
             elif op == "log":
                 timeout = float(parts[-1]) if parts[-1].replace(".", "").isdigit() and len(parts) > 2 else 60
                 text = " ".join(parts[1:-1] if len(parts) > 2 and parts[-1].replace(".", "").isdigit() else parts[1:])
+                if len(text) > 1 and text[0] == text[-1] == '"':   # @log "Playing Demo" 120: the quotes are not in the log
+                    text = text[1:-1]
                 print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start) else 'TIMEOUT'}")
             elif op == "shot":   # @shot <name> [full] [menu]: `menu` when a menu is meant to be in it (the shop's card)
                 path = os.path.join(out_dir, parts[1] + ".png")
@@ -777,7 +779,7 @@ def _directives(lines, con, state, proven, out_dir):
             print(f"> {line}" + (f"\n  {new[-400:]}" if new else ""))
         # a step that paused the game (a key, or a typed letter that reached the game instead of the console): stop
         # before anything more is sent or filmed; the session fails the scenario
-        if overlay.paused(log_since(start)):
+        if game_paused(start):
             raise UIBlocked(f"the game paused during `{line}` (console.log: CCitadelGameRules:Pause = true): "
                             "nothing more of this scenario is sent or filmed")
 

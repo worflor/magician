@@ -91,8 +91,10 @@ def main(a):
         Console(opt("--key", None)).run(opt("--then", ""))
     p.wait()
     if p.returncode == 0:
-        probe = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
-                                "stream=nb_read_frames", "-of", "csv=p=0", out], capture_output=True, text=True)
+        # packets, not frames: a packet is a frame here, and decoding them all to count took 46 s a shot (2026-12-25)
+        # while the demo played on, past its end for a take's last shots
+        probe = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+                                "stream=nb_read_packets", "-of", "csv=p=0", out], capture_output=True, text=True)
         n = probe.stdout.strip()
         print(f"RECORD {out} {w}x{h} {n} frames in {seconds:g} s (asked {fps} fps: {float(n) / seconds:.1f})"
               if n.isdigit() else f"RECORD {out}")

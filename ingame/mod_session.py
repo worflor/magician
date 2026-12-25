@@ -748,7 +748,7 @@ def run(o, items):
                 with open(os.path.join(d, C.MENU_SHOTS), encoding="utf-8") as f:
                     meant = [x.strip() for x in f if x.strip()]
             seen = overlay.check_dir(d, meant)
-            if overlay.paused(C.log_since(off)):
+            if C.game_paused(off):
                 seen.insert(0, "console.log: the game paused during the scenario")
             if seen:
                 with open(log_path, "a", encoding="utf-8") as f:

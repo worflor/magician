@@ -30,6 +30,12 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A waiting session can't take the seat from one that is launching.** A launch rewrites the seat's lock file every few
   seconds, and a session that read it at that instant saw an empty file and took the seat. The game then came up as
   nobody's, and every session after it was refused. The file is now replaced whole, and one process at a time changes it.
+- **Filming a take is much faster, and its last shots are kept.** After each shot the recorder decoded the whole video to
+  count its frames (46 seconds for an 11-second shot), and the demo played on meanwhile. A shot near a take's end was
+  thrown away because the demo had run out behind it. It counts packets now, in half a second.
+- **A scenario can pause a demo.** The game writes the same log line for `demo_pause` as for a paused game, so a scenario
+  that loaded a take always failed. A film also waits until its demo really runs before it touches it, and `@log`
+  accepts quoted text.
 - **`launch.py --update` brings in an update Steam has put off.** A waiting update refuses every launch until Steam gets
   round to it. This has Steam do it now, and closes the game Steam starts when it's through.
 - **Two sessions of one mod keep apart.** A second `session up` under the same name used to walk into the first one's

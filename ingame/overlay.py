@@ -28,18 +28,29 @@ import sys
 import zlib
 import struct
 
-PAUSE_RE = re.compile(r"CCitadelGameRules:Pause = (true|false)|CGameRules - (un)?paused on tick")
+PAUSE_RE = re.compile(r"CCitadelGameRules:Pause = (true|false)|CGameRules - (un)?paused on tick"
+                      r"|Host activate: (Playing Demo)?|(Demo playback finished)")
 
 
 def paused(log_text):
-    """True when the game's last pause line says paused, False when it says unpaused, None with no line at all."""
-    state = None
+    """True when the game's last pause line says paused, False when it says unpaused, None with no line at all.
+    A demo writes the same line when its playback is paused (`demo_pause`): that is no pause of the game."""
+    return _state(log_text)[0]
+
+
+def playing_demo(log_text):
+    """True while a demo plays, by the game's whole log: its last host line is a demo's, and that demo has not ended."""
+    return _state(log_text)[1]
+
+
+def _state(log_text):
+    state, demo = None, False
     for m in PAUSE_RE.finditer(log_text or ""):
-        if m.group(1):
-            state = m.group(1) == "true"
-        else:
-            state = m.group(2) is None
-    return state
+        if m.group(0).startswith("Host activate") or m.group(4):   # a new map, a demo, or a demo's end: not paused
+            state, demo = None, bool(m.group(3))
+        elif not demo:
+            state = m.group(1) == "true" if m.group(1) else m.group(2) is None
+    return state, demo
 
 
 def _frac(get, s, box, pred, cx=None):

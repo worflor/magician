@@ -105,6 +105,17 @@ class Pictures(unittest.TestCase):
         self.assertFalse(overlay.paused(log + "12/10 20:43:00 CCitadelGameRules:Pause = false PlayerId=0 fDelay=0.00\n"))
         self.assertFalse(overlay.paused(log + "12/10 20:43:00 CGameRules - unpaused on tick 5100\n"))
 
+    def test_a_paused_demo_is_not_a_paused_game(self):
+        # lines as build 6965 prints them
+        up = "12/25 17:39:26 [HostStateManager] Host activate: Playing Demo (replays/x.dem)\n"
+        pause = "12/25 17:39:32 CGameRules - paused on tick 506\n"
+        end = "12/25 17:41:32 [Demo] Demo playback finished ( 12.0 seconds, 900 render frames, 75.00 fps).\n"
+        self.assertTrue(overlay.playing_demo(up + pause))
+        self.assertFalse(overlay.paused(up + pause))
+        self.assertFalse(overlay.playing_demo(up + pause + end))
+        self.assertFalse(overlay.paused(pause + up), "a pause from before the demo is over")
+        self.assertTrue(overlay.paused(up + end + "12/25 17:42:26 [HostStateManager] Host activate: Loading (dl_midtown)\n" + pause))
+
 
 class Guard(unittest.TestCase):
     """console.clear_ui with the game faked: its log, its screen and the keys sent."""
@@ -181,6 +192,13 @@ class Guard(unittest.TestCase):
         finally:
             C.Console, C.release_stuck, C.focus_game, C.release_held = saved
         self.assertEqual(con.ran, ["god", "say hi"], "nothing after the pause is sent")
+
+    def test_a_scenario_may_pause_a_demo(self):
+        self.game["log"] = "Host activate: Playing Demo (replays/x.dem)\n"
+        off = len(self.game["log"])
+        self.game["log"] += "CGameRules - paused on tick 506\n"
+        self.assertFalse(C.game_paused(off), "seen from the step that paused it")
+        self.assertFalse(C.game_paused())
 
     def test_the_probe_is_spelt_in_letters_the_game_does_not_bind(self):
         for n in (0, 1, 46584 * 100000 + 53335, 999999999999):

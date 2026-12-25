@@ -6,8 +6,8 @@
 
 `write` makes a console.py scenario of PrintWindow bursts: exact frames, but a full-resolution burst costs two seconds
 a frame to encode (a 50-frame shot took over two minutes, 2026-11-24). `film` drives the playback itself and records
-each shot off the screen in real time through record.py (ffmpeg, lossless FFV1, <out>/<shot>.mkv): about 25 s a
-shot. Each recording opens with the console on screen and the 1.5 s warm-up. The caller holds the game seat (the
+each shot off the screen in real time through record.py (ffmpeg, lossless FFV1, <out>/<shot>.mkv): a shot takes
+about its own length and 10 s. Each recording opens with the console on screen and the 1.5 s warm-up. The caller holds the game seat (the
 game launched for it); the game window must be in front and uncovered. ingame/mod_session.py film runs this for a mod.
 
 A film hides the HUD and the names and health bars over heads (they are not the HUD, and `r_drawpanorama 0` leaves them
@@ -45,6 +45,7 @@ import track as T  # noqa: E402
 
 WARM = 1.5
 TICKS = 64
+DEMO_UP = "Host activate: Playing Demo"   # the demo runs; "Playing Demo" alone comes seconds before, and a pause then crashed the client
 DEMO_ENDED = ("Demo playback finished", "Not currently playing back a demo")
 
 
@@ -193,11 +194,13 @@ def main(a):
         def ended():
             return demo_ended(C.log_since(started))
     if "--load" in a:
-        o += ["playdemo replays/" + name_of_take, '@log "Playing Demo" 120', "@wait 8"]
+        o += ["playdemo replays/" + name_of_take, "@log " + DEMO_UP + " 240", "@wait 6"]
         if film:
             con.run("playdemo replays/" + name_of_take)
-            C.wait_log("Playing Demo", 120, started)
-            time.sleep(8)
+            if not C.wait_log(DEMO_UP, 240, started):
+                print(f"replay: the demo {name_of_take} did not start within 240 s", flush=True)
+                return 1
+            time.sleep(6)
     o += ["citadel_hud_visible 0", "demo_pause", "spec_mode 6"]
     plan = read_shots(open(shots, encoding="utf-8").read())
     if film:
@@ -217,7 +220,7 @@ def main(a):
         x, y, z, pitch, yaw = camera(k, tr, t0, tick, actor)
         frames = int(round(dur / scale * fps))
         o += ["# " + name + " " + " ".join(f"{a_}={b_}" for a_, b_ in k.items()),
-              "demo_pause", "demo_gototick %d" % max(1, tick - int(WARM * TICKS)), '@log "Skipping finished" 90', "@wait 2",
+              "demo_pause", "demo_gototick %d" % max(1, tick - int(WARM * TICKS)), "@log Skipping finished 90", "@wait 2",
               "spec_goto %.1f %.1f %.1f %.1f %.1f" % (x, y, z, pitch, yaw), "@wait 0.5",
               "demo_timescale 1;demo_resume", "@wait %.2f" % max(0.1, WARM - 1.4),      # the next command costs about 1.4 s
               "demo_timescale %g" % scale,
