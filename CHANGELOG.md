@@ -27,6 +27,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A slow launch keeps its seat.** A launch held the game seat for 5 minutes. On a busy machine the install and the
   start take longer, and the next session took the seat in the middle. The seat now stays held while the launching
   process runs. A session also checks its paks once the game is up, and stops if somebody installed over them.
+- **`launch.py --update` brings in an update Steam has put off.** A waiting update refuses every launch until Steam gets
+  round to it. This has Steam do it now, and closes the game Steam starts when it's through.
 - **Two sessions of one mod keep apart.** A second `session up` under the same name used to walk into the first one's
   game and could close it. It now waits its turn, and a session's `run`, `film` and `down` leave another's game alone.
 - **First come, first served.** Sessions waiting for the game stand in line. The seat used to go to whichever asked

@@ -3,6 +3,7 @@
     python -I launch.py                                  # windowed borderless 1920x1080
     python -I launch.py --size 3840x2160                 # a window larger than the monitor (the cinema kit's supersampling; UNVERIFIED)
     python -I launch.py --extra "+map new_player_basics" [--holder NAME] [--wait [SECS]] [--timeout SECS] [--adopt]
+    python -I launch.py --update [--holder NAME] [--wait [SECS]]     # let Steam bring in a waiting update now
 
 The game starts through Steam (`-applaunch 1422450`; gameos.steam_command says which Steam) with -condebug, which
 writes game/citadel/console.log for console.py to read back. No -dev: on build 6864 it crashes client.dll (null read)
@@ -23,6 +24,9 @@ Exit codes: 0 launched, 1 timed out, 2 this machine can't drive the game (said w
 Steam can find that out after it was asked, and then it still starts the game once the update is in. That game has no
 mods on and belongs to nobody, so the launch keeps the seat, waits for it (up to UPDATE_WAIT), closes it, and only then
 exits 5.
+
+--update does that on purpose, for an update Steam has put off until later: nothing to do, or done, is exit 0, and 5 means
+Steam still isn't through. Afterwards `magician install` puts the addons path back and `magician patchday` checks the mods.
 """
 import os
 import re
@@ -98,7 +102,7 @@ def close_after_update(holder, t0):
 
 
 def parse(argv):
-    o = {"extra": "", "timeout": 420.0, "holder": None, "wait": 0.0, "adopt": False, "size": "1920x1080"}
+    o = {"extra": "", "timeout": 420.0, "holder": None, "wait": 0.0, "adopt": False, "update": False, "size": "1920x1080"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -107,6 +111,8 @@ def parse(argv):
             sys.exit(0)
         if a == "--adopt":
             o["adopt"] = True
+        elif a == "--update":
+            o["update"] = True
         elif a == "--wait":
             o["wait"] = 1800.0
             if i + 1 < len(argv) and not argv[i + 1].startswith("-"):
@@ -143,9 +149,13 @@ def main(argv):
     if not gamelock.acquire(holder, "launch", o["wait"], launching=True):
         return 3
     busy = gamepaths.steam_busy()    # asked once the seat is ours: the last holder's game may be what flagged it
-    if busy:
+    if o["update"] and not busy:
         gamelock.release(holder)
-        say(steam_says(busy))
+        say("Steam has nothing to do: the game is up to date")
+        return 0
+    if busy and not o["update"]:
+        gamelock.release(holder)
+        say(steam_says(busy) + " `launch.py --update` has Steam do it now.")
         return 5
     try:
         log = gamepaths.console_log()
@@ -155,7 +165,7 @@ def main(argv):
         return 2
     pids = gameos.game_pids()
     if pids:
-        if o["adopt"]:
+        if o["adopt"] and not o["update"]:
             # knowingly adopting your own instance binds it to your seat; refused if the seat or the binding fails
             if not gamelock.acquire(holder, "launch (adopted)"):
                 return 3
@@ -174,6 +184,12 @@ def main(argv):
     args += [x for x in o["extra"].split(" ") if x]
     t0 = time.time()
     gameos.spawn(steam + args)
+    if o["update"]:
+        say(f"Steam has been asked for the game ({' and '.join(busy)}): waiting until it is through")
+        close_after_update(holder, t0)
+        busy = gamepaths.steam_busy()
+        say(steam_says(busy) if busy else "UPDATED: now `magician install`, then `magician patchday`")
+        return 5 if busy else 0
     t = 0
     while t < o["timeout"]:
         time.sleep(3)

@@ -49,6 +49,19 @@ class SteamUpdatesAfterTheLaunch(unittest.TestCase):
         self.assertEqual(L.main(["--holder", "skin"]), 5)
         self.assertEqual(self.did, [("spawn",), ("release", "skin")])
 
+    def test_a_waiting_update_is_refused_unless_it_was_asked_for(self):
+        self.pids = lambda now: [77] if now >= self.started else []
+        with mock.patch.object(L.gamepaths, "steam_busy", side_effect=lambda: [] if ("bind", "skin", 77) in self.did else ["update waiting"]):
+            self.assertEqual(L.main(["--holder", "skin"]), 5)
+            self.assertEqual(self.did, [("release", "skin")])
+            self.did.clear()
+            self.assertEqual(L.main(["--holder", "skin", "--update"]), 0)
+            self.assertEqual(self.did, [("spawn",), ("bind", "skin", 77), ("stop", "--holder", "skin", "--no-quit")])
+
+    def test_no_update_waiting_starts_nothing(self):
+        self.assertEqual(L.main(["--holder", "skin", "--update"]), 0)
+        self.assertEqual(self.did, [("release", "skin")])
+
     def test_a_game_from_before_the_launch_is_left_alone(self):
         self.started = 900.0
         self.pids = lambda now: [77] if now >= 1200 else []

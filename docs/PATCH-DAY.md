@@ -26,6 +26,7 @@ What a script on an always-on machine can do without anyone, and where it has to
 ## The commands, in order
 
 ```
+0.  python -I ingame/launch.py --update     only when Steam has the update waiting: brings it in now, then `M install`
 1.  M install --status                      what is installed, is the addons path still in gameinfo.gi
 2.  M patchday --capture                    THE entry point (below). Captures the new build's baseline + rig, then checks everything
 3.  M patchday --from <build>               re-run with every mod compared from one older era (default: each mod's last proven build)
