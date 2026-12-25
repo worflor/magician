@@ -2138,6 +2138,25 @@ fn m062_a_lost_attachment_is_judged_by_who_names_it() {
 }
 
 #[test]
+fn m030_an_effect_the_model_s_game_data_names_has_to_be_there() {
+    let fx = "particles/mine/ambient.vpcf";
+    let gd = GAMEDATA.replace(r#"m_strUnitStatusAttachmentName = "healthbar""#, &format!(r#"m_strUnitStatusAttachmentName = "healthbar" m_hAmbientParticle = resource_name:"{fx}""#));
+    let mut g = game();
+    with(&mut g, &[MODEL]);
+    let mut fake = Fake::default();
+    fake.files.insert(MODEL.into(), hero(GAMEDATA, &[HERO_SKEL], HERO_GRAPHS, 90.0, 90.0));
+    let about = |files: Vec<ModFile>, g: &Baseline, fake: &Fake| run_game(files, g, fake).into_iter().filter(|x| x.message.contains(fx) || x.path.as_deref().is_some_and(|p| p.starts_with(fx))).map(|x| (x.code, x.severity)).collect::<Vec<_>>();
+    let model = || file(MODEL, hero(&gd, &[HERO_SKEL], HERO_GRAPHS, 90.0, 90.0));
+    assert_eq!(about(vec![model()], &g, &fake), [("M030", Severity::Error)]);
+    // the mod brings it: found, and not an orphan
+    let got = about(vec![model(), file(&format!("{fx}_c"), res(&[]))], &g, &fake);
+    assert!(!got.iter().any(|(c, _)| *c == "M030" || *c == "M031"), "{got:?}");
+    // Valve's own model names it and the game does not have it either: not the mod's doing
+    fake.files.insert(MODEL.into(), hero(&gd, &[HERO_SKEL], HERO_GRAPHS, 90.0, 90.0));
+    assert!(about(vec![model()], &g, &fake).is_empty());
+}
+
+#[test]
 fn m173_an_effect_placed_on_a_point_the_model_does_not_have() {
     let clip_at = "models/heroes/haze/run.vnmclip";
     let clip = |name: &str| res_kv(&[], &[(b"DATA", kv(&format!(r#"{{ m_events = [ {{ _class = "NmParticleEvent" m_attachmentName = "{name}" m_type = "PATTACH_POINT_FOLLOW" }} ] }}"#)))]);

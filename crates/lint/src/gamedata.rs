@@ -36,6 +36,21 @@ pub fn read(model: &[u8]) -> Option<Value> {
     resource::kv3::parse_text(text).ok()
 }
 
+/// The files a model's game data names (its ambient effect, `m_hAmbientParticle`), as compiled paths. The game data is
+/// text inside the model, and the compiler does not list what it names among the model's references.
+pub fn files(model: &[u8]) -> Vec<String> {
+    let Some(gd) = read(model) else { return Vec::new() };
+    let mut out: Vec<String> = gd
+        .strings()
+        .into_iter()
+        .filter(|s| s.contains('/') && s.rsplit_once('.').is_some_and(|(_, x)| crate::SOURCE_EXTS.contains(&x.to_ascii_lowercase().as_str())))
+        .map(|s| format!("{}_c", s.to_ascii_lowercase().replace('\\', "/")))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The attachments a model's game data lists as camera poses (`AttachmentCameraData`).
 pub fn camera_names(gd: &Value) -> Vec<String> {
     gd.get("AttachmentCameraData").map(|a| a.as_array().iter().filter_map(|c| c.get("attachment_name").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default()

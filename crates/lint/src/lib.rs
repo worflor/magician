@@ -758,6 +758,11 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
                             inherited_strings = deep::vsnd_refs(&kv);
                         }
                     }
+                    // a model's game data names files (its ambient effect) in text the compiler does not list
+                    if ext == "vmdl_c" {
+                        mine.extend(gamedata::files(&f.data).into_iter().filter(|t| !ref_targets(&r).contains(t)));
+                        inherited_strings = input.game.and_then(|g| g.read(p)).map(|d| gamedata::files(&d)).unwrap_or_default();
+                    }
                     // a model's AnimGraph 1 include models (`m_refAnimIncludeModels`), which lend it their sequences
                     let includes: Vec<String> = if ext == "vmdl_c" { anim_include_models(&f.data) } else { Vec::new() };
                     for target in &mine {

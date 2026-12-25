@@ -4,12 +4,14 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-**Judgement changed in the lint rules (M173 is new). The grading rubric and the built-in policy are unchanged.** Re-run
+**Judgement changed in the lint rules (M173 is new, M030 reads a model's game data). The grading rubric and the built-in policy are unchanged.** Re-run
 `lint --deep` on mods that ship a model with effects or animation of their own.
 
 - **New deep lint rule M173 attachment-not-on-model (error).** A mod that puts an effect on a named point its own model
   doesn't have. The compiler says nothing, and in game the effect plays at the hero's feet. It reads the model's game
   data (the ambient effect) and the clips the mod ships.
+- **M030 finds a missing ambient effect.** A model names it in its game data, which the compiler leaves out of the
+  model's references, so a pak that forgot the effect passed. It is an error now.
 - **In-game sessions delete their raw frames after 3 days.** A pass films hundreds of full-size PNGs, and nothing ever
   removed them: on one machine they reached 100 GB. Now each session, as it ends, clears earlier ones over 3 days old:
   the burst and turntable frames and the lossless recordings whose contact sheets are cut, and the kept copies of paks
