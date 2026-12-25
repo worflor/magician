@@ -31,7 +31,7 @@ class Sweep(unittest.TestCase):
         self.said = []
 
     def session(self, *at, days=10, restored=True, **more):
-        out = os.path.join(self.work, *at)
+        out = os.path.normpath(os.path.join(self.work, *at))   # Linux won't walk through a missing work/..
         for i in range(3):
             frame(os.path.join(out, "angles", "walk", f"f{i:03d}.png"))
             frame(os.path.join(out, "angles", f"turn_{i * 90:03d}.png"))
