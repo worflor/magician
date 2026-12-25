@@ -108,6 +108,38 @@ pub fn attachment_names(v: &Value) -> BTreeSet<(String, String, bool)> {
     out
 }
 
+/// Where a mod's own files place something by a name its model has no attachment of (M173): the model's game data (its
+/// ambient effect's control points, its health bar), and the clips the mod ships that the model's graphs play
+/// (`clips`: path, the mod's bytes, Valve's at that path). A name Valve's own file at the same place names too is not
+/// the mod's doing: whether the model lost it is M062's. One message a name.
+pub fn unplaced(ours: &[u8], valve: Option<&[u8]>, clips: &[(&str, &[u8], Option<Vec<u8>>)]) -> Vec<String> {
+    let Some(have) = crate::deep::contract(ours) else { return Vec::new() };
+    let have: BTreeSet<String> = have.attachments.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
+    let named = |v: Option<Value>| -> BTreeSet<(String, String)> { v.map(|v| attachment_names(&v).into_iter().map(|(n, k, _)| (n, k)).collect()).unwrap_or_default() };
+    let clip = |b: &[u8]| resource::kv3_block(b, b"DATA").and_then(Result::ok);
+    let mut missing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut look = |mine: BTreeSet<(String, String)>, valves: BTreeSet<(String, String)>, at: &str| {
+        for (n, k) in mine {
+            if !have.contains(&n.to_ascii_lowercase()) && !valves.iter().any(|(v, _)| v.eq_ignore_ascii_case(&n)) {
+                missing.entry(n).or_default().push(format!("{at} ({k})"));
+            }
+        }
+    };
+    look(named(crate::gamedata::read(ours)), named(valve.and_then(crate::gamedata::read)), "the model's game data");
+    for (path, mine, valves) in clips {
+        look(named(clip(mine)), named(valves.as_deref().and_then(clip)), path);
+    }
+    missing
+        .into_iter()
+        .map(|(name, mut at)| {
+            at.dedup();
+            let more = if at.len() > 3 { format!(" and {} more", at.len() - 3) } else { String::new() };
+            at.truncate(3);
+            format!("no attachment '{name}' on this model, and {}{more} place something on it: it goes to the hero's feet instead. Add an attachment of that name (a bone or a body group of the same name is not one)", at.join(", "))
+        })
+        .collect()
+}
+
 /// Whether an owner is something any hero can carry: an item (`upgrade_`) or a cosmetic ability (`cosmetic_`). Every
 /// other owner is one unit's: a hero's abilities, an NPC's, a boss's (`citadel_ability_tier2boss_laser_beam` names the
 /// bull's eyes), a neutral's modifiers.

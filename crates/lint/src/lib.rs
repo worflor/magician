@@ -269,6 +269,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A finger's middle joint in a replacement animation clip bends opposite the flexion seen in the stock clip. The stock clip must show a clear bend on the same skeleton. Absolute primary tracks only: additive clips, runtime blending and IK need separate checks. This is a pose-review warning." },
     Rule { code: "M172", name: "joint-past-human-range", severity: Severity::Warn,
         in_game: "A wrist, elbow or knee in a replacement animation clip goes past what a body does, further than the stock clip at the same path: an elbow or knee turned off its hinge (twisted or bent sideways), or a wrist flexed, bent back, bent toward either edge of the hand or turned by the forearm past a relaxed body's reach. A hand placed by IK takes whatever turn is left at the wrist, and nothing in the compiler stops it. Absolute primary tracks on the stock skeleton only; runtime IK and constraints need a look in game. This is a pose-review warning." },
+    Rule { code: "M173", name: "attachment-not-on-model", severity: Severity::Error,
+        in_game: "The mod places something on a named point its own model does not have: an effect in the model's game data (the ambient effect's control points), or an animation event in a clip the mod ships. The game logs 'Unable to lookup attachment' and the effect goes to the model's origin, so it plays at the hero's feet (seen on 6962). The compiler says nothing. On 6880 none of Valve's 42 playable heroes names one its model lacks in its own game data or in a clip its graphs play. A name Valve's own file at the same path names too is left to M062." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -286,7 +288,7 @@ pub const SEEN: &[&str] = &["on the hero", "effects, sound", "other heroes", "fr
 pub fn seen(code: &str) -> &'static str {
     let n: u32 = code.strip_prefix('M').and_then(|x| x.parse().ok()).unwrap_or(0);
     match n {
-        33 | 61..=65 | 72 | 81..=84 | 134 | 156 => "effects, sound",
+        33 | 61..=65 | 72 | 81..=84 | 134 | 156 | 173 => "effects, sound",
         90..=92 => "other heroes",
         120 | 122 | 123 | 127 | 128 | 146 => "frame cost",
         1 | 2 | 10 | 20 | 21 | 30 | 32 | 40..=42 | 50..=52 | 70 | 71 | 155 | 170 => "loading",
@@ -1430,6 +1432,15 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 out.push(finding("M092", Some(p), format!("used only by {h} in the game, and this mod replaces the model of {}: installing it changes {h} for everyone, which the mod is not about (a template's sample image left in the addon does this); remove it, unless the mod means to change {h} too", ours.join(", "))));
             }
         }
+    }
+    // M173: an effect the mod places on a point its own model does not have
+    let clips: Vec<&ModFile> = input.files.iter().filter(|f| f.path.ends_with(".vnmclip_c")).collect();
+    let valves = |q: &str| input.base.is_some_and(|b| b.contains(q)).then(|| input.game.and_then(|g| g.read(q))).flatten();
+    for f in input.files.iter().filter(|f| f.path.ends_with(".vmdl_c")) {
+        let read = |q: &str| by_path.get(q).map(|x| x.data.clone()).or_else(|| input.game.and_then(|g| g.read(q)));
+        let played = if clips.is_empty() { Default::default() } else { carry::played(&f.data, &read) };
+        let shipped: Vec<(&str, &[u8], Option<Vec<u8>>)> = clips.iter().filter(|c| played.contains(&c.path)).map(|c| (c.path.as_str(), c.data.as_slice(), valves(&c.path))).collect();
+        out.extend(attach::unplaced(&f.data, valves(&f.path).as_deref(), &shipped).into_iter().map(|m| finding("M173", Some(&f.path), m)));
     }
     record("deep rules (all)", t_all);
 }

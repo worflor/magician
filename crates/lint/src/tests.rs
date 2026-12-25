@@ -59,7 +59,7 @@ const PROVEN: &[&str] = &[
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
-    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172",
+    "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -2135,6 +2135,31 @@ fn m062_a_lost_attachment_is_judged_by_who_names_it() {
     // the same data still naming it: the model's own game data looks it up, an error
     let m = judge(vec!["attachment 'healthbar' missing".into()], &model, &model, &me, &played, Some(&code)).pop().unwrap();
     assert!(deep::contract_severity(&m) == Severity::Error && m.contains("this model's own game data"), "{m}");
+}
+
+#[test]
+fn m173_an_effect_placed_on_a_point_the_model_does_not_have() {
+    let clip_at = "models/heroes/haze/run.vnmclip";
+    let clip = |name: &str| res_kv(&[], &[(b"DATA", kv(&format!(r#"{{ m_events = [ {{ _class = "NmParticleEvent" m_attachmentName = "{name}" m_type = "PATTACH_POINT_FOLLOW" }} ] }}"#)))]);
+    let ambient = |name: &str| GAMEDATA.replace(r#"m_strUnitStatusAttachmentName = "healthbar""#, &format!(r#"m_strUnitStatusAttachmentName = "healthbar" m_vecAmbientParticleSettings = [ {{ m_nCP = 0 m_strAttachmentName = "{name}" }} ]"#));
+    let mut g = game();
+    with(&mut g, &[MODEL]);
+    let mut fake = Fake::default();
+    fake.files.insert(MODEL.into(), hero(GAMEDATA, &[HERO_SKEL], HERO_GRAPHS, 90.0, 90.0));
+    fake.files.insert(format!("{}_c", HERO_GRAPHS[0].1), res(&[clip_at]));
+    let m173 = |files: Vec<ModFile>, g: &Baseline, fake: &Fake| run_game(files, g, fake).into_iter().filter(|x| x.code == "M173").map(|x| x.message).collect::<Vec<_>>();
+    let model = |gd: &str| file(MODEL, hero(gd, &[HERO_SKEL], HERO_GRAPHS, 90.0, 90.0));
+    let run_clip = |name: &str| file(&format!("{clip_at}_c"), clip(name));
+    // the model's own game data, and a clip the mod ships: one finding a name, saying where
+    let m = m173(vec![model(&ambient("bouquet")), run_clip("bouquet")], &g, &fake);
+    assert!(m.len() == 1 && m[0].contains("'bouquet'") && m[0].contains("the model's game data (m_strAttachmentName)") && m[0].contains(clip_at) && m[0].contains("feet"), "{m:?}");
+    // a point the model has, whatever the capitals; and a clip no graph of this model plays
+    assert!(m173(vec![model(&ambient("HealthBar")), run_clip("standing_pivot")], &g, &fake).is_empty());
+    assert!(m173(vec![model(GAMEDATA), file("models/other/a.vnmclip_c", clip("bouquet"))], &g, &fake).is_empty());
+    // a name Valve's own clip at the path names is not the mod's doing
+    with(&mut g, &[&format!("{clip_at}_c")]);
+    fake.files.insert(format!("{clip_at}_c"), clip("bouquet"));
+    assert!(m173(vec![model(GAMEDATA), run_clip("bouquet")], &g, &fake).is_empty());
 }
 
 #[test]
