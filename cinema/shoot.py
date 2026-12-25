@@ -2,7 +2,8 @@
 
     python -I shoot.py plan   <shot.json>                     # print every frame's console line, check the path
     python -I shoot.py render <shot.json> --out <dir> [--from N] [--to N] [--settle 0.25] [--route keys|console]
-    python -I shoot.py encode <dir> [--fps 30]                # frames -> preview.mp4 (x264) + master.mkv (FFV1, lossless)
+    python -I shoot.py encode <dir> [--fps 30] [--keep-frames]  # frames -> preview.mp4 (x264) + master.mkv (FFV1,
+                                                              # lossless); the frames go, the master holds them
     python -I shoot.py cfg    <shot.json> --write   # the frames as an alias chain, addon/cfg/cinema/<name>.cfg (build the pak after)
 
 Retail Deadlock has no camera-path tool, no movie recorder and no smooth free camera a script can steer. What it
@@ -38,6 +39,7 @@ interpolated on the shortest arc. Ease: linear, in, out, inout (smoothstep on th
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -226,7 +228,7 @@ def render(shot, out_dir, first, last, settle, key, route="keys"):
     print(f"RENDER {len(fr)} frames {w}x{h} in {time.perf_counter() - t0:.0f} s -> {out_dir}")
 
 
-def encode(out_dir, fps):
+def encode(out_dir, fps, keep_frames=False):
     src = os.path.join(out_dir, "frames", "f%05d.png")
     first = min(int(f[1:6]) for f in os.listdir(os.path.join(out_dir, "frames")) if f.endswith(".png"))
     common = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(fps), "-start_number", str(first), "-i", src]
@@ -236,6 +238,9 @@ def encode(out_dir, fps):
     for f in ("preview.mp4", "master.mkv"):
         p = os.path.join(out_dir, f)
         print(f"ENCODE {p} {os.path.getsize(p) / 1e6:.1f} MB")
+    if not keep_frames:
+        shutil.rmtree(os.path.join(out_dir, "frames"))
+        print("  frames removed (the master is lossless)")
 
 
 if __name__ == "__main__":
@@ -247,7 +252,7 @@ if __name__ == "__main__":
     if len(a) < 2:
         sys.exit(__doc__)
     if a[0] == "encode":
-        encode(a[1], opt("--fps", 30, int))
+        encode(a[1], opt("--fps", 30, int), "--keep-frames" in a)
         sys.exit(0)
     shot = json.load(open(a[1], encoding="utf-8"))
     if a[0] == "plan":

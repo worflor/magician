@@ -336,6 +336,7 @@ Magician finds Deadlock through Steam's own library list. Everything it derives 
 | Source 2 Viewer CLI | `--vrf` | `MAGICIAN_VRF` | `vrf` | `Source2Viewer-CLI` on PATH |
 | The mods `patchday` checks | `--mod` (each one) | `MAGICIAN_MODS` | `mods` | the nearest folder, from the working one upward, with mods one or two levels below it |
 | Policy ([above](#policy)) | `--policy` | `MAGICIAN_POLICY` | `policy` | the built-in defaults |
+| Days a session's raw frames stay | | `MAGICIAN_KEEP_DAYS` | `keep_days` | `3` (`never` keeps them) |
 | Game lock | | `MAGICIAN_GAME_LOCK` | `game_lock` | `<reference>/work/ingame-game.lock` |
 | Steam, for the in-game harness to launch the game | | `MAGICIAN_STEAM` | `steam` | Windows: the `SteamExe` Steam records; Linux: `steam` on PATH, else the Flatpak's |
 | The toolkit folder | | `MAGICIAN_HOME` | `home` | the folder above the program that holds `ingame/mod_session.py`, else the checkout it was built from |

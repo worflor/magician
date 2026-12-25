@@ -2,6 +2,20 @@
 
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
 
+## Unreleased
+
+No change to the lint rules, the grading rubric or the built-in policy.
+
+- **In-game sessions delete their raw frames after 3 days.** A pass films hundreds of full-size PNGs, and nothing ever
+  removed them: on one machine they reached 100 GB. Now each session, as it ends, clears earlier ones over 3 days old:
+  the burst and turntable frames and the lossless recordings whose contact sheets are cut, and the kept copies of paks
+  that are back in place. Contact sheets, single shots, logs and reports stay.
+  - Only sessions run with this version or later, in the work folder or the temp folder. What you filmed before stays
+    until you run `magician session sweep <folder>` (`--dry-run` shows what would go).
+  - To keep a session whole: `up --keep-frames`, or a file named `KEEP` in its folder. One whose folder a script or
+    data file of its mod names is kept too. `keep_days = never` in the config (or `MAGICIAN_KEEP_DAYS`) turns it off.
+- **`shoot.py encode` removes its frames** once the lossless master holds them (`--keep-frames` keeps them).
+
 ## 0.10.1 (2026-12-23)
 
 No change to the lint rules, the grading rubric or the built-in policy.

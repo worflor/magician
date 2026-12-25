@@ -15,6 +15,7 @@ back, cut contact sheets. Standard library only; no Git Bash.
     python -I mod_session.py qa     --out DIR [up options] [<item>... | --quick]
                                                                       all, then crash dumps, the mod's warnings and
                                                                       logdiff.py into <out>/index.md
+    python -I mod_session.py sweep  [DIR...] [--days N] [--dry-run]    clear old sessions' raw frames (sweep.py)
     python -I mod_session.py where  [--mod DIR] <item>                    which file an item resolves to
     python -I mod_session.py join   --out DIR --session DIR [--mod DIR]   another mod's pass in that session's game
     python -I mod_session.py group  --out DIR --mods A,B[,...] [up options] [--no-frames] [--quick]
@@ -58,6 +59,9 @@ folder; at `down` each folder gets the game's start and its own part of console.
 disk cache) to 4.5 minutes (cold), and a game shared saves it, and the stop, for every mod after the first. With
 --vanilla, group takes every mod's paks out (and puts them back). --no-frames (MAGICIAN_NO_FRAMES) films nothing:
 for a pass that only needs the game's log, a vanilla baseline.
+
+As a session ends it clears the raw frames of earlier sessions over three days old whose contact sheets are cut, and
+the paks they kept to put back (sweep.py says what goes and what stays). `up --keep-frames` keeps this session's.
 
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
 this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
@@ -433,6 +437,7 @@ def up(o):
         raise Stop(3, "the game seat is someone else's (see above)")
     st["held"] = True
     save(st)
+    note_folder(out, o.get("keep-frames"))
     try:
         _up(st, o, mod)
     except BaseException:
@@ -444,6 +449,29 @@ def up(o):
                 say(f"hand-back: {e}")
         raise
     return 0
+
+
+def note_folder(out, keep):
+    """Put the session on the list a later one clears (sweep.py), and mark it when its frames are to stay."""
+    import sweep
+    try:
+        sweep.remember(out)
+        if keep:
+            open(os.path.join(out, "KEEP"), "a").close()
+        days = sweep.keep_days()
+        if not keep and days is not None and sweep.ours_to_clear(out):
+            say(f"this session's raw frames go after {days:g} days, its contact sheets stay (--keep-frames keeps them)")
+    except (OSError, ValueError) as e:
+        say(f"this session's frames will not be cleared by a later one ({e})")
+
+
+def clear_old(st):
+    """Old sessions' raw frames, as this one ends. Never the reason a session fails."""
+    import sweep
+    try:
+        sweep.sweep(skip=[st["out"]] + list(st.get("members", [])), say=say)
+    except (OSError, ValueError, Stop) as e:
+        say(f"old frames not cleared: {e}")
 
 
 def _up(st, o, mod):
@@ -821,6 +849,7 @@ def down_state(st):
         m["up"] = False
         save(m)
         sheets(m["out"])
+    clear_old(st)
     if failed:
         raise failed
     return 0
@@ -1065,6 +1094,7 @@ def join(o):
     prim = load(prim["out"])
     prim.setdefault("members", []).append(out)
     save(prim)
+    note_folder(out, o.get("keep-frames") or os.path.exists(os.path.join(prim["out"], "KEEP")))
     return 0
 
 
@@ -1117,7 +1147,7 @@ def group(o, specs):
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
           "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
 FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed",
-         "--no-frames", "--quick"}
+         "--no-frames", "--quick", "--keep-frames"}
 VERBS = ("up", "run", "film", "down", "sheets", "index", "all", "qa", "where", "join", "group")
 
 
@@ -1156,6 +1186,9 @@ def parse(argv):
 
 def main(argv):
     try:
+        if argv[:1] == ["sweep"]:
+            import sweep
+            return sweep.main(argv[1:])
         verb, o, rest = parse(argv)
         if verb == "where":
             if not rest:
