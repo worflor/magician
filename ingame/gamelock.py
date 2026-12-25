@@ -19,6 +19,10 @@ Rules:
 - A holder's release is refused while the game it launched is still running or exiting: the seat is free only once
   the process is gone, so the next holder can never launch beside (or be killed by) a game that is closing.
   `--leave-running` hands the seat back over a live game on purpose; the next holder still cannot drive it.
+- Callers that wait stand in line, first come first served: each leaves a ticket in `<lock>.queue`, and a free seat
+  goes to the oldest one still waiting. A wait that ran out, or a waiter that was stopped, keeps its place for
+  PLACE_KEPT seconds when the same holder asks again; meanwhile it holds nobody up. A caller that does not wait
+  (`--wait 0`: a hand-back, a tool of the session itself) is not in the line.
 - `stop_game.py` clears it. A caller that is not the holder is refused, and the lock names who holds it.
 
     python -I gamelock.py acquire [--holder NAME] [--what TEXT] [--wait SECS] [--launching] [--hold SECS]
@@ -26,7 +30,7 @@ Rules:
     python -I gamelock.py may-drive [--holder NAME]          (exit 0 when NAME holds the seat and the running game is
                                                               the one bound to it; 3 with the reason otherwise)
     python -I gamelock.py release [--holder NAME] [--leave-running] [--force]
-    python -I gamelock.py status            (exit 0 free, 3 held; prints the holder)
+    python -I gamelock.py status            (exit 0 free, 3 held; prints the holder, and who is waiting)
 
 Exit codes: 0 ok, 3 held by someone else, the wait ran out, or refused (the reason is printed).
 `--force` is for a person at the keyboard who has looked at the game; no script passes it.
@@ -44,6 +48,7 @@ LOCK = gamepaths.game_lock()
 LAUNCH_GRACE = 300.0
 LAUNCH_MAX = 3600.0   # the longest a live launcher keeps a seat with no game running (a hung one must not keep it forever)
 FRESH_GRACE = 120.0   # a lock taken moments ago is the holder about to launch, not a stale one
+PLACE_KEPT = 300.0    # how long a waiter that stopped asking can come back to its place in the line
 DEFAULT_HOLDER = "anonymous"
 
 
@@ -157,9 +162,82 @@ def _write(path, lock, exclusive):
         json.dump(lock, f)
 
 
+def line(path=None):
+    """Everyone in the line for the seat, oldest first: [(ticket file, ticket)]. Tickets nobody came back to are cleared."""
+    folder, out, now = (path or LOCK) + ".queue", [], time.time()
+    try:
+        names = [n for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return []
+    for n in names:
+        p = os.path.join(folder, n)
+        t = read(p)
+        seen = t.get("seen") if t else None
+        if not isinstance(seen, (int, float)) or not isinstance(t.get("since"), (int, float)) or not -MAX_AHEAD < now - seen < PLACE_KEPT:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            continue
+        out.append((p, t))
+    return sorted(out, key=lambda x: (x[1]["since"], x[0]))
+
+
+def waiting(path=None, alive=None):
+    """The part of the line that is waiting right now: its process runs and asked within the last minute."""
+    return [(p, t) for p, t in line(path) if taker_alive(t, alive) and time.time() - t["seen"] < 60]
+
+
+def _join(path, holder, what, alive=None):
+    """This process's ticket. The same holder's place from a wait that ended moments ago is taken up again."""
+    since = time.time()
+    for p, t in line(path):
+        if t["holder"] == holder and not taker_alive(t, alive):
+            since = t["since"]
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            break
+    mine = os.path.join(path + ".queue", f"{os.getpid()}-{time.time_ns()}.json")
+    ticket = {"holder": holder, "what": what, "since": since, **_taker()}
+    _stamp(mine, ticket)
+    return mine, ticket
+
+
+def _stamp(mine, ticket):
+    """Say this waiter is still here. Written whole and moved into place, so no reader sees half a ticket."""
+    ticket["seen"] = time.time()
+    try:
+        _write(mine + ".tmp", ticket, exclusive=False)
+        os.replace(mine + ".tmp", mine)
+    except OSError:
+        pass   # a reader has it open: the next poll stamps it
+
+
 def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_running,
             say=print, poll=2.0, hold=0.0, alive=None, fresh=False):
+    """True when `holder` now holds the game: `_acquire`, standing in line while it waits."""
+    path = path or LOCK
+    if wait <= 0:
+        return _acquire(holder, what, 0.0, launching, path, running, say, poll, hold, alive, fresh, None)
+    mine, ticket = _join(path, holder, what, alive)
+    got = False
+    try:
+        got = _acquire(holder, what, wait, launching, path, running, say, poll, hold, alive, fresh, (mine, ticket))
+        return got
+    finally:
+        if got:   # a wait that ran out leaves its ticket: the place is kept for the same holder's next try
+            try:
+                os.remove(mine)
+            except OSError:
+                pass
+
+
+def _acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_running,
+             say=print, poll=2.0, hold=0.0, alive=None, fresh=False, place=None):
     """True when `holder` now holds the game. False when someone else does (after waiting `wait` seconds).
+    `place`: this waiter's ticket; a free seat is left to an older one that is still waiting.
     `hold`: the lock stays held for that many seconds even with no game running (a hand-back that closes the game
     and then uninstalls a pak keeps the seat until it releases it).
     `fresh`: a session that starts from nothing. When the process that took the lock under the same name is still
@@ -169,7 +247,12 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
     said = 0.0
     while True:
         lock = read(path)
-        if is_stale(lock, running(), alive=alive):
+        ahead = []
+        if place:
+            _stamp(*place)
+            ahead = [t for p, t in waiting(path, alive) if (t["since"], p) < (place[1]["since"], place[0])]
+        stale = is_stale(lock, running(), alive=alive)
+        if stale and not ahead:
             if lock is not None:
                 say(f"game lock: clearing a stale lock of {describe(lock)} (no deadlock.exe running)")
             try:
@@ -184,7 +267,7 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
                 return True
             except FileExistsError:
                 continue   # someone took it between our remove and write: look again
-        elif lock["holder"] == holder and not (fresh and lock.get("pid") != os.getpid() and taker_alive(lock, alive)):
+        elif not stale and lock["holder"] == holder and not (fresh and lock.get("pid") != os.getpid() and taker_alive(lock, alive)):
             lock.update({"what": what or lock.get("what", ""), "launching": launching})
             if fresh or (launching and not taker_alive(lock, alive)):   # a launcher takes over from a caller that has gone
                 lock.update(_taker())
@@ -192,12 +275,13 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
                 lock["busy_until"] = time.time() + hold
             _write(path, lock, exclusive=False)
             return True
+        by = "free, and next in line is " + describe(ahead[0]) if stale else "in use by " + describe(lock)
         if time.time() >= deadline:
-            say(f"game lock: the game is in use by {describe(lock)}. Wait for it, or ask them to run stop_game.py "
+            say(f"game lock: the game is {by}. Wait for it, or ask them to run stop_game.py "
                 f"(you are '{holder}'; set MAGICIAN_GAME_HOLDER to name your pipeline)")
             return False
         if time.time() - said >= 30:
-            say(f"game lock: waiting for {describe(lock)}")
+            say(f"game lock: waiting, the game is {by}" + (f"; ahead in line: {', '.join(t['holder'] for t in ahead)}" if ahead else ""))
             said = time.time()
         time.sleep(poll)
 
@@ -305,11 +389,11 @@ def main(a):
     holder = holder_name(opt("--holder"))
     if a[0] == "status":
         lock = read()
-        if is_stale(lock, game_running()):
-            print("free")
-            return 0
-        print(f"held by {describe(lock)}")
-        return 3
+        free = is_stale(lock, game_running())
+        print("free" if free else f"held by {describe(lock)}")
+        for n, (_, t) in enumerate(waiting(), 1):
+            print(f"  {n} in line: {describe(t)}")
+        return 0 if free else 3
     if a[0] == "release":
         return 0 if release(holder, force="--force" in a, leave_running="--leave-running" in a, say=print) else 3
     if a[0] == "bind":

@@ -25,6 +25,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A slow launch keeps its seat.** A launch held the game seat for 5 minutes. On a busy machine the install and the
   start take longer, and the next session took the seat in the middle. The seat now stays held while the launching
   process runs. A session also checks its paks once the game is up, and stops if somebody installed over them.
+- **First come, first served.** Sessions waiting for the game stand in line. The seat used to go to whichever asked
+  first after it came free, and with several waiting one could be passed over again and again. `gamelock.py status`
+  lists the line, and a wait that ran out keeps its place for 5 minutes.
 - **`shoot.py encode` removes its frames** once the lossless master holds them (`--keep-frames` keeps them).
 
 ## 0.10.1 (2026-12-23)

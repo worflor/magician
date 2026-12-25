@@ -2,6 +2,7 @@
 import os
 import tempfile
 import threading
+import time
 import unittest
 
 import gamelock as g
@@ -91,6 +92,49 @@ class Lock(unittest.TestCase):
         self.assertTrue(self.take("pipeline-a"))
         threading.Timer(0.3, lambda: g.release("pipeline-a", path=self.path)).start()
         self.assertTrue(self.take("pipeline-b", wait=5))
+
+    def test_a_free_seat_goes_to_whoever_has_waited_longest(self):
+        # 2026-12-25: four sessions polled for the seat, and one was passed over for more than an hour
+        self.assertTrue(self.take("holder"))
+        got, threads = [], []
+
+        def queue(name):
+            if self.take(name, wait=20):
+                got.append(name)
+                time.sleep(0.1)
+                g.release(name, path=self.path)
+        for name in ("first", "second", "third"):
+            threads.append(threading.Thread(target=queue, args=(name,)))
+            threads[-1].start()
+            while not any(t["holder"] == name for _, t in g.line(self.path)):
+                time.sleep(0.005)
+        self.assertEqual([t["holder"] for _, t in g.waiting(self.path)], ["first", "second", "third"])
+        g.release("holder", path=self.path)
+        for t in threads:
+            t.join()
+        self.assertEqual(got, ["first", "second", "third"])
+        self.assertEqual(g.line(self.path), [], "nobody is left in the line")
+
+    def test_a_wait_that_ran_out_keeps_its_place_but_holds_nobody_up(self):
+        self.assertTrue(self.take("holder"))
+        self.assertFalse(self.take("early", wait=0.05))
+        (p, t), = g.line(self.path)
+        since = t["since"]
+        g._write(p, dict(t, pid=1, pid_started=1.0), exclusive=False)      # its process has ended
+        self.assertEqual(g.waiting(self.path), [])
+        g.release("holder", path=self.path)
+        self.assertTrue(self.take("late", wait=1), "nobody waits for one that is not there")
+        self.assertFalse(self.take("early", wait=0.05))
+        self.assertEqual([(x["holder"], x["since"]) for _, x in g.line(self.path)], [("early", since)], "it comes back to its place")
+        p = g.line(self.path)[0][0]
+        g._write(p, dict(t, seen=time.time() - g.PLACE_KEPT - 1), exclusive=False)
+        self.assertEqual(g.line(self.path), [], "an old ticket is cleared")
+
+    def test_a_caller_that_does_not_wait_is_not_held_up_by_the_line(self):
+        g._write(os.path.join(self.path + ".queue", "1.json"), {"holder": "queued", "since": 1.0, "seen": time.time(), **g._taker()}, exclusive=False)
+        self.assertFalse(self.take("newcomer", wait=0.05))
+        self.assertIn("next in line is queued", self.said[-1])
+        self.assertTrue(self.take("hand-back"), "a hand-back puts its paks away whoever is waiting")
 
     def test_an_unreadable_lock_is_stale(self):
         os.makedirs(os.path.dirname(self.path))
