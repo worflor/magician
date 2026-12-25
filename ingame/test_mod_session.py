@@ -365,6 +365,18 @@ class InstallAndRestore(unittest.TestCase):
             self.assertEqual(S.down_state(self.st), 0)
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
 
+    def test_a_hand_back_leaves_the_game_of_another_session_of_the_same_mod(self):
+        self.st.update(holder="drill", held=True)
+        seat = {"holder": "drill", "session": os.path.join(self.d, "another"), "game_pid": 7}
+        with patch.object(S.gamelock, "read", return_value=seat), patch.object(S.gamelock, "acquire", return_value=False), \
+                patch.object(S.gamelock, "may_drive", return_value=None), patch.object(S.gamelock, "release") as release, patch.object(S, "tool") as tool:
+            self.assertEqual(S.down_state(self.st), 0)
+            with self.assertRaisesRegex(S.Stop, "another session's"):
+                S.ours(self.st)
+            S.ours(dict(self.st, primary=seat["session"]))      # a pass that joined that session's game
+            tool.assert_not_called()
+            release.assert_not_called()
+
     def test_a_game_that_crashed_away_during_the_hand_back_still_gets_its_paks_back(self):
         rows = S.status_rows(self.st["installed_before"])
         S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)

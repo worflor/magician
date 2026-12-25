@@ -405,10 +405,18 @@ def save(st):
     os.replace(tmp, state_path(st["out"]))
 
 
+def anothers(st, lock):
+    """The seat is somebody else's: another holder's, or another session's under the same name (2026-12-25: one mod's
+    queued sessions shut down each other's game)."""
+    return lock is None or lock["holder"] != st["holder"] or lock.get("session") not in (None, st["out"], st.get("primary"))
+
+
 def ours(st):
     """Raise Stop(9) unless the seat is this session's and the running game the one its launch bound."""
     lock = gamelock.read()
     why = gamelock.may_drive(lock, st["holder"], gamelock.running_game(lock))
+    if not why and anothers(st, lock):
+        why = f"the game is another session's of '{st['holder']}' ({lock['session']})"
     if why:
         raise Stop(9, f"NOT OURS: {why}; nothing done")
 
@@ -449,7 +457,7 @@ def up(o):
         gameos.steam_command()
     except gameos.Unsupported as e:
         raise Stop(2, f"can't launch the game on this machine: {e}")
-    if not gamelock.acquire(holder, f"session {mod['slug']}", float(o.get("wait", 1800)), launching=True, say=say, fresh=True):
+    if not gamelock.acquire(holder, f"session {mod['slug']}", float(o.get("wait", 1800)), launching=True, say=say, fresh=True, session=out):
         raise Stop(3, "the game seat is someone else's (see above)")
     st["held"] = True
     save(st)
@@ -813,10 +821,10 @@ def down_state(st):
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
     lock = gamelock.read()
     pending = st.get("restore") or st.get("added")
-    took = lock is None or lock["holder"] != holder   # the seat is taken here only for the paks: not kept over a refusal
+    took = anothers(st, lock)   # the seat is taken here only for the paks: not kept over a refusal
     # a launch that failed gave the seat back already (2026-12-22: Steam verifying the game): when nobody took it since,
     # take it again, so the paks this session moved still go back
-    if (lock is None or lock["holder"] != holder) and not (pending and gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say)):
+    if took and not (pending and gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say, fresh=True, session=st["out"])):
         st["held"] = False
         save(st)
         if pending:

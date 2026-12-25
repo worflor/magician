@@ -37,6 +37,18 @@ class Lock(unittest.TestCase):
         self.assertTrue(self.take("mod-a", fresh=True, alive=lambda pid, started=None: False), "one that crashed is taken over")
         self.assertEqual(g.read(self.path)["pid"], os.getpid())
 
+    def test_a_new_session_waits_for_the_game_of_an_earlier_one_of_the_same_name(self):
+        # 2026-12-25: between `up` and `down` no process of a session runs, and the same mod's next one walked in
+        self.assertTrue(self.take("mod-a", session="first"))
+        g._write(self.path, dict(g.read(self.path), pid=1, pid_started=1.0, game_pid=4242, game_started=5.0), exclusive=False)
+        game = lambda pid, started=None: pid == 4242
+        self.assertFalse(self.take("mod-a", fresh=True, alive=game, session="second"))
+        self.assertEqual(g.read(self.path)["session"], "first")
+        self.assertTrue(self.take("mod-a", alive=game), "a tool of the first session")
+        self.assertEqual(g.read(self.path)["session"], "first")
+        self.assertTrue(self.take("mod-a", fresh=True, running=False, alive=lambda *_: False, session="second"), "the game is gone")
+        self.assertEqual(g.read(self.path)["session"], "second")
+
     def test_no_game_running_means_the_lock_is_stale(self):
         self.assertTrue(self.take("pipeline-a"))
         self.age_lock(g.FRESH_GRACE + 1)
