@@ -14,6 +14,10 @@ No change to the lint rules, the grading rubric or the built-in policy.
     until you run `magician session sweep <folder>` (`--dry-run` shows what would go).
   - To keep a session whole: `up --keep-frames`, or a file named `KEEP` in its folder. One whose folder a script or
     data file of its mod names is kept too. `keep_days = never` in the config (or `MAGICIAN_KEEP_DAYS`) turns it off.
+- **A game that Steam starts late is closed.** When Steam updates Deadlock after a session asked for it, it still
+  starts the game once the update is in. The session had left by then, so the game belonged to nobody and blocked every
+  session after it. The launch now waits for it, closes it and says to install again. A session refused over someone
+  else's game also says which paks it left in, and no longer holds the seat.
 - **`shoot.py encode` removes its frames** once the lossless master holds them (`--keep-frames` keeps them).
 
 ## 0.10.1 (2026-12-23)

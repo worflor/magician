@@ -551,7 +551,9 @@ def _up(st, o, mod):
     if r.returncode == 4:
         st["held"] = False
         save(st)
-        raise Stop(5, "a game this session did not start is running")
+        undone = kept_back(st) if st.get("restore") or st.get("added") else ""
+        raise Stop(5, "a game this session did not start is running" + undone
+                   + (f"; once it is closed, run `down --out {st['out']}`" if undone else ""))
     if r.returncode != 0:
         raise Stop(1, f"launch failed (rc {r.returncode})")
     lock = gamelock.read()
@@ -792,6 +794,7 @@ def down_state(st):
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
     lock = gamelock.read()
     pending = st.get("restore") or st.get("added")
+    took = lock is None or lock["holder"] != holder   # the seat is taken here only for the paks: not kept over a refusal
     # a launch that failed gave the seat back already (2026-12-22: Steam verifying the game): when nobody took it since,
     # take it again, so the paks this session moved still go back
     if (lock is None or lock["holder"] != holder) and not (pending and gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say)):
@@ -818,6 +821,10 @@ def down_state(st):
             # holder's game" of a process that is on its way out (2026-12-23: six paks stayed out of the install). So
             # the answer is only final when a game is still running that is not the one bound to the seat
             if r.returncode == 3 and not game_gone(20):
+                if took:
+                    gamelock.release(holder, leave_running=True)
+                    st["held"] = False
+                    save(st)
                 raise Stop(9, "stop_game refused: the running game is not this session's (left alone)" + kept_back(st))
         except subprocess.TimeoutExpired:
             # 2026-12-11: stop_game outlived its 360 s once, and the traceback left the seat held over a game that

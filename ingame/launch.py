@@ -19,6 +19,10 @@ its own instance, which binds it.
 
 Exit codes: 0 launched, 1 timed out, 2 this machine can't drive the game (said why), 3 someone else holds the game,
 4 a game it did not start is running, 5 Steam has to verify or update the game first (which resets gameinfo.gi: install again).
+
+Steam can find that out after it was asked, and then it still starts the game once the update is in. That game has no
+mods on and belongs to nobody, so the launch keeps the seat, waits for it (up to UPDATE_WAIT), closes it, and only then
+exits 5.
 """
 import os
 import re
@@ -31,6 +35,7 @@ import gamelock  # noqa: E402
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 
+UPDATE_WAIT = 1800.0   # seconds a launch waits for the game Steam starts after an update
 LOADED = re.compile(r"ChangeGameState|PRE-LOADING|Hideout|Created physics")
 
 
@@ -68,6 +73,28 @@ def started_game(t0, need_window):
         if t is not None and (not t or t >= t0 - 2) and (not need_window or pid == win_pid):
             return pid
     return 0
+
+
+def close_after_update(holder, t0):
+    """Steam was asked for the game and is updating it first: wait for the game it starts when it is done, and close it.
+    2026-12-25: a launch that left at this point freed the seat, the game came up minutes later as nobody's, and every
+    session after it was refused."""
+    import stop_game
+    end = time.time() + UPDATE_WAIT
+    while time.time() < end:
+        if not gamelock.acquire(holder, "launch (Steam is updating the game)", 0, hold=600, say=lambda *_: None):
+            say("the seat was taken while Steam updated the game")
+            return
+        pid = started_game(t0, need_window=False)
+        if pid:
+            say(f"Steam is done and started the game (pid {pid}): closing it, it runs without mods")
+            if gamelock.bind(holder, pid):
+                time.sleep(5)
+                stop_game.main(["--holder", holder, "--no-quit"])   # frees the seat once the game is gone
+            return
+        time.sleep(3)
+    say(f"Steam started no game in {UPDATE_WAIT / 60:.0f} minutes; if one comes up later it is this launch's")
+    gamelock.release(holder)
 
 
 def parse(argv):
@@ -164,8 +191,9 @@ def main(argv):
                 say(f"LAUNCHED after {t}s (pid {pid})")
                 return 0
         if t % 30 == 0 and not gameos.game_pids() and (busy := gamepaths.steam_busy()):
-            gamelock.release(holder)
             say(steam_says(busy))
+            close_after_update(holder, t0)
+            say("STEAM FIRST: Steam had to update or verify the game before it started. Install again, then launch.")
             return 5
     # A game this launch started but that never reached the menu is still ours: bind it and keep the seat, so its
     # stop (stop_game.py) is allowed and nobody launches beside it.

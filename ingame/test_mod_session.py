@@ -15,6 +15,7 @@ from unittest.mock import patch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+os.environ["MAGICIAN_KEEP_DAYS"] = "never"   # a hand-back here must not clear this machine's own old sessions
 import mod_session as S  # noqa: E402
 
 STATUS = """build 6865: addons search path present
@@ -370,6 +371,11 @@ class InstallAndRestore(unittest.TestCase):
         with patch.object(S.gamelock, "game_running", return_value=True), patch.object(S, "game_gone", return_value=False):
             with self.assertRaisesRegex(S.Stop, "not this session's.*NOT put back"):
                 S.down_state(self.st)
+            S.gamelock.release.assert_not_called()
+            with patch.object(S.gamelock, "read", return_value=None):   # the seat was taken only to put the paks back
+                with self.assertRaisesRegex(S.Stop, "NOT put back"):
+                    S.down_state(self.st)
+            S.gamelock.release.assert_called_once_with("drill", leave_running=True)
         # ours, gone by the time stop_game looked
         with patch.object(S.gamelock, "game_running", side_effect=[True, True, False, False]):
             self.assertEqual(S.down_state(self.st), 0)
