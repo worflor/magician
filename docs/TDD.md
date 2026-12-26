@@ -37,7 +37,7 @@ Dependencies run one way: `vpk`, `resource`, `expr`, `geom` and `headless` depen
 
 ## Locations
 
-Magician works against things it doesn't own: the game install, Valve's CSDK, the Source 2 Viewer CLI, and a reference folder of per-build data. None of them has a fixed home, so each resolves the same way, first answer wins: a flag, an environment variable, a key in the config file, then discovery. The table of every location, with its flag, variable, key and default on each system, is in [README.md](../README.md#where-it-finds-things), and `magician paths` prints every answer with its source. What the table leaves to the code:
+Magician works against things it doesn't own: the game install, Valve's CSDK, the Source 2 Viewer CLI, and a reference folder of per-build data. None of them has a fixed home, so each resolves the same way, first answer wins: a flag, an environment variable, a key in the config file, then discovery. The table of every location, with its flag, variable, key and default on each system, is in [setup](reference/setup.md#where-it-finds-things), and `magician paths` prints every answer with its source. What the table leaves to the code:
 
 - **The game** is found through Steam's `libraryfolders.vdf`, every library it lists.
 - **The mods** `patchday` and `reprove` check, when nothing names them, are found by `patchday::mod_tomls_under`.

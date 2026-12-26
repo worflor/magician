@@ -5,7 +5,7 @@ moves, timing, cuts, slow motion, cues), see it at once as an animatic, then hav
 takes of the retail game with your mods installed, frame by frame and exactly, into an edit-ready video. The whole
 city is the stage (`dl_midtown`), the heroes in the takes are the actors, and one scene can cut between several takes.
 
-It stands on the harness's seam to the system (`ingame/gameos.py`): on Windows it records with Desktop Duplication or GDI, on Linux with ffmpeg's `x11grab` of the game's window, and its frame grabs are the harness's own. On Linux that is proven against a test window (`test_capture.py`), not yet with the game ([README.md](../README.md#platforms)). Nothing else in Magician depends on it, and it depends on more than the rest: Python 3.11 or newer (scene files are
+It stands on the harness's seam to the system (`ingame/gameos.py`): on Windows it records with Desktop Duplication or GDI, on Linux with ffmpeg's `x11grab` of the game's window, and its frame grabs are the harness's own. On Linux that is proven against a test window (`test_capture.py`), not yet with the game ([setup](../docs/reference/setup.md#platforms)). Nothing else in Magician depends on it, and it depends on more than the rest: Python 3.11 or newer (scene files are
 TOML), ffmpeg on PATH, a Python venv with [Boon](https://pypi.org/project/boon-deadlock/) for actor tracks
 (`CINEMA_VENV_PY`, or `cinema_venv = <dir>` in the config file), the CSDK to build its pak, and the in-game harness.
 Output goes to `<reference>/work/cinema/` (`CINEMA_WORK` moves it). The commands below run from this folder.

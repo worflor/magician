@@ -1,0 +1,80 @@
+# Commands
+
+Every command, the Python tools behind the same program, the exit codes and the JSON.
+
+Commands are written once for both systems: `magician` is the program, paths use `/` (Windows takes it too), and `python` is the Python 3 on PATH, which most Linux distributions call `python3`. On its own, `magician` says which game it found, which mod the folder holds and what to run next.
+
+## All of them
+
+| Command | Does |
+|---|---|
+| `magician doctor` | This machine's setup, one line per part, each with its fix |
+| `magician new <hero> [--slug NAME] [--dir DIR] [--author NAME]` | Start a mod from nothing: a folder with the `mod.toml`, addon layout, package and starter scenarios for that hero |
+| `magician init [<pak>... \| <archive>... \| <addon dir>]` | Write a `mod.toml` for paks, a download or an addon's sources (the hero from the files it replaces); paks from elsewhere are copied in and proven the same bytes |
+| `magician check [<folder> \| <mod.toml>]` | One mod's verdict on the installed build: lint and grade together, drift since its last proven build, its scene patches (exit 1 broken, 4 re-prove) |
+| `magician patchday [--capture] [--from BUILD] [--mod mod.toml]...` | The patch-day check: baseline, install state, each mod's drift from its last proven build, whether the engine changed, a verdict (exit 1 broken, 4 re-prove) |
+| `magician baseline` | Snapshot the installed build to `<reference>/<build>/baseline.tsv`, with `rig.tsv` and `engine.tsv` beside it |
+| `magician drift <mod.vpk>... --from BUILD [--to BUILD]` | What a patch changed under a mod, down to bones and anim graph parameters (exit 1 broken, 4 re-prove) |
+| `magician reprove [--mod FOLDER]... [--plan]` / `reprove accept <pass>` | Patch day in game: a pass for every mod that needs one and one report; `accept` records a pass that was looked at |
+| `magician session up \| run \| film \| down \| all \| qa` | One in-game session for a mod: seat, pak, launch, scenarios, takes, stop, contact sheets |
+| `magician prove <mod.toml> [--evidence DIR] [--build BUILD] [--date DATE] [--pak FILE]...` | Record a proof of the mod's installed bytes (or the files `--pak` names) on a build in its `proofs.tsv`; refused when nothing is installed for it (exit 3) |
+| `magician lint <mod.vpk>` / `rules` | Every rule against the installed build (exit 1 on errors); the catalogue, with what each rule means in game and its record on this build |
+| `magician witness <pak>... --log FILE [--vanilla FILE]` / `corpus` | A mod's findings held against what the game said in a pass (confirmed, contradicted, not reached); the rules calibrated on Valve's own content. Both are kept per build and `rules` shows them |
+| `magician specimens --mod RELEASE --out DIR` | Real mods broken on purpose, with labels, for people who build mod tools. Finds by itself every place a mod can go wrong, breaks a copy there, and writes down what it did, what the game does with it and what a manager should do. The only command that writes a broken mod. [A set made from released skins](https://github.com/worflor/deadlock-mod-specimens) is public |
+| `magician mesh <vpk> <model>` / `cloth <vpk> <model>` | One compiled model's mesh verdict, or its cloth, beside Valve's model at the same path. Each chain row ends in how it moves: its rebound (frequency and damping ratio) and how hard the hero's fall presses it against its leash |
+| `magician grade <pak>... --hero HERO \| --mod mod.toml` / `rubric` / `footprint HERO` | Grade a hero mod (what it makes its own, identity, fair play, freshness, release gate); the rubric in force; everything a hero is made of |
+| `magician policy` | Every judgement value in force, where it came from, and its fingerprint |
+| `magician build <addon> <out.vpk>` | Compile an addon's real sources with Valve's resourcecompiler, pack deterministically, lint |
+| `magician csdk` | Which CSDK this is (12 or 13), read from its own files: the evidence, every binary set and which hold a compiler, the game build its files came from beside the installed one, its gameinfo's ModelDoc features, and each known gap with what it breaks and whether `build` works round it |
+| `magician material inspect \| diff \| export \| apply \| verify` | A material as data: shader, features, parameters and each texture slot with its format, mips and what each channel holds; two materials (or one and Valve's at its path) side by side; a portable preset of a setup, applied as a new `.vmat` with its paths rewritten; and every compiled material of an addon held to its source, down to the pixels of each packed channel. A material is a file, `<pak.vpk>:<path>` or `valve:<path>` |
+| `magician release <addon> --hero HERO [--mod mod.toml]` | One VPK from every department, linted and graded, with a release report and the grade record |
+| `magician install <pak>` / `install --status [--json]` / `uninstall <pak> \| --mod NAME \| --all` | The only write into the game install: lint first, back up `gameinfo.gi`, ledger every file (under a lock, written atomically, following a pak a mod manager renamed by its crc), roll back from the ledger, never removing bytes it did not install. `install --status --json` is the ledger as one document (`magician.install-status/1`) for tools that read it |
+| `magician scene make \| check \| compose \| install` | Ship a hero-page scene as a patch of only our files and build it from the player's own game |
+| `magician bundle <bundle.json>` / `source <source.json>` / `publish nexus <bundle.json>` | A player release bundle for Deadlock Mod Manager; a static mod source and its pages from bundles; a bundle's zip onto a Nexus Mods page, past the release gate |
+| `magician sign <addon>` / `verify <vpk>` | Put an invisible authorship mark in a mod's colour textures, and detect it in a compiled pak. The key is the author's: `--key`, else `[mark] key` or `[mod] author` in the mod's `mod.toml` |
+| `magician update --check` / `update [--dry-run]` / `update --describe` | Whether a newer Magician exists (exit 5 if so), installing it on request, and this build's own `VERSION` ([Staying current](setup.md#staying-current)) |
+| `magician headless check [<mod folder>]` | What a mod changes for the game's own server, with no window and no game running: does it load, do its model and animation graph resolve, which errors are new, and do the hero's shots, reload, melee and abilities fall on the ticks they did without it. Never how it looks ([docs/reference/headless.md](headless.md)) |
+| `magician headless run` / `up` / `send` / `status` / `down` | Deadlock's own server with no window, from a private folder with the mods you name, offline and apart from your Steam: several at once, beside a running game ([docs/reference/headless.md](headless.md)). It shows that a mod loads and the game runs with it, never how it looks. Windows only |
+| `magician paths` | Where every outside location resolved to, and why |
+| `magician ls`, `diff`, `refs`, `scan`, `dump`, `kv`, `textures`, `index`, `expr`, `pack`, `unpack`, `cache` | Inspection (`diff`: whether two paks are the same mod, exit 1 when not), evidence queries, material expression proofs, raw packing (`pack` merges folders and paks into one, refusing a path two of them hold with different bytes; `unpack` takes a pak apart into a folder), the findings cache |
+
+## One front door
+
+Everything goes through `magician`. The parts written in Python run through it too, with your arguments, stdio and exit code passed through unchanged, so a script names one program:
+
+| Verb | Runs | For |
+|---|---|---|
+| `magician session qa --mod <folder> --out <dir>` | `ingame/mod_session.py` | a mod's in-game session: seat, install, launch, scenarios, takes, stop, contact sheets (`up`, `run`, `film`, `down`, `all`, `qa`; `index` rewrites a pass's report) |
+| `magician reprove [--plan]`, `magician reprove accept <pass>` | `ingame/reprove.py` | patch day in game: every mod that needs a re-prove gets its pass, one report says where to look; `accept` records a pass that was looked at |
+| `magician bundle <bundle.json> [--zip] [--target divine]` | `tools/bundle.py` | the release: one zip of the paks, readme, changelog and pictures that the store, DMM and Divine Skins all take, with its facts beside it ([docs/reference/release.md](release.md)); `--target divine`, the Divine Skins page kit for that zip ([docs/reference/divine-skins.md](divine-skins.md)) |
+| `magician source <source.json>` | `tools/source.py` | a static Deadlock Mod Manager mod source, with its pages, from bundles |
+| `magician publish nexus <bundle.json> [--dry-run]` | `tools/publish.py` | a bundle's zip onto a Nexus Mods page made on the site (its first file, then a version per release; `--page` sets its text), past the release gate ([docs/reference/nexus-mods.md](nexus-mods.md)) |
+
+Everything after the verb belongs to the tool (`magician bundle --help` is the bundler's help), and the tool's own calls to `magician` go to the same program that ran it. When the toolkit folder or Python is missing the verb says which and how to point at it, and exits 2; `magician doctor` has a line for both.
+
+## Driving it from a script
+
+Every exit code has one meaning:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Clean: nothing to do. |
+| 1 | Broken: a contract or rule failed and a person or agent must act (lint errors, a mesh FAIL, `drift` or `patchday` BROKEN, a scene patch that no longer fits the game, a release whose lint failed, `grade --gate` with a blocker). |
+| 2 | Usage error: bad arguments, a missing file, a tool that is not there, a policy that does not read. |
+| 3 | Refused on purpose, nothing changed: an install with lint errors, a game seat or build lock someone else holds, a pak slot another mod owns, an uninstall of a file the ledger doesn't hold or whose bytes are no longer the ones Magician installed, a proof of nothing installed, an update that could not be checked, fetched or verified, or whose checkout has local changes, a publish the release gate blocks. |
+| 4 | Re-prove: it loads, but must be proven in game on this build (`check`, `drift`, `patchday`). |
+| 5 | An update is available (`update --check`, and nothing else). |
+
+The reason for 1, 2 and 3 follows `magician:` on stderr. `--help` (or `-h`) after any command prints its usage and does nothing else, and `--version` names the toolchain and commit. An option the command does not take is a usage error before anything runs, whether it is a typo or another command's option: `install --dry-run` is refused, naming `sign` and `update`, which take it. So is an option without its value, and a single-valued option given twice.
+
+`--json` on `check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `prove`, `release`, `rules`, `update`, `install --status`, `csdk` and `material` prints one JSON document on stdout and no human text. Each starts with a `schema` string (`magician.check/1`, `magician.grade/3`, `magician.patchday/1`, ...) so a reader can tell what it holds. A command that stops (exit 1, 2 or 3 with a reason) prints the reason as that one document, `{"schema":"magician.error/1","command":...,"exit":2,"kind":"usage","error":...}`, so stdout always parses. Also machine-readable: `lint --json-out FILE`, `mesh --json-out FILE`, `grade --record-out FILE`, `paths` and `policy` (tab-separated), and `lint --findings-out FILE` (a lint run that `grade --findings` judges without linting again). Results are deterministic: `pack` writes byte-identical VPKs from identical input, lint findings come out in a fixed order, a grade record is byte-for-byte the same for the same paks, build, policy and toolchain, and the findings cache only ever returns what a fresh run would compute.
+
+For agents there is an MCP server, [mcp/](../../mcp/README.md): nineteen tools that return JSON, the commands' own documents where they have one. Installing, uninstalling and launching the game are deliberately not among them; those stay CLI calls that something has to choose to make.
+
+An agent that drives the CLI itself can load a skill, in the Agent Skills format. [using-magician](../../skills/using-magician/SKILL.md) has the loops, the safety rules and how to report. [moving-to-magician](../../skills/moving-to-magician/SKILL.md) is for mods made without Magician: point an agent at a pak, a folder of mods or the game's addons folder and it brings each one under Magician as the same bytes, gets its verdict, and says what still needs a person.
+
+What it leaves to the host:
+
+- **Noticing the update.** Magician reads the installed build. Watching Steam, scheduling the check and sending the message are the scheduler's.
+- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). It can't run as a service with nobody logged in, and on Linux it is not yet proven with the game itself ([Platforms](setup.md#platforms)).
+- **The look.** A pass ends in contact sheets, and something that can see has to read them before a proof is recorded.

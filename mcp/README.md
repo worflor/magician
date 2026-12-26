@@ -1,6 +1,6 @@
 # Magician MCP server
 
-Magician's CLI as structured tools for AI agents: call a function, get JSON, instead of parsing CLI text. It is the agent-facing half of Magician's headless contract (README, "Driving it from a script"). It is Python standard library only (3.8 or newer; CI runs it on 3.11), implements MCP itself (JSON-RPC 2.0 over stdio: `initialize`, `ping`, `tools/list`, `tools/call`), and every tool runs the release binary as a subprocess.
+Magician's CLI as structured tools for AI agents: call a function, get JSON, instead of parsing CLI text. It is the agent-facing half of Magician's headless contract ([commands](../docs/reference/commands.md#driving-it-from-a-script)). It is Python standard library only (3.8 or newer; CI runs it on 3.11), implements MCP itself (JSON-RPC 2.0 over stdio: `initialize`, `ping`, `tools/list`, `tools/call`), and every tool runs the release binary as a subprocess.
 
 ## Register it
 
