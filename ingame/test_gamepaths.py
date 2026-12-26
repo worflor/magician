@@ -40,7 +40,7 @@ class SteamBusy(unittest.TestCase):
             os.makedirs(cfg_dir)
             os.makedirs(game_dir)
             with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), "w", encoding="utf-8") as f:
-                lib = os.path.join(d, "lib")
+                lib = os.path.join(d, "lib").replace("\\", "\\\\")
                 f.write(f'"libraryfolders"\n{{\n\t"1"\n\t{{\n\t\t"path"\t\t"{lib}"\n\t}}\n}}\n')
             with open(os.path.join(d, "lib", "steamapps", "appmanifest_1422450.acf"), "w", encoding="utf-8") as f:
                 f.write('"AppState"\n{\n\t"LastOwner"\t\t"76561197960266728"\n}\n')

@@ -81,6 +81,9 @@ def library_paths(vdf):
 
 def _steam_roots():
     roots = []
+    steam_home = _env("MAGICIAN_STEAM_HOME") or config("steam_home")
+    if steam_home:
+        roots.append(os.path.expanduser(steam_home))
     if os.name == "nt":
         try:
             import winreg
@@ -92,9 +95,6 @@ def _steam_roots():
             if _env(var):
                 roots.append(os.path.join(_env(var), "Steam"))
     elif _env("HOME"):
-        steam_home = _env("MAGICIAN_STEAM_HOME") or config("steam_home")
-        if steam_home:
-            roots.append(os.path.expanduser(steam_home))
         for rel in (".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam",
                     "snap/steam/common/.local/share/Steam"):
             roots.append(os.path.join(_env("HOME"), rel))
