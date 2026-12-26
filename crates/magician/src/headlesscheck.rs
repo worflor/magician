@@ -263,9 +263,9 @@ pub fn compare(own: &Record, with: &Record) -> Vec<Beside> {
 /// key. The rules of `ingame/logdiff.py`, without its patterns.
 pub fn complaints(console: &str) -> BTreeMap<String, String> {
     const WORDS: [&str; 13] = ["warn", "error", "fail", "unable", "invalid", "missing", "cannot", "can't", "overshoot", "not found", "not precached", "corrupt", "assert"];
-    // the network, which is cut off
-    // on purpose, how fast the machine was, and what a hero happened to say: its lines are drawn at random
-    const NOISE: [&str; 12] = ["sound event", "response for rule", "[GCClient]", "[SteamNetSockets]", "SteamNetworkingSockets", "OnSteamServerConnect", "gethostbyname", "Avg Frame", "Frame Time", "VProf", "ServerSteamAPI", "Unable to resolve"];
+    // the network, which is cut off on purpose, how fast the machine was, and what a hero happened to say: its lines
+    // are drawn at random
+    const NOISE: [&str; 13] = ["AuthStatus", "sound event", "response for rule", "[GCClient]", "[SteamNetSockets]", "SteamNetworkingSockets", "OnSteamServerConnect", "gethostbyname", "Avg Frame", "Frame Time", "VProf", "ServerSteamAPI", "Unable to resolve"];
     let mut out = BTreeMap::new();
     for l in console.lines() {
         let l = l.trim();
@@ -389,6 +389,7 @@ mod tests {
         let with = "12/26 05:47:59 Failed loading resource \"a/lash_01.vnmclip_c\" (ERROR_FILEOPEN: File not found)\nWarning: 14 things at 0x7fff9999\n12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)";
         assert_eq!(new_complaints(own, with), ["12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)"]);
         assert!(new_complaints(with, with).is_empty());
+        assert!(new_complaints("", "AuthStatus (invalid):  Failed  (No response from server)").is_empty(), "the network is cut off, with a mod or without");
     }
 
     #[test]
