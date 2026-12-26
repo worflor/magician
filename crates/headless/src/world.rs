@@ -114,7 +114,7 @@ pub struct World {
     identity: usize,
     kind_at: usize,
     name_at: usize,
-    known: HashMap<usize, Entity>,
+    known: HashMap<usize, (Entity, [usize; 2])>,
     routes: HashMap<(String, String), Result<Route, String>>,
 }
 
@@ -159,15 +159,19 @@ impl World {
                     self.known.remove(&index);
                     continue;
                 }
-                // an index and an address are used again; the kind settles whether it is the same entity. A pawn is named
-                // after its hero only once it has one.
-                let text = |o: usize| mem.ptr(chunk + at + o).and_then(|p| mem.text(p, 128)).unwrap_or_default();
-                let known = self.known.get(&index).filter(|e| e.object == object && e.kind == text(self.kind_at) && (!e.name.is_empty() || text(self.name_at).is_empty()));
-                let e = match known {
-                    Some(e) => e.clone(),
-                    None => Entity { index, object, class: class_of(mem, object).unwrap_or_default(), kind: text(self.kind_at), name: text(self.name_at) },
+                // An index and an address are used again, and a pawn is named after its hero only once it has one: it is
+                // the same entity while its two names are the same strings, which the game keeps one copy of.
+                let word = |o: usize| u64::from_le_bytes(block[at + o..at + o + 8].try_into().unwrap_or_default()) as usize;
+                let names = [word(self.kind_at), word(self.name_at)];
+                let e = match self.known.get(&index).filter(|(e, n)| e.object == object && *n == names) {
+                    Some((e, _)) => e.clone(),
+                    None => {
+                        let text = |p: usize| (p != 0).then(|| mem.text(p, 128)).flatten().unwrap_or_default();
+                        let e = Entity { index, object, class: class_of(mem, object).unwrap_or_default(), kind: text(names[0]), name: text(names[1]) };
+                        self.known.insert(index, (e.clone(), names));
+                        e
+                    }
                 };
-                self.known.insert(index, e.clone());
                 out.push(e);
             }
         }

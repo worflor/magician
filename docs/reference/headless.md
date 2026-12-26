@@ -104,7 +104,7 @@ Three servers run at once by default (`--seats N`). Each needs about 1 GB of mem
 
 ## How fast it runs
 
-The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. A sandbox server with four heroes makes about 300 ticks a second on a desktop processor with nothing else to do, 4 to 5 times real time, and less when it is shared.
+The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. On a 12-thread desktop that was 75 to 80% busy with other work (build 6965), a sandbox server whose four heroes stood idle made 550 to 740 ticks a second, 9 to 11 times real time, with one, two or three servers up. With the heroes acting and every tick recorded, as in a check, it was about 300, and a whole check took 33 seconds. Starting up is the slow part and depends on the disk: 4 to 12 seconds when the files are in memory, more than a minute when they aren't and the disk is busy.
 
 ## After a game update
 

@@ -385,8 +385,8 @@ Every other command:
                                                 takes neither the game nor its seat. Once the map is up (default
                                                 new_player_basics; --set sets a cvar before it) it is given the
                                                 commands of --script, then the ones named here, and ends. A line may
-                                                also be `@wait`, `@watch`, `@until`, `@mark`, `@step`, `@entities` or
-                                                `@fields` (docs/reference/headless.md): it is carried out between two
+                                                also be `@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`
+                                                or `@fields` (docs/reference/headless.md): it is carried out between two
                                                 ticks, and what is watched is recorded tick by tick. It runs as fast as
                                                 it can compute; --realtime keeps the wall clock's pace. Its console and
                                                 ticks go to --out (default <headless>/runs/<time>, the last 10

@@ -15,7 +15,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   ([docs/reference/headless.md](docs/reference/headless.md)).
 - **New: `magician headless check`, a mod against the game's own server.** The hero shoots, reloads, swings, jumps and uses
   each ability, with the mod and without, and the check says whether the mod loads, which console errors are new and
-  whether any action moved by so much as a tick. About a minute, with no game running.
+  whether any action moved by so much as a tick. About half a minute, with no game running.
 - **New deep lint rule M173 attachment-not-on-model (error).** A mod that puts an effect on a named point its own model
   doesn't have. The compiler says nothing, and in game the effect plays at the hero's feet. It reads the model's game
   data (the ambient effect) and the clips the mod ships.
