@@ -10,6 +10,7 @@
 //!   starts it.
 //! - `driver`: what happens at the top of the server's update loop, once a tick: the record of what changed, and a
 //!   script's next step (`script`).
+//! - `trace`, `scan`, `rtti`: rays through the engine's own physics, at the server's hitboxes as they are posed.
 //! - `world`, `schema`, `mem`: the server's entities and their fields, found by name through the game's own tables.
 //!
 //! The server draws nothing and plays nothing. It loads models, skeletons, animation graphs and scripts and simulates
@@ -17,9 +18,12 @@
 
 pub mod driver;
 pub mod mem;
+pub mod rtti;
+pub mod scan;
 pub mod schema;
 pub mod script;
 pub mod seat;
+pub mod trace;
 pub mod world;
 
 /// The file of a run's folder a server takes its commands from, one a line, as they are appended.

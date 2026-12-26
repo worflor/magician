@@ -10,6 +10,8 @@
 //! @step 8                                  let 8 ticks pass, then stand still until there is another line
 //! @entities                                list every entity in the record
 //! @fields CCitadelPlayerPawn               list a class's fields in the record
+//! @ray 0 0 100 0 0 -100                    what is along this line
+//! @scan player 2                           where the first of them can be hit, a ray every 2 units
 //! ```
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +26,10 @@ pub enum Line {
     Step(u64),
     Entities,
     Fields(String),
+    /// Cast one ray at everything.
+    Ray([f32; 3], [f32; 3]),
+    /// Cast a grid of rays at the first entity that is `who`.
+    Scan { who: String, step: f32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,6 +77,11 @@ pub fn parse(line: &str) -> Result<Line, String> {
         ("mark", [_, ..]) => Ok(Line::Mark(rest.join(" "))),
         ("entities", []) => Ok(Line::Entities),
         ("fields", [c]) => Ok(Line::Fields(c.to_string())),
+        ("ray", [a, b, c, d, e, f]) => {
+            let v = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("@ray's ends are numbers, not {s:?}"));
+            Ok(Line::Ray([v(a)?, v(b)?, v(c)?], [v(d)?, v(e)?, v(f)?]))
+        }
+        ("scan", [who, step @ ..]) if step.len() < 2 => Ok(Line::Scan { who: who.to_string(), step: step.first().map_or(Ok(crate::scan::DEFAULT_STEP), |s| s.parse().map_err(|_| format!("@scan's spacing is a number, not {s:?}")))? }),
         ("watch", [who, paths @ ..]) if !paths.is_empty() => Ok(Line::Watch { who: who.to_string(), paths: paths.iter().map(|p| p.to_string()).collect() }),
         ("until", [who, path, op, value, limit @ ..]) if limit.len() < 2 => Ok(Line::Until {
             who: who.to_string(),
@@ -90,7 +101,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             },
             limit: limit.first().map_or(Ok(UNTIL), |l| ticks(l))?,
         }),
-        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`, `@fields`)")),
+        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`, `@fields`, `@ray`, `@scan`)")),
     }
 }
 
@@ -109,7 +120,10 @@ mod tests {
         assert_eq!(parse("@watch player a b.c"), Ok(Line::Watch { who: "player".into(), paths: vec!["a".into(), "b.c".into()] }));
         assert_eq!(parse("@until #3 m_bInReload = true"), Ok(Line::Until { who: "#3".into(), path: "m_bInReload".into(), test: Test::Same, value: 1.0, limit: UNTIL }));
         assert_eq!(parse("@until player m_iHealth < 5 2s"), Ok(Line::Until { who: "player".into(), path: "m_iHealth".into(), test: Test::Less, value: 5.0, limit: 128 }));
-        for bad in ["@", "@wait", "@wait x", "@wait -1", "@wait -1s", "@wait 1e99s", "@watch player", "@until a b ~ 1", "@until a b < x", "@until a b < 1 2 3", "@mark", "@nope 1"] {
+        assert_eq!(parse("@ray 1 2 3 4 5 6"), Ok(Line::Ray([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])));
+        assert_eq!(parse("@scan player"), Ok(Line::Scan { who: "player".into(), step: 2.0 }));
+        assert_eq!(parse("@scan #3 4"), Ok(Line::Scan { who: "#3".into(), step: 4.0 }));
+        for bad in ["@ray 1 2 3 4 5", "@ray a 2 3 4 5 6", "@scan", "@scan a b", "@scan a 2 3", "@", "@wait", "@wait x", "@wait -1", "@wait -1s", "@wait 1e99s", "@watch player", "@until a b ~ 1", "@until a b < x", "@until a b < 1 2 3", "@mark", "@nope 1"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

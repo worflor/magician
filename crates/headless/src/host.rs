@@ -21,6 +21,7 @@
 use crate::driver::{Driver, Keys, Lines};
 use crate::mem::Memory;
 use crate::schema::Schema;
+use crate::trace::{self, Tracer};
 use crate::win::{self, Console, Module, Own};
 use crate::world::World;
 use crate::{COMMANDS, ERROR, HOOK, TICKS};
@@ -84,7 +85,8 @@ pub fn run(config: &Path) -> Result<i32, String> {
             let (commands, errors) = (Tail::new(c.run.join(COMMANDS)), c.run.join(ERROR));
             HOOK_AT.set(Some(Hook::Waiting(Box::new(move || {
                 let world = find_world(engine, server);
-                (Driver::new(console, commands, std::io::BufWriter::new(ticks), world), errors)
+                let tracer = physics::find(server).map(|p| Box::new(p) as Box<dyn Tracer>);
+                (Driver::new(console, commands, std::io::BufWriter::new(ticks), world).with_tracer(tracer), errors)
             }))));
             say("ok")?;
             watch_for_ticks(c.run.clone());
@@ -139,6 +141,69 @@ fn find_world(engine: Module, server: Module) -> Result<World, String> {
     }
     let service = engine.interface("GameResourceServiceServerV001").ok_or("engine2.dll no longer offers GameResourceServiceServerV001")?;
     World::find(&Own, schema, service)
+}
+
+/// The server's own ray caster: `CNavPhysicsInterface`, found by the name of its class, whose fourth function casts a
+/// shape along a line and says what it met first. The class keeps nothing that the call reads, so it is given an object
+/// that is only its function table. (CounterStrikeSharp and Ray-Trace ask CS2's the same way; the slot is a fact about
+/// the class, and no code of theirs is here.)
+mod physics {
+    use super::*;
+    use crate::trace::{Hit, Query, Tracer, RESULT};
+
+    const SLOT: usize = 3;
+
+    /// The engine's filter, then what is ours behind it: the one object to hit.
+    #[repr(C)]
+    struct Filter {
+        table: *const Table,
+        attributes: [u8; 56],
+        iterate: [u8; 8],
+        only: usize,
+    }
+
+    #[repr(C)]
+    struct Table {
+        destroy: unsafe extern "system" fn(*mut Filter, u8),
+        hit: unsafe extern "system" fn(*const Filter, usize) -> u8,
+    }
+
+    unsafe extern "system" fn destroy(_: *mut Filter, _: u8) {}
+    /// SAFETY: the engine calls it with the filter it was given.
+    unsafe extern "system" fn hit(filter: *const Filter, entity: usize) -> u8 {
+        u8::from((*filter).only == 0 || (*filter).only == entity)
+    }
+    static TABLE: Table = Table { destroy, hit };
+
+    type Cast = unsafe extern "system" fn(*const usize, *const [u8; trace::RAY], *const [f32; 3], *const [f32; 3], *const Filter, *mut [u8; RESULT]) -> u8;
+
+    #[repr(C, align(16))]
+    struct Out([u8; RESULT]);
+
+    pub struct Physics {
+        table: usize,
+        cast: Cast,
+    }
+
+    pub fn find(server: Module) -> Result<Physics, String> {
+        let (size, _) = server.extent().ok_or("server.dll's headers can't be read")?;
+        let table = crate::rtti::table(&Own, (server.base, size), "CNavPhysicsInterface")?;
+        let f = Own.ptr(table + 8 * SLOT).filter(|f| (server.base..server.base + size).contains(f)).ok_or("CNavPhysicsInterface has no fourth function")?;
+        // SAFETY: the address is a function of server.dll's table; it is called only with the arguments that function takes.
+        Ok(Physics { table, cast: unsafe { std::mem::transmute::<usize, Cast>(f) } })
+    }
+
+    impl Tracer for Physics {
+        fn trace(&self, q: &Query) -> Result<Option<Hit>, String> {
+            let filter = Filter { table: &TABLE, attributes: trace::attributes(q.with, q.without, q.objects), iterate: [1, 0, 0, 0, 0, 0, 0, 0], only: q.only.unwrap_or(0) };
+            let (ray, object) = ([0u8; trace::RAY], self.table);
+            let mut out = Out(trace::empty_result());
+            // SAFETY: the engine's own function, on its main thread between two ticks, with live locals of the layouts it
+            // expects; it writes the answer into `out`, which is as large as that answer.
+            unsafe { (self.cast)(&object, &ray, &q.from, &q.to, &filter, &mut out.0) };
+            trace::answer(&out.0)
+        }
+    }
 }
 
 /// Type a run's commands with no hook, as they come. A line that needs the update loop stops the script.

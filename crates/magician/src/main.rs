@@ -54,6 +54,7 @@ mod frontdoor;
 mod gamefiles;
 mod gameinfo;
 mod headlesscheck;
+mod headlesshit;
 mod headlesscmd;
 mod heroes;
 mod initcmd;

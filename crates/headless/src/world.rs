@@ -184,6 +184,15 @@ impl World {
         mem.ptr(mem.ptr(self.chunks_at + 8 * (i / CHUNK))? + (i % CHUNK) * self.identity)
     }
 
+    /// A text field of an object that is no entity: what a hitbox is called.
+    pub fn text_of(&self, mem: &dyn Memory, class: &str, object: usize, field: &str) -> Option<String> {
+        let f = self.schema.field(class, field)?;
+        match decode(mem, object.checked_add(f.offset)?, &f.kind)? {
+            Value::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// What an entity's animation graph is playing: the recipe the server would send to a client, which holds the shape
     /// of the blend, its clips by number, how far each is and how much it weighs. The same text is the same pose; what the
     /// numbers in it mean is the engine's own. There is one only while something is there to send it to (SourceTV).

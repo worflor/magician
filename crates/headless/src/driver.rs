@@ -19,7 +19,9 @@
 //! each field.
 
 use crate::mem::Memory;
+use crate::scan;
 use crate::script::{self, Line, Test};
+use crate::trace::{Query, Tracer, EVERY_SET, SOLID, UNSEEN_VOLUMES};
 use crate::world::{quote, Entity, Value, World};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
@@ -62,6 +64,8 @@ pub struct Driver<K, L, W> {
     tick: u64,
     /// Turns of the loop before the map was up.
     early: u32,
+    /// The server's physics, or why it can't be asked.
+    tracer: Result<Box<dyn Tracer>, String>,
 }
 
 /// How many turns of the loop may pass with no entity before it is said that they can't be found: the engine turns a
@@ -71,7 +75,13 @@ const EARLY: u32 = 2000;
 
 impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
     pub fn new(keys: K, lines: L, out: W, world: Result<World, String>) -> Self {
-        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0 }
+        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0, tracer: Err("no physics was looked for".into()) }
+    }
+
+    /// Give it the server's physics, for `@ray` and `@scan`.
+    pub fn with_tracer(mut self, tracer: Result<Box<dyn Tracer>, String>) -> Self {
+        self.tracer = tracer;
+        self
     }
 
     /// Ticks since the map was up.
@@ -197,6 +207,31 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
         }
     }
 
+    /// Where the first entity that is `who` can be hit, as a record line's body.
+    fn scan(&mut self, mem: &dyn Memory, who: &str, step: f32) -> Result<String, String> {
+        let Ok(world) = &mut self.world else { return Err("the entities can't be read".into()) };
+        let tracer = self.tracer.as_ref().map_err(String::clone)?;
+        let e = world.entities(mem).into_iter().find(|e| e.is(who)).ok_or_else(|| format!("there is no {who}"))?;
+        let origin = match world.read(mem, &e, "m_CBodyComponent.m_skeletonInstance.m_vecAbsOrigin")? {
+            Some(Value::Vector(v)) => v,
+            other => return Err(format!("it has no place to scan at ({other:?})")),
+        };
+        // the box round the entity that a ray has to cross before the engine looks at its hitboxes, from its origin
+        let mut bounds = [[0.0f32; 3]; 2];
+        for (b, field) in bounds.iter_mut().zip(["m_pCollision.m_vecSurroundingMins", "m_pCollision.m_vecSurroundingMaxs"]) {
+            if let Some(Value::Vector(v)) = world.read(mem, &e, field)? {
+                *b = v;
+            }
+        }
+        let mut name = |hitbox: usize, bone: i16| {
+            let text = |f: &str| world.text_of(mem, "CHitBox", hitbox, f).filter(|n| !n.is_empty());
+            text("m_name").or_else(|| text("m_sBoneName")).unwrap_or_else(|| format!("bone {bone}"))
+        };
+        let s = scan::scan(tracer.as_ref(), e.object, origin, step, &mut name)?;
+        let v = |v: [f32; 3]| Value::Vector(v).json();
+        Ok(format!("\"scan\":{},\"entity\":{},\"bounds\":[{},{}],{}", quote(who), e.index, v(bounds[0]), v(bounds[1]), scan::json(&s, origin, step)))
+    }
+
     /// Carry out the script as far as this tick lets it go.
     fn go_on(&mut self, mem: &dyn Memory, now: &[Entity]) -> Result<(), String> {
         loop {
@@ -252,7 +287,7 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                 Ok(l) => l,
                 Err(why) => return self.fail(why),
             };
-            let needs_world = matches!(line, Line::Until { .. } | Line::At(_) | Line::Watch { .. } | Line::Entities | Line::Fields(_));
+            let needs_world = matches!(line, Line::Until { .. } | Line::At(_) | Line::Watch { .. } | Line::Entities | Line::Fields(_) | Line::Scan { .. });
             if let (true, Err(why)) = (needs_world, &self.world) {
                 let why = format!("{text}: the entities can't be read on this build: {why}");
                 return self.fail(why);
@@ -268,6 +303,31 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                     self.write(&format!("\"did\":{}", quote(&c)));
                     return Ok(());
                 }
+                Line::Ray(from, to) => {
+                    let hit = match &self.tracer {
+                        Ok(t) => t.trace(&Query { from, to, with: SOLID, without: UNSEEN_VOLUMES, only: None, objects: EVERY_SET }),
+                        Err(why) => Err(why.clone()),
+                    };
+                    match hit {
+                        Ok(None) => self.write("\"ray\":null"),
+                        Ok(Some(h)) => {
+                            let class = crate::schema::class_of(mem, h.entity).unwrap_or_default();
+                            let box_name = match &self.world {
+                                Ok(w) if h.hitbox != 0 => w.text_of(mem, "CHitBox", h.hitbox, "m_name").unwrap_or_default(),
+                                _ => String::new(),
+                            };
+                            let v = |v: [f32; 3]| Value::Vector(v).json();
+                            let body = format!("\"ray\":{{\"fraction\":{},\"point\":{},\"normal\":{},\"class\":{},\"hitbox\":{},\"bone\":{},\"inside\":{}}}", Value::Num(h.fraction).json(), v(h.point), v(h.normal), quote(&class), quote(&box_name), h.bone, h.inside);
+                            self.write(&body);
+                        }
+                        Err(why) => return self.fail(format!("{text}: {why}")),
+                    }
+                }
+                Line::Scan { who, step } => match self.scan(mem, &who, step) {
+                    Ok(body) => self.write(&body),
+                    // a server that can't be scanned still says everything else: the record holds why
+                    Err(why) => self.write(&format!("\"unscanned\":{}", quote(&format!("{text}: {why}")))),
+                },
                 Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick + n)),
                 Line::At(t) => {
                     self.waiting = Some(Waiting::Clock(t, text));

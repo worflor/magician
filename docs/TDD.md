@@ -161,7 +161,7 @@ Deep lint of a hero model is about 8 s cold and 1 s cached; a whole patch-day ch
 
 - **The hook is the sleep.** The engine asks to sleep once a frame, on its main thread, between one tick and the next, through an import. Standing in that call gives the top of the update loop without a function table's slot number, which a game update may shift. `driver.rs` is what happens there, written against traits so that a made-up server tests it.
 - **Reads that can fail.** The engine's memory is read through the system (`ReadProcessMemory` on the process itself), never through a reference. A layout that moved gives a missing value and a message, not a crash.
-- **It reads, and types.** Past the import slots, nothing writes to the game's memory, and none of its functions are called. A script acts through console commands, as a server's operator can, so what is measured is the game's own behaviour.
+- **It reads, types and asks.** Past the import slots, nothing writes to the game's memory. A script acts through console commands, as a server's operator can, so what is measured is the game's own behaviour. One function of the game is called: the physics trace, between ticks, which changes nothing. It is found by class name in the DLL's type information (`rtti.rs`), not by a byte pattern, and asked with an object of ours that is the engine's own query shape (`trace.rs`).
 - **The game is the baseline, and is asked twice.** `headlesscheck.rs` compares a mod's record with the game's own from the same minute, so nothing is stored that an update can make stale. Bots poll on the game's clock, idling starts when a hero arrives and one target walks about, so a naive comparison finds differences between two runs of the plain game; cues at set times of the game's clock, a warm-up that restarts the idling and judging the one hero that stands still bring that to none. A difference still costs a second run of the plain game before it is the mod's.
 - **Files, not a socket.** Commands are appended to one file and ticks read from another. Any language can do it, a killed reader costs nothing, and the exchange is its own log.
 
@@ -174,7 +174,7 @@ Deep lint of a hero model is about 8 s cold and 1 s cached; a whole patch-day ch
 - Its `sourcesdk` submodule carries no licence, so nothing of it can be taken.
 - It is built for people to play on. This is built to be thrown away after each test.
 
-What it taught: that a program of one's own can call `Source2Main`, and that Steam's three libraries beside the program are enough without a Steam client. It hooks `GameFrame` at entry 20 of the server's interface; the sleep above does the same job here without the number. No code and no signature was copied. A signature taken from it later would bring its MIT notice along.
+What it taught: that a program of one's own can call `Source2Main`, that Steam's three libraries beside the program are enough without a Steam client, and, with [modlock](https://github.com/hideouthq/modlock) (MIT), the layout of the engine's ray, filter and answer. It hooks `GameFrame` at entry 20 of the server's interface; the sleep above does the same job here without the number. No code and no signature was copied. A signature taken from it later would bring its MIT notice along.
 
 ## Grading
 

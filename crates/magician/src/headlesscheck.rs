@@ -12,6 +12,7 @@
 // Only a machine that can run the server has two records to compare; the tests run everywhere.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use crate::headlesshit::{self as hit, Shot};
 use crate::heroes::Hero;
 use mesh::glb::{parse_json, Json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,11 @@ const RATE: f64 = 64.0;
 const REST: u64 = 96;
 /// How many charges an ability has left.
 const CHARGES: &str = "m_iRemainingCharges";
+/// Ticks after a cue at which the first hero is scanned, early and late in what it began.
+const SCANS: [u64; 2] = [16, 48];
+/// How far apart a scan's rays are, in units. A box that moves at all changes the distances along every ray that meets it, so
+/// the grid need only be finer than the boxes (the smallest is over 10 units across).
+const SPACING: &str = "3";
 /// When the first cue is, on the game's clock.
 const BEGIN: &str = "16s";
 
@@ -68,8 +74,16 @@ pub fn script(hero: &Hero) -> Vec<String> {
     // own clock starts their idling over, so that from the first cue on both runs are at the same point of it.
     s.extend(["@at 10s", "citadel_bot_jump 1", "@wait 32", "citadel_bot_jump 0", "@wait 64", "citadel_bot_melee 2", "@wait 80", "citadel_bot_melee 0"].map(String::from));
     s.push(format!("@at {BEGIN}"));
+    let scan = format!("@scan {} {SPACING}", hero.key);
+    s.extend(["@mark rest".into(), scan.clone()]);
     for c in cues(hero) {
-        s.extend([format!("@mark {}", c.name), c.start, format!("@wait {}", c.ticks), c.stop, format!("@wait {REST}")]);
+        s.extend([format!("@mark {}", c.name), c.start]);
+        let mut at = 0;
+        for t in SCANS {
+            s.extend([format!("@wait {}", t - at), scan.clone()]);
+            at = t;
+        }
+        s.extend([format!("@wait {}", c.ticks - at), c.stop, format!("@wait {REST}")]);
     }
     s
 }
@@ -99,6 +113,10 @@ pub struct Record {
     pub cues: Vec<(String, Vec<Event>, Vec<Event>)>,
     pub ticks: u64,
     pub error: Option<String>,
+    /// Where the first hero could be hit, at each moment it was looked at.
+    pub shots: Vec<Shot>,
+    /// Why it couldn't be, if it couldn't.
+    pub unscanned: Option<String>,
 }
 
 pub fn read(text: &str) -> Result<Record, String> {
@@ -107,6 +125,9 @@ pub fn read(text: &str) -> Result<Record, String> {
     let mut kinds: BTreeMap<u64, String> = BTreeMap::new();
     let mut cue_at: Option<i64> = None;
     let mut came: Option<i64> = None;
+    // what the first hero is playing, and which it is
+    let mut posed = String::new();
+    let mut marked: Option<(String, i64)> = None;
     // the last line may be cut short by a server that died
     for line in text.lines().filter(|l| l.ends_with('}')) {
         let j = parse_json(line)?;
@@ -116,6 +137,12 @@ pub fn read(text: &str) -> Result<Record, String> {
             r.error = Some(e.to_string());
         }
         if let Some(m) = j.get("mark").and_then(Json::str) {
+            marked = Some((m.to_string(), tick as i64));
+            if m == "rest" {
+                // a moment to scan, not a cue
+                cue_at = None;
+                continue;
+            }
             r.cues.push((m.to_string(), Vec::new(), Vec::new()));
             cue_at = None;
         }
@@ -123,6 +150,18 @@ pub fn read(text: &str) -> Result<Record, String> {
         if j.get("did").is_some() && cue_at.is_none() && !r.cues.is_empty() {
             cue_at = Some(tick as i64);
             r.since.push(tick as i64 - came.unwrap_or(0));
+        }
+        if let Some(why) = j.get("unscanned").and_then(Json::str) {
+            r.unscanned.get_or_insert_with(|| why.to_string());
+        }
+        if let Some(mut shot) = hit::read(&j) {
+            if let Some((cue, at)) = &marked {
+                shot.cue.clone_from(cue);
+                // from the command that was the cue, where there was one
+                shot.after = tick as i64 - cue_at.unwrap_or(*at);
+            }
+            shot.pose.clone_from(&posed);
+            r.shots.push(shot);
         }
         let time = j.get("time").and_then(Json::num);
         if let Some(Json::Obj(new)) = j.get("new") {
@@ -153,6 +192,9 @@ pub fn read(text: &str) -> Result<Record, String> {
                     ("m_hModel", Some(t)) => drop(r.models.insert(t.to_string())),
                     ("m_hGraphDefinitionAG2", Some(t)) => drop(r.graphs.insert(t.to_string())),
                     _ => {}
+                }
+                if field == "pose" && first {
+                    posed = v.str().unwrap_or_default().to_string();
                 }
                 let (Some((_, events, poses)), Some(cue), true) = (r.cues.last_mut(), cue_at, first) else { continue };
                 let at = tick as i64 - cue;
@@ -445,7 +487,7 @@ mod tests {
         for a in &hero().abilities {
             assert!(s.iter().any(|l| l.starts_with(&format!("@watch {a} "))));
         }
-        assert!(s.contains(&"citadel_bot_use_ability 4".to_string()) && s.last().unwrap().starts_with("@wait"));
+        assert!(s.contains(&"citadel_bot_use_ability 4".to_string()) && s.iter().filter(|l| l.starts_with("@scan hero_lash ")).count() == 1 + 8 * SCANS.len());
         assert!(settings(&hero()).contains(&"citadel_hero_testing_dummy_target 31".to_string()));
     }
 }

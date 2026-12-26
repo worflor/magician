@@ -472,6 +472,7 @@ mod here {
 
     pub fn check(args: &[String], root: &Path) -> R {
         use crate::headlesscheck as hc;
+        use crate::headlesshit::{self as hit, Moment};
         let game = crate::paths::game(flag(args, "--game"))?.path;
         let (paks, name, hero) = subject(args, &game)?;
         let out = match flag(args, "--out") {
@@ -510,13 +511,54 @@ mod here {
         let mut had = text(&a, CONSOLE);
         let mut new = hc::new_complaints(&had, &text(&b, CONSOLE));
         let mut beside = hc::compare(&ra, &rb);
+        let mut shots = hit::moments(&ra.shots, &rb.shots);
         // before anything is called the mod's, the game plays its own scene again: what it doesn't repeat is chance
-        if b.trouble.is_none() && (!new.is_empty() || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1)) {
-            let c = supervise(&plan(Vec::new(), "game-again")?, root)?;
-            if c.trouble.is_none() {
-                had += &text(&c, CONSOLE);
-                new = hc::new_complaints(&had, &text(&b, CONSOLE));
-                hc::settle(&mut beside, &hc::compare(&ra, &hc::read(&text(&c, headless::TICKS))?));
+        let strange = !new.is_empty() || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1) || shots.iter().any(|m| m.found.any());
+        // A mod with animations of its own moves its boxes with them, under the same clip numbers as the game's. What
+        // its model does by itself is seen with those clips left out: the game's own play on the mod's hero.
+        let bare = if b.trouble.is_none() && shots.iter().any(|m| m.found.any()) { without_clips(&paks, &game, &out.join("no-clips"))? } else { None };
+        // before anything is called the mod's, the game plays its own scene again: what it doesn't repeat is chance
+        let (again, model) = if b.trouble.is_none() && strange {
+            let again = plan(Vec::new(), "game-again")?;
+            let model = bare.map(|p| plan(p, "mod-no-clips")).transpose()?;
+            sweep(root);
+            std::thread::scope(|s| {
+                let other = model.as_ref().filter(|m| seat::taken(root).len() + 2 <= m.max).map(|m| s.spawn(|| supervise(m, root)));
+                let again = supervise(&again, root);
+                let model = match (other, &model) {
+                    (Some(t), _) => Some(t.join().unwrap_or_else(|_| Err(Stop::Broken("a run stopped unexpectedly".into())))),
+                    (None, Some(m)) => Some(supervise(m, root)),
+                    (None, None) => None,
+                };
+                (Some(again), model)
+            })
+        } else {
+            (None, None)
+        };
+        let mut again_shots = None;
+        if let Some(c) = again.transpose()?.filter(|c| c.trouble.is_none()) {
+            had += &text(&c, CONSOLE);
+            new = hc::new_complaints(&had, &text(&b, CONSOLE));
+            let record = hc::read(&text(&c, headless::TICKS))?;
+            hc::settle(&mut beside, &hc::compare(&ra, &record));
+            hit::settle(&mut shots, &hit::moments(&ra.shots, &record.shots));
+            again_shots = Some(record.shots);
+        }
+        let mut animated = false;
+        let separable = model.is_some();
+        if let Some(c) = model.transpose()?.filter(|c| c.trouble.is_none()) {
+            animated = true;
+            let mut alone = hit::moments(&ra.shots, &hc::read(&text(&c, headless::TICKS))?.shots);
+            if let Some(again) = &again_shots {
+                hit::settle(&mut alone, &hit::moments(&ra.shots, again));
+            }
+            // what the model alone doesn't change is the animation's doing
+            for m in &mut shots {
+                match alone.iter().find(|x| x.cue == m.cue && x.after == m.after) {
+                    // whatever differs with the game's animations playing is the model's, even if it broke the graph
+                    Some(x) if x.found.any() && !x.chance => *m = Moment { games_own: true, ..x.clone() },
+                    _ => m.games_own = false,
+                }
             }
         }
         let list = |s: &std::collections::BTreeSet<String>| s.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
@@ -524,7 +566,8 @@ mod here {
         let model = (ra.models != rb.models).then(|| format!("the heroes' model is {:?} with the mod and {:?} without", list(&rb.models), list(&ra.models)));
         let graph = (ra.graphs != rb.graphs).then(|| format!("the heroes' animation graph is {:?} with the mod and {:?} without", list(&rb.graphs), list(&ra.graphs)));
         let changed = beside.iter().filter(|c| c.changed > 0).count();
-        let ok = b.trouble.is_none() && new.is_empty() && model.is_none() && graph.is_none() && changed == 0;
+        let moved = if separable && !animated { 0 } else { shots.iter().filter(|m| m.changed()).count() };
+        let ok = b.trouble.is_none() && new.is_empty() && model.is_none() && graph.is_none() && changed == 0 && moved == 0;
 
         say!("{name} on build {}: {} on {}, {} ticks with the mod and without, in {:.1} s", own.build, hero.label(), own.map, ra.ticks, t0.elapsed().as_secs_f64());
         match &b.trouble {
@@ -552,16 +595,59 @@ mod here {
                 Some(f) => say!("  {:<34} CHANGED in {} places ({poses}), first {f}", c.cue, c.changed),
             }
         }
+        // a game that can't be scanned, or a scan that met nothing, hasn't been looked at, whatever else is clean
+        // without the run that separates a mod's animations from its model, a difference can't be laid to either
+        let unseparated = (separable && !animated).then(|| "the run without the mod's own animations failed, so its model can't be told from them".to_string());
+        let unscanned = ra.unscanned.clone().or_else(|| rb.unscanned.clone()).or_else(|| (!shots.iter().any(|m| m.found.rays > 0)).then(|| "no ray met a hitbox".to_string())).or(unseparated);
+        let posed = shots.iter().filter(|m| !m.games_own && m.found.any() && !m.chance).count();
+        let bounds = shots.iter().map(|m| m.found.bounds).fold(0.0, f64::max);
+        match &unscanned {
+            Some(why) => say!("  hitboxes   not looked at: {why}"),
+            None if moved == 0 => say!("  hitboxes   where the game's own are at {} of {} moments{}", shots.iter().filter(|m| !m.found.any() || m.chance).count(), shots.len(), if posed > 0 { format!("; at {posed} the mod's own animation moves them") } else { String::new() }),
+            None => say!("  hitboxes   MOVED at {moved} of {} moments, {}:", shots.len(), if animated { "with the mod's own animations left out" } else { "with the game's own animation playing" }),
+        }
+        for m in shots.iter().filter(|m| m.changed()).take(8) {
+            say!("             {}", hit::say(m));
+        }
+        if let Some(m) = shots.iter().filter(|m| !m.games_own && m.found.any() && !m.chance).max_by_key(|m| m.found.lost + m.found.gained) {
+            say!("             own animation, most at {}", hit::say(m));
+        }
+        if unscanned.is_none() && bounds > 0.5 {
+            say!("             the box round the hero that rays must cross differs from the game's own by up to {bounds:.1} units (its model's bounds)");
+        }
         say!("  not seen   {}", hc::UNSEEN);
         say!("  records    {}", out.display());
         if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
             use crate::jsonout::{arr, Obj};
             let q = |s: &str| headless::world::quote(s);
             let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
+            let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).build());
             let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
-            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).str("not_seen", hc::UNSEEN).str("run", &out.to_string_lossy()).build());
+            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).str("run", &out.to_string_lossy()).build());
         }
         Ok(ExitCode::from(if ok { 0 } else { crate::cli::BROKEN }))
+    }
+
+    /// The paks with no animation clip the game ships itself, in a folder; `None` when they have none to leave out.
+    fn without_clips(paks: &[PathBuf], game: &Path, to: &Path) -> Result<Option<Vec<PathBuf>>, Stop> {
+        let stock = vpk::Vpk::open(game.join("citadel").join("pak01_dir.vpk")).map_err(|e| Stop::Broken(format!("the game's own pak: {e}")))?;
+        let (mut out, mut left) = (Vec::new(), 0);
+        for (i, p) in paks.iter().enumerate() {
+            let pak = vpk::Vpk::open(p).map_err(|e| Stop::Broken(format!("{}: {e}", p.display())))?;
+            let mut files = Vec::new();
+            for e in &pak.entries {
+                if e.path.ends_with(".vnmclip_c") && stock.find(&e.path).is_some() {
+                    left += 1;
+                    continue;
+                }
+                files.push((e.path.clone(), pak.read(e).map_err(|x| Stop::Broken(format!("{}: {x}", e.path)))?));
+            }
+            let at = to.join(format!("pak{:02}_dir.vpk", 10 + i));
+            std::fs::create_dir_all(to).map_err(|e| Stop::Broken(format!("{}: {e}", to.display())))?;
+            vpk::write(&at, &files).map_err(|e| Stop::Broken(format!("{}: {e}", at.display())))?;
+            out.push(at);
+        }
+        Ok((left > 0).then_some(out))
     }
 
     pub fn up(args: &[String], root: &Path) -> R {

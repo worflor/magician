@@ -43,14 +43,30 @@ The scene is the sandbox map with its four targets made that hero. They are told
 - **complaints**: warnings and errors in the console that the game's own run hasn't. A model, graph or clip that is missing or can't be read is one of these.
 - **each action**: shots, reload, swings, casts, channel and cooldown, on the same ticks as the game's own or not. The first difference is named, with both ticks.
 - **poses**: at how many ticks the animation graph plays the same clips, as far in and blended the same way. A mod may change this on purpose (a clip of another length), so it is told and not judged.
+- **hitboxes**: whether a shot at the mod's hero lands where one at the game's does ([below](#rays-and-hitboxes)).
 
-Exit 0 when nothing but poses differs, 1 when something does. `--json` gives `magician.headless-check/1`.
+Exit 0 when nothing but poses and the mod's own animation differ, 1 when something else does. `--json` gives `magician.headless-check/1`.
 
 **Why it can be exact.** The first of the four heroes stands still, and does the same on every tick of every run: twelve runs of twelve on build 6965, eight without a mod and four with one. One of the others walks about and bumps into the rest, and those differ from run to run with no mod at all, so they aren't judged. If something does differ, the game's own scene is played once more first, and what the game doesn't repeat isn't put on the mod.
 
-**What it catches.** The four released skins it was first run on (two for Lash, one each for Venator and Viscous) are clean; Venator's light melee shows 216 of 290 poses the same, because the skin has its own punch. Two copies of a skin broken on purpose are not: with its model's bytes spoiled the hero has no animation graph, no pose and five missing attachments, and with one clip spoiled the engine names that clip.
+**What it catches.** The four released skins it was first run on (two for Lash, one each for Venator and Viscous) are clean; Venator's light melee shows 216 of 290 poses the same, because the skin has its own punch. Two copies of a skin broken on purpose are not: with its model's bytes spoiled the hero has no animation graph, no pose and five missing attachments, and with one clip spoiled the engine names that clip. With the hitbox comparison, the same four skins and a pak that changes nothing are still clean, a copy with the head box half as big again is `MOVED` at 17 moments of 17 (up to 10.6 units), and so is a copy with the right hand's box taken out.
 
 **What it leaves open.** A bot uses an ability as it stands: one that needs a target or a place (Lash's grapple) isn't cast, and the report says it did nothing with the mod or without. A pose that is the same says the same clips ran, not that the mod's versions of them look right. And everything under "What a server can't see" is still to be seen in the game.
+
+## Rays and hitboxes
+
+The server can be asked what lies along a line: `check` uses it to compare the two heroes' hitboxes, and a script can use it on the map.
+
+At 17 moments (at rest, and 16 and 48 ticks into each action) the first hero is shot at with a grid of rays 3 units apart, from six directions, looking only at its own hitboxes. Each ray records the box it hits, by the model's own name for it (`head_capsule`), and how far along. The two runs' grids are compared ray for ray. The server answers the same on every run: two runs of 4,908 rays agreed to a hundredth of a unit on every one, so there is no tolerance to tune, and anything over a tenth of a unit is a difference.
+
+A mod's animations move its hitboxes, under the same clip names as the game's. So when something differs, the mod is run once more without the clips the game ships itself, and the two causes are told apart:
+
+- **With the game's animations playing**, a difference is the model's: a hitbox added, gone, resized or moved, or other bounds. That is `MOVED`, and exit 1.
+- **Only with the mod's clips in**, it is the mod's animation. It is told with its numbers (which boxes, how many rays, how far) and not judged. A skin that stands another way is hit another way, and whether that is fair is not for a ray to say.
+
+What this is and isn't. In a match the server runs Valve's files, so **a client-side mod does not change what a real opponent can hit.** It changes what the player sees against what can be hit: a difference here is a visible hero that no longer matches the boxes. On a server that loads the mod (a custom server), it is the boxes themselves. A ray is also not a bullet: no bullet radius, penetration or lag compensation.
+
+The bind position of a bone that the game's clips animate is overwritten by the clips, so moving it in the model changes nothing here. The check is silent on that because the server is.
 
 ## Scripts and the record
 
@@ -64,6 +80,8 @@ Between two ticks nothing of the game is running. The server hands that moment o
 | `@until <who> <field> <op> <value> [ticks]` | Go on when it is so (`<` `>` `=` `!=`; a number, `true`, `false`, `null`), or fail after that long (10 s) |
 | `@mark <words>` | A note in the record at this tick |
 | `@step 8` | Let 8 ticks pass, then stand still until there is another line |
+| `@ray <x y z> <x y z>` | Record what is first along a line through the world: the point, the surface's normal, the entity, the hitbox and bone if it is one |
+| `@scan <who> [step]` | Record the grid of rays at one entity's hitboxes, `step` units apart (2) |
 | `@entities` | List every entity in the record |
 | `@fields <class>` | List the fields of a class, and their types |
 
@@ -104,11 +122,13 @@ Three servers run at once by default (`--seats N`). Each needs about 1 GB of mem
 
 ## How fast it runs
 
-The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. On a 12-thread desktop that was 75 to 80% busy with other work (build 6965), a sandbox server whose four heroes stood idle made 550 to 740 ticks a second, 9 to 11 times real time, with one, two or three servers up. With the heroes acting and every tick recorded, as in a check, it was about 300, and a whole check took 33 seconds. Starting up is the slow part and depends on the disk: 4 to 12 seconds when the files are in memory, more than a minute when they aren't and the disk is busy.
+The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. On a 12-thread desktop that was 75 to 80% busy with other work (build 6965), a sandbox server whose four heroes stood idle made 550 to 740 ticks a second, 9 to 11 times real time, with one, two or three servers up. With the heroes acting and every tick recorded, as in a check, it was about 300, and a whole check took 33 seconds. The hitbox scans add nothing that could be measured over the server's start, but a mod that differs brings up to two more runs, and on a busy machine checks have taken one and a half to five minutes. Starting up is the slow part and depends on the disk: 4 to 12 seconds when the files are in memory, more than a minute when they aren't and the disk is busy.
 
 ## After a game update
 
-Nothing here holds an address, an offset or a byte pattern. The server is started, slowed, hooked and cut off through names the engine's DLLs export and import, and entities are found through the game's own class tables. So most updates change nothing. One that takes a name away is said plainly:
+Nothing here holds an address or a byte pattern. The server is started, slowed, hooked and cut off through names the engine's DLLs export and import, and entities are found through the game's own class tables. Rays are the exception: the engine's trace function is found by the name of its class (`CNavPhysicsInterface`, from the C++ type information in `server.dll`), but its place in that class's table (slot 3) and the layout of what it is asked and answers are fixed numbers, checked on build 6965. So most updates change nothing. One that takes something away is said plainly:
+
+- **Rays can't be asked, or the answer makes no sense:** the check says the hitboxes weren't looked at and why, and compares everything else.
 
 - **The update loop can't be hooked:** the server runs in real time and takes console commands, and `hook.txt` and the run say what is missing. A line with `@` fails.
 - **The entities can't be found, or a field is gone:** the record's first line has `"world":false` and why, or the line that named the field fails with its name.
