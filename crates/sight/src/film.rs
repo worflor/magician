@@ -187,7 +187,7 @@ pub struct Flaw {
 }
 
 fn grey(rgb: &[u8]) -> Vec<f32> {
-    rgb.chunks_exact(3).map(|p| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])).collect()
+    rgb.as_chunks::<3>().0.iter().map(|p| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2])).collect()
 }
 
 /// How steep a picture is at each cell (Sobel).
@@ -322,7 +322,7 @@ pub fn placed(r: &Reel, c: &Clock, passes: &[Pass], still: bool) -> Placed {
 
 /// The cells of a matte frame in the target's paint, and in the rest of the hero's.
 pub fn painted(rgb: &[u8]) -> (Vec<bool>, Vec<bool>) {
-    let is = |f: &dyn Fn(i32, i32, i32) -> bool| rgb.chunks_exact(3).map(|p| f(i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))).collect();
+    let is = |f: &dyn Fn(i32, i32, i32) -> bool| rgb.as_chunks::<3>().0.iter().map(|p| f(i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))).collect();
     // light through the game's own tone curve: the paint's channels far above the one it lacks
     (is(&|r, g, b| r > 110 && b > 110 && r.min(b) - g > 70), is(&|r, g, b| g > 110 && g - r.max(b) > 70))
 }
@@ -386,7 +386,7 @@ struct Patch {
 fn patch(now: &[u8], usual: &[u8], known: &[bool], w: usize, h: usize) -> Patch {
     let mut most = vec![0.0f32; w * h];
     let mut darker = vec![false; w * h];
-    for (i, (a, b)) in now.chunks_exact(3).zip(usual.chunks_exact(3)).enumerate() {
+    for (i, (a, b)) in now.as_chunks::<3>().0.iter().zip(usual.as_chunks::<3>().0.iter()).enumerate() {
         let d = [0, 1, 2].map(|k| i32::from(a[k]) - i32::from(b[k]));
         most[i] = d.iter().map(|v| v.abs()).max().unwrap_or(0) as f32;
         darker[i] = d.iter().any(|v| *v < -20);
@@ -586,7 +586,7 @@ pub fn checkered(r: &Reel, c: &Clock, passes: &[Pass]) -> Option<Flaw> {
     let n = (r.w * r.h) as f64;
     let got = lint::par::map(&some, |&f| {
         let (mut red, mut orange, mut p) = (0usize, 0usize, [1.0f64, 1.0, 0.0, 0.0]);
-        for (i, x) in r.frame(f).chunks_exact(3).enumerate() {
+        for (i, x) in r.frame(f).as_chunks::<3>().0.iter().enumerate() {
             let [r0, g, b] = [i32::from(x[0]), i32::from(x[1]), i32::from(x[2])];
             if r0 <= 110 || b * 6 >= r0 {
                 continue;
@@ -627,7 +627,7 @@ pub fn missing(r: &Reel, c: &Clock, passes: &[Pass]) -> Option<Flaw> {
         let on = me.iter().filter(|m| **m).count();
         let red: Vec<(usize, [i32; 3])> = r
             .frame(f)
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .enumerate()
             .filter(|(i, _)| me[*i])
             .map(|(i, p)| (i, [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])]))
@@ -707,7 +707,7 @@ fn shape(t: f64, m: &[bool], w: usize, h: usize, k: f64) -> Shape {
 
 /// The brightest channel of each pixel.
 fn bright(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3).map(|p| p[0].max(p[1]).max(p[2])).collect()
+    rgb.as_chunks::<3>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).collect()
 }
 
 /// Watch a part that must stay dark. A pose puts it near where it was, not exactly there, so the film says where: the
