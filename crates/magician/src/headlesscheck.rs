@@ -22,6 +22,8 @@ pub const UNSEEN: &str = "a server has no materials, colours, particles or sound
 const RATE: f64 = 64.0;
 /// Ticks after a cue is over in which what it began can end.
 const REST: u64 = 96;
+/// How many charges an ability has left.
+const CHARGES: &str = "m_iRemainingCharges";
 /// When the first cue is, on the game's clock.
 const BEGIN: &str = "16s";
 
@@ -60,7 +62,7 @@ pub fn script(hero: &Hero) -> Vec<String> {
         format!("@watch {} m_iClip m_bInReload", hero.weapon),
         format!("@watch {} m_flAttackTriggeredTime m_bUsingThisMelee m_bUsingMeleeTagActive", hero.melee),
     ];
-    s.extend(hero.abilities.iter().map(|a| format!("@watch {a} m_bInCastDelay m_bChanneling m_flCastCompletedTime m_flCooldownStart m_flCooldownEnd m_iRemainingCharges")));
+    s.extend(hero.abilities.iter().map(|a| format!("@watch {a} m_bInCastDelay m_bChanneling m_flCastCompletedTime m_flCooldownStart m_flCooldownEnd {CHARGES}")));
     s.extend(["citadel_bot_give_all_abilities".into(), "citadel_bot_use_ability_rate 1".into()]);
     // The heroes come a tick sooner or later, and stand idling from then on. Something done at a set time of the game's
     // own clock starts their idling over, so that from the first cue on both runs are at the same point of it.
@@ -90,6 +92,9 @@ pub struct Record {
     /// The model and the animation graph the heroes got.
     pub models: BTreeSet<String>,
     pub graphs: BTreeSet<String>,
+    /// How long after the first hero came each cue was. They come a few ticks sooner or later in every run, and a charge
+    /// that fills by itself fills so long after they came, whatever they are told to do.
+    pub since: Vec<i64>,
     /// Each cue, in order, with what followed it. Poses are kept apart: a mod may well change those.
     pub cues: Vec<(String, Vec<Event>, Vec<Event>)>,
     pub ticks: u64,
@@ -101,6 +106,7 @@ pub fn read(text: &str) -> Result<Record, String> {
     // an entity by its index: which of its kind it is, and the kind
     let mut kinds: BTreeMap<u64, String> = BTreeMap::new();
     let mut cue_at: Option<i64> = None;
+    let mut came: Option<i64> = None;
     // the last line may be cut short by a server that died
     for line in text.lines().filter(|l| l.ends_with('}')) {
         let j = parse_json(line)?;
@@ -116,12 +122,16 @@ pub fn read(text: &str) -> Result<Record, String> {
         // the engine takes a command when it is ready for one: count from there
         if j.get("did").is_some() && cue_at.is_none() && !r.cues.is_empty() {
             cue_at = Some(tick as i64);
+            r.since.push(tick as i64 - came.unwrap_or(0));
         }
         let time = j.get("time").and_then(Json::num);
         if let Some(Json::Obj(new)) = j.get("new") {
             for (i, e) in new {
                 let name = |k: &str| e.get(k).and_then(Json::str).unwrap_or_default();
                 // a gun is told from a boss's by its name
+                if name("kind") == "player" {
+                    came.get_or_insert(tick as i64);
+                }
                 let who = if name("kind") == "player" { "hero" } else if name("name").is_empty() { name("kind") } else { name("name") };
                 kinds.insert(i.parse().map_err(|_| format!("{i:?} is not an entity's index"))?, who.to_string());
             }
@@ -244,6 +254,15 @@ pub fn compare(own: &Record, with: &Record) -> Vec<Beside> {
         let (_, b, pb) = with.cues.get(i).filter(|c| c.0 == *cue).unwrap_or(&empty);
         let (sa, sb): (BTreeSet<&Event>, BTreeSet<&Event>) = (a.iter().collect(), b.iter().collect());
         let mut odd: Vec<(&&Event, bool)> = sa.difference(&sb).map(|e| (e, false)).chain(sb.difference(&sa).map(|e| (e, true))).collect();
+        // a charge that fills by itself is as far from the hero's coming in both runs, not from the cue
+        let late = with.since.get(i).zip(own.since.get(i)).map_or(0, |(b, a)| b - a);
+        let twin = |e: &Event, new: bool| {
+            let at = if new { e.at + late } else { e.at - late };
+            e.field == CHARGES && odd.iter().any(|(o, n)| *n != new && o.at == at && (&o.who, &o.field, &o.value) == (&e.who, &e.field, &e.value))
+        };
+        let own_time: Vec<bool> = odd.iter().map(|(e, new)| late != 0 && twin(e, *new)).collect();
+        let mut keep = own_time.iter().map(|t| !t);
+        odd.retain(|_| keep.next().unwrap());
         odd.sort_by_key(|(e, new)| (e.at, *new));
         let first = odd.first().map(|(e, new)| {
             // the same field's nearest value on the other side says it best
@@ -373,6 +392,31 @@ mod tests {
         let mut c = compare(&a, &with);
         settle(&mut c, &compare(&a, &a));
         assert!(c[0].changed > 0 && !c[0].chance, "the game repeats it, so it is the mod's");
+    }
+
+    /// A hero who comes at `came`, is told to swing at 200, and has a second charge `fills` ticks after coming.
+    fn charging(came: i64, fills: i64) -> Record {
+        let line = |tick: i64, rest: &str| format!("{{\"tick\":{tick},\"time\":{},{rest}}}", tick as f64 / RATE);
+        read(
+            &[
+                line(came, "\"new\":{\"5\":{\"class\":\"P\",\"kind\":\"player\",\"name\":\"hero_lash\"},\"6\":{\"class\":\"A\",\"kind\":\"slam\",\"name\":\"\"}},\"set\":{\"6\":{\"m_iRemainingCharges\":1}}"),
+                line(200, "\"mark\":\"melee\""),
+                line(200, "\"did\":\"citadel_bot_melee 1\""),
+                line(came + fills, "\"set\":{\"6\":{\"m_iRemainingCharges\":2}}"),
+            ]
+            .join("\n"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_charge_that_fills_by_itself_is_told_from_when_the_hero_came() {
+        let c = compare(&charging(21, 230), &charging(18, 230));
+        assert_eq!((c[0].changed, c[0].first.as_deref()), (0, None), "it came three ticks sooner, and so did the charge");
+        let c = compare(&charging(21, 230), &charging(18, 240));
+        assert_eq!(c[0].changed, 2, "a charge that takes longer is still a change: {c:?}");
+        let c = compare(&charging(18, 230), &charging(18, 240));
+        assert_eq!(c[0].changed, 2, "{c:?}");
     }
 
     #[test]
