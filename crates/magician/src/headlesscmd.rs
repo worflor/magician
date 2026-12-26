@@ -4,7 +4,6 @@
 //! the game's own files are as they were, and remove the folder. The process that does this owns the server: they are
 //! in one job, so the server ends with it however it ends, and what it leaves on the disk is cleared by the next
 //! headless command. `up` is a `run` with no window that stays; `send`, `status` and `down` talk to it through files.
-
 // Where there is no server to run (Linux), only the refusals and the file side of this are reached.
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -44,7 +43,7 @@ fn number(args: &[String], name: &str, default: u64) -> Result<u64, Stop> {
     flag(args, name).map_or(Ok(default), |v| v.parse().map_err(|_| Stop::Usage(format!("{name} takes a whole number, not {v:?}"))))
 }
 
-/// The console commands of a run: the script's lines (`#` starts a comment), then the command line's.
+/// A run's lines (`headless::script`): the script's (`#` starts a comment), then the command line's.
 fn commands(args: &[String]) -> Result<Vec<String>, Stop> {
     let mut out = Vec::new();
     if let Some(f) = flag(args, "--script") {
@@ -52,6 +51,10 @@ fn commands(args: &[String]) -> Result<Vec<String>, Stop> {
         out.extend(t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from));
     }
     out.extend(positional(args).into_iter().cloned());
+    // a script that can't be read is an error now, not after the server has come up
+    for l in &out {
+        headless::script::parse(l).map_err(Stop::Usage)?;
+    }
     Ok(out)
 }
 
@@ -174,6 +177,7 @@ use here::{run, up};
 #[cfg(windows)]
 mod here {
     use super::*;
+    use headless::driver::Lines;
     use headless::{host, win};
     use std::os::windows::process::CommandExt;
     use std::process::{Child, Command, Stdio};
@@ -269,8 +273,14 @@ mod here {
         let started = o.startup.map_or("never came up".to_string(), |s| format!("up in {s:.1} s"));
         say!("build {}, {}: {started}, {:.1} s in all; seat {} ({} files linked, {:.1} MB copied) is gone again", p.build, p.map, o.wall, o.seat, o.made.0, o.made.2 as f64 / 1e6);
         say!("  console  {}", o.out.join(CONSOLE).display());
+        let hook = std::fs::read_to_string(o.out.join(headless::HOOK)).unwrap_or_default();
+        if hook == "ok" {
+            say!("  ticks    {}", o.out.join(headless::TICKS).display());
+        } else if !hook.is_empty() {
+            errln!("magician: this build's update loop isn't hooked: {hook}. The server runs, in real time, and takes console commands; it records no ticks");
+        }
         if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
-            let mut d = crate::jsonout::Obj::new().str("schema", "magician.headless/1").str("build", &p.build).str("map", &p.map).str("run", &o.out.to_string_lossy()).bool("ok", o.trouble.is_none()).opt_str("trouble", o.trouble.as_deref()).num("wall_s", o.wall);
+            let mut d = crate::jsonout::Obj::new().str("schema", "magician.headless/1").str("build", &p.build).str("map", &p.map).str("run", &o.out.to_string_lossy()).bool("ok", o.trouble.is_none()).opt_str("trouble", o.trouble.as_deref()).str("hook", &hook).num("wall_s", o.wall);
             if let Some(s) = o.startup {
                 d = d.num("startup_s", s);
             }
@@ -293,7 +303,7 @@ mod here {
         let steam = crate::paths::steam_library()?;
         let io = |what: &str, e: std::io::Error| Stop::Broken(format!("{what}: {e}"));
         std::fs::create_dir_all(&p.out).map_err(|e| io(&p.out.display().to_string(), e))?;
-        for old in [STATE, STOP, CONSOLE, headless::COMMANDS] {
+        for old in [STATE, STOP, CONSOLE, headless::COMMANDS, headless::TICKS, headless::HOOK, headless::ERROR] {
             let _ = std::fs::remove_file(p.out.join(old));
         }
         if let Some(runs) = p.out.parent().filter(|r| *r == root.join("runs")) {
@@ -361,7 +371,7 @@ mod here {
         let mut last_look = Instant::now();
         loop {
             let done = child.try_wait().map_err(broken)?;
-            for l in tail.lines() {
+            for l in tail.new_lines() {
                 if startup.is_none() && l.contains("(ss_loading -> ss_active)") {
                     startup = Some(begun.elapsed().as_secs_f64());
                     state("up").map_err(broken)?;
@@ -376,6 +386,11 @@ mod here {
             if let Some(code) = done {
                 let ok = startup.is_some() && asked && code.success();
                 return Ok((startup, (!ok).then(|| died(&p.out.join(CONSOLE), code.code()))));
+            }
+            // its script can't go on: a run is over, a server that was left up only says so in its record
+            if let (false, Ok(why)) = (p.stay, std::fs::read_to_string(p.out.join(headless::ERROR))) {
+                end(&mut child);
+                return Ok((startup, Some(why)));
             }
             if p.out.join(STOP).exists() {
                 end(&mut child);
@@ -418,6 +433,7 @@ mod here {
         }
         std::fs::create_dir_all(&p.out).map_err(|e| Stop::Broken(format!("{}: {e}", p.out.display())))?;
         let _ = std::fs::remove_file(p.out.join(STATE));
+        win::keep_outputs();
         let spawn = |flags: u32| Command::new(&exe).args(&a).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         // it must outlive the shell or agent that asked, whose own job may end what it started
         let own = win::CREATE_NO_WINDOW | win::CREATE_NEW_PROCESS_GROUP;

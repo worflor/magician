@@ -1,0 +1,369 @@
+//! The server's entities, read by name.
+//!
+//! The entity system is found by its type, starting from an interface the engine exports, and its lists are accepted
+//! only when an entity in them points back at its own place. Fields are read along a path of names
+//! (`m_CBodyComponent.m_skeletonInstance.m_modelState.m_ModelName`), through pointers, handles and lists alike.
+
+use crate::mem::Memory;
+use crate::schema::{class_of, Schema};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Num(f32),
+    Vector([f32; 3]),
+    Text(String),
+    /// An entity's index, or none.
+    Entity(Option<usize>),
+    /// The length of a list.
+    Count(u32),
+}
+
+impl Value {
+    pub fn json(&self) -> String {
+        // JSON has no NaN; three decimals are finer than anything the game networks, but a time needs its ticks
+        let n = |v: f32| if v.is_finite() { format!("{}", (f64::from(v) * 10000.0).round() / 10000.0) } else { "null".into() };
+        match self {
+            Value::Bool(b) => b.to_string(),
+            Value::Int(i) => i.to_string(),
+            Value::Num(v) => n(*v),
+            Value::Vector(v) => format!("[{},{},{}]", n(v[0]), n(v[1]), n(v[2])),
+            Value::Text(t) => quote(t),
+            Value::Entity(e) => e.map_or("null".into(), |i| i.to_string()),
+            Value::Count(c) => c.to_string(),
+        }
+    }
+    /// As a number, for a script to compare. Text and vectors have none.
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Value::Bool(b) => Some(f64::from(u8::from(*b))),
+            Value::Int(i) => Some(*i as f64),
+            Value::Num(v) => Some(f64::from(*v)),
+            Value::Count(c) => Some(f64::from(*c)),
+            Value::Entity(e) => Some(e.map_or(-1.0, |i| i as f64)),
+            Value::Text(_) | Value::Vector(_) => None,
+        }
+    }
+}
+
+/// A JSON string. The text the engine gives is printable ASCII (`Memory::text`); a script's own words may not be.
+pub fn quote(t: &str) -> String {
+    let mut o = String::from("\"");
+    for c in t.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if c < ' ' => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entity {
+    pub index: usize,
+    pub object: usize,
+    pub class: String,
+    /// The name it is spawned by (`player`, `npc_trooper`), and the name a map gave it.
+    pub kind: String,
+    pub name: String,
+}
+
+impl Entity {
+    /// A script names entities by index (`#206`), class, kind or name. `*` is every one.
+    pub fn is(&self, who: &str) -> bool {
+        match who.strip_prefix('#') {
+            Some(i) => i.parse() == Ok(self.index),
+            None => who == "*" || [&self.class, &self.kind, &self.name].iter().any(|n| !n.is_empty() && n.eq_ignore_ascii_case(who)),
+        }
+    }
+}
+
+/// One move along a path.
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Add(usize),
+    Follow,
+    /// The entity a handle names.
+    Handle,
+    /// Item n of a list of items this size.
+    Item(usize, usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Route {
+    steps: Vec<Step>,
+    kind: String,
+}
+
+/// Entities to a chunk of the list, and the bits of a handle that are an index.
+const CHUNK: usize = 512;
+const CHUNKS: usize = 64;
+const INDEX: u32 = 0x7FFF;
+
+pub struct World {
+    pub schema: Schema,
+    system: usize,
+    /// Where the list is, once there is an entity to know it by.
+    chunks_at: usize,
+    back: usize,
+    identity: usize,
+    kind_at: usize,
+    name_at: usize,
+    known: HashMap<usize, Entity>,
+    routes: HashMap<(String, String), Result<Route, String>>,
+}
+
+impl World {
+    /// Find the entity list from an object that holds the entity system somewhere among its first fields.
+    pub fn find(mem: &dyn Memory, schema: Schema, holder: usize) -> Result<World, String> {
+        let need = |c: &str, f: &str| schema.offset(c, f).ok_or(format!("server.dll no longer describes {c}.{f}"));
+        let back = need("CEntityInstance", "m_pEntity")?;
+        let (kind_at, name_at) = (need("CEntityIdentity", "m_designerName")?, need("CEntityIdentity", "m_name")?);
+        let identity = schema.classes["CEntityIdentity"].size;
+        let system = (0..0x100).find_map(|i| mem.ptr(holder + 8 * i).filter(|p| class_of(mem, *p).as_deref() == Some("CGameEntitySystem"))).ok_or("the engine's resource service no longer holds a CGameEntitySystem")?;
+        Ok(World { schema, system, chunks_at: 0, back, identity, kind_at, name_at, known: HashMap::new(), routes: HashMap::new() })
+    }
+
+    /// Is there an entity yet? Until a map is up there is none, and the list can't be told from the fields beside it: it
+    /// is right when its first entity points back at its place in it.
+    pub fn is_up(&mut self, mem: &dyn Memory) -> bool {
+        if self.chunks_at == 0 {
+            let holds = |at: &usize| mem.ptr(*at).is_some_and(|c| mem.ptr(c).is_some_and(|e| mem.ptr(e + self.back) == Some(c)));
+            self.chunks_at = (1..0x40).map(|i| self.system + 8 * i).find(holds).unwrap_or(0);
+        }
+        self.chunks_at != 0
+    }
+
+    /// Every entity there is now, by index.
+    pub fn entities(&mut self, mem: &dyn Memory) -> Vec<Entity> {
+        let mut out = Vec::new();
+        if !self.is_up(mem) {
+            return out;
+        }
+        let mut block = vec![0; CHUNK * self.identity];
+        for c in 0..CHUNKS {
+            let Some(chunk) = mem.ptr(self.chunks_at + 8 * c) else { break };
+            if !mem.read(chunk, &mut block) {
+                break;
+            }
+            for i in 0..CHUNK {
+                let at = i * self.identity;
+                let object = u64::from_le_bytes(block[at..at + 8].try_into().unwrap_or_default()) as usize;
+                let index = c * CHUNK + i;
+                if object == 0 {
+                    self.known.remove(&index);
+                    continue;
+                }
+                // an index and an address are used again; the kind settles whether it is the same entity
+                let text = |o: usize| mem.ptr(chunk + at + o).and_then(|p| mem.text(p, 128)).unwrap_or_default();
+                let known = self.known.get(&index).filter(|e| e.object == object && e.kind == text(self.kind_at));
+                let e = match known {
+                    Some(e) => e.clone(),
+                    None => Entity { index, object, class: class_of(mem, object).unwrap_or_default(), kind: text(self.kind_at), name: text(self.name_at) },
+                };
+                self.known.insert(index, e.clone());
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    /// The object a handle names, if it is still there.
+    fn entity_at(&self, mem: &dyn Memory, handle: u32) -> Option<usize> {
+        let i = (handle != u32::MAX).then_some((handle & INDEX) as usize)?;
+        mem.ptr(mem.ptr(self.chunks_at + 8 * (i / CHUNK))? + (i % CHUNK) * self.identity)
+    }
+
+    /// Read a field of an entity. `Err` says which name of the path isn't there; `Ok(None)` is a path that leads
+    /// nowhere at the moment (a null pointer, an empty list).
+    pub fn read(&mut self, mem: &dyn Memory, e: &Entity, path: &str) -> Result<Option<Value>, String> {
+        let key = (e.class.clone(), path.to_string());
+        let route = match self.routes.get(&key) {
+            Some(r) => r.clone()?,
+            None => match self.route(mem, e, path) {
+                // it can't be told yet what lies behind a null pointer: ask again next time
+                Ok(None) => return Ok(None),
+                Ok(Some(r)) => {
+                    self.routes.insert(key, Ok(r.clone()));
+                    r
+                }
+                Err(why) => {
+                    self.routes.insert(key, Err(why.clone()));
+                    return Err(why);
+                }
+            },
+        };
+        Ok(self.walk(mem, e.object, &route.steps).and_then(|at| decode(mem, at, &route.kind)))
+    }
+
+    fn walk(&self, mem: &dyn Memory, from: usize, steps: &[Step]) -> Option<usize> {
+        steps.iter().try_fold(from, |at, s| match s {
+            Step::Add(n) => at.checked_add(*n),
+            Step::Follow => mem.ptr(at),
+            Step::Handle => self.entity_at(mem, mem.u32(at)?),
+            Step::Item(i, size) => {
+                let n = mem.u32(at)? as usize;
+                (*i < n).then_some(mem.ptr(at + 8)? + i * size)
+            }
+        })
+    }
+
+    fn route(&self, mem: &dyn Memory, e: &Entity, path: &str) -> Result<Option<Route>, String> {
+        let mut r = Route { steps: Vec::new(), kind: String::new() };
+        let mut class = e.class.clone();
+        let mut parts = path.split('.').peekable();
+        while let Some(part) = parts.next() {
+            let (name, item) = match part.split_once('[') {
+                Some((n, i)) => (n, Some(i.trim_end_matches(']').parse::<usize>().map_err(|_| format!("{part}: not an index"))?)),
+                None => (part, None),
+            };
+            let f = self.schema.field(&class, name).ok_or_else(|| format!("{class} has no {name} on this build"))?;
+            r.steps.push(Step::Add(f.offset));
+            r.kind = f.kind;
+            if let Some(i) = item {
+                let inner = between(&r.kind, "Vector", "<", ">").ok_or_else(|| format!("{name} is a {}, not a list", r.kind))?;
+                let size = if inner.contains("Handle") { 4 } else if inner.ends_with('*') { 8 } else { self.schema.classes.get(&inner).map(|c| c.size).ok_or_else(|| format!("{name} is a list of {inner}, whose size isn't known"))? };
+                r.steps.push(Step::Item(i, size));
+                r.kind = inner;
+            }
+            if parts.peek().is_none() {
+                break;
+            }
+            let how = if r.kind.contains("Handle") { Some(Step::Handle) } else if r.kind.ends_with('*') { Some(Step::Follow) } else { None };
+            class = r.kind.trim_end_matches('*').trim().to_string();
+            if let Some(s) = how {
+                r.steps.push(s);
+                // what is behind it may be more than its declared type: ask the object
+                let Some(at) = self.walk(mem, e.object, &r.steps) else { return Ok(None) };
+                class = class_of(mem, at).filter(|c| self.schema.classes.contains_key(c)).unwrap_or(class);
+            }
+        }
+        Ok(Some(r))
+    }
+}
+
+/// The text between two marks after a word: the item type of `CNetworkUtlVectorBase< CHandle< CBaseEntity > >`.
+fn between(s: &str, word: &str, open: &str, close: &str) -> Option<String> {
+    let s = &s[s.find(word)?..];
+    Some(s[s.find(open)? + open.len()..s.rfind(close)?].trim().to_string())
+}
+
+/// Read a value by its declared type. A type not known here is no value, not a guess.
+fn decode(mem: &dyn Memory, at: usize, kind: &str) -> Option<Value> {
+    let int = |v: i64| Some(Value::Int(v));
+    match kind {
+        "bool" => mem.u8(at).map(|b| Value::Bool(b != 0)),
+        "int8" | "char" => int(i64::from(mem.u8(at)? as i8)),
+        "uint8" => int(i64::from(mem.u8(at)?)),
+        "int16" => int(i64::from(mem.u16(at)? as i16)),
+        "uint16" => int(i64::from(mem.u16(at)?)),
+        "int32" | "GameTick_t" => int(i64::from(mem.u32(at)? as i32)),
+        "uint32" | "Color" | "CUtlStringToken" | "HeroID_t" => int(i64::from(mem.u32(at)?)),
+        "int64" | "uint64" => int(mem.u64(at)? as i64),
+        "float32" | "GameTime_t" | "CNetworkedQuantizedFloat" => mem.f32(at).map(Value::Num),
+        "Vector" | "QAngle" | "VectorWS" | "CNetworkVelocityVector" | "CNetworkOriginCellCoordQuantizedVector" => Some(Value::Vector([mem.f32(at)?, mem.f32(at + 4)?, mem.f32(at + 8)?])),
+        "CUtlSymbolLarge" | "CUtlString" | "CGlobalSymbol" => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |p| mem.text(p, 300))?)),
+        k if k.starts_with("CHandle") => mem.u32(at).map(|h| Value::Entity((h != u32::MAX).then_some((h & INDEX) as usize))),
+        k if k.contains("Vector") && k.contains('<') => mem.u32(at).filter(|n| *n < 1 << 20).map(Value::Count),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::schema::tests::Dll;
+
+    /// A little world: entity 0 is the world, entity 3 a pawn with a component and two abilities (4 and 5).
+    pub fn world() -> (Dll, World) {
+        let mut d = Dll::new();
+        d.class("CEntityIdentity", 0x70, None, &[("m_name", "CUtlSymbolLarge", 0x18), ("m_designerName", "CUtlSymbolLarge", 0x20)]);
+        d.class("CEntityInstance", 0x30, None, &[("m_pEntity", "CEntityIdentity*", 0x10)]);
+        d.class("CBody", 0x40, None, &[]);
+        d.class("CBodyGraph", 0x80, Some("CBody"), &[("m_model", "CUtlSymbolLarge", 0x48)]);
+        d.class("CAbility", 0x60, Some("CEntityInstance"), &[("m_flCooldownEnd", "GameTime_t", 0x30)]);
+        d.class("CPawn", 0x100, Some("CEntityInstance"), &[("m_iHealth", "int32", 0x30), ("m_pBody", "CBody*", 0x38), ("m_vecAbilities", "CNetworkUtlVectorBase< CHandle< CAbility > >", 0x40), ("m_vOrigin", "Vector", 0x58), ("m_eOdd", "EOdd_t", 0x64)]);
+        let chunk = d.alloc(CHUNK * 0x70);
+        let spawn = |d: &mut Dll, i: usize, class: &str, kind: &str, size: usize| {
+            let (t, o, k) = (d.table(class), d.alloc(size), d.string(kind));
+            d.mem.put_u64(o, t);
+            d.mem.put_u64(o + 0x10, chunk + i * 0x70);
+            d.mem.put_u64(chunk + i * 0x70, o);
+            d.mem.put_u64(chunk + i * 0x70 + 0x20, k);
+            o
+        };
+        spawn(&mut d, 0, "CWorld", "worldspawn", 0x30);
+        let pawn = spawn(&mut d, 3, "CPawn", "player", 0x100);
+        spawn(&mut d, 4, "CAbility", "ability_one", 0x60);
+        let two = spawn(&mut d, 5, "CAbility", "ability_two", 0x60);
+        d.mem.put_u32(two + 0x30, 12.5f32.to_bits());
+        d.mem.put_u32(pawn + 0x30, 600);
+        let (t, body, model) = (d.table("CBodyGraph"), d.alloc(0x80), d.string("models/a.vmdl"));
+        d.mem.put_u64(body, t);
+        d.mem.put_u64(body + 0x48, model);
+        d.mem.put_u64(pawn + 0x38, body);
+        let list = d.alloc(8);
+        d.mem.put_u32(list, 4 | 7 << 15);
+        d.mem.put_u32(list + 4, 5 | 9 << 15);
+        d.mem.put_u32(pawn + 0x40, 2);
+        d.mem.put_u64(pawn + 0x48, list);
+        for (i, v) in [1.5f32, -2.0, 0.0].iter().enumerate() {
+            d.mem.put_u32(pawn + 0x58 + 4 * i, v.to_bits());
+        }
+        let (t, system, holder) = (d.table("CGameEntitySystem"), d.alloc(0x400), d.alloc(0x800));
+        d.mem.put_u64(system, t);
+        d.mem.put_u64(system + 0x10, chunk);
+        d.mem.put_u64(holder + 0x58, system);
+        let mut w = World::find(&d.mem, d.schema(), holder).unwrap();
+        assert!(w.is_up(&d.mem));
+        (d, w)
+    }
+
+    #[test]
+    fn entities_are_listed_by_class_and_kind() {
+        let (d, mut w) = world();
+        let all = w.entities(&d.mem);
+        assert_eq!(all.iter().map(|e| (e.index, e.class.as_str(), e.kind.as_str())).collect::<Vec<_>>(), [(0, "CWorld", "worldspawn"), (3, "CPawn", "player"), (4, "CAbility", "ability_one"), (5, "CAbility", "ability_two")]);
+        assert!(all[1].is("#3") && all[1].is("cpawn") && all[1].is("player") && all[1].is("*") && !all[1].is("#4") && !all[1].is(""));
+    }
+
+    #[test]
+    fn a_path_goes_through_pointers_lists_and_handles() {
+        let (d, mut w) = world();
+        let pawn = w.entities(&d.mem)[1].clone();
+        let mut get = |p: &str| w.read(&d.mem, &pawn, p);
+        assert_eq!(get("m_iHealth"), Ok(Some(Value::Int(600))));
+        assert_eq!(get("m_pBody.m_model"), Ok(Some(Value::Text("models/a.vmdl".into()))), "the object's own class, not the declared one");
+        assert_eq!(get("m_vecAbilities"), Ok(Some(Value::Count(2))));
+        assert_eq!(get("m_vecAbilities[1]"), Ok(Some(Value::Entity(Some(5)))));
+        assert_eq!(get("m_vecAbilities[1].m_flCooldownEnd"), Ok(Some(Value::Num(12.5))));
+        assert_eq!(get("m_vecAbilities[2]"), Ok(None), "past the end");
+        assert_eq!(get("m_vOrigin").unwrap().unwrap().json(), "[1.5,-2,0]");
+        assert_eq!(get("m_eOdd"), Ok(None), "a type that isn't known is no value");
+        assert_eq!(get("m_iMana").unwrap_err(), "CPawn has no m_iMana on this build");
+        assert!(get("m_iHealth[0]").is_err());
+    }
+
+    #[test]
+    fn an_update_that_moved_something_is_said_not_read() {
+        let (mut d, w) = world();
+        let mut s = d.schema();
+        s.classes.remove("CEntityIdentity");
+        let empty = d.alloc(0x800);
+        assert!(World::find(&d.mem, s, empty).err().unwrap().contains("CEntityIdentity"));
+        assert!(World::find(&d.mem, w.schema, empty).err().unwrap().contains("CGameEntitySystem"));
+    }
+
+    #[test]
+    fn values_are_json() {
+        assert_eq!(Value::Num(f32::NAN).json(), "null");
+        assert_eq!(Value::Num(0.1).json(), "0.1");
+        assert_eq!(Value::Text("a\"\\b".into()).json(), "\"a\\\"\\\\b\"");
+        assert_eq!((Value::Bool(true).number(), Value::Entity(None).number(), Value::Text("x".into()).number()), (Some(1.0), Some(-1.0), None));
+    }
+}

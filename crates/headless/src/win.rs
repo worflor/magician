@@ -6,6 +6,7 @@
 //! wrong after a game update is a failed read, never a crash.
 #![allow(unsafe_code)]
 
+use crate::mem::Memory;
 use std::ffi::{c_void, CString};
 use std::io;
 
@@ -30,10 +31,12 @@ extern "system" {
     fn VirtualProtect(at: Ptr, n: usize, new: u32, old: *mut u32) -> i32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: Ptr, how: u32, flags: u32, t: Ptr) -> Ptr;
     fn SetStdHandle(which: u32, h: Ptr) -> i32;
+    fn GetStdHandle(which: u32) -> Ptr;
+    fn SetHandleInformation(h: Ptr, mask: u32, flags: u32) -> i32;
     fn WriteConsoleInputW(h: Ptr, r: *const Key, n: u32, wrote: *mut u32) -> i32;
     fn GetNumberOfConsoleInputEvents(h: Ptr, n: *mut u32) -> i32;
     fn CloseHandle(h: Ptr) -> i32;
-    fn K32GetProcessMemoryInfo(p: Ptr, c: *mut Memory, n: u32) -> i32;
+    fn K32GetProcessMemoryInfo(p: Ptr, c: *mut Counters, n: u32) -> i32;
 }
 #[link(name = "advapi32")]
 extern "system" {
@@ -47,6 +50,17 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn checked(ok: i32) -> io::Result<()> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Keep this process's input and outputs out of the processes it starts. Windows hands a child every handle marked for
+/// inheriting, whatever its own outputs are: a server left running would hold the pipe its caller reads this process's
+/// output from, and the caller would wait for its end for as long as the server lives.
+pub fn keep_outputs() {
+    const INHERIT: u32 = 1;
+    for which in [-10i32, -11, -12] {
+        // SAFETY: a standard handle of this process, or null or invalid, which the call refuses.
+        unsafe { SetHandleInformation(GetStdHandle(which as u32), INHERIT, 0) };
+    }
 }
 
 /// A job that ends every process in it when its last handle closes. This process joins it before it starts a server,
@@ -87,7 +101,7 @@ impl Leash {
 
 #[repr(C)]
 #[derive(Default)]
-struct Memory {
+struct Counters {
     size: u32,
     faults: u32,
     peak_working: usize,
@@ -97,9 +111,9 @@ struct Memory {
 
 /// This process's working set, now and at its highest, in bytes.
 pub fn memory() -> (usize, usize) {
-    let mut m = Memory { size: size_of::<Memory>() as u32, ..Memory::default() };
+    let mut m = Counters { size: size_of::<Counters>() as u32, ..Counters::default() };
     // SAFETY: the pseudo-handle of this process and a live local of the size passed.
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<Memory>() as u32) };
+    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, size_of::<Counters>() as u32) };
     (m.working, m.peak_working)
 }
 
@@ -133,35 +147,13 @@ pub fn peek(at: usize, buf: &mut [u8]) -> bool {
     at != 0 && unsafe { ReadProcessMemory(GetCurrentProcess(), at as Ptr, buf.as_mut_ptr().cast(), buf.len(), &mut n) != 0 } && n == buf.len()
 }
 
-pub fn u32_at(at: usize) -> Option<u32> {
-    let mut b = [0; 4];
-    peek(at, &mut b).then(|| u32::from_le_bytes(b))
-}
-pub fn u64_at(at: usize) -> Option<u64> {
-    let mut b = [0; 8];
-    peek(at, &mut b).then(|| u64::from_le_bytes(b))
-}
-pub fn ptr_at(at: usize) -> Option<usize> {
-    u64_at(at).map(|v| v as usize)
-}
-/// The text at an address, up to its end or `max` bytes. `None` when it can't be read or isn't plain ASCII.
-pub fn text_at(at: usize, max: usize) -> Option<String> {
-    let mut out = Vec::new();
-    while out.len() < max {
-        // up to the end of the page, so that a string near the end of its memory is still read
-        let here = at.checked_add(out.len())?;
-        let n = (max - out.len()).min(64).min(4096 - here % 4096);
-        let mut b = [0u8; 64];
-        if !peek(here, &mut b[..n]) {
-            return None;
-        }
-        if let Some(i) = b[..n].iter().position(|c| *c == 0) {
-            out.extend_from_slice(&b[..i]);
-            break;
-        }
-        out.extend_from_slice(&b[..n]);
+/// This process's own memory.
+pub struct Own;
+
+impl Memory for Own {
+    fn read(&self, at: usize, buf: &mut [u8]) -> bool {
+        peek(at, buf)
     }
-    out.iter().all(|c| (32..127).contains(c)).then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 pub fn this_thread() -> u32 {
@@ -197,21 +189,38 @@ impl Module {
         let p = unsafe { GetProcAddress(self.base as Ptr, name.as_ptr().cast()) };
         (!p.is_null()).then_some(p as usize)
     }
+    /// The module's size in memory, and its writable data (address, length).
+    pub fn extent(&self) -> Option<(usize, (usize, usize))> {
+        let pe = self.base + Own.u32(self.base + 0x3C)? as usize;
+        let (sections, optional) = (usize::from(Own.u16(pe + 6)?), usize::from(Own.u16(pe + 20)?));
+        let size = Own.u32(pe + 24 + 56)? as usize;
+        let data = (0..sections).map(|i| pe + 24 + optional + 40 * i).find(|s| Own.u64(*s) == Some(u64::from_le_bytes(*b".data\0\0\0")))?;
+        Some((size, (self.base + Own.u32(data + 12)? as usize, Own.u32(data + 8)? as usize)))
+    }
+    /// An object the module hands out by name (`CreateInterface`).
+    pub fn interface(&self, name: &str) -> Option<usize> {
+        type Create = extern "C" fn(*const i8, usize) -> usize;
+        let create = self.symbol("CreateInterface")?;
+        let name = CString::new(name).ok()?;
+        // SAFETY: the export every Source 2 module has, with its two arguments: a live, terminated name and no status.
+        let p = unsafe { std::mem::transmute::<usize, Create>(create)(name.as_ptr().cast(), 0) };
+        (p != 0).then_some(p)
+    }
     /// Every imported function: its DLL (lower case), its name (`#4` for an ordinal) and the address of its slot.
     pub fn imports(&self) -> Vec<(String, String, usize)> {
         let b = self.base;
         let mut out = Vec::new();
-        let Some(table) = u32_at(b + 0x3C).and_then(|pe| u32_at(b + pe as usize + 24 + 112 + 8)).filter(|t| *t != 0) else { return out };
+        let Some(table) = Own.u32(b + 0x3C).and_then(|pe| Own.u32(b + pe as usize + 24 + 112 + 8)).filter(|t| *t != 0) else { return out };
         for d in 0..512 {
             let at = b + table as usize + 20 * d;
-            let (Some(names), Some(dll), Some(slots)) = (u32_at(at), u32_at(at + 12), u32_at(at + 16)) else { break };
+            let (Some(names), Some(dll), Some(slots)) = (Own.u32(at), Own.u32(at + 12), Own.u32(at + 16)) else { break };
             if dll == 0 {
                 break;
             }
-            let dll = text_at(b + dll as usize, 200).unwrap_or_default().to_ascii_lowercase();
+            let dll = Own.text(b + dll as usize, 200).unwrap_or_default().to_ascii_lowercase();
             for i in 0..8192 {
-                let Some(v) = u64_at(b + names as usize + 8 * i).filter(|v| *v != 0) else { break };
-                let name = if v >> 63 != 0 { format!("#{}", v & 0xFFFF) } else { text_at(b + v as usize + 2, 500).unwrap_or_default() };
+                let Some(v) = Own.u64(b + names as usize + 8 * i).filter(|v| *v != 0) else { break };
+                let name = if v >> 63 != 0 { format!("#{}", v & 0xFFFF) } else { Own.text(b + v as usize + 2, 500).unwrap_or_default() };
                 out.push((dll.clone(), name, b + slots as usize + 8 * i));
             }
         }
@@ -226,7 +235,7 @@ impl Module {
 /// lives as long as the process.
 pub unsafe fn swap_pointer(slot: usize, new: usize) -> io::Result<usize> {
     const READWRITE: u32 = 4;
-    let old = ptr_at(slot).ok_or_else(|| io::Error::other("the slot can't be read"))?;
+    let old = Own.ptr(slot).ok_or_else(|| io::Error::other("the slot can't be read"))?;
     let mut was = 0;
     checked(VirtualProtect(slot as Ptr, 8, READWRITE, &mut was))?;
     (slot as *mut usize).write_volatile(new);
@@ -300,20 +309,21 @@ mod tests {
     #[test]
     fn a_bad_address_is_a_failed_read() {
         let v = 0x1122_3344_5566_7788_u64;
-        assert_eq!(u64_at(&raw const v as usize), Some(v));
+        assert_eq!(Own.u64(&raw const v as usize), Some(v));
         for bad in [0, 8, 0xFFFF_FFFF_FFFF_0000, 0x7FFF_FFFF_0000] {
-            assert_eq!(u64_at(bad), None);
-            assert_eq!(text_at(bad, 10), None);
+            assert_eq!(Own.u64(bad), None);
+            assert_eq!(Own.text(bad, 10), None);
         }
-        assert_eq!(text_at(c"hero_inferno".as_ptr() as usize, 100).as_deref(), Some("hero_inferno"));
-        assert_eq!(text_at(c"hero_inferno".as_ptr() as usize, 4).as_deref(), Some("hero"));
+        assert_eq!(Own.text(c"hero_inferno".as_ptr() as usize, 100).as_deref(), Some("hero_inferno"));
     }
 
     #[test]
     fn a_modules_imports_are_read_and_a_swapped_slot_is_called() {
         let me = Module::loaded("kernel32.dll").unwrap();
         assert!(me.symbol("GetCurrentThreadId").is_some() && me.symbol("NoSuchThing").is_none());
-        assert!(me.imports().iter().any(|(dll, name, slot)| dll.ends_with(".dll") && !name.is_empty() && ptr_at(*slot).is_some()));
+        let (size, data) = me.extent().unwrap();
+        assert!(data.0 > me.base && data.0 + data.1 <= me.base + size);
+        assert!(me.imports().iter().any(|(dll, name, slot)| dll.ends_with(".dll") && !name.is_empty() && Own.ptr(*slot).is_some()));
         extern "C" fn one() -> i32 {
             1
         }

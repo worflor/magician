@@ -78,7 +78,8 @@ crates/specimens  the labelled set `magician specimens` makes out of working mod
                   (two mods at once), page.rs and text/ (labels, index, schema, scorer), pak.rs and zip.rs (writers that
                   can be wrong on purpose, used nowhere else), check.rs (the linter's word on a case), write.rs
 crates/headless   the game's own server with no window: seat.rs (its private folder), host.rs (what runs inside its process),
-                  win.rs (the system calls); Windows only past seat.rs, and the one crate that may use unsafe code freely
+                  driver.rs, script.rs, world.rs, schema.rs, mem.rs (the hook in its update loop: scripts, entities, the record; tested
+                  against a made-up server), win.rs (the system calls); host.rs and win.rs are Windows only and may use unsafe code
 crates/fuzz       the fuzz harness, a dev-dependency only: seeded cases, byte and text mutators, a hang watchdog and an
                   allocation cap; each crate's tests/fuzz.rs holds its targets and tests/fuzz-cases/ the inputs they found
 crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit codes, the nearest real name for a typo),

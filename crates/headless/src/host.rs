@@ -9,13 +9,21 @@
 //!    logs on, asks for a match or tells anyone it exists.
 //! 3. **The clock is the server's own** (`clock`): it never sleeps between ticks, so a tick takes as long as it takes to
 //!    compute, and every frame is exactly one tick.
-//! 4. **Console commands** are typed into the process's own invisible console, the way a server's operator would.
+//! 4. **The update loop is hooked** (`clock` again): that sleep comes once a frame, on the engine's main thread, between
+//!    one tick and the next. The driver gets that moment (`driver`): it records the tick and types the script's next
+//!    console command into the process's own invisible console, the way a server's operator would.
 //!
-//! All of it goes through exported names and import tables, so none of it depends on where a game update puts code.
+//! All of it goes through exported names and import tables, so none of it depends on where a game update puts code. If
+//! an update takes one of the names away, the server runs in real time, console commands are typed all the same, and
+//! `hook.txt` says what is gone.
 #![allow(unsafe_code)]
 
-use crate::win::{self, Console, Module};
-use crate::COMMANDS;
+use crate::driver::{Driver, Keys, Lines};
+use crate::mem::Memory;
+use crate::schema::Schema;
+use crate::win::{self, Console, Module, Own};
+use crate::world::World;
+use crate::{COMMANDS, ERROR, HOOK, TICKS};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,17 +74,82 @@ pub fn run(config: &Path) -> Result<i32, String> {
     load(bin.join("steamnetworkingsockets.dll"))?;
     load(bin.join("vconcomm.dll"))?;
     let engine = load(bin.join("engine2.dll"))?;
-    load(bin.join("..").join("..").join("citadel").join("bin").join("win64").join("server.dll"))?;
+    let server = load(bin.join("..").join("..").join("citadel").join("bin").join("win64").join("server.dll"))?;
     net::cut()?;
-    if !c.realtime {
-        clock::take(engine)?;
+    let hooked = clock::take(engine, !c.realtime);
+    let say = |t: &str| std::fs::write(c.run.join(HOOK), t).map_err(|e| format!("{}: {e}", c.run.display()));
+    match &hooked {
+        Ok(()) => {
+            let ticks = std::fs::File::create(c.run.join(TICKS)).map_err(|e| e.to_string())?;
+            let (commands, errors) = (Tail::new(c.run.join(COMMANDS)), c.run.join(ERROR));
+            HOOK_AT.set(Some(Hook::Waiting(Box::new(move || {
+                let world = find_world(engine, server);
+                (Driver::new(console, commands, std::io::BufWriter::new(ticks), world), errors)
+            }))));
+            say("ok")?;
+            watch_for_ticks(c.run.clone());
+        }
+        Err(why) => {
+            say(why)?;
+            type_alone(console, c.run.clone());
+        }
     }
+    start(engine, &c.engine, &bin)
+}
 
-    let commands = c.run.join(COMMANDS);
+type Server = Driver<Console, Tail, std::io::BufWriter<std::fs::File>>;
+
+/// The driver, made at the first tick: the entity system is there by then.
+enum Hook {
+    Waiting(Box<dyn FnOnce() -> (Server, PathBuf)>),
+    Running(Box<Server>, PathBuf),
+}
+
+thread_local! {
+    /// The engine's main thread is the one that called `run`.
+    static HOOK_AT: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) };
+}
+static TICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The top of the update loop: a tick has ended and the next has not begun.
+fn on_tick() {
+    TICKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut d, errors) = match HOOK_AT.take() {
+        Some(Hook::Running(d, e)) => (d, e),
+        Some(Hook::Waiting(make)) => {
+            let (d, e) = make();
+            (Box::new(d), e)
+        }
+        None => return,
+    };
+    if let Err(why) = d.tick(&Own) {
+        let _ = std::fs::write(&errors, why);
+    }
+    HOOK_AT.set(Some(Hook::Running(d, errors)));
+}
+
+/// The entities, through the engine's resource service and the server's own class tables.
+fn find_world(engine: Module, server: Module) -> Result<World, String> {
+    let (size, data) = server.extent().ok_or("server.dll's headers can't be read")?;
+    let schema = Schema::scan(&Own, (server.base, size), data);
+    if schema.classes.len() < 100 {
+        return Err(format!("only {} of the game's classes were found in server.dll: its tables have a new shape", schema.classes.len()));
+    }
+    let service = engine.interface("GameResourceServiceServerV001").ok_or("engine2.dll no longer offers GameResourceServiceServerV001")?;
+    World::find(&Own, schema, service)
+}
+
+/// Type a run's commands with no hook, as they come. A line that needs the update loop stops the script.
+fn type_alone(console: Console, run: PathBuf) {
     std::thread::spawn(move || {
-        let mut tail = Tail::new(commands);
+        let mut tail = Tail::new(run.join(COMMANDS));
         loop {
-            for l in tail.lines() {
+            for l in tail.new_lines() {
+                if l.starts_with('@') {
+                    let why = std::fs::read_to_string(run.join(HOOK)).unwrap_or_default();
+                    let _ = std::fs::write(run.join(ERROR), format!("{l}: the update loop isn't hooked on this build ({why}), so a script can only have console commands"));
+                    return;
+                }
                 let _ = console.type_line(&l);
                 while !console.is_read() {
                     std::thread::sleep(Duration::from_millis(1));
@@ -85,7 +158,34 @@ pub fn run(config: &Path) -> Result<i32, String> {
             std::thread::sleep(Duration::from_millis(5));
         }
     });
-    start(engine, &c.engine, &bin)
+}
+
+/// The names were there but the loop may still not come by them. If commands wait and no tick does, say so.
+fn watch_for_ticks(run: PathBuf) {
+    std::thread::spawn(move || {
+        while std::fs::metadata(run.join(COMMANDS)).map_or(true, |m| m.len() == 0) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_secs(20));
+        if TICKED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let why = "the engine no longer sleeps through ThreadNanoSleep between ticks";
+        let _ = std::fs::write(run.join(HOOK), why);
+        // the driver has the console of the main thread; this is another way into the same one
+        if let Ok(c) = Console::open() {
+            type_alone(c, run);
+        }
+    });
+}
+
+impl Keys for Console {
+    fn is_read(&self) -> bool {
+        Console::is_read(self)
+    }
+    fn type_line(&self, line: &str) {
+        let _ = Console::type_line(self, line);
+    }
 }
 
 /// Call the engine's entry point, as `deadlock.exe` does: (instance, previous, arguments, show, its folder, the game).
@@ -108,8 +208,18 @@ impl Tail {
     pub fn new(path: PathBuf) -> Tail {
         Tail { path, at: 0 }
     }
-    pub fn lines(&mut self) -> Vec<String> {
+}
+
+impl Lines for Tail {
+    fn pause(&mut self) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fn new_lines(&mut self) -> Vec<String> {
         use std::io::{Read, Seek, SeekFrom};
+        // asked every tick: a file that hasn't grown isn't opened
+        if std::fs::metadata(&self.path).map_or(true, |m| m.len() <= self.at) {
+            return Vec::new();
+        }
         let mut b = Vec::new();
         let read = std::fs::File::open(&self.path).and_then(|mut f| {
             f.seek(SeekFrom::Start(self.at))?;
@@ -282,12 +392,14 @@ mod net {
 /// The server's own clock. The engine's main thread reads the time through tier0's exports and sleeps through
 /// `ThreadNanoSleep` until the next tick is due. From its first sleep on, a sleep moves this clock instead of waiting,
 /// and each reading moves it a microsecond (so a loop that waits for a time still ends). The time no longer depends on
-/// the machine: a tick is never late, so a frame never holds two.
+/// the machine: a tick is never late, so a frame never holds two. In real time the sleep is the engine's own, and only
+/// the hook is ours.
 mod clock {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
     static MAIN: AtomicU32 = AtomicU32::new(0);
+    static FAST: AtomicBool = AtomicBool::new(false);
     static RUNNING: AtomicBool = AtomicBool::new(false);
     /// Nanoseconds since the clock was taken over.
     static NOW: AtomicU64 = AtomicU64::new(0);
@@ -325,7 +437,11 @@ mod clock {
         BASE[2].load(Relaxed) + (elapsed() as f64 * 1e-9 * FREQUENCY.load(Relaxed) as f64) as u64
     }
     extern "C" fn nano_sleep(n: u64) {
-        if win::this_thread() != MAIN.load(Relaxed) {
+        let main = win::this_thread() == MAIN.load(Relaxed);
+        if main {
+            on_tick();
+        }
+        if !main || !FAST.load(Relaxed) {
             unsafe { std::mem::transmute::<usize, extern "C" fn(u64)>(REAL[3].load(Relaxed))(n) };
             return;
         }
@@ -338,7 +454,8 @@ mod clock {
         NOW.fetch_add(n & 0xFFFF_FFFF, Relaxed);
     }
 
-    pub fn take(engine: Module) -> Result<(), String> {
+    pub fn take(engine: Module, fast: bool) -> Result<(), String> {
+        FAST.store(fast, Relaxed);
         MAIN.store(win::this_thread(), Relaxed);
         let tier0 = Module::loaded("tier0.dll").ok_or("tier0.dll isn't loaded")?;
         let f = tier0.symbol("Plat_CPUTickFrequency").ok_or("tier0.dll no longer exports Plat_CPUTickFrequency")?;
@@ -353,8 +470,8 @@ mod clock {
         // all of them, or none: a clock that half the engine reads would be worse than a slow one
         let mut slots = Vec::new();
         for (i, (name, new)) in mine.iter().enumerate() {
-            let slot = imports.iter().find(|(_, n, _)| n == name).map(|(_, _, s)| *s).ok_or_else(|| format!("engine2.dll no longer imports {name}, so the server can only run in real time (--realtime)"))?;
-            REAL[i].store(win::ptr_at(slot).unwrap_or(0), Relaxed);
+            let slot = imports.iter().find(|(_, n, _)| n == name).map(|(_, _, s)| *s).ok_or_else(|| format!("engine2.dll no longer imports {name}"))?;
+            REAL[i].store(Own.ptr(slot).unwrap_or(0), Relaxed);
             slots.push((slot, *new));
         }
         for (slot, new) in slots {
@@ -390,10 +507,10 @@ mod tests {
         let p = std::env::temp_dir().join(format!("magician-tail-{}", std::process::id()));
         std::fs::write(&p, "one\r\ntw").unwrap();
         let mut t = Tail::new(p.clone());
-        assert_eq!(t.lines(), ["one"]);
-        assert!(t.lines().is_empty());
+        assert_eq!(t.new_lines(), ["one"]);
+        assert!(t.new_lines().is_empty());
         std::fs::write(&p, "one\r\ntwo\n\nthree\n").unwrap();
-        assert_eq!(t.lines(), ["two", "three"]);
+        assert_eq!(t.new_lines(), ["two", "three"]);
         std::fs::remove_file(&p).unwrap();
     }
 }

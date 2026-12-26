@@ -10,7 +10,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **New: `magician headless`, Deadlock's own server with no window.** It runs from a private folder of hard links that is
   made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
   game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the
-  game runs with it, never how it looks. Windows only
+  game runs with it, never how it looks. A script waits for, watches and marks things tick by tick, with every entity
+  and field by its own name, and runs faster than real time. Windows only
   ([docs/reference/headless.md](docs/reference/headless.md)).
 - **New deep lint rule M173 attachment-not-on-model (error).** A mod that puts an effect on a named point its own model
   doesn't have. The compiler says nothing, and in game the effect plays at the hero's feet. It reads the model's game

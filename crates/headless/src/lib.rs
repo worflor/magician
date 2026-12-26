@@ -6,13 +6,21 @@
 //!
 //! - `seat`: the folder. What is linked, copied and left out, who owns it, and clearing what a crash left.
 //! - `win` (Windows): the few system calls the rest needs, each behind a safe function.
-//! - `host` (Windows): what runs inside the seat's process. It loads the engine, keeps it offline, types its console
-//!   commands, and starts it.
+//! - `host` (Windows): what runs inside the seat's process. It loads the engine, keeps it offline, owns its clock, and
+//!   starts it.
+//! - `driver`: what happens at the top of the server's update loop, once a tick: the record of what changed, and a
+//!   script's next step (`script`).
+//! - `world`, `schema`, `mem`: the server's entities and their fields, found by name through the game's own tables.
 //!
 //! The server draws nothing and plays nothing. It loads models, skeletons, animation graphs and scripts and simulates
 //! them; materials, colours, particles, sounds and flicker are the client's, and nothing here says anything of them.
 
+pub mod driver;
+pub mod mem;
+pub mod schema;
+pub mod script;
 pub mod seat;
+pub mod world;
 
 /// The file of a run's folder a server takes its commands from, one a line, as they are appended.
 pub const COMMANDS: &str = "commands.txt";
@@ -21,3 +29,9 @@ pub const COMMANDS: &str = "commands.txt";
 pub mod host;
 #[cfg(windows)]
 pub mod win;
+
+/// The files of a run's folder a server writes: the record of its ticks, whether the update loop is hooked (`ok`, or
+/// why not), and why its script stopped.
+pub const TICKS: &str = "ticks.jsonl";
+pub const HOOK: &str = "hook.txt";
+pub const ERROR: &str = "error.txt";
