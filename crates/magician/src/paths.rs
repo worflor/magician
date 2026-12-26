@@ -370,6 +370,27 @@ pub fn game_lock() -> Found {
         .unwrap_or_else(|| Found { path: reference().path.join("work").join("ingame-game.lock"), source: "reference".into() })
 }
 
+/// Where headless servers keep their private folders and logs: `MAGICIAN_HEADLESS`, the config's `headless`, else
+/// `<reference>/work/headless`. The folders are hard links to the game's paks, so it must be on the game's drive.
+pub fn headless() -> Found {
+    explicit(None, "", "MAGICIAN_HEADLESS", "headless").unwrap_or_else(|| Found { path: reference().path.join("work").join("headless"), source: "reference".into() })
+}
+
+/// Steam's client library and the two it loads, for a headless server's own folder: `MAGICIAN_STEAM_LIBRARY` or the
+/// config's `steam_library` (a folder holding them, such as the Steamworks SDK redistributable's), else Steam's own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn steam_library() -> Result<Vec<PathBuf>, String> {
+    const FILES: [&str; 3] = ["steamclient64.dll", "tier0_s64.dll", "vstdlib_s64.dll"];
+    let whole = |d: PathBuf| {
+        let f: Vec<PathBuf> = FILES.iter().map(|n| d.join(n)).collect();
+        f.iter().all(|p| p.is_file()).then_some(f)
+    };
+    if let Some(f) = explicit(None, "", "MAGICIAN_STEAM_LIBRARY", "steam_library") {
+        return whole(f.path.clone()).ok_or_else(|| format!("{} {}: needs {}", f.source, f.path.display(), FILES.join(", ")));
+    }
+    steam_roots().into_iter().find_map(whole).ok_or_else(|| format!("a headless server needs its own copy of {}, and no Steam folder here has them; set MAGICIAN_STEAM_LIBRARY or `steam_library =` to a folder that does", FILES.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,7 @@ dependencies = [
  "magician-expr",
  "magician-fuzz",
  "magician-grade",
+ "magician-headless",
  "magician-lint",
  "magician-mark",
  "magician-mesh",
@@ -43,6 +44,10 @@ dependencies = [
  "magician-resource",
  "magician-vpk",
 ]
+
+[[package]]
+name = "magician-headless"
+version = "0.10.1"
 
 [[package]]
 name = "magician-lint"

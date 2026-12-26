@@ -19,6 +19,7 @@ magician-grade = { path = "../grade" }
 magician-expr = { path = "../expr" }
 magician-mark = { path = "../mark" }
 magician-specimens = { path = "../specimens" }
+magician-headless = { path = "../headless" }
 
 [lints]
 workspace = true

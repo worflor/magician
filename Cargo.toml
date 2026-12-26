@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/vpk", "crates/resource", "crates/mesh", "crates/geom", "crates/lint", "crates/grade", "crates/expr", "crates/mark", "crates/specimens", "crates/magician", "crates/fuzz"]
+members = ["crates/vpk", "crates/resource", "crates/mesh", "crates/geom", "crates/lint", "crates/grade", "crates/expr", "crates/mark", "crates/specimens", "crates/headless", "crates/magician", "crates/fuzz"]
 
 [workspace.package]
 version = "0.10.1"
@@ -11,7 +11,7 @@ repository = "https://github.com/worflor/magician"   # where `magician update` l
 # The rules every crate is built under (each crate's `[lints] workspace = true`). CI-like runs add
 # `RUSTFLAGS=-D warnings` and `cargo clippy --workspace --all-targets -- -D warnings` (CONTRIBUTING.md).
 [workspace.lints.rust]
-unsafe_code = "deny"                 # every library crate forbids it; the two exceptions say why where they are
+unsafe_code = "deny"                 # every library crate forbids it; the exceptions (lock.rs, fuzz, headless) say why where they are
 unused_must_use = "deny"
 
 [workspace.lints.clippy]

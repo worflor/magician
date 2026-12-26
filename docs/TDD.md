@@ -21,7 +21,7 @@ Everything that depends on a build is read from that build. A baseline is about 
 
 Zero external crates. Each format is decoded here and checked against an independent reader (Source 2 Viewer), because a round trip through our own code proves nothing.
 
-Dependencies run one way: `vpk`, `resource`, `expr` and `geom` depend on nothing; `mesh` on `resource`; `lint` on `vpk`, `resource`, `mesh` and `geom`; `grade` on `vpk`, `resource`, `lint` and `mesh`; `mark` on `vpk` and `resource`; the `magician` CLI on all of them.
+Dependencies run one way: `vpk`, `resource`, `expr`, `geom` and `headless` depend on nothing; `mesh` on `resource`; `lint` on `vpk`, `resource`, `mesh` and `geom`; `grade` on `vpk`, `resource`, `lint` and `mesh`; `mark` on `vpk` and `resource`; the `magician` CLI on all of them.
 
 - `vpk`: VPK v1/v2 read, single-file v2 write. Entries are sorted, so identical input gives identical bytes.
 - `resource`: the compiled-resource block table, RERL (references), binary KV3 v4/v5 read and write (LZ4 and zstd blocks; the zstd decoder is RFC 8878 written here), texture headers and pixel decode, and materials (`material.rs`: a `.vmat` source in KeyValues 1 or KV3 text and a compiled `.vmat_c` read into one shape, and the packing of `pbr.vfx`'s inputs into its slots).
@@ -32,6 +32,7 @@ Dependencies run one way: `vpk`, `resource`, `expr` and `geom` depend on nothing
 - `expr`: material `DynamicParams` expressions, parsed and proved by interval arithmetic.
 - `mark`: the maker's mark, a keyed invisible watermark in colour textures, with its own PNG, TGA, PSD and zlib codecs and BC1/BC3/BC7 encoders.
 - `specimens`: what `magician specimens` makes out of real mods. Each `Break` finds its own place in a mod, does one thing to a copy of the whole download, and the label is written from what it did, so nothing is labelled by hand and nothing knows a mod by name. Harmless look-alikes and pairs of mods are made the same way. What a manager should do follows from what the player gets, by a rule that a test holds every break to. A label keeps the truth in game and what the linter says apart, and the command fails when the linter misses a fault it has a rule for. A sighting in game is matched by the checksum of the pak, so it never carries over to other bytes. Its pak and zip writers can be wrong on purpose; nothing else depends on the crate.
+- `headless`: Deadlock's own server with no window, for tests. `seat.rs` is the private folder (what is linked, copied and left out, whose it is, clearing a dead one), plain files and tested on any system; `win.rs` the Windows calls behind safe functions; `host.rs` what runs in the server's process. The only crate that calls into the game's code, and the game it calls into is never the player's (below, The headless server).
 - `magician`: the CLI. `main.rs` (dispatch, lint, grade, drift), `cli.rs` (`--help`, `--version`, the options each command takes and the nearest real one, the exit codes), `paths.rs` (locations, below), `modctx.rs` (the mod of the working folder, below), `heroes.rs` (the game's hero table, read natively), `checkcmd.rs`, `doctor.rs`, `update.rs` and `updateapply.rs` (`magician update`, below), `initcmd.rs` and `archive.rs` (a `mod.toml` for paks, and the paks out of a download: a zip read here, a 7z or rar through bsdtar), `diffcmd.rs` (two paks, the same mod or not), `witness.rs` and `corpuscmd.rs` (How a rule earns its words, below), `newcmd.rs` (a mod's folder from nothing), `frontdoor.rs` (`session`, `reprove`, `bundle`, `source` and `publish`: the Python tools run with the caller's arguments, stdio and exit code), `build.rs`, `csdk.rs` (which CSDK this is: its version, binary sets, game build and known gaps, read from its own files), `materialcmd.rs` (`magician material`: a material as data, presets, and a compile held to its source), `lock.rs`, `install.rs`, `scene.rs` (scene patches), `patchday.rs` / `patchcmd.rs`, `proofs.rs` (the proof ledger), `meshcmd.rs`, `clothcmd.rs`, `markcmd.rs`, `gamefiles.rs`, `jsonout.rs` (hand-written JSON), `out.rs` (every write to stdout and stderr), `style.rs` and `progress.rs` (colour and a progress line, on a terminal only).
 
 ## Locations
@@ -97,6 +98,7 @@ Plain text, tab-separated where tabular.
 | `proofs.tsv` | beside the mod's `mod.toml` | The proof ledger (`proofs.rs`): per proof the build, the date, every file seen in game (ledger owner, name, crc32, sha256) and the evidence folder with its `index.md`'s sha256. One row per file per proof, sorted, written whole by `prove`; rows stand alone so a union of two copies is the merge, and the proof id (a hash of the build and its owner and sha256 pairs) makes a proof that lost a row count for nothing |
 | `[proven] builds` | the mod's `mod.toml` | The summary a person reads and older tools take, appended by `prove`; it names no bytes, so nothing judges by it |
 | `release-report.txt`, `lint.json`, `grade.json`, `lint-findings.tsv` | beside a release pak | What `release` judged: the report, the lint run, the grade record, the run the grade read |
+| `seats/<n>/`, `runs/<time>/` | the headless folder (Locations) | One running server's private folder, whose `owner.txt` names the process it belongs to; gone when it ends, or cleared by the next `headless` command. A run's console, commands and state; the last 10 are kept |
 | `scene-patch.txt`, `files/` | a scene patch folder (a skin's `package/scene/`) | A hero-page scene as only our files plus the CRCs of Valve's files it keeps (below) |
 
 `<reference>` is the reference folder above.
@@ -146,6 +148,27 @@ Deep lint of a hero model is about 8 s cold and 1 s cached; a whole patch-day ch
 - **JSON**: `--json` on `check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `prove`, `release`, `rules`, `update` and `install --status` (and `reprove`, through the front door) prints one document with a `schema` string and turns the human text off; `lint --json-out`, `mesh --json-out` and `grade --record-out` write a file, and a file that could not be written stops the command (exit 2). One writer (`grade::json`, no serialisation crate), numbers printed the same way every time.
 - **MCP**: `mcp/server.py`, Python stdlib only, runs the release binary as a subprocess with timeouts and returns JSON: the commands' own documents for those with `--json`, a small parse of the tab-separated or text output for the rest (`cloth`, `refs`, `ls`, `dump`, `verify`, `install --status`, `policy`). It has no install, uninstall or launch tool by design.
 - **Locks for shared resources**: the per-addon build lock and the game lock (`ingame/gamelock.py`, holder named by `MAGICIAN_GAME_HOLDER`) let several pipelines or agents share one machine and one game.
+
+## The headless server
+
+`magician headless` runs `server.dll` in a process of ours, from a private folder of hard links ([reference/headless.md](reference/headless.md) has the use and the limits). The choices behind it:
+
+- **Exported names, never byte patterns.** `Source2Main` starts the engine, import tables carry the clock and the network, the process's own hidden console carries commands. A byte pattern breaks with most game updates, and Deadlock gets one every few days.
+- **One owner, one job, one folder.** `run` makes the folder, owns the server and removes the folder. The job object ties the server's life to the owner's, so no path through the code has to remember to stop it. `up` is a detached `run`, not a second mechanism, and the rest talk to it through files, so any language can.
+- **The folder isn't kept.** Making it costs about a second and keeping it would mean noticing updates, freeing the old build's disk and undoing what the last run wrote.
+- **Cut off rather than configured off.** `sv_lan` and `-insecure` still log on to Steam and greet the game's coordinator. The import tables of the socket-opening modules let only loopback through, and a server whose network can't be cut isn't started.
+- **The clock.** With `SinglePlayerAsyncRendering` set in the seat's `gameinfo.gi`, the engine's dedicated loop sleeps through `ThreadNanoSleep` instead of inside the network system. The host answers that call by moving the time the engine reads. `host_timescale` also speeds a server up, but puts several ticks in a frame.
+
+### Deadworks
+
+[Deadworks](https://github.com/Deadworks-net/deadworks) (MIT) is a server mod framework for Deadlock: C++ and .NET, plugins in C#, hosting for players. It was read at commit `f59047b` and **not integrated**:
+
+- It finds the engine's functions through about 70 byte signatures, which its authors repair after game updates. A tool whose job is the morning after an update can't be waiting for one.
+- It needs Visual Studio, .NET 10, protobuf, safetyhook, Zydis and nlohmann/json. Magician takes no dependencies.
+- Its `sourcesdk` submodule carries no licence, so nothing of it can be taken.
+- It is built for people to play on. This is built to be thrown away after each test.
+
+What it taught: that a program of one's own can call `Source2Main`, that `GameFrame` is the server interface's entry 20, and that Steam's three libraries beside the program are enough without a Steam client. No code and no signature was copied. A signature taken from it later would bring its MIT notice along.
 
 ## Grading
 

@@ -53,6 +53,7 @@ mod doctor;
 mod frontdoor;
 mod gamefiles;
 mod gameinfo;
+mod headlesscmd;
 mod heroes;
 mod initcmd;
 mod install;
@@ -374,6 +375,28 @@ Every other command:
                                                 --pak) to its source: shader, features, parameters, dynamic expressions,
                                                 each input in its slot, and the pixels of every packed channel against
                                                 the source image's; exit 1 when one does not hold
+  magician headless run ['<console command>'...] [--script FILE] [--pak FILE]... [--map NAME] [--set '<cvar> <value>']...
+                        [--limit SECONDS] [--realtime] [--stay] [--seats N] [--out DIR] [--json]
+                                                Deadlock's own server with no window, from a private folder made for the
+                                                run and removed after it: hard links to the game's paks and programs, its
+                                                own copies of everything else, the --pak mods and no others. It is
+                                                insecure, offline (loopback only) and apart from the player's Steam, and
+                                                takes neither the game nor its seat. Once the map is up (default
+                                                new_player_basics; --set sets a cvar before it) it is given the
+                                                commands of --script, then the ones named here, and ends. It runs as
+                                                fast as it can compute; --realtime keeps the wall clock's pace.
+                                                Its console goes to --out (default <headless>/runs/<time>, the last 10
+                                                kept). At most --seats at once (3), each on its own port; --limit ends
+                                                one that hangs (600); --stay leaves it up, as `up` does. Exit 1 when the
+                                                server died, 3 when no seat is free or Steam is updating the game (one
+                                                that is running then ends itself). Windows only. What a server can't
+                                                show: materials, colours, particles, sound and flicker; a run says
+                                                nothing about how a mod looks
+  magician headless up [the options of run]     the same server, left running on its own: up when this returns, gone after
+                                                `down` or --limit; `send <seat> '<command>'... [--script FILE]` types into its
+                                                console, `status [--json]` lists what is running, `down [<seat> | --all]`
+                                                ends it and removes its folder. Every one of them clears what a killed
+                                                run left
   magician update --check [--source LOCATION] [--json]
                                                 is there a newer Magician? Reads the release's VERSION from the update
                                                 source and compares it with this build (version, then commit): current,
@@ -422,7 +445,8 @@ Locations: the game is --game, DEADLOCK_GAME, `game =` in the config file, else 
 folder (baselines, indexes, work/) is --reference, MAGICIAN_REFERENCE, `reference =`, else magician/reference in
 the platform's data folder (%LOCALAPPDATA% on Windows, ~/.local/share on Linux); the CSDK is --csdk, MAGICIAN_CSDK
 or `csdk =` (its compiler is a Windows program; elsewhere Wine runs it: MAGICIAN_WINE or `wine =`); the Source 2 Viewer CLI is --vrf,
-MAGICIAN_VRF, `vrf =`, else Source2Viewer-CLI on PATH; the update source is --source, MAGICIAN_UPDATE_SOURCE,
+MAGICIAN_VRF, `vrf =`, else Source2Viewer-CLI on PATH; the headless servers' folder is MAGICIAN_HEADLESS,
+`headless =`, else work/headless in the reference folder (it must be on the game's own drive); the update source is --source, MAGICIAN_UPDATE_SOURCE,
 `update_source =`, else the latest release of this build's repository. `magician paths` prints what each resolved to
 and where the config file is.";
 
@@ -431,7 +455,7 @@ use cli::{Shared, Takers};
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
     "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
-    "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse",
+    "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless",
 ];
 
 /// The options several commands take, declared once: the usage text's section on them and every command's help are
@@ -465,6 +489,12 @@ fn spec() -> cli::Spec<'static> {
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // A copy of this program in a headless seat is that seat's server (headlesscmd.rs), and nothing else.
+    if let [first, config] = raw.as_slice() {
+        if first == "--headless-host" {
+            return headlesscmd::host(config);
+        }
+    }
     // The front door: `session`, `reprove`, `bundle`, `source` and `publish` hand everything after the verb to the toolkit's Python tool
     // (frontdoor.rs), `--help` and `--json` included: those are the tool's own.
     if let Some(verb) = raw.first().filter(|v| frontdoor::script_of(v).is_some()) {
@@ -561,6 +591,7 @@ fn dispatch(args: &[String]) -> R {
         Some("prove") => patchcmd::cmd_prove(&args[1..]),
         Some("install") => cmd_install(&args[1..]),
         Some("uninstall") => cmd_uninstall(&args[1..]),
+        Some("headless") => headlesscmd::cmd_headless(&args[1..]),
         Some("scene") => scene::cmd_scene(&args[1..]),
         Some("sign") => markcmd::cmd_sign(&args[1..]).map_err(Stop::from),
         Some("paths") => cmd_paths(&args[1..]),
@@ -682,13 +713,13 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
     "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
-    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
+    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
@@ -778,6 +809,7 @@ fn cmd_paths(args: &[String]) -> R {
         },
     );
     row("game_lock", Ok(paths::game_lock()));
+    row("headless", Ok(paths::headless()));
     match paths::mods() {
         Some(f) => say!("mods	{}	{}", f.path.display(), f.source),
         None => say!("mods	-	not set: patchday looks below the working folder and the folders above it"),

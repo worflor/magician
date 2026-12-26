@@ -1,0 +1,12 @@
+[package]
+name = "magician-headless"
+description = "Deadlock's own server from a private folder with no window: the folder, the process, the hook in its update loop and the record of each tick"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "headless"
+
+[lints]
+workspace = true

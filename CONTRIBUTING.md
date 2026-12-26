@@ -48,7 +48,7 @@ Each kind of knowledge has one home. Read it there, and put new knowledge there.
 
 - **Headless first.** The caller is a script or an agent. No prompts, no output that only works in colour, exit codes that mean something (0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove, 5 an update is available; `cli.rs`), stable labels a script can match, one JSON document with a `schema` string where a machine is the reader.
 - **An option is declared once, in the usage text.** A command accepts only the options declared for it and refuses every other before anything runs, and `magician help <command>` is written from the same declaration. A flag only one command takes goes in that command's own paragraphs of the usage text (`USAGE_HEAD` in main.rs); one several commands take goes in `SHARED` (main.rs) with the commands that take it, never in two places; a command that runs another's work with its own arguments, as `install` lints, is named in `INHERITS`; a flag that takes no value also goes in `SWITCHES`. `option_tests.rs` fails when the code reads a flag no command declares, a command's help and what it accepts differ, or a call in the toolkit's tools or a command line in the docs passes a flag its command does not take (the toolkit's calls are listed there: add a new one).
-- **A compiler, not a loader.** Never grow a runtime, a mod manager or a launcher. Output must install in other people's managers.
+- **A compiler, not a loader.** Never grow a runtime, a mod manager or a launcher. Output must install in other people's managers. (`magician headless` hosts the game's server for tests, in a private folder; nothing in it reaches a player or their game.)
 - **The game build is the era.** Baselines, drift and "proven on N of M builds" are the spine; don't hardcode facts about one build where a baseline read will do.
 - **Compile-clean is not proof.** Exit code 0 is one input. Visual proof from `ingame/` and `qa/` decides.
 - **Fair play is a lint category.** Cosmetic only. A rule that would let a mod make a hero harder to read is a defect in the linter.
@@ -77,6 +77,8 @@ crates/specimens  the labelled set `magician specimens` makes out of working mod
                   as code that finds its own place in any mod), release.rs (a release as its maker put it out), conflicts.rs
                   (two mods at once), page.rs and text/ (labels, index, schema, scorer), pak.rs and zip.rs (writers that
                   can be wrong on purpose, used nowhere else), check.rs (the linter's word on a case), write.rs
+crates/headless   the game's own server with no window: seat.rs (its private folder), host.rs (what runs inside its process),
+                  win.rs (the system calls); Windows only past seat.rs, and the one crate that may use unsafe code freely
 crates/fuzz       the fuzz harness, a dev-dependency only: seeded cases, byte and text mutators, a hang watchdog and an
                   allocation cap; each crate's tests/fuzz.rs holds its targets and tests/fuzz-cases/ the inputs they found
 crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit codes, the nearest real name for a typo),
@@ -169,7 +171,7 @@ cargo clippy --workspace --all-targets -- -D warnings       # the lint set below
 ```
 
 The lint set lives in the workspace `Cargo.toml` (`[workspace.lints]`, which every crate takes): unsafe code is denied
-and each library crate forbids it (the two exceptions, the build lock's process check and the fuzz allocator, say why
+and each library crate forbids it (the exceptions, the build lock's process check, the fuzz allocator and `headless`'s two files that call the system and the game's engine, say why
 where they are); clippy's correctness and suspicious groups are errors; the readers of other people's bytes (`vpk`,
 `resource`, `mesh`) also deny `unwrap`, `expect` and slicing a `str` at a byte offset. Every profile checks integer
 overflow. A lint is fixed, not allowed, unless the allow says why on its line.

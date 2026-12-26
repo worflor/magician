@@ -7,6 +7,11 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 **Judgement changed in the lint rules (M173 is new, M030 reads a model's game data). The grading rubric and the built-in policy are unchanged.** Re-run
 `lint --deep` on mods that ship a model with effects or animation of their own.
 
+- **New: `magician headless`, Deadlock's own server with no window.** It runs from a private folder of hard links that is
+  made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
+  game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the
+  game runs with it, never how it looks. Windows only
+  ([docs/reference/headless.md](docs/reference/headless.md)).
 - **New deep lint rule M173 attachment-not-on-model (error).** A mod that puts an effect on a named point its own model
   doesn't have. The compiler says nothing, and in game the effect plays at the hero's feet. It reads the model's game
   data (the ambient effect) and the clips the mod ships.

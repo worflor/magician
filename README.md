@@ -338,6 +338,8 @@ Magician finds Deadlock through Steam's own library list. Everything it derives 
 | Policy ([above](#policy)) | `--policy` | `MAGICIAN_POLICY` | `policy` | the built-in defaults |
 | Days a session's raw frames stay | | `MAGICIAN_KEEP_DAYS` | `keep_days` | `3` (`never` keeps them) |
 | Game lock | | `MAGICIAN_GAME_LOCK` | `game_lock` | `<reference>/work/ingame-game.lock` |
+| Headless servers' folders and logs, on the game's own drive | | `MAGICIAN_HEADLESS` | `headless` | `<reference>/work/headless` |
+| Steam's client library, for a headless server | | `MAGICIAN_STEAM_LIBRARY` | `steam_library` | Steam's own folder |
 | Steam, for the in-game harness to launch the game | | `MAGICIAN_STEAM` | `steam` | Windows: the `SteamExe` Steam records; Linux: `steam` on PATH, else the Flatpak's |
 | The toolkit folder | | `MAGICIAN_HOME` | `home` | the folder above the program that holds `ingame/mod_session.py`, else the checkout it was built from |
 | Python | | `MAGICIAN_PYTHON` | `python` | `python` or `python3` on PATH (or `py -3` on Windows) |
@@ -425,13 +427,14 @@ The update source is the repository's latest release unless you name another: an
 | `magician bundle <bundle.json>` / `source <source.json>` / `publish nexus <bundle.json>` | A player release bundle for Deadlock Mod Manager; a static mod source and its pages from bundles; a bundle's zip onto a Nexus Mods page, past the release gate |
 | `magician sign <addon>` / `verify <vpk>` | Put an invisible authorship mark in a mod's colour textures, and detect it in a compiled pak. The key is the author's: `--key`, else `[mark] key` or `[mod] author` in the mod's `mod.toml` |
 | `magician update --check` / `update [--dry-run]` / `update --describe` | Whether a newer Magician exists (exit 5 if so), installing it on request, and this build's own `VERSION` ([Staying current](#staying-current)) |
+| `magician headless run` / `up` / `send` / `status` / `down` | Deadlock's own server with no window, from a private folder with the mods you name, offline and apart from your Steam: several at once, beside a running game ([docs/reference/headless.md](docs/reference/headless.md)). It shows that a mod loads and the game runs with it, never how it looks. Windows only |
 | `magician paths` | Where every outside location resolved to, and why |
 | `magician ls`, `diff`, `refs`, `scan`, `dump`, `kv`, `textures`, `index`, `expr`, `pack`, `unpack`, `cache` | Inspection (`diff`: whether two paks are the same mod, exit 1 when not), evidence queries, material expression proofs, raw packing (`pack` merges folders and paks into one, refusing a path two of them hold with different bytes; `unpack` takes a pak apart into a folder), the findings cache |
 
 ## Layout
 
 ```
-crates/   vpk, resource, mesh, geom, lint, grade, expr, mark, specimens, magician (the CLI)
+crates/   vpk, resource, mesh, geom, lint, grade, expr, mark, specimens, headless, magician (the CLI)
 mcp/      the MCP server: the CLI as JSON tools for agents
 skills/   Agent Skills: using-magician (driving the CLI on a mod), moving-to-magician (bringing an existing mod under it)
 ingame/   drive the retail game: sessions, patch-day passes, console, capture, log diff, crash dumps, example scenarios;

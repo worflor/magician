@@ -1,6 +1,6 @@
 # In-game harness
 
-How Magician sees the retail game: launch it, type console commands, capture the window, diff the console log against a vanilla run, read crash dumps. Python stdlib. Nothing is injected into the game; the harness types and looks, as a player would. That is also its limit for automation: it needs a desktop with the game window in front, and the frames it captures need someone, a person or an agent that can see, to look at them.
+How Magician sees the retail game: launch it, type console commands, capture the window, diff the console log against a vanilla run, read crash dumps. Python stdlib. Nothing is injected into the game; the harness types and looks, as a player would. (`magician headless` does hook an engine, but never this one: it runs a separate private copy of the server, in its own folder and process, and shows nothing of how a mod looks. [../docs/reference/headless.md](../docs/reference/headless.md).) That is also its limit for automation: it needs a desktop with the game window in front, and the frames it captures need someone, a person or an agent that can see, to look at them.
 
 Everything it asks of the operating system is in `gameos.py`, one module with a backend per system:
 

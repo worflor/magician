@@ -1,0 +1,484 @@
+//! `magician headless`: Deadlock's own server from a private folder, with no window (the `headless` crate).
+//!
+//! `run` is the whole of it: take a seat, make its folder, start the server, send it its commands, end it, look that
+//! the game's own files are as they were, and remove the folder. The process that does this owns the server: they are
+//! in one job, so the server ends with it however it ends, and what it leaves on the disk is cleared by the next
+//! headless command. `up` is a `run` with no window that stays; `send`, `status` and `down` talk to it through files.
+
+// Where there is no server to run (Linux), only the refusals and the file side of this are reached.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use crate::cli::Stop;
+use crate::{flag, positional, R};
+use headless::seat::{self, Taken};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// How many runs' logs are kept.
+const KEEP_RUNS: usize = 10;
+
+pub fn cmd_headless(args: &[String]) -> R {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let root = paths_root();
+    match args.first().map(String::as_str) {
+        Some("run") => run(rest, &root),
+        Some("up") => up(rest, &root),
+        Some("send") => send(rest, &root),
+        Some("status") => status(&root),
+        Some("down") => down(rest, &root),
+        Some(o) => Err(Stop::Usage(format!("headless run, up, send, status or down, not {o:?}"))),
+        None => Err(Stop::Usage("headless run, up, send, status or down (`magician help headless`)".into())),
+    }
+}
+
+fn paths_root() -> PathBuf {
+    crate::paths::headless().path
+}
+
+/// Every value of an option that may be given more than once.
+fn values(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+}
+
+fn number(args: &[String], name: &str, default: u64) -> Result<u64, Stop> {
+    flag(args, name).map_or(Ok(default), |v| v.parse().map_err(|_| Stop::Usage(format!("{name} takes a whole number, not {v:?}"))))
+}
+
+/// The console commands of a run: the script's lines (`#` starts a comment), then the command line's.
+fn commands(args: &[String]) -> Result<Vec<String>, Stop> {
+    let mut out = Vec::new();
+    if let Some(f) = flag(args, "--script") {
+        let t = std::fs::read_to_string(&f).map_err(|e| Stop::Usage(format!("{f}: {e}")))?;
+        out.extend(t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from));
+    }
+    out.extend(positional(args).into_iter().cloned());
+    Ok(out)
+}
+
+/// The game's app manifest: `steamapps/appmanifest_1422450.acf`, three folders above `game`.
+fn manifest(game: &Path) -> PathBuf {
+    game.ancestors().nth(3).unwrap_or(game).join("appmanifest_1422450.acf")
+}
+fn updating(game: &Path) -> bool {
+    std::fs::read_to_string(manifest(game)).ok().and_then(|t| seat::steam_updating(&t)).unwrap_or(false)
+}
+
+/// Clear what dead runs left, and say so.
+fn sweep(root: &Path) {
+    let (cleared, stuck) = seat::sweep(root, &crate::lock::holder_alive);
+    for t in cleared {
+        errln!("magician: cleared seat {} of a run that ended without cleaning up (pid {})", t.index, t.pid);
+    }
+    for (t, e) in stuck {
+        errln!("magician: seat {} of a dead run could not be cleared: {}: {e}", t.index, t.dir.display());
+    }
+}
+
+/// The run's state file: `starting`, `up`, or `ended <exit code> <why>`.
+const STATE: &str = "state.txt";
+const CONSOLE: &str = "console.txt";
+const STOP: &str = "stop.txt";
+
+/// A running seat by its number, else the only one there is.
+fn pick(root: &Path, which: Option<&String>) -> Result<Taken, Stop> {
+    let all = seat::taken(root);
+    match which {
+        Some(w) => all.into_iter().find(|t| t.index.to_string() == *w).ok_or_else(|| Stop::Usage(format!("no server in seat {w} (`magician headless status`)"))),
+        None if all.len() == 1 => Ok(all.into_iter().next().unwrap_or_default()),
+        None if all.is_empty() => Err(Stop::Usage("no headless server is running".into())),
+        None => Err(Stop::Usage("several headless servers are running: name a seat (`magician headless status`)".into())),
+    }
+}
+
+fn send(args: &[String], root: &Path) -> R {
+    use std::io::Write;
+    let pos = positional(args);
+    let which = pos.first().ok_or_else(|| Stop::Usage("headless send <seat> '<command>'...".into()))?;
+    let t = pick(root, Some(which))?;
+    let mut text = String::new();
+    for c in commands(args)?.iter().filter(|c| c != which) {
+        text += &format!("{c}\n");
+    }
+    if text.is_empty() {
+        return Err(Stop::Usage("headless send <seat> '<command>'...".into()));
+    }
+    let file = Path::new(t.get("run")).join(headless::COMMANDS);
+    std::fs::OpenOptions::new().append(true).create(true).open(&file).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Stop::Broken(format!("{}: {e}", file.display())))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn status(root: &Path) -> R {
+    sweep(root);
+    let all = seat::taken(root);
+    for t in &all {
+        let state = std::fs::read_to_string(Path::new(t.get("run")).join(STATE)).unwrap_or_default();
+        let age = crate::lock::now_secs().saturating_sub(t.started);
+        say!("seat {}  {}  {}, build {}, port {}, {age} s, pid {}\n        {}", t.index, state.trim(), t.get("map"), t.get("build"), seat::PORT + t.index as u16, t.pid, t.get("run"));
+    }
+    if all.is_empty() {
+        say!("no headless server is running ({})", root.display());
+    }
+    if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
+        let rows = all.iter().map(|t| {
+            let state = std::fs::read_to_string(Path::new(t.get("run")).join(STATE)).unwrap_or_default();
+            crate::jsonout::Obj::new().int("seat", t.index as i64).str("state", state.trim()).str("map", t.get("map")).str("build", t.get("build")).int("port", i64::from(seat::PORT) + t.index as i64).int("pid", i64::from(t.pid)).str("run", t.get("run")).build()
+        });
+        outln!("{}", crate::jsonout::Obj::new().str("schema", "magician.headless-status/1").raw("seats", crate::jsonout::arr(rows)).build());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn down(args: &[String], root: &Path) -> R {
+    let list = if args.iter().any(|a| a == "--all") { seat::taken(root) } else { vec![pick(root, positional(args).first().copied())?] };
+    for t in &list {
+        let _ = std::fs::write(Path::new(t.get("run")).join(STOP), "");
+    }
+    // its owner ends the server and removes the folder; if the owner is gone the sweep does
+    let gone = || seat::taken(root).iter().all(|n| !list.iter().any(|t| t.index == n.index && t.pid == n.pid));
+    for _ in 0..300 {
+        if gone() {
+            break;
+        }
+        sweep(root);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !gone() {
+        return Err(Stop::Broken("a server did not end within 30 seconds (`magician headless status`)".into()));
+    }
+    for t in &list {
+        say!("seat {} is down; its log is in {}", t.index, t.get("run"));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(windows))]
+const NEEDS_WINDOWS: &str = "the headless server runs on Windows only: it starts the game's Windows server in a process of its own, and under Wine or Proton that is not done yet";
+#[cfg(not(windows))]
+fn run(_: &[String], _: &Path) -> R {
+    Err(Stop::Refused(NEEDS_WINDOWS.into()))
+}
+#[cfg(not(windows))]
+fn up(_: &[String], _: &Path) -> R {
+    Err(Stop::Refused(NEEDS_WINDOWS.into()))
+}
+#[cfg(not(windows))]
+pub fn host(_: &str) -> ExitCode {
+    ExitCode::from(crate::cli::REFUSED)
+}
+
+#[cfg(windows)]
+pub use here::host;
+#[cfg(windows)]
+use here::{run, up};
+
+#[cfg(windows)]
+mod here {
+    use super::*;
+    use headless::{host, win};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    /// The hidden first argument that makes this program the server (`HOST_EXE` in a seat's folder).
+    pub const HOST: &str = "--headless-host";
+    /// The host could not start the engine; its reason is the console file's last line.
+    const NOT_STARTED: i32 = 70;
+
+    /// The server's process: everything after this is `headless::host`.
+    pub fn host(config: &str) -> ExitCode {
+        match host::run(Path::new(config)) {
+            Ok(c) => ExitCode::from(c.clamp(0, 255) as u8),
+            Err(e) => {
+                errln!("magician-headless: {e}");
+                ExitCode::from(NOT_STARTED as u8)
+            }
+        }
+    }
+
+    /// The options of a run, as given to `run` or `up`.
+    struct Plan {
+        game: PathBuf,
+        build: String,
+        map: String,
+        paks: Vec<PathBuf>,
+        commands: Vec<String>,
+        extra: Vec<String>,
+        limit: Duration,
+        realtime: bool,
+        stay: bool,
+        max: usize,
+        out: PathBuf,
+    }
+
+    fn plan(args: &[String], root: &Path) -> Result<Plan, Stop> {
+        let game = crate::paths::game(flag(args, "--game"))?.path;
+        let build = crate::game_build(&game)?;
+        let paks: Vec<PathBuf> = values(args, "--pak").into_iter().map(PathBuf::from).collect();
+        for p in &paks {
+            let bytes = std::fs::File::open(p).and_then(|mut f| {
+                let mut b = [0; 4];
+                std::io::Read::read_exact(&mut f, &mut b).map(|()| b)
+            });
+            match bytes {
+                Ok(b) if b == 0x55aa_1234_u32.to_le_bytes() => {}
+                Ok(_) => return Err(Stop::Usage(format!("{} is not a pak (.vpk)", p.display()))),
+                Err(e) => return Err(Stop::Usage(format!("{}: {e}", p.display()))),
+            }
+        }
+        let out = match flag(args, "--out") {
+            Some(d) => std::path::absolute(&d).map_err(|e| format!("{d}: {e}"))?,
+            None => root.join("runs").join(format!("{}-{}", crate::lock::now_secs(), std::process::id())),
+        };
+        Ok(Plan {
+            game,
+            build,
+            map: flag(args, "--map").unwrap_or_else(|| "new_player_basics".into()),
+            paks,
+            commands: commands(args)?,
+            extra: values(args, "--set"),
+            limit: Duration::from_secs(number(args, "--limit", 600)?.max(1)),
+            realtime: args.iter().any(|a| a == "--realtime"),
+            stay: args.iter().any(|a| a == "--stay"),
+            max: number(args, "--seats", seat::MAX_SEATS as u64)?.clamp(1, 32) as usize,
+            out,
+        })
+    }
+
+    /// What a run came to.
+    pub struct Outcome {
+        pub seat: usize,
+        pub out: PathBuf,
+        /// Seconds from the start of the server to its map being up.
+        pub startup: Option<f64>,
+        pub wall: f64,
+        pub made: (usize, usize, u64),
+        /// Why it is not a clean run.
+        pub trouble: Option<String>,
+    }
+
+    pub fn run(args: &[String], root: &Path) -> R {
+        let p = plan(args, root)?;
+        let stay = p.stay;
+        let r = supervise(&p, root);
+        if let (true, Err(e)) = (stay, &r) {
+            // `up` waits on this file
+            let _ = std::fs::create_dir_all(&p.out);
+            let _ = std::fs::write(p.out.join(STATE), format!("ended {} {e}\n", e.code()));
+        }
+        let o = r?;
+        let started = o.startup.map_or("never came up".to_string(), |s| format!("up in {s:.1} s"));
+        say!("build {}, {}: {started}, {:.1} s in all; seat {} ({} files linked, {:.1} MB copied) is gone again", p.build, p.map, o.wall, o.seat, o.made.0, o.made.2 as f64 / 1e6);
+        say!("  console  {}", o.out.join(CONSOLE).display());
+        if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut d = crate::jsonout::Obj::new().str("schema", "magician.headless/1").str("build", &p.build).str("map", &p.map).str("run", &o.out.to_string_lossy()).bool("ok", o.trouble.is_none()).opt_str("trouble", o.trouble.as_deref()).num("wall_s", o.wall);
+            if let Some(s) = o.startup {
+                d = d.num("startup_s", s);
+            }
+            outln!("{}", d.build());
+        }
+        match o.trouble {
+            None => Ok(ExitCode::SUCCESS),
+            Some(t) => {
+                errln!("magician: {t}");
+                Ok(ExitCode::from(crate::cli::BROKEN))
+            }
+        }
+    }
+
+    fn supervise(p: &Plan, root: &Path) -> Result<Outcome, Stop> {
+        sweep(root);
+        if updating(&p.game) {
+            return Err(Stop::Refused("Steam is updating the game; a server would hold its files open. Try again when the update is done".into()));
+        }
+        let steam = crate::paths::steam_library()?;
+        let io = |what: &str, e: std::io::Error| Stop::Broken(format!("{what}: {e}"));
+        std::fs::create_dir_all(&p.out).map_err(|e| io(&p.out.display().to_string(), e))?;
+        for old in [STATE, STOP, CONSOLE, headless::COMMANDS] {
+            let _ = std::fs::remove_file(p.out.join(old));
+        }
+        if let Some(runs) = p.out.parent().filter(|r| *r == root.join("runs")) {
+            seat::prune_runs(runs, KEEP_RUNS);
+        }
+        let owner = format!("pid {}\nstarted {}\nrun {}\nmap {}\nbuild {}\n", std::process::id(), crate::lock::now_secs(), p.out.display(), p.map, p.build);
+        let Some(mut s) = seat::Seat::claim(root, p.max, &owner).map_err(|e| io("could not take a seat", e))? else {
+            return Err(Stop::Refused(format!("all {} seats are taken (`magician headless status`; --seats N allows more)", p.max)));
+        };
+        let t0 = Instant::now();
+        let r = serve(p, &mut s, &steam, t0);
+        let (index, made) = (s.index, s.made);
+        // whatever happened, the folder goes and the game's own files are looked at
+        let changed = s.check_originals();
+        let rebuilt = updating(&p.game) || crate::game_build(&p.game).map_or(true, |b| b != p.build);
+        let removed = s.remove();
+        let (startup, mut trouble) = r?;
+        if let (Some(f), false) = (changed.first(), rebuilt) {
+            trouble = Some(format!("{} of the game's own files changed during the run, {} first: verify the game's files in Steam and report this", changed.len(), f.display()));
+        }
+        if let Err(e) = removed {
+            trouble.get_or_insert(format!("the seat's folder could not be removed ({e}); the next headless command tries again"));
+        }
+        let code = if trouble.is_some() { crate::cli::BROKEN } else { 0 };
+        let _ = std::fs::write(p.out.join(STATE), format!("ended {code} {}\n", trouble.as_deref().unwrap_or("as asked")));
+        Ok(Outcome { seat: index, out: p.out.clone(), startup, wall: t0.elapsed().as_secs_f64(), made, trouble })
+    }
+
+    /// Make the folder, run the server in it to its end. Returns its start-up time and what went wrong.
+    fn serve(p: &Plan, s: &mut seat::Seat, steam: &[PathBuf], t0: Instant) -> Result<(Option<f64>, Option<String>), Stop> {
+        let stock = std::fs::read_to_string(p.game.join("citadel").join("gameinfo.gi")).map_err(|e| Stop::Usage(format!("gameinfo.gi: {e}")))?;
+        let gi = seat::gameinfo(&stock).map_err(Stop::Broken)?;
+        let gi = crate::install::add_addons_search_path(&gi).map_err(Stop::Broken)?.unwrap_or(gi);
+        let exe = std::env::current_exe().map_err(|e| Stop::Broken(e.to_string()))?;
+        // before the server exists: it is born into this process's job and ends with it
+        let _leash = win::Leash::on_this_process().map_err(|e| Stop::Broken(format!("could not tie the server to this process, so none is started: {e}")))?;
+        s.build(&seat::Recipe { game: &p.game, exe: &exe, steam, paks: &p.paks, gameinfo: &gi }).map_err(Stop::Broken)?;
+        let state = |t: &str| std::fs::write(p.out.join(STATE), format!("{t}\n"));
+        let config = p.out.join("host.txt");
+        let c = host::Config { run: p.out.clone(), realtime: p.realtime, engine: host::engine_args(s.port(), &p.map, &p.extra) };
+        let console = p.out.join(CONSOLE);
+        let broken = |e: std::io::Error| Stop::Broken(e.to_string());
+        std::fs::write(&config, c.text()).map_err(broken)?;
+        std::fs::write(p.out.join(headless::COMMANDS), "").map_err(broken)?;
+        state("starting").map_err(broken)?;
+        let log = std::fs::File::create(&console).map_err(broken)?;
+        let begun = Instant::now();
+        let mut child = Command::new(s.host())
+            .arg(HOST)
+            .arg(&config)
+            .current_dir(s.bin())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(broken)?)
+            .stderr(log)
+            .creation_flags(win::CREATE_NO_WINDOW | win::BELOW_NORMAL_PRIORITY)
+            .spawn()
+            .map_err(|e| Stop::Broken(format!("the server's process: {e}")))?;
+        let end = |child: &mut Child| {
+            let _ = child.kill();
+            let _ = child.wait();
+        };
+        let mut tail = host::Tail::new(console);
+        let mut startup = None;
+        let mut asked = false;
+        let mut last_look = Instant::now();
+        loop {
+            let done = child.try_wait().map_err(broken)?;
+            for l in tail.lines() {
+                if startup.is_none() && l.contains("(ss_loading -> ss_active)") {
+                    startup = Some(begun.elapsed().as_secs_f64());
+                    state("up").map_err(broken)?;
+                    let mut text: String = p.commands.iter().map(|c| format!("{c}\n")).collect();
+                    if !p.stay {
+                        text += "quit\n";
+                        asked = true;
+                    }
+                    std::fs::write(p.out.join(headless::COMMANDS), text).map_err(broken)?;
+                }
+            }
+            if let Some(code) = done {
+                let ok = startup.is_some() && asked && code.success();
+                return Ok((startup, (!ok).then(|| died(&p.out.join(CONSOLE), code.code()))));
+            }
+            if p.out.join(STOP).exists() {
+                end(&mut child);
+                return Ok((startup, None));
+            }
+            if t0.elapsed() > p.limit {
+                end(&mut child);
+                // a server left up has done what it was for; a run that did not finish has not
+                return Ok((startup, (!p.stay).then(|| format!("the run was still going after {} s and was ended (--limit)", p.limit.as_secs()))));
+            }
+            if last_look.elapsed() > Duration::from_secs(1) {
+                last_look = Instant::now();
+                if updating(&p.game) {
+                    end(&mut child);
+                    return Ok((startup, Some("Steam began to update the game, so the server got out of its way".into())));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Why a server ended by itself: the engine's own fatal line, else its last one.
+    fn died(console: &Path, code: Option<i32>) -> String {
+        let text = String::from_utf8_lossy(&std::fs::read(console).unwrap_or_default()).into_owned();
+        let line = text.lines().rfind(|l| l.contains("FATAL ERROR") || l.starts_with("magician-headless:")).or_else(|| text.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("it said nothing");
+        format!("the server ended by itself (exit {}): {}", code.map_or("?".into(), |c| c.to_string()), line.trim())
+    }
+
+    pub fn up(args: &[String], root: &Path) -> R {
+        let p = plan(args, root)?;
+        let exe = std::env::current_exe().map_err(|e| Stop::Broken(e.to_string()))?;
+        let mut a: Vec<String> = vec!["headless".into(), "run".into(), "--stay".into(), "--out".into(), p.out.to_string_lossy().into_owned()];
+        let mut skip = false;
+        for (i, x) in args.iter().enumerate() {
+            if skip || x == "--out" {
+                skip = !skip && x == "--out" && i + 1 < args.len();
+                continue;
+            }
+            a.push(x.clone());
+        }
+        std::fs::create_dir_all(&p.out).map_err(|e| Stop::Broken(format!("{}: {e}", p.out.display())))?;
+        let _ = std::fs::remove_file(p.out.join(STATE));
+        let spawn = |flags: u32| Command::new(&exe).args(&a).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
+        // it must outlive the shell or agent that asked, whose own job may end what it started
+        let own = win::CREATE_NO_WINDOW | win::CREATE_NEW_PROCESS_GROUP;
+        let mut owner = spawn(own | win::CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(own)).map_err(|e| Stop::Broken(e.to_string()))?;
+        let t0 = Instant::now();
+        loop {
+            let gone = owner.try_wait().ok().flatten();
+            let state = std::fs::read_to_string(p.out.join(STATE)).unwrap_or_default();
+            if state.starts_with("up") {
+                break;
+            }
+            if gone.is_some() || state.starts_with("ended") {
+                let mut w = state.trim().splitn(3, ' ').skip(1);
+                let code = w.next().unwrap_or("1").to_string();
+                let why = w.next().unwrap_or("the server's owner ended before it was up").to_string();
+                return Err(match code.as_str() {
+                    "2" => Stop::Usage(why),
+                    "3" => Stop::Refused(why),
+                    _ => Stop::Broken(why),
+                });
+            }
+            if t0.elapsed() > Duration::from_secs(300) {
+                let _ = std::fs::write(p.out.join(STOP), "");
+                return Err(Stop::Broken("the server was not up after 300 seconds".into()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let t = seat::taken(root).into_iter().find(|t| Path::new(t.get("run")) == p.out).unwrap_or_default();
+        say!("seat {} is up in {:.1} s: {}, build {}, port {}; it ends with `magician headless down {}` or after {} s\n        {}", t.index, t0.elapsed().as_secs_f64(), p.map, p.build, seat::PORT + t.index as u16, t.index, p.limit.as_secs(), p.out.display());
+        if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
+            outln!("{}", crate::jsonout::Obj::new().str("schema", "magician.headless-up/1").int("seat", t.index as i64).int("port", i64::from(seat::PORT) + t.index as i64).str("build", &p.build).str("run", &p.out.to_string_lossy()).build());
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_seats_process_is_never_taken_for_the_game() {
+        assert!(!crate::install::is_game_process(seat::HOST_EXE, ""));
+        let cmd = format!("C:\\headless\\seats\\0\\game\\bin\\win64\\{}\0--headless-host\0C:\\runs\\deadlock.exe\0", seat::HOST_EXE);
+        assert!(!crate::install::is_game_process(seat::HOST_EXE, &cmd));
+    }
+
+    #[test]
+    fn the_app_manifest_is_three_folders_above_game() {
+        let g = Path::new("lib").join("steamapps").join("common").join("Deadlock").join("game");
+        assert_eq!(manifest(&g), Path::new("lib").join("steamapps").join("appmanifest_1422450.acf"));
+    }
+
+    #[test]
+    fn options_given_twice_are_both_read_and_a_scripts_lines_come_first() {
+        let f = std::env::temp_dir().join(format!("magician-hl-script-{}", std::process::id()));
+        std::fs::write(&f, "# a comment\nstatus\n\n  bot_add  \n").unwrap();
+        let a: Vec<String> = ["--pak", "a.vpk", "--pak", "b.vpk", "--script", &f.to_string_lossy(), "echo hi"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(values(&a, "--pak"), ["a.vpk", "b.vpk"]);
+        assert_eq!(commands(&a).unwrap(), ["status", "bot_add", "echo hi"]);
+        assert!(number(&["--limit".into(), "x".into()], "--limit", 1).is_err());
+        std::fs::remove_file(&f).unwrap();
+    }
+}
