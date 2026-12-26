@@ -13,6 +13,8 @@
 //! - **What differs only with the mod's clips in** is the mod's animation, which is what the mod is. It is told, with
 //!   its numbers, and not judged: whether that animation is fair is not for a ray to say.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use mesh::glb::Json;
 use std::collections::{BTreeMap, BTreeSet};
 
