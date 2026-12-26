@@ -28,6 +28,45 @@ class SteamBusy(unittest.TestCase):
         self.assertEqual(G.steam_busy(os.path.join(HERE, "no such file")), [])
         self.assertEqual(self.flags("not a manifest"), [])
 
+    def test_steam_root_logs_keys_and_active_user(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            steam = os.path.join(d, "steam")
+            game_dir = os.path.join(d, "lib", "steamapps", "common", "Deadlock", "game")
+            cfg_dir = os.path.join(steam, "userdata", "1000", "1422450", "local", "cfg")
+            os.makedirs(os.path.join(steam, "steamapps"))
+            os.makedirs(os.path.join(steam, "logs"))
+            os.makedirs(os.path.join(steam, "config"))
+            os.makedirs(cfg_dir)
+            os.makedirs(game_dir)
+            with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), "w", encoding="utf-8") as f:
+                lib = os.path.join(d, "lib")
+                f.write(f'"libraryfolders"\n{{\n\t"1"\n\t{{\n\t\t"path"\t\t"{lib}"\n\t}}\n}}\n')
+            with open(os.path.join(d, "lib", "steamapps", "appmanifest_1422450.acf"), "w", encoding="utf-8") as f:
+                f.write('"AppState"\n{\n\t"LastOwner"\t\t"76561197960266728"\n}\n')
+            bind = os.path.join(cfg_dir, "user_keys_0_slot0.vcfg")
+            with open(bind, "w", encoding="utf-8") as f:
+                f.write('"config"\n{\n\t"bindings"\n\t{\n\t\t"F7"\t\t"toggleconsole"\n\t}\n}\n')
+            with open(os.path.join(steam, "config", "loginusers.vdf"), "w", encoding="utf-8") as f:
+                f.write(
+                    '"users"\n{\n'
+                    '\t"76561197960266728"\n\t{\n\t\t"AccountName"\t\t"alt"\n\t\t"PersonaName"\t\t"Alt"\n'
+                    '\t\t"MostRecent"\t\t"0"\n\t\t"Timestamp"\t\t"100"\n\t}\n'
+                    '\t"76561198000000001"\n\t{\n\t\t"AccountName"\t\t"mainuser"\n\t\t"PersonaName"\t\t"Main"\n'
+                    '\t\t"MostRecent"\t\t"1"\n\t\t"AllowAutoLogin"\t\t"1"\n\t\t"Timestamp"\t\t"200"\n\t}\n'
+                    '}\n'
+                )
+            with mock.patch.dict(os.environ, {"MAGICIAN_STEAM_HOME": steam, "DEADLOCK_GAME": game_dir}):
+                self.assertEqual(G.steam_root(), steam)
+                self.assertEqual(G.steam_logs(), os.path.join(steam, "logs"))
+                self.assertEqual([str(p) for p in G.steam_keys(game_dir)], [bind])
+                user = G.active_steam_user()
+                self.assertIsNotNone(user)
+                self.assertEqual(user["steam_id"], "76561198000000001")
+                self.assertEqual(user["account_name"], "mainuser")
+                self.assertTrue(user["most_recent"])
+                self.assertTrue(user["allow_auto_login"])
+
 
 if __name__ == "__main__":
     unittest.main()

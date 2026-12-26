@@ -68,6 +68,99 @@ class SteamUpdatesAfterTheLaunch(unittest.TestCase):
         self.assertEqual(L.main(["--holder", "skin"]), 5)
         self.assertNotIn("stop", [d[0] for d in self.did])
 
+    def test_remote_steam_session_auth_and_cloud_return_distinct_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs_dir = os.path.join(d, "logs")
+            os.makedirs(logs_dir)
+            self.pids = lambda now: []
+            disp = mock.Mock()
+            disp.visible_windows.return_value = []
+            with mock.patch.object(L.gamepaths, "steam_busy", return_value=[]), \
+                 mock.patch.object(L.gamepaths, "steam_logs", return_value=logs_dir), \
+                 mock.patch.object(L.gameos, "display", return_value=disp):
+                with open(os.path.join(logs_dir, "connection_log.txt"), "w", encoding="utf-8") as f:
+                    f.write("old line\n")
+                # Simulate remote session conflict arriving after spawn
+                def spawn_busy(_args):
+                    self.did.append(("spawn",))
+                    with open(os.path.join(logs_dir, "connection_log.txt"), "a", encoding="utf-8") as f:
+                        f.write("PlayingBlocked: another computer is currently playing\n")
+                L.gameos.spawn.side_effect = spawn_busy
+                self.assertEqual(L.main(["--holder", "skin", "--timeout", "18"]), 26)
+
+                # Non-Steam window title must NOT trigger a false auth blocker.
+                disp.visible_windows.return_value = [("Sign in to Steam - Firefox", ["firefox"])]
+                L.gameos.spawn.side_effect = lambda _a: self.did.append(("spawn",))
+                self.assertEqual(L.main(["--holder", "skin", "--timeout", "6"]), 1)
+
+                disp.visible_windows.return_value = [("Sign in to Steam", ["steamwebhelper"])]
+                L.gameos.spawn.side_effect = lambda _a: self.did.append(("spawn",))
+                self.assertEqual(L.main(["--holder", "skin", "--timeout", "18"]), 27)
+
+                disp.visible_windows.return_value = [("Cloud Sync Conflict", ["steam"])]
+                self.assertEqual(L.main(["--holder", "skin", "--timeout", "18"]), 28)
+
+    def test_vulkan_renderer_flag_and_log_mark(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "console.log")
+            with open(log, "wb") as f:
+                f.write(b"previous launch GameInProgress\n")
+            mark = L.log_mark(log)
+            self.assertEqual(L.log_tail(log, mark=mark), "")
+            with open(log, "ab") as f:
+                f.write(b"new line\n")
+            self.assertEqual(L.log_tail(log, mark=mark), "new line\n")
+            # Truncated/replaced file resets mark to 0
+            with open(log, "wb") as f:
+                f.write(b"fresh\n")
+            self.assertEqual(L.log_tail(log, mark=mark), "fresh\n")
+            # Check MAGICIAN_RENDERER=vulkan adds -vulkan
+            spawned = []
+            L.gameos.spawn.side_effect = lambda a: spawned.append(a)
+            self.pids = lambda now: []
+            with mock.patch.dict(os.environ, {"MAGICIAN_RENDERER": "vulkan"}), \
+                 mock.patch.object(L.gamepaths, "steam_busy", return_value=[]):
+                L.main(["--holder", "skin", "--timeout", "3"])
+            self.assertIn("-vulkan", spawned[0])
+
+    def test_close_after_update_releases_promptly_once_steam_is_idle(self):
+        self.pids = lambda now: []
+        busy_calls = [0]
+
+        def busy():
+            busy_calls[0] += 1
+            return ["an update running"] if busy_calls[0] <= 2 else []
+
+        with mock.patch.object(L.gamepaths, "steam_busy", side_effect=busy):
+            t_start = time.time()
+            self.assertEqual(L.main(["--holder", "skin"]), 5)
+            elapsed = time.time() - t_start
+        self.assertLess(elapsed, 200.0)
+        self.assertEqual(self.did[-1], ("release", "skin"))
+
+    def test_shader_cache_precompile_pauses_launch_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs_dir = os.path.join(d, "logs")
+            os.makedirs(logs_dir)
+            con = os.path.join(logs_dir, "console_log.txt")
+            with open(con, "w", encoding="utf-8") as f:
+                f.write("")
+            calls = [0]
+
+            def fake_shader(_dir, _marks):
+                calls[0] += 1
+                return calls[0] <= 3
+
+            self.pids = lambda now: []
+            with mock.patch.object(L.gamepaths, "steam_busy", return_value=[]), \
+                 mock.patch.object(L.gamepaths, "steam_logs", return_value=logs_dir), \
+                 mock.patch.object(L, "shader_cache_busy", side_effect=fake_shader), \
+                 mock.patch.object(L, "steam_blocker", return_value=None):
+                t0 = time.time()
+                self.assertEqual(L.main(["--holder", "skin", "--timeout", "6"]), 1)
+                self.assertGreaterEqual(time.time() - t0, 15.0)
+            self.assertEqual(calls[0], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

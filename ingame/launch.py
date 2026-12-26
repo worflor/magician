@@ -40,6 +40,8 @@ import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 
 UPDATE_WAIT = 1800.0   # seconds a launch waits for the game Steam starts after an update
+IDLE_AFTER_UPDATE = 60.0  # seconds to wait once Steam stops updating before releasing the seat
+SHADER_WAIT = 900.0    # extra seconds allowed while Steam compiles Vulkan shaders (fossilize_replay)
 LOADED = re.compile(r"ChangeGameState|PRE-LOADING|Hideout|Created physics")
 
 
@@ -47,13 +49,35 @@ def say(msg):
     print(msg, flush=True)
 
 
-def log_tail(path, size=2 << 20):
+def log_mark(path):
+    """Remember the end of a log so polls ignore previous launches even across truncate/replace."""
+    try:
+        with open(path, "rb") as f:
+            stat = os.fstat(f.fileno())
+            f.seek(max(0, stat.st_size - 128))
+            return stat.st_ino, stat.st_size, f.read(min(128, stat.st_size))
+    except FileNotFoundError:
+        return None
+
+
+def log_offset(f, mark):
+    if mark:
+        inode, size, suffix = mark
+        stat = os.fstat(f.fileno())
+        if stat.st_ino == inode and stat.st_size >= size:
+            f.seek(size - len(suffix))
+            if f.read(len(suffix)) == suffix:
+                return size
+    return 0
+
+
+def log_tail(path, size=2 << 20, *, mark=None):
     """The end of console.log. Long on purpose: a heroless pawn in the sandbox can print 64 'OnPostPredictionError ...
     teleporting' lines a second (2026-11-21); a short tail lost the loaded line between two polls and the launch timed
     out on a loaded game."""
     try:
         with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - size))
+            f.seek(max(log_offset(f, mark), os.fstat(f.fileno()).st_size - size))
             return f.read().decode("utf-8", "replace")
     except OSError:
         return ""
@@ -79,26 +103,45 @@ def started_game(t0, need_window):
     return 0
 
 
-def close_after_update(holder, t0):
+def close_after_update(holder, t0, steam_logs_dir=None, steam_marks=None):
     """Steam was asked for the game and is updating it first: wait for the game it starts when it is done, and close it.
     2026-12-25: a launch that left at this point freed the seat, the game came up minutes later as nobody's, and every
-    session after it was refused."""
+    session after it was refused. Once Steam is idle again with no game for IDLE_AFTER_UPDATE, release the seat."""
     import stop_game
     end = time.time() + UPDATE_WAIT
+    idle_since = None
     while time.time() < end:
         if not gamelock.acquire(holder, "launch (Steam is updating the game)", 0, hold=600, say=lambda *_: None):
             say("the seat was taken while Steam updated the game")
-            return
+            return None
         pid = started_game(t0, need_window=False)
         if pid:
             say(f"Steam is done and started the game (pid {pid}): closing it, it runs without mods")
             if gamelock.bind(holder, pid):
                 time.sleep(5)
                 stop_game.main(["--holder", holder, "--no-quit"])   # frees the seat once the game is gone
-            return
+            return None
+        if steam_logs_dir and steam_marks:
+            blocker = steam_blocker(steam_logs_dir, steam_marks)
+            if blocker:
+                code_b, reason = blocker
+                gamelock.release(holder)
+                say(reason)
+                return code_b
+        if gamepaths.steam_busy():
+            idle_since = None
+        else:
+            now = time.time()
+            if idle_since is None:
+                idle_since = now
+            elif now - idle_since >= IDLE_AFTER_UPDATE:
+                say(f"Steam finished updating and started no game within {IDLE_AFTER_UPDATE:.0f}s; freeing seat")
+                gamelock.release(holder)
+                return None
         time.sleep(3)
     say(f"Steam started no game in {UPDATE_WAIT / 60:.0f} minutes; if one comes up later it is this launch's")
     gamelock.release(holder)
+    return None
 
 
 def parse(argv):
@@ -130,6 +173,80 @@ def parse(argv):
     if not re.fullmatch(r"\d+x\d+", o["size"]):
         sys.exit(f"launch: --size wants WIDTHxHEIGHT, got {o['size']!r}")
     return o
+
+
+_STEAM_LOG_FILES = ("connection_log.txt", "cloud_log.txt", "steamui_login.txt", "console_log.txt")
+
+
+def _steam_log_marks():
+    logs_dir = getattr(gamepaths, "steam_logs", lambda: None)()
+    if not logs_dir:
+        return None, {}
+    return logs_dir, {name: log_mark(os.path.join(logs_dir, name)) for name in _STEAM_LOG_FILES}
+
+
+def shader_cache_busy(logs_dir, marks):
+    """True while Steam is compiling Vulkan shaders (fossilize_replay) before starting Deadlock."""
+    if not gameos.WINDOWS and os.path.isdir("/proc"):
+        uid = os.getuid()
+        for entry in os.listdir("/proc"):
+            if not entry.isdecimal():
+                continue
+            try:
+                if os.stat(f"/proc/{entry}").st_uid != uid:
+                    continue
+                with open(f"/proc/{entry}/comm", "r", encoding="utf-8", errors="ignore") as f:
+                    if f.read().strip().startswith("fossilize"):
+                        return True
+            except OSError:
+                continue
+    if logs_dir and marks and "console_log.txt" in marks:
+        tail = log_tail(os.path.join(logs_dir, "console_log.txt"), mark=marks["console_log.txt"])
+        last_shader = tail.rfind("ProcessingShaderCache")
+        if last_shader >= 0:
+            after = tail[last_shader:]
+            if "WaitingGameWindow" not in after and "changed task to Completed" not in after:
+                return True
+    return False
+
+
+_STEAM_WINDOW_CLASSES = {"steam", "steamwebhelper", "sdl_app", "steam_app_0"}
+
+
+def steam_blocker(logs_dir, marks):
+    """Inspect Steam logs (since launch marks) and visible Steam windows for non-timeout blockers.
+    Returns (exit_code, reason) or None. Exit codes: 26=remote session in use, 27=auth required, 28=cloud conflict."""
+    disp = gameos.display()
+    raw_visible = getattr(disp, "visible_windows", lambda: ())() if disp else ()
+    visible = raw_visible if isinstance(raw_visible, (list, tuple)) else ()
+    win_texts = []
+    for title, cls in visible:
+        cls_lower = {c.lower() for c in cls}
+        if not cls_lower or (cls_lower & _STEAM_WINDOW_CLASSES):
+            win_texts.append(f"{title} {' '.join(cls)}".lower())
+    logs_text = ""
+    if logs_dir and marks:
+        logs_text = "\n".join(
+            log_tail(os.path.join(logs_dir, name), mark=mark) for name, mark in marks.items()
+        ).lower()
+    win_joined = "\n".join(win_texts)
+    combined = win_joined + "\n" + logs_text
+    if any(tok in combined for tok in (
+        "already playing", "playingblocked", "alreadyloggedinel", "alreadyloggedinelsewhere",
+        "another computer", "play anyway", "disconnect the other session",
+    )):
+        return 26, "STEAM BUSY: account is already playing or active on another computer; refusing to steal Steam"
+    if any(tok in win_joined for tok in (
+        "sign in to steam", "steam guard", "confirm it's you", "enter the code from your", "steam mobile app",
+    )) or any(tok in logs_text for tok in (
+        "k_eresultinvalidpassword", "accountlogondenied", "clientneeds2fa", "login failed", "not logged in",
+    )):
+        return 27, "STEAM AUTH: Steam sign-in or Steam Guard confirmation is required on this seat"
+    if any(tok in win_joined for tok in (
+        "cloud sync conflict", "cloud conflict", "unable to sync",
+    )) or ("conflict" in logs_text and "pendingcloudsessions" in logs_text):
+        return 28, "STEAM CLOUD: Steam Cloud sync conflict or dialog is blocking the launch"
+    return None
 
 
 def main(argv):
@@ -181,22 +298,37 @@ def main(argv):
         return 4
     w, h = o["size"].lower().split("x")
     args = ["-applaunch", gameos.APP_ID, "-novid", "-console", "-condebug", "-windowed", "-noborder", "-w", w, "-h", h]
-    args += [x for x in o["extra"].split(" ") if x]
+    extra_tokens = [x for x in o["extra"].split(" ") if x]
+    if os.environ.get("MAGICIAN_RENDERER", "").strip().lower() == "vulkan" and "-vulkan" not in extra_tokens:
+        args.append("-vulkan")
+    args += extra_tokens
+    mark = log_mark(log)
+    steam_logs_dir, steam_marks = _steam_log_marks()
     t0 = time.time()
     gameos.spawn(steam + args)
     if o["update"]:
         say(f"Steam has been asked for the game ({' and '.join(busy)}): waiting until it is through")
-        close_after_update(holder, t0)
+        blocker_rc = close_after_update(holder, t0, steam_logs_dir, steam_marks)
+        if blocker_rc:
+            return blocker_rc
         busy = gamepaths.steam_busy()
         say(steam_says(busy) if busy else "UPDATED: now `magician install`, then `magician patchday`")
         return 5 if busy else 0
     t = 0
+    shader_t = 0
+    shader_noted = False
     while t < o["timeout"]:
         time.sleep(3)
-        t += 3
+        if shader_t < SHADER_WAIT and not gameos.game_pids() and shader_cache_busy(steam_logs_dir, steam_marks):
+            shader_t += 3
+            if not shader_noted:
+                say("Steam is compiling Vulkan shaders; pausing launch timeout")
+                shader_noted = True
+        else:
+            t += 3
         gamelock.acquire(holder, "launch", launching=True, say=lambda *_: None)   # ours to the end, if the caller has gone
         # only this launch counts: the previous session's console.log can still hold a matching line
-        if os.path.isfile(log) and os.path.getmtime(log) > t0 and LOADED.search(log_tail(log)):
+        if LOADED.search(log_tail(log, mark=mark)):
             pid = started_game(t0, need_window=True)
             if pid:
                 # bind the game this launch started to the seat: from here on only this holder drives it, and only it
@@ -207,9 +339,18 @@ def main(argv):
                     return 3
                 say(f"LAUNCHED after {t}s (pid {pid})")
                 return 0
+        if t >= 6 and t % 6 == 0 and not gameos.game_pids():
+            blocker = steam_blocker(steam_logs_dir, steam_marks)
+            if blocker:
+                code_b, reason = blocker
+                gamelock.release(holder)
+                say(reason)
+                return code_b
         if t % 30 == 0 and not gameos.game_pids() and (busy := gamepaths.steam_busy()):
             say(steam_says(busy))
-            close_after_update(holder, t0)
+            blocker_rc = close_after_update(holder, t0, steam_logs_dir, steam_marks)
+            if blocker_rc:
+                return blocker_rc
             say("STEAM FIRST: Steam had to update or verify the game before it started. Install again, then launch.")
             return 5
     # A game this launch started but that never reached the menu is still ours: bind it and keep the seat, so its
@@ -219,6 +360,12 @@ def main(argv):
         gamelock.bind(holder, pid)
         say(f"TIMEOUT waiting for the game (pid {pid} started: stop it with stop_game.py --holder {holder})")
         return 1
+    blocker = steam_blocker(steam_logs_dir, steam_marks)
+    if blocker:
+        code_b, reason = blocker
+        gamelock.release(holder)
+        say(reason)
+        return code_b
     gamelock.release(holder)
     say("TIMEOUT waiting for the game")
     return 1

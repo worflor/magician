@@ -19,6 +19,7 @@ The config file is MAGICIAN_CONFIG, else %APPDATA%/magician/config.txt on Window
 prints the path, or exits 2 with the reason on stderr. Standard library only.
 """
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -91,25 +92,164 @@ def _steam_roots():
             if _env(var):
                 roots.append(os.path.join(_env(var), "Steam"))
     elif _env("HOME"):
+        steam_home = _env("MAGICIAN_STEAM_HOME") or config("steam_home")
+        if steam_home:
+            roots.append(os.path.expanduser(steam_home))
         for rel in (".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam",
                     "snap/steam/common/.local/share/Steam"):
             roots.append(os.path.join(_env("HOME"), rel))
     return roots
 
 
+def _libraries(steam):
+    yield steam
+    try:
+        with open(os.path.join(steam, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
+            yield from library_paths(f.read())
+    except OSError:
+        pass
+
+
 def _steam_game():
     for s in _steam_roots():
-        libs = [s]
-        try:
-            with open(os.path.join(s, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as f:
-                libs += library_paths(f.read())
-        except OSError:
-            pass
-        for lib in libs:
+        for lib in _libraries(s):
             g = _game_folder(os.path.join(lib, "steamapps", "common", "Deadlock"))
             if g:
                 return g
     return None
+
+
+def steam_root():
+    """The Steam root directory owning Deadlock (or holding Steam logs/login state), else None."""
+    g = try_game()
+    if g:
+        steamapps = next((p for p in Path(g).resolve().parents if p.name.lower() == "steamapps"), None)
+        if steamapps is not None:
+            for s in _steam_roots():
+                if os.path.isdir(s) and any((Path(lib) / "steamapps").resolve() == steamapps for lib in _libraries(s) if os.path.isdir(lib)):
+                    return s
+    for s in _steam_roots():
+        if os.path.isdir(os.path.join(s, "logs")) or os.path.isfile(os.path.join(s, "config", "loginusers.vdf")):
+            return s
+    return None
+
+
+def steam_logs():
+    """Path to Steam's `logs/` directory, or None when absent."""
+    root = steam_root()
+    if not root:
+        return None
+    logs = os.path.join(root, "logs")
+    return logs if os.path.isdir(logs) else None
+
+
+def active_steam_user(steam=None):
+    """Parse Steam's config/loginusers.vdf safely and return the active/most-recent user dict, or None."""
+    root = steam or steam_root()
+    if not root:
+        return None
+    path = os.path.join(root, "config", "loginusers.vdf")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None
+    tokens = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r\n":
+            i += 1
+        elif ch in "{}":
+            tokens.append(ch)
+            i += 1
+        elif ch == '"':
+            i += 1
+            buf = []
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n:
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            i += 1
+            tokens.append(("str", "".join(buf)))
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl + 1
+        else:
+            j = i
+            while j < n and text[j] not in " \t\r\n{}":
+                j += 1
+            tokens.append(("str", text[i:j]))
+            i = j
+    users = {}
+    stack = []
+    pending_key = None
+    for tok in tokens:
+        if tok == "{":
+            if pending_key is not None:
+                node = {}
+                if stack and isinstance(stack[-1][1], dict):
+                    stack[-1][1][pending_key] = node
+                stack.append((pending_key, node))
+                pending_key = None
+        elif tok == "}":
+            pending_key = None
+            if stack:
+                key, node = stack.pop()
+                if not stack and key.lower() == "users":
+                    users = node
+        else:
+            val = tok[1]
+            if pending_key is None:
+                pending_key = val
+            else:
+                if stack and isinstance(stack[-1][1], dict):
+                    stack[-1][1][pending_key.lower()] = val
+                pending_key = None
+    best = None
+    for sid, props in users.items():
+        if not isinstance(props, dict) or not sid.isdigit():
+            continue
+        most_recent = props.get("mostrecent") == "1"
+        try:
+            ts = int(props.get("timestamp", "0"))
+        except ValueError:
+            ts = 0
+        cand = {
+            "steam_id": sid,
+            "account_name": props.get("accountname", ""),
+            "persona_name": props.get("personaname", ""),
+            "most_recent": most_recent,
+            "allow_auto_login": props.get("allowautologin") == "1",
+            "timestamp": ts,
+        }
+        key_rank = (1 if most_recent else 0, ts)
+        if best is None or key_rank > best[0]:
+            best = (key_rank, cand)
+    return best[1] if best else None
+
+
+def steam_keys(game_dir):
+    """Local bindings for the Steam account that last launched this copy of the game."""
+    if not game_dir:
+        return
+    steamapps = next((p for p in Path(game_dir).resolve().parents if p.name.lower() == "steamapps"), None)
+    if steamapps is None:
+        return
+    try:
+        manifest = (steamapps / "appmanifest_1422450.acf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    owner = re.search(r'(?im)^\s*"LastOwner"\s+"(\d{1,20})"', manifest)
+    if not owner or not int(owner[1]):
+        return
+    account_id = str(int(owner[1]) & 0xffffffff)
+    for steam in _steam_roots():
+        if any((Path(lib) / "steamapps").resolve() == steamapps for lib in _libraries(steam)):
+            yield Path(steam) / "userdata" / account_id / "1422450" / "local" / "cfg" / "user_keys_0_slot0.vcfg"
 
 
 def game():
@@ -152,7 +292,7 @@ def build():
 
 
 # appmanifest_1422450.acf's StateFlags: what Steam does before it will start the game again
-STEAM_BUSY = {2: "an update waiting", 32: "files missing", 128: "files corrupt", 256: "an update running", 1024: "an update started"}
+STEAM_BUSY = {2: "an update waiting", 32: "files missing", 128: "files corrupt", 256: "an update running", 512: "an update paused", 1024: "an update started"}
 
 
 def steam_busy(manifest=None):
@@ -161,12 +301,18 @@ def steam_busy(manifest=None):
     renamed to .vtex_c, seen on 6916): Steam then verifies the whole install and puts its own gameinfo.gi back, which
     turns every mod off until the next `magician install`."""
     try:
-        path = manifest or os.path.join(game(), "..", "..", "..", "appmanifest_1422450.acf")
+        path = manifest or os.path.join(os.path.realpath(game()), "..", "..", "..", "appmanifest_1422450.acf")
         with open(path, encoding="utf-8", errors="replace") as f:
             m = re.search(r'"StateFlags"\s+"(\d+)"', f.read())
     except (OSError, LookupError):
         return []
-    return [w for bit, w in STEAM_BUSY.items() if m and int(m[1]) & bit]
+    if not m:
+        return []
+    flags = int(m[1])
+    reasons = [w for bit, w in STEAM_BUSY.items() if flags & bit]
+    if not (flags & 4) and not reasons:
+        reasons.append("not fully installed")
+    return reasons
 
 
 def console_log():

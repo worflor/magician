@@ -18,6 +18,7 @@ Key names are console.py's (`a`..`z`, `0`..`9`, `enter`, `space`, `grave`, `f1`.
 are 1 left, 2 right, 3 middle, 4 and 5 the side buttons. Standard library only.
 """
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -352,6 +353,25 @@ class _Win:
         return [k for k in names if k in self._VK and self.user32.GetAsyncKeyState(self._VK[k]) & 0x8000]
 
     # windows
+    def visible_windows(self):
+        """List visible top-level windows as (title, [class_name]) pairs."""
+        u, ct = self.user32, self.ct
+        found = []
+
+        def cb(hwnd, _):
+            if u.IsWindowVisible(hwnd):
+                n = u.GetWindowTextLengthW(hwnd)
+                buf = ct.create_unicode_buffer(n + 1)
+                u.GetWindowTextW(hwnd, buf, n + 1)
+                cls = ct.create_unicode_buffer(256)
+                u.GetClassNameW(hwnd, cls, 256)
+                if buf.value or cls.value:
+                    found.append((buf.value, [cls.value] if cls.value else []))
+            return True
+
+        u.EnumWindows(self.WNDENUMPROC(cb), 0)
+        return found
+
     def find_window(self, title_part="Deadlock"):
         u, ct = self.user32, self.ct
         found = []
@@ -464,10 +484,57 @@ KEYSYM = {"esc": "Escape", "-": "minus", "=": "equal", "backspace": "BackSpace",
 GAME_WINDOW_CLASSES = (f"steam_app_{APP_ID}", GAME_EXE)
 
 
+def _x11_client_pid(xres, display):
+    """Ask the X server via XRes 1.2 for the host PID of the client that owns a window."""
+    if xres is None or not hasattr(xres, "XResQueryClientIds"):
+        return None
+    import ctypes as ct
+
+    class Spec(ct.Structure):
+        _fields_ = [("client", ct.c_ulong), ("mask", ct.c_uint)]
+
+    class Value(ct.Structure):
+        _fields_ = [("spec", Spec), ("length", ct.c_long), ("value", ct.c_void_p)]
+
+    version = xres.XResQueryVersion
+    version.argtypes = [ct.c_void_p, ct.POINTER(ct.c_int), ct.POINTER(ct.c_int)]
+    version.restype = ct.c_int
+    major, minor = ct.c_int(), ct.c_int()
+    if not version(display, ct.byref(major), ct.byref(minor)) or (major.value, minor.value) < (1, 2):
+        return None
+
+    values = ct.POINTER(Value)
+    query = xres.XResQueryClientIds
+    query.argtypes = [ct.c_void_p, ct.c_long, ct.POINTER(Spec), ct.POINTER(ct.c_long), ct.POINTER(values)]
+    query.restype = ct.c_int
+    get_pid = xres.XResGetClientPid
+    get_pid.argtypes = [ct.POINTER(Value)]
+    get_pid.restype = ct.c_int
+    destroy = xres.XResClientIdsDestroy
+    destroy.argtypes = [ct.c_long, values]
+    destroy.restype = None
+
+    def lookup(window):
+        pid_mask = 1 << 1  # XRES_CLIENT_ID_PID_MASK
+        spec, count, ids = Spec(window, pid_mask), ct.c_long(), values()
+        if query(display, 1, ct.byref(spec), ct.byref(count), ct.byref(ids)) != 0:
+            return 0
+        try:
+            for i in range(count.value):
+                pid = get_pid(ct.byref(ids[i]))
+                if pid > 0:
+                    return pid
+            return 0
+        finally:
+            destroy(count, ids)
+
+    return lookup
+
+
 class _X11:
     name = "x11 (XTest, XGetImage)"
 
-    def __init__(self, x11, xtst):
+    def __init__(self, x11, xtst, xres=None):
         import ctypes as ct
         self.ct = ct
         self.x, self.xt = x11, xtst
@@ -518,13 +585,15 @@ class _X11:
         if not xtst.XTestQueryExtension(self.d, ct.byref(a), ct.byref(b), ct.byref(c), ct.byref(e)):
             raise OSError("the X server has no XTEST extension, so keys can't be sent")
         self.root = x11.XDefaultRootWindow(self.d)
+        self._client_pid = _x11_client_pid(xres, self.d)
         self._atoms = {}
         # One connection, used from several threads (takes.py moves the mouse on one while the frozen-hero watch grabs
         # on another): every call holds the lock, on top of XInitThreads
         import threading
         self._lock = threading.RLock()
-        for n in ("find_window", "window_pid", "foreground", "in_front", "bring_forward", "describe", "client_rect",
-                  "desktop_rect", "grab", "key", "keys", "button", "mouse_move", "wheel", "keys_down"):
+        for n in ("find_window", "visible_windows", "window_pid", "foreground", "in_front", "bring_forward",
+                  "describe", "client_rect", "desktop_rect", "grab", "key", "keys", "button", "mouse_move", "wheel",
+                  "keys_down"):
             setattr(self, n, self._locked(getattr(self, n)))
 
     def _locked(self, f):
@@ -626,7 +695,25 @@ class _X11:
                 return w
         return None
 
+    def visible_windows(self):
+        """List viewable top-level X11 windows as (title, [wm_class...]) pairs."""
+        out = []
+        seen = set()
+        for w in self._candidates():
+            if w in seen or not self._viewable(w):
+                continue
+            seen.add(w)
+            t, c = self.title(w), self.wm_class(w)
+            if t or c:
+                out.append((t, c))
+        return out
+
     def window_pid(self, w):
+        # Flatpak and Proton can write a sandbox-local PID to _NET_WM_PID; query host PID via XRes first.
+        if w and self._client_pid is not None:
+            pid = self._client_pid(w)
+            if pid:
+                return pid
         v = self._longs(w, "_NET_WM_PID") if w else []
         return v[0] if v else 0
 
@@ -810,7 +897,7 @@ def _load_x11():
         return None, "libXtst is not installed, so keys can't be sent (libxtst6 on Debian and Ubuntu)"
     x11.XInitThreads()   # before any other Xlib call
     try:
-        return _X11(x11, xtst), None
+        return _X11(x11, xtst, lib("XRes", "libXRes.so.1")), None
     except OSError as e:
         return None, str(e)
 
@@ -856,7 +943,7 @@ def steam_command():
     import shutil
     explicit = gamepaths._env("MAGICIAN_STEAM") or gamepaths.config("steam")
     if explicit:
-        return explicit.split() if not os.path.exists(explicit) else [explicit]
+        return shlex.split(explicit) if not os.path.exists(explicit) else [explicit]
     if WINDOWS:
         try:
             import winreg

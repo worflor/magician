@@ -109,6 +109,20 @@ class Sheets(unittest.TestCase):
             import shutil
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_frame_has_detail_rejects_solid_black_frames(self):
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        try:
+            solid = os.path.join(d, "solid.png")
+            varied = os.path.join(d, "varied.png")
+            capture.write_png(solid, 16, 16, b"\x00\x00\x00\xff" * (16 * 16))
+            capture.write_png(varied, 16, 16, frame(16, 16, 1))
+            self.assertFalse(capture.frame_has_detail(solid))
+            self.assertTrue(capture.frame_has_detail(varied))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

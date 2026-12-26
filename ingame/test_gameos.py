@@ -173,6 +173,7 @@ class X11(unittest.TestCase):
         w = self.g.find_window()
         self.assertEqual(w, self.win)
         self.assertEqual(self.g.window_pid(w), os.getpid())
+        self.assertTrue(any("harness test window" in title for title, _cls in self.g.visible_windows()))
         self.assertIn("harness test window", self.g.describe(w))
         x, y, width, height = self.g.client_rect(w)
         self.assertEqual((width, height), (self.W, self.H))

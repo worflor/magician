@@ -312,8 +312,11 @@ pub fn cmd_check(args: &[String]) -> R {
     let drift_from = proven_before(&artifact_history, &build).or_else(|| if reprove { binding.last() } else { None });
     match drift_from {
         // nothing is wrong here, there is only nothing yet to compare: the proof line above carries the warning
-        None if reprove => items.push(Item { what: "drift", state: "skip", text: "nothing to compare yet: drift starts from the first build these bytes are proven on".into(), json: jsonout::Obj::new().str("state", "unproven").build() }),
-        None => items.push(Item { what: "drift", state: "ok", text: format!("proven on {build}, the installed build"), json: jsonout::Obj::new().str("state", "current").str("from", &build).str("to", &build).build() }),
+        None if reprove => items.push(Item { what: "drift", state: "skip", text: "nothing to compare yet: drift starts from the first build these bytes are proven on".into(), json: jsonout::Obj::new().str("state", "unproven").str("text", "nothing to compare yet: drift starts from the first build these bytes are proven on").build() }),
+        None => {
+            let msg = format!("proven on {build}, the installed build");
+            items.push(Item { what: "drift", state: "ok", text: msg.clone(), json: jsonout::Obj::new().str("state", "current").str("from", &build).str("to", &build).str("text", &msg).build() });
+        }
         Some(from) => {
             if !default_baseline_path(&build).exists() {
                 auto_capture(&game, &installed_baseline(&game.path)?);
@@ -324,13 +327,19 @@ pub fn cmd_check(args: &[String]) -> R {
             drop(hint);
             let here = !reprove;
             match r {
-                Err(e) if here => items.push(Item {
-                    what: "drift",
-                    state: "ok",
-                    text: format!("proven on {build}, the installed build; whether anything broke since {from}, the build these bytes were proven on before, was not compared: {e}"),
-                    json: jsonout::Obj::new().str("state", "current").str("from", from).str("to", &build).bool("proven_here", true).str("compared", "unknown").str("why", &e).build(),
-                }),
-                Err(e) => items.push(Item { what: "drift", state: "skip", text: format!("not compared from {from}: {e}"), json: jsonout::Obj::new().str("state", "unknown").str("from", from).str("to", &build).str("why", &e).build() }),
+                Err(e) if here => {
+                    let msg = format!("proven on {build}, the installed build; whether anything broke since {from}, the build these bytes were proven on before, was not compared: {e}");
+                    items.push(Item {
+                        what: "drift",
+                        state: "ok",
+                        text: msg.clone(),
+                        json: jsonout::Obj::new().str("state", "current").str("from", from).str("to", &build).bool("proven_here", true).str("compared", "unknown").str("why", &e).str("text", &msg).build(),
+                    });
+                }
+                Err(e) => {
+                    let msg = format!("not compared from {from}: {e}");
+                    items.push(Item { what: "drift", state: "skip", text: msg.clone(), json: jsonout::Obj::new().str("state", "unknown").str("from", from).str("to", &build).str("why", &e).str("text", &msg).build() });
+                }
                 Ok(md) => {
                     let (bad, changed, deps) = (md.bad(), md.changed(), md.dependencies());
                     let compared = md.state();
@@ -355,8 +364,8 @@ pub fn cmd_check(args: &[String]) -> R {
                     items.push(Item {
                         what: "drift",
                         state: match state { "broken" => "broken", "re-prove" => "warn", _ => "ok" },
-                        text,
-                        json: j.int("problems", bad as i64).int("changed", changed as i64).int("rig", md.rig() as i64).int("dependencies", deps as i64).build(),
+                        text: text.clone(),
+                        json: j.int("problems", bad as i64).int("changed", changed as i64).int("rig", md.rig() as i64).int("dependencies", deps as i64).str("text", &text).build(),
                     });
                 }
             }

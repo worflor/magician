@@ -253,6 +253,19 @@ class Turntable(unittest.TestCase):
         self.assertAlmostEqual(places[1][1], 0.0, places=6)
         self.assertAlmostEqual(places[1][2], 100.0, places=6)   # counter-clockwise
 
+    def test_panel_visible_reads_busy_title_bar_and_rejects_missing_frame(self):
+        w, h = 1920, 1080
+        px = bytearray(w * h * 4)
+        self.assertFalse(C.panel_visible(px, w, h))
+        for yy in range(120, 600, 10):
+            off = (yy * w + 20) * 4
+            px[off:off + 3] = b"\x36\x36\x36"
+        self.assertFalse(C.panel_visible(px, w, h))
+        for xx in range(150, 850, 40):
+            off = (28 * w + xx) * 4
+            px[off:off + 3] = b"\x34\x34\x34"
+        self.assertTrue(C.panel_visible(px, w, h))
+
 
 if __name__ == "__main__":
     unittest.main()

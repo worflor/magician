@@ -298,6 +298,15 @@ def place(canvas, ox, oy, w, h, iw, ih, rows):
             line[(ox + xx) * 3:(ox + xx) * 3 + 3] = src[p:p + 3]
 
 
+def frame_has_detail(path):
+    """True when `path` decoded to a non-empty RGB image with more than one solid pixel color."""
+    w, h, rows = read_png_rgb(path)
+    if not w or not h or not rows:
+        return False
+    solid = rows[0][:3] * w
+    return any(row != solid for row in rows)
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] and a[0] in ("--help", "-h", "help"):

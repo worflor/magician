@@ -70,16 +70,24 @@ def bound_console_key(vcfg_text):
 
 
 def console_key():
-    """The key that toggles the console on this machine: MAGICIAN_CONSOLE_KEY, else the player's own bind in
-    citadel/cfg/user_keys_0_slot0.vcfg, else grave (the game's default)."""
-    if os.environ.get("MAGICIAN_CONSOLE_KEY", "").strip():
-        return os.environ["MAGICIAN_CONSOLE_KEY"].strip().lower()
-    try:
-        with open(os.path.join(gamepaths.try_game(), "citadel", "cfg", "user_keys_0_slot0.vcfg"), encoding="utf-8",
-                  errors="replace") as f:
-            return bound_console_key(f.read()) or "grave"
-    except OSError:
-        return "grave"
+    """An explicit override, then the active install's Steam bindings, the game config, or grave."""
+    explicit = os.environ.get("MAGICIAN_CONSOLE_KEY", "").strip()
+    if explicit:
+        return explicit.lower()
+    game = gamepaths.try_game()
+    steam_keys = getattr(gamepaths, "steam_keys", lambda _game: ())
+    candidates = [*steam_keys(game)]
+    if game:
+        candidates.append(os.path.join(game, "citadel", "cfg", "user_keys_0_slot0.vcfg"))
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                key = bound_console_key(f.read())
+        except OSError:
+            continue
+        if key:
+            return key
+    return "grave"
 
 
 class FocusLost(RuntimeError):
@@ -352,6 +360,17 @@ def wait_log(text, timeout, offset):
     return False
 
 
+def wait_for_map(mark, timeout=300):
+    """Wait until console.log after `mark` records the match entering GameInProgress."""
+    import launch
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if "ChangeGameState: GameInProgress" in launch.log_tail(LOG, mark=mark):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 # Letters no game action is bound to, by default (cfg/citadel_keys.lst, 6909) or in the binds of the player this was
 # measured on (H is bound there): a probe typed while the console is not taking input then does nothing in the game.
 # On 6909 the old token (`magician_probe_<pid>_<t>`) went to the game once: its `p` paused it, its `b` opened the
@@ -503,19 +522,32 @@ def console_open():
     hwnd = find_window()
     x, y, w, h = client_rect(hwnd)
     px = grab(x, y, w, h, hwnd)
+    return panel_visible(px, w, h)
+
+
+def panel_visible(px, w, h):
     # positions measured at 1920x1080; Panorama scales the console with the window height (a larger window: the
     # cinema kit's supersampling), so the probe points scale with it
     sc = h / 1080.0
     rows = [int(yy * sc) for yy in range(120, 600, 10)]
     fx = int(round(20 * sc))
     frame = sum(1 for yy in rows if px[(yy * w + fx) * 4:(yy * w + fx) * 4 + 3] == b"\x36\x36\x36")
+    if frame < 40:
+        return False
+    # A busy console can fill every sampled body column with text; its dark grey title bar stays above the log.
+    title_y = int(28 * sc)
+    title_points = [int(xx * sc) for xx in range(150, 850, 40) if int(xx * sc) < w]
+    if len(title_points) >= 6 and sum(
+        px[(title_y * w + xx) * 4:(title_y * w + xx) * 4 + 3] == b"\x34\x34\x34" for xx in title_points
+    ) >= len(title_points) * 0.85:
+        return True
     # the fill is counted per column and the three clearest columns are kept: a console full of long spam lines (the
     # sandbox's prediction-error flood, the renderer's error-texture lines) puts text under any fixed column, and an
     # open console then read as closed (2026-11-20: "console would not open" with the console on screen)
     cols = sorted((sum(1 for yy in rows if px[(yy * w + xx) * 4:(yy * w + xx) * 4 + 3] == b"###")
                    for xx in (int(v * sc) for v in range(300, 1000, 20))), reverse=True)
     fill = sum(cols[:3])
-    return frame >= 40 and fill >= 60
+    return fill >= 60
 
 
 def ui_blockers():

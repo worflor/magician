@@ -563,6 +563,8 @@ def _up(st, o, mod):
     st["build"] = gamepaths.build()
     w, h = (o.get("size") or "1920x1080").lower().split("x")
     st["launched_at"] = time.time()
+    import launch
+    mark = launch.log_mark(gamepaths.console_log())
     save(st)
     say("launching " + " ".join(extra))
     r = tool("launch.py", "--holder", holder, "--timeout", o.get("timeout", 900), "--size", f"{w}x{h}",
@@ -580,16 +582,22 @@ def _up(st, o, mod):
         undone = kept_back(st) if st.get("restore") or st.get("added") else ""
         raise Stop(5, "a game this session did not start is running" + undone
                    + (f"; once it is closed, run `down --out {st['out']}`" if undone else ""))
+    lock = gamelock.read()
+    st["game_pid"] = lock.get("game_pid") if lock and lock.get("holder") == holder else None
+    save(st)
+    if r.returncode == 26:
+        raise Stop(26, "Steam account is active on another computer")
+    if r.returncode == 27:
+        raise Stop(27, "Steam sign-in or Steam Guard is required")
+    if r.returncode == 28:
+        raise Stop(28, "Steam Cloud sync conflict or dialog blocked launch")
     if r.returncode != 0:
         raise Stop(1, f"launch failed (rc {r.returncode})")
-    lock = gamelock.read()
-    st["game_pid"] = lock.get("game_pid") if lock else None
-    save(st)
     ours(st)
     same_as_filmed(st)
     import console as C
     if game_map:
-        if not C.wait_log("ChangeGameState: GameInProgress", 300, 0):
+        if not C.wait_for_map(mark):
             raise Stop(1, "the map never reached GameInProgress")
         time.sleep(3)
     con = C.Console(st["key"])
@@ -835,9 +843,17 @@ def down_state(st):
         shutil.copy2(gamepaths.console_log(), os.path.join(st["out"], "console_full.log"))
     except OSError:
         pass
-    members = [load(m) for m in st.get("members", [])]
+    members = []
+    for m in st.get("members", []):
+        try:
+            members.append(load(m))
+        except (OSError, Stop, ValueError):
+            say(f"note: could not load member session {m} during hand-back")
     if members:
-        split_log(st, members)
+        try:
+            split_log(st, members)
+        except (OSError, Stop, ValueError) as e:
+            say(f"note: could not split member logs during hand-back ({e})")
     if not gamelock.acquire(holder, "session hand-back", 0, hold=600, say=say):
         raise Stop(9, "the seat was taken during the hand-back")
     if gamelock.game_running():

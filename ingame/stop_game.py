@@ -97,8 +97,9 @@ def main(argv):
         for p, _s in left:
             gameos.terminate(p)
         gameos.wait_exit(left, 15)
-        if not o["force"]:
-            hold(holder)
+        if not o["force"] and not hold(holder):
+            say(f"stopping aborted: the seat is no longer '{holder}''s")
+            return 3
     if any(gameos.process_alive(p, s) for p, s in targets):
         say(f"deadlock.exe is still running: the seat stays held by '{holder}'")
         return 1

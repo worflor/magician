@@ -130,6 +130,12 @@ def read(path=None):
     st = d.get("game_started")
     if st is not None and (isinstance(st, bool) or not isinstance(st, (int, float)) or st != st or abs(st) == float("inf")):
         return None
+    owner_pid = d.get("pid")
+    if owner_pid is not None and (isinstance(owner_pid, bool) or not isinstance(owner_pid, int) or owner_pid <= 0):
+        return None
+    owner_st = d.get("pid_started")
+    if owner_st is not None and (isinstance(owner_st, bool) or not isinstance(owner_st, (int, float)) or owner_st != owner_st or abs(owner_st) == float("inf")):
+        return None
     return d
 
 
@@ -182,12 +188,17 @@ def _write(path, lock):
     """Written beside the lock and moved into place, so nobody ever reads half of one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(lock, f)
     try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(lock, f)
+            f.flush()
+            os.fsync(f.fileno())
         _patiently(lambda: os.replace(tmp, path))
-    except OSError:
-        os.remove(tmp)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         raise
 
 
