@@ -150,7 +150,7 @@ pub mod tests {
     pub const DATA: usize = 0x4000;
 
     impl Dll {
-        pub fn new() -> Dll {
+        pub fn start() -> Dll {
             let mut d = Dll { mem: Block::new(BASE_AT, 0x20000), at: BASE_AT + DATA, module: 0, records: HashMap::new(), next_record: BASE_AT + 0x100 };
             d.module = d.string("server");
             d
@@ -210,7 +210,7 @@ pub mod tests {
 
     #[test]
     fn fields_are_found_by_name_through_the_bases() {
-        let mut d = Dll::new();
+        let mut d = Dll::start();
         d.class("CEntityInstance", 0x30, None, &[("m_pEntity", "CEntityIdentity*", 0x10)]);
         d.class("CBaseEntity", 0x400, Some("CEntityInstance"), &[("m_iHealth", "int32", 0x2D0)]);
         d.class("CPawn", 0x800, Some("CBaseEntity"), &[]);
@@ -224,7 +224,7 @@ pub mod tests {
 
     #[test]
     fn an_objects_class_is_the_one_its_function_table_names() {
-        let mut d = Dll::new();
+        let mut d = Dll::start();
         let t = d.table("CGameEntitySystem");
         let o = d.alloc(16);
         d.mem.put_u64(o, t);

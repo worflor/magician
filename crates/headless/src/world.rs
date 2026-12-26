@@ -281,7 +281,7 @@ pub mod tests {
 
     /// A little world: entity 0 is the world, entity 3 a pawn with a component and two abilities (4 and 5).
     pub fn world() -> (Dll, World) {
-        let mut d = Dll::new();
+        let mut d = Dll::start();
         d.class("CEntityIdentity", 0x70, None, &[("m_name", "CUtlSymbolLarge", 0x18), ("m_designerName", "CUtlSymbolLarge", 0x20)]);
         d.class("CEntityInstance", 0x30, None, &[("m_pEntity", "CEntityIdentity*", 0x10)]);
         d.class("CBody", 0x40, None, &[]);
