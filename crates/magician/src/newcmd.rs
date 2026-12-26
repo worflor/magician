@@ -336,7 +336,7 @@ mod tests {
             slug: "lash-skin".into(),
             name: "Lash Skin".into(),
             author: author.map(String::from),
-            hero: Hero { key: "hero_lash".into(), name: "Lash".into(), model: "models/heroes_wip/lash/lash.vmdl".into(), playable: true },
+            hero: Hero { key: "hero_lash".into(), name: "Lash".into(), model: "models/heroes_wip/lash/lash.vmdl".into(), playable: true, id: 31, weapon: String::new(), melee: String::new(), abilities: vec![] },
             short: "lash".into(),
             skeleton: Some("models/heroes_wip/lash/lash.vnmskel".into()),
         }

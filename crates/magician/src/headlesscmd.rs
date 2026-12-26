@@ -4,6 +4,7 @@
 //! the game's own files are as they were, and remove the folder. The process that does this owns the server: they are
 //! in one job, so the server ends with it however it ends, and what it leaves on the disk is cleared by the next
 //! headless command. `up` is a `run` with no window that stays; `send`, `status` and `down` talk to it through files.
+//! `check` is two runs of one script, with a mod's paks and without, and what the mod changed (`headlesscheck`).
 // Where there is no server to run (Linux), only the refusals and the file side of this are reached.
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -22,11 +23,12 @@ pub fn cmd_headless(args: &[String]) -> R {
     match args.first().map(String::as_str) {
         Some("run") => run(rest, &root),
         Some("up") => up(rest, &root),
+        Some("check") => check(rest, &root),
         Some("send") => send(rest, &root),
         Some("status") => status(&root),
         Some("down") => down(rest, &root),
-        Some(o) => Err(Stop::Usage(format!("headless run, up, send, status or down, not {o:?}"))),
-        None => Err(Stop::Usage("headless run, up, send, status or down (`magician help headless`)".into())),
+        Some(o) => Err(Stop::Usage(format!("headless run, up, check, send, status or down, not {o:?}"))),
+        None => Err(Stop::Usage("headless run, up, check, send, status or down (`magician help headless`)".into())),
     }
 }
 
@@ -165,6 +167,10 @@ fn up(_: &[String], _: &Path) -> R {
     Err(Stop::Refused(NEEDS_WINDOWS.into()))
 }
 #[cfg(not(windows))]
+fn check(_: &[String], _: &Path) -> R {
+    Err(Stop::Refused(NEEDS_WINDOWS.into()))
+}
+#[cfg(not(windows))]
 pub fn host(_: &str) -> ExitCode {
     ExitCode::from(crate::cli::REFUSED)
 }
@@ -172,7 +178,7 @@ pub fn host(_: &str) -> ExitCode {
 #[cfg(windows)]
 pub use here::host;
 #[cfg(windows)]
-use here::{run, up};
+use here::{check, run, up};
 
 #[cfg(windows)]
 mod here {
@@ -215,9 +221,22 @@ mod here {
     }
 
     fn plan(args: &[String], root: &Path) -> Result<Plan, Stop> {
+        let paks: Vec<PathBuf> = values(args, "--pak").into_iter().map(PathBuf::from).collect();
+        let out = match flag(args, "--out") {
+            Some(d) => std::path::absolute(&d).map_err(|e| format!("{d}: {e}"))?,
+            None => a_run(root),
+        };
+        plan_with(args, paks, commands(args)?, values(args, "--set"), out)
+    }
+
+    /// A new folder for a run's files.
+    fn a_run(root: &Path) -> PathBuf {
+        root.join("runs").join(format!("{}-{}", crate::lock::now_secs(), std::process::id()))
+    }
+
+    fn plan_with(args: &[String], paks: Vec<PathBuf>, commands: Vec<String>, extra: Vec<String>, out: PathBuf) -> Result<Plan, Stop> {
         let game = crate::paths::game(flag(args, "--game"))?.path;
         let build = crate::game_build(&game)?;
-        let paks: Vec<PathBuf> = values(args, "--pak").into_iter().map(PathBuf::from).collect();
         for p in &paks {
             let bytes = std::fs::File::open(p).and_then(|mut f| {
                 let mut b = [0; 4];
@@ -229,17 +248,13 @@ mod here {
                 Err(e) => return Err(Stop::Usage(format!("{}: {e}", p.display()))),
             }
         }
-        let out = match flag(args, "--out") {
-            Some(d) => std::path::absolute(&d).map_err(|e| format!("{d}: {e}"))?,
-            None => root.join("runs").join(format!("{}-{}", crate::lock::now_secs(), std::process::id())),
-        };
         Ok(Plan {
             game,
             build,
             map: flag(args, "--map").unwrap_or_else(|| "new_player_basics".into()),
             paks,
-            commands: commands(args)?,
-            extra: values(args, "--set"),
+            commands,
+            extra,
             limit: Duration::from_secs(number(args, "--limit", 600)?.max(1)),
             realtime: args.iter().any(|a| a == "--realtime"),
             stay: args.iter().any(|a| a == "--stay"),
@@ -417,6 +432,136 @@ mod here {
         let text = String::from_utf8_lossy(&std::fs::read(console).unwrap_or_default()).into_owned();
         let line = text.lines().rfind(|l| l.contains("FATAL ERROR") || l.starts_with("magician-headless:")).or_else(|| text.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("it said nothing");
         format!("the server ended by itself (exit {}): {}", code.map_or("?".into(), |c| c.to_string()), line.trim())
+    }
+
+    /// The mod to check: its paks, what to call it, and the hero it is for.
+    fn subject(args: &[String], game: &Path) -> Result<(Vec<PathBuf>, String, crate::heroes::Hero), Stop> {
+        use crate::modctx::ModCtx;
+        let pos = positional(args);
+        let is_pak = |p: &str| p.to_ascii_lowercase().ends_with(".vpk");
+        let mut paks: Vec<PathBuf> = values(args, "--pak").iter().chain(pos.iter().copied().filter(|p| is_pak(p))).map(PathBuf::from).collect();
+        let place = flag(args, "--mod").or_else(|| pos.iter().find(|p| !is_pak(p)).map(|p| p.to_string()));
+        let ctx = match place {
+            Some(p) => Some(ModCtx::load(Path::new(&p), "given")?),
+            None if paks.is_empty() => Some(ModCtx::discover_checked()?.ok_or_else(|| Stop::Usage("headless check <mod folder | mod.toml | pak>... [--hero NAME]: there is no mod.toml in this folder or above it".into()))?),
+            None => None,
+        };
+        let heroes = crate::heroes::Heroes::from_game(game)?;
+        if let (Some(c), true) = (&ctx, paks.is_empty()) {
+            paks = c.paks(Some(game)).into_iter().map(|f| f.path).collect();
+            if paks.is_empty() {
+                return Err(Stop::Usage(format!("{} has no pak beside its mod.toml and none installed: give one (`magician headless check <pak>`)", c.label())));
+            }
+        }
+        let name = ctx.as_ref().map_or_else(|| paks.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>().join(", "), ModCtx::label);
+        let hero = match flag(args, "--hero").or_else(|| ctx.as_ref().and_then(ModCtx::hero)) {
+            Some(h) => heroes.resolve(&h)?.clone(),
+            None => {
+                let mut files = Vec::new();
+                for p in &paks {
+                    files.extend(vpk::Vpk::open(p).map_err(|e| format!("{}: {e}", p.display()))?.entries.into_iter().map(|e| e.path));
+                }
+                heroes.infer(files.iter().map(String::as_str)).filter(|i| i.clear()).ok_or_else(|| Stop::Usage(format!("{name} doesn't say which hero it is for: add --hero NAME")))?.hero
+            }
+        };
+        if hero.id == 0 || hero.weapon.is_empty() || hero.melee.is_empty() || hero.abilities.is_empty() {
+            return Err(Stop::Usage(format!("{} has no number, gun or abilities in heroes.vdata, so the sandbox can't make one", hero.label())));
+        }
+        Ok((paks, name, hero))
+    }
+
+    pub fn check(args: &[String], root: &Path) -> R {
+        use crate::headlesscheck as hc;
+        let game = crate::paths::game(flag(args, "--game"))?.path;
+        let (paks, name, hero) = subject(args, &game)?;
+        let out = match flag(args, "--out") {
+            Some(d) => std::path::absolute(&d).map_err(|e| format!("{d}: {e}"))?,
+            None => a_run(root),
+        };
+        if out.parent().is_some_and(|p| p == root.join("runs")) {
+            seat::prune_runs(&root.join("runs"), KEEP_RUNS);
+        }
+        let plan = |paks: Vec<PathBuf>, side: &str| {
+            let extra = hc::settings(&hero).into_iter().chain(values(args, "--set")).collect();
+            plan_with(args, paks, hc::script(&hero), extra, out.join(side))
+        };
+        let (own, with) = (plan(Vec::new(), "game")?, plan(paks.clone(), "mod")?);
+        let t0 = Instant::now();
+        // both at once when there is room, which also gives them the same machine to run on
+        sweep(root);
+        let (a, b) = if seat::taken(root).len() + 2 <= own.max {
+            std::thread::scope(|s| {
+                let other = s.spawn(|| supervise(&with, root));
+                (supervise(&own, root), other.join().unwrap_or_else(|_| Err(Stop::Broken("the mod's run stopped unexpectedly".into()))))
+            })
+        } else {
+            (supervise(&own, root), supervise(&with, root))
+        };
+        let (a, b) = (a?, b?);
+        let text = |o: &Outcome, f: &str| String::from_utf8_lossy(&std::fs::read(o.out.join(f)).unwrap_or_default()).into_owned();
+        if let Some(t) = &a.trouble {
+            return Err(Stop::Broken(format!("the game's own server didn't get through the scene, so there is nothing to compare the mod with: {t} ({})", a.out.display())));
+        }
+        let hook = text(&a, headless::HOOK);
+        if hook != "ok" {
+            return Err(Stop::Broken(format!("this build's update loop isn't hooked ({hook}), so what the heroes do can't be read; `magician headless run --pak ...` still says whether the server starts with the mod")));
+        }
+        let (ra, rb) = (hc::read(&text(&a, headless::TICKS))?, hc::read(&text(&b, headless::TICKS))?);
+        let mut had = text(&a, CONSOLE);
+        let mut new = hc::new_complaints(&had, &text(&b, CONSOLE));
+        let mut beside = hc::compare(&ra, &rb);
+        // before anything is called the mod's, the game plays its own scene again: what it doesn't repeat is chance
+        if b.trouble.is_none() && (!new.is_empty() || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1)) {
+            let c = supervise(&plan(Vec::new(), "game-again")?, root)?;
+            if c.trouble.is_none() {
+                had += &text(&c, CONSOLE);
+                new = hc::new_complaints(&had, &text(&b, CONSOLE));
+                hc::settle(&mut beside, &hc::compare(&ra, &hc::read(&text(&c, headless::TICKS))?));
+            }
+        }
+        let list = |s: &std::collections::BTreeSet<String>| s.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+        // a hero that got no model, or another one, has none of the mod's
+        let model = (ra.models != rb.models).then(|| format!("the heroes' model is {:?} with the mod and {:?} without", list(&rb.models), list(&ra.models)));
+        let graph = (ra.graphs != rb.graphs).then(|| format!("the heroes' animation graph is {:?} with the mod and {:?} without", list(&rb.graphs), list(&ra.graphs)));
+        let changed = beside.iter().filter(|c| c.changed > 0).count();
+        let ok = b.trouble.is_none() && new.is_empty() && model.is_none() && graph.is_none() && changed == 0;
+
+        say!("{name} on build {}: {} on {}, {} ticks with the mod and without, in {:.1} s", own.build, hero.label(), own.map, ra.ticks, t0.elapsed().as_secs_f64());
+        match &b.trouble {
+            Some(t) => say!("  loads      NO: {t}"),
+            None => say!("  loads      yes"),
+        }
+        say!("  model      {}", model.as_deref().unwrap_or(&list(&rb.models)));
+        say!("  graph      {}", graph.as_deref().unwrap_or(&list(&rb.graphs)));
+        say!("  complaints {}", if new.is_empty() { format!("none the game's own run hasn't ({} it has)", hc::complaints(&had).len()) } else { format!("{} the game's own run hasn't:", new.len()) });
+        for l in new.iter().take(20) {
+            say!("             {l}");
+        }
+        if new.len() > 20 {
+            say!("             and {} more in {}", new.len() - 20, b.out.join(CONSOLE).display());
+        }
+        for c in &beside {
+            let poses = match c.poses {
+                (s, n) if s == n => "poses the same".to_string(),
+                _ if c.chance => "the game itself doesn't repeat this exactly".to_string(),
+                (s, n) => format!("{s} of {n} poses the same"),
+            };
+            let what = if c.did.is_empty() { "nothing, with the mod or without" } else { &c.did };
+            match &c.first {
+                None => say!("  {:<34} as the game's own: {what}; {poses}", c.cue),
+                Some(f) => say!("  {:<34} CHANGED in {} places ({poses}), first {f}", c.cue, c.changed),
+            }
+        }
+        say!("  not seen   {}", hc::UNSEEN);
+        say!("  records    {}", out.display());
+        if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {
+            use crate::jsonout::{arr, Obj};
+            let q = |s: &str| headless::world::quote(s);
+            let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
+            let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
+            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).str("not_seen", hc::UNSEEN).str("run", &out.to_string_lossy()).build());
+        }
+        Ok(ExitCode::from(if ok { 0 } else { crate::cli::BROKEN }))
     }
 
     pub fn up(args: &[String], root: &Path) -> R {

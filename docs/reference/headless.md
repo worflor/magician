@@ -9,6 +9,7 @@ A server draws nothing and plays nothing. **Materials, colours, particles, sound
 ## Using it
 
 ```
+magician headless check <mod folder>                   # what the mod changes for the game's own server
 magician headless run status 'echo done'               # up, two console commands, down again
 magician headless run --script commands.txt --pak pak10_dir.vpk --out logs/
 magician headless up --pak pak10_dir.vpk               # leave one running: prints its seat and its folder
@@ -31,6 +32,26 @@ A run's folder (`--out`, else `<headless>/runs/<time>`, the last 10 kept) holds:
 
 Exit codes: 0 it did as asked, 1 the server died, had to be ended or its script failed, 2 usage, 3 refused (no free seat, or Steam is updating the game).
 
+## Checking a mod
+
+`magician headless check <mod folder | pak>... [--hero NAME]` plays one scene twice at once, with the mod and without, and says what is different. From inside a mod's folder it needs nothing after the verb. The hero is the `mod.toml`'s, else the one the pak's files point at.
+
+The scene is the sandbox map with its four targets made that hero. They are told to shoot until they have reloaded, swing light and heavy, jump, and use each of the four abilities. The check reports:
+
+- **loads**: the server came up with the paks and played the scene to its end.
+- **model**, **graph**: what the hero's model and animation graph resolved to, and whether they are the ones it has without the mod.
+- **complaints**: warnings and errors in the console that the game's own run hasn't. A model, graph or clip that is missing or can't be read is one of these.
+- **each action**: shots, reload, swings, casts, channel and cooldown, on the same ticks as the game's own or not. The first difference is named, with both ticks.
+- **poses**: at how many ticks the animation graph plays the same clips, as far in and blended the same way. A mod may change this on purpose (a clip of another length), so it is told and not judged.
+
+Exit 0 when nothing but poses differs, 1 when something does. `--json` gives `magician.headless-check/1`.
+
+**Why it can be exact.** The first of the four heroes stands still, and does the same on every tick of every run: twelve runs of twelve on build 6965, eight without a mod and four with one. One of the others walks about and bumps into the rest, and those differ from run to run with no mod at all, so they aren't judged. If something does differ, the game's own scene is played once more first, and what the game doesn't repeat isn't put on the mod.
+
+**What it catches.** The four released skins it was first run on (two for Lash, one each for Venator and Viscous) are clean; Venator's light melee shows 216 of 290 poses the same, because the skin has its own punch. Two copies of a skin broken on purpose are not: with its model's bytes spoiled the hero has no animation graph, no pose and five missing attachments, and with one clip spoiled the engine names that clip.
+
+**What it leaves open.** A bot uses an ability as it stands: one that needs a target or a place (Lash's grapple) isn't cast, and the report says it did nothing with the mod or without. A pose that is the same says the same clips ran, not that the mod's versions of them look right. And everything under "What a server can't see" is still to be seen in the game.
+
 ## Scripts and the record
 
 Between two ticks nothing of the game is running. The server hands that moment over once a tick: what the tick changed is written down, then the script goes on. A script is console commands, one a tick, and lines that begin with `@`:
@@ -39,13 +60,14 @@ Between two ticks nothing of the game is running. The server hands that moment o
 |---|---|
 | `@wait 64`, `@wait 2s` | Let that many ticks, or seconds of game time, pass (64 ticks are a second) |
 | `@watch <who> <field>...` | Record these fields from now on |
+| `@at 10s` | Go on when the game's own clock is there, and fail if it is past it: two runs that begin together this way stay together |
 | `@until <who> <field> <op> <value> [ticks]` | Go on when it is so (`<` `>` `=` `!=`; a number, `true`, `false`, `null`), or fail after that long (10 s) |
 | `@mark <words>` | A note in the record at this tick |
 | `@step 8` | Let 8 ticks pass, then stand still until there is another line |
 | `@entities` | List every entity in the record |
 | `@fields <class>` | List the fields of a class, and their types |
 
-`<who>` is an entity's class (`CCitadelPlayerPawn`), what it is spawned as (`player`, `citadel_ability_lash_ultimate`), its name (`hero_lash`), its index (`#206`) or `*`. A field is a path of the game's own names, through pointers, handles and lists: `m_iHealth`, `m_CCitadelAbilityComponent.m_vecAbilities[0].m_flCooldownEnd`.
+`<who>` is an entity's class (`CCitadelPlayerPawn`), what it is spawned as (`player`, `citadel_ability_lash_ultimate`), its name (`hero_lash`), its index (`#206`) or `*`. A field is a path of the game's own names, through pointers, handles and lists: `m_iHealth`, `m_CCitadelAbilityComponent.m_vecAbilities[0].m_flCooldownEnd`. `pose` is a field too: what the animation graph is playing, as text that is the same when the pose is. The server only makes one while SourceTV is on (`--set 'tv_enable 1' --set 'tv_delay 0' --set 'tv_snapshotrate 64'`).
 
 `ticks.jsonl` has one JSON object a line, each with its `tick`. A field is written when it changes, so a reader keeps the last value:
 
@@ -82,7 +104,7 @@ Three servers run at once by default (`--seats N`). Each needs about 1 GB of mem
 
 ## How fast it runs
 
-The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. `--realtime` turns this off. A sandbox server with four heroes makes about 300 ticks a second on a desktop processor with nothing else to do, 4 to 5 times real time, and less when it is shared.
+The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. A sandbox server with four heroes makes about 300 ticks a second on a desktop processor with nothing else to do, 4 to 5 times real time, and less when it is shared.
 
 ## After a game update
 

@@ -41,6 +41,8 @@ pub trait Lines {
 enum Waiting {
     /// Until this tick.
     Tick(u64),
+    /// Until the game's clock is at this many ticks.
+    Clock(u64, String),
     /// Until this tick, then stand still for the next line.
     Hold(u64),
     Until { who: String, path: String, test: Test, value: f64, from: u64, limit: u64, line: String },
@@ -72,6 +74,11 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
         Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0 }
     }
 
+    /// Ticks since the map was up.
+    pub fn ticks(&self) -> u64 {
+        self.tick
+    }
+
     /// A tick has ended. `Err` is a script that can't go on; its reason is in the record too.
     pub fn tick(&mut self, mem: &dyn Memory) -> Result<(), String> {
         if let (0, Ok(w)) = (self.tick, &mut self.world) {
@@ -89,7 +96,7 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
             let why = self.world.as_ref().err().map_or(String::new(), |e| format!(",\"why\":{}", quote(e)));
             self.write(&format!("\"schema\":\"magician.headless-ticks/1\",\"world\":{}{why}", self.world.is_ok()));
         }
-        let wants = !self.watches.is_empty() || matches!(self.waiting, Some(Waiting::Until { .. }));
+        let wants = !self.watches.is_empty() || matches!(self.waiting, Some(Waiting::Until { .. } | Waiting::Clock(..)));
         let now = match &mut self.world {
             Ok(w) if wants => w.entities(mem),
             _ => Vec::new(),
@@ -143,8 +150,8 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
             if paths.is_empty() {
                 continue;
             }
-            // an index used again is another entity
-            if self.last.get(&e.index).is_none_or(|(k, _)| k.object != e.object || k.kind != e.kind) {
+            // an index used again is another entity; one that has got its name is told again
+            if self.last.get(&e.index).is_none_or(|(k, _)| k != e) {
                 self.last.insert(e.index, (e.clone(), BTreeMap::new()));
                 new.push(format!("\"{}\":{{\"class\":{},\"kind\":{},\"name\":{}}}", e.index, quote(&e.class), quote(&e.kind), quote(&e.name)));
             }
@@ -205,6 +212,17 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                         continue;
                     }
                 }
+                Some(Waiting::Clock(t, line)) => {
+                    let now = self.time(mem, now).map_or(0.0, |t| (t * script::RATE as f32).round()) as u64;
+                    if now < t {
+                        self.waiting = Some(Waiting::Clock(t, line));
+                        return Ok(());
+                    }
+                    // two runs that are to begin at the same moment must not begin whenever they can
+                    if now > t {
+                        return self.fail(format!("{line}: the game's clock is past that already ({:.2} s)", now as f64 / script::RATE as f64));
+                    }
+                }
                 Some(Waiting::Until { who, path, test, value, from, limit, line }) => {
                     let mut met = false;
                     if let Ok(w) = &mut self.world {
@@ -234,7 +252,7 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                 Ok(l) => l,
                 Err(why) => return self.fail(why),
             };
-            let needs_world = matches!(line, Line::Until { .. } | Line::Watch { .. } | Line::Entities | Line::Fields(_));
+            let needs_world = matches!(line, Line::Until { .. } | Line::At(_) | Line::Watch { .. } | Line::Entities | Line::Fields(_));
             if let (true, Err(why)) = (needs_world, &self.world) {
                 let why = format!("{text}: the entities can't be read on this build: {why}");
                 return self.fail(why);
@@ -251,6 +269,10 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                     return Ok(());
                 }
                 Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick + n)),
+                Line::At(t) => {
+                    self.waiting = Some(Waiting::Clock(t, text));
+                    return Ok(());
+                }
                 Line::Step(n) => self.waiting = Some(Waiting::Hold(self.tick + n)),
                 Line::Mark(m) => self.write(&format!("\"mark\":{}", quote(&m))),
                 Line::Watch { who, paths } => self.watches.push((who, paths)),
@@ -361,8 +383,8 @@ mod tests {
             r.d.tick(&m.mem).unwrap();
         }
         assert_eq!(r.record()[1..], [
-            "{\"tick\":2,\"time\":null,\"new\":{\"3\":{\"class\":\"CPawn\",\"kind\":\"player\",\"name\":\"\"}},\"set\":{\"3\":{\"m_iHealth\":600,\"m_vecAbilities[1].m_flCooldownEnd\":12.5}}}",
-            "{\"tick\":3,\"time\":null,\"set\":{\"3\":{\"m_iHealth\":588}}}",
+            "{\"tick\":2,\"time\":0,\"new\":{\"3\":{\"class\":\"CPawn\",\"kind\":\"player\",\"name\":\"\"}},\"set\":{\"3\":{\"m_iHealth\":600,\"m_vecAbilities[1].m_flCooldownEnd\":12.5}}}",
+            "{\"tick\":3,\"time\":0,\"set\":{\"3\":{\"m_iHealth\":588}}}",
         ]);
     }
 
@@ -378,6 +400,22 @@ mod tests {
         assert_eq!(e, "@until player m_iHealth < 5 3: not so after 3 ticks");
         assert!(r.record().last().unwrap().contains("\"error\""));
         assert!(r.d.tick(&m.mem).is_ok(), "the server goes on");
+    }
+
+    #[test]
+    fn at_goes_on_when_the_games_clock_is_there_and_fails_past_it() {
+        let (mut m, w) = world();
+        let mut r = rig(&["@at 10s\nnow\n@at 5s"], Ok(w));
+        r.d.tick(&m.mem).unwrap();
+        let clock = r.d.world.as_mut().unwrap().entities(&m.mem)[2].object + 0x38;
+        m.mem.put_u32(clock, 9.98f32.to_bits());
+        r.d.tick(&m.mem).unwrap();
+        assert!(r.typed.0.borrow().0.is_empty());
+        m.mem.put_u32(clock, 10f32.to_bits());
+        r.d.tick(&m.mem).unwrap();
+        assert_eq!(r.typed.0.borrow().0, ["now"]);
+        r.d.tick(&m.mem).unwrap();
+        assert_eq!(r.d.tick(&m.mem).unwrap_err(), "@at 5s: the game's clock is past that already (10.00 s)");
     }
 
     #[test]

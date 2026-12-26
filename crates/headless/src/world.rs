@@ -159,9 +159,10 @@ impl World {
                     self.known.remove(&index);
                     continue;
                 }
-                // an index and an address are used again; the kind settles whether it is the same entity
+                // an index and an address are used again; the kind settles whether it is the same entity. A pawn is named
+                // after its hero only once it has one.
                 let text = |o: usize| mem.ptr(chunk + at + o).and_then(|p| mem.text(p, 128)).unwrap_or_default();
-                let known = self.known.get(&index).filter(|e| e.object == object && e.kind == text(self.kind_at));
+                let known = self.known.get(&index).filter(|e| e.object == object && e.kind == text(self.kind_at) && (!e.name.is_empty() || text(self.name_at).is_empty()));
                 let e = match known {
                     Some(e) => e.clone(),
                     None => Entity { index, object, class: class_of(mem, object).unwrap_or_default(), kind: text(self.kind_at), name: text(self.name_at) },
@@ -179,9 +180,27 @@ impl World {
         mem.ptr(mem.ptr(self.chunks_at + 8 * (i / CHUNK))? + (i % CHUNK) * self.identity)
     }
 
-    /// Read a field of an entity. `Err` says which name of the path isn't there; `Ok(None)` is a path that leads
+    /// What an entity's animation graph is playing: the recipe the server would send to a client, which holds the shape
+    /// of the blend, its clips by number, how far each is and how much it weighs. The same text is the same pose; what the
+    /// numbers in it mean is the engine's own. There is one only while something is there to send it to (SourceTV).
+    fn pose(&mut self, mem: &dyn Memory, e: &Entity) -> Result<Option<Value>, String> {
+        const AT: &str = "m_CBodyComponent.m_animationController.m_";
+        let Some(Value::Int(slot)) = self.read(mem, e, &format!("{AT}nSerializePoseRecipeAG2ActiveSlot"))? else { return Ok(None) };
+        let shape = self.read(mem, e, &format!("{AT}SerializePoseRecipeAG2Slots[{slot}].m_topology"))?;
+        let now = self.read(mem, e, &format!("{AT}SerializePoseRecipeAG2Dynamic"))?;
+        Ok(match (shape, now) {
+            // it opens with the tick it was made at, which is no part of the pose
+            (Some(Value::Text(s)), Some(Value::Text(n))) if n.len() > 8 => Some(Value::Text(format!("{s}:{}", n[8..].trim_end_matches('0')))),
+            _ => None,
+        })
+    }
+
+    /// Read a field of an entity, or its `pose`. `Err` says which name of the path isn't there; `Ok(None)` is a path that leads
     /// nowhere at the moment (a null pointer, an empty list).
     pub fn read(&mut self, mem: &dyn Memory, e: &Entity, path: &str) -> Result<Option<Value>, String> {
+        if path == "pose" {
+            return self.pose(mem, e);
+        }
         let key = (e.class.clone(), path.to_string());
         let route = match self.routes.get(&key) {
             Some(r) => r.clone()?,
@@ -268,6 +287,14 @@ fn decode(mem: &dyn Memory, at: usize, kind: &str) -> Option<Value> {
         "float32" | "GameTime_t" | "CNetworkedQuantizedFloat" => mem.f32(at).map(Value::Num),
         "Vector" | "QAngle" | "VectorWS" | "CNetworkVelocityVector" | "CNetworkOriginCellCoordQuantizedVector" => Some(Value::Vector([mem.f32(at)?, mem.f32(at + 4)?, mem.f32(at + 8)?])),
         "CUtlSymbolLarge" | "CUtlString" | "CGlobalSymbol" => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |p| mem.text(p, 300))?)),
+        "ResourceId_t" => Some(Value::Text(format!("{:016x}", mem.u64(at)?))),
+        // a loaded file, by its name: the handle's entry, the name's entry, the name
+        k if k.starts_with("CStrongHandle") => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |entry| mem.text(mem.ptr(mem.ptr(entry + 8)?)?, 300))?)),
+        // bytes, as the digits of each
+        k if k == "CUtlBinaryBlock" || (k.contains("Vector") && k.contains("< uint8 >")) => {
+            let mut b = vec![0; mem.u32(at).filter(|n| *n < 1 << 16)? as usize];
+            (b.is_empty() || mem.read(mem.ptr(at + 8)?, &mut b)).then(|| Value::Text(b.iter().map(|b| format!("{b:02x}")).collect()))
+        }
         k if k.starts_with("CHandle") => mem.u32(at).map(|h| Value::Entity((h != u32::MAX).then_some((h & INDEX) as usize))),
         k if k.contains("Vector") && k.contains('<') => mem.u32(at).filter(|n| *n < 1 << 20).map(Value::Count),
         _ => None,
@@ -285,9 +312,11 @@ pub mod tests {
         d.class("CEntityIdentity", 0x70, None, &[("m_name", "CUtlSymbolLarge", 0x18), ("m_designerName", "CUtlSymbolLarge", 0x20)]);
         d.class("CEntityInstance", 0x30, None, &[("m_pEntity", "CEntityIdentity*", 0x10)]);
         d.class("CBody", 0x40, None, &[]);
-        d.class("CBodyGraph", 0x80, Some("CBody"), &[("m_model", "CUtlSymbolLarge", 0x48)]);
-        d.class("CAbility", 0x60, Some("CEntityInstance"), &[("m_flCooldownEnd", "GameTime_t", 0x30)]);
-        d.class("CPawn", 0x100, Some("CEntityInstance"), &[("m_iHealth", "int32", 0x30), ("m_pBody", "CBody*", 0x38), ("m_vecAbilities", "CNetworkUtlVectorBase< CHandle< CAbility > >", 0x40), ("m_vOrigin", "Vector", 0x58), ("m_eOdd", "EOdd_t", 0x64)]);
+        d.class("CBodyGraph", 0x80, Some("CBody"), &[("m_model", "CUtlSymbolLarge", 0x48), ("m_animationController", "CController", 0x50)]);
+        d.class("CController", 0x30, None, &[("m_nSerializePoseRecipeAG2ActiveSlot", "uint32", 0), ("m_SerializePoseRecipeAG2Slots", "CUtlVectorEmbeddedNetworkVar< Slot_t >", 8), ("m_SerializePoseRecipeAG2Dynamic", "CNetworkUtlVectorBase< uint8 >", 0x18)]);
+        d.class("Slot_t", 0x18, None, &[("m_topology", "CUtlBinaryBlock", 8)]);
+        d.class("CAbility", 0x60, Some("CEntityInstance"), &[("m_flCooldownEnd", "GameTime_t", 0x30), ("m_flSimulationTime", "float32", 0x38)]);
+        d.class("CPawn", 0x100, Some("CEntityInstance"), &[("m_iHealth", "int32", 0x30), ("m_pBody", "CBody*", 0x38), ("m_CBodyComponent", "CBody*", 0x68), ("m_vecAbilities", "CNetworkUtlVectorBase< CHandle< CAbility > >", 0x40), ("m_vOrigin", "Vector", 0x58), ("m_eOdd", "EOdd_t", 0x64)]);
         let chunk = d.alloc(CHUNK * 0x70);
         let spawn = |d: &mut Dll, i: usize, class: &str, kind: &str, size: usize| {
             let (t, o, k) = (d.table(class), d.alloc(size), d.string(kind));
@@ -307,6 +336,19 @@ pub mod tests {
         d.mem.put_u64(body, t);
         d.mem.put_u64(body + 0x48, model);
         d.mem.put_u64(pawn + 0x38, body);
+        d.mem.put_u64(pawn + 0x68, body);
+        // the second of its two poses is the one it is in
+        let (slots, shape, times) = (d.alloc(0x30), d.alloc(8), d.alloc(8));
+        d.mem.put_u32(body + 0x50, 1);
+        d.mem.put_u32(body + 0x58, 2);
+        d.mem.put_u64(body + 0x60, slots);
+        d.mem.put_u32(slots + 0x18 + 8, 4);
+        d.mem.put_u64(slots + 0x18 + 16, shape);
+        d.mem.put_u32(shape, 0x0403_0201);
+        d.mem.put_u32(body + 0x68, 8);
+        d.mem.put_u64(body + 0x70, times);
+        d.mem.put_u32(times, 326);
+        d.mem.put_u32(times + 4, 0x0000_10ab);
         let list = d.alloc(8);
         d.mem.put_u32(list, 4 | 7 << 15);
         d.mem.put_u32(list + 4, 5 | 9 << 15);
@@ -347,6 +389,29 @@ pub mod tests {
         assert_eq!(get("m_eOdd"), Ok(None), "a type that isn't known is no value");
         assert_eq!(get("m_iMana").unwrap_err(), "CPawn has no m_iMana on this build");
         assert!(get("m_iHealth[0]").is_err());
+    }
+
+    #[test]
+    fn a_pose_is_the_shape_in_use_and_its_times_without_the_tick_they_were_made_at() {
+        let (mut d, mut w) = world();
+        let pawn = w.entities(&d.mem)[1].clone();
+        assert_eq!(w.read(&d.mem, &pawn, "pose"), Ok(Some(Value::Text("01020304:ab1".into()))));
+        let times = d.mem.ptr(d.mem.ptr(pawn.object + 0x68).unwrap() + 0x70).unwrap();
+        d.mem.put_u32(times, 327);
+        assert_eq!(w.read(&d.mem, &pawn, "pose"), Ok(Some(Value::Text("01020304:ab1".into()))), "a later tick, the same pose");
+        d.mem.put_u32(times + 4, 0x0000_10ac);
+        assert_ne!(w.read(&d.mem, &pawn, "pose"), Ok(Some(Value::Text("01020304:ab1".into()))));
+        let ability = w.entities(&d.mem)[2].clone();
+        assert!(w.read(&d.mem, &ability, "pose").is_err(), "it has no body to pose");
+    }
+
+    #[test]
+    fn a_name_that_comes_late_is_read() {
+        let (mut d, mut w) = world();
+        assert_eq!(w.entities(&d.mem)[1].name, "");
+        let (name, entry) = (d.string("hero_lash"), d.mem.ptr(w.entities(&d.mem)[1].object + 0x10).unwrap());
+        d.mem.put_u64(entry + 0x18, name);
+        assert_eq!(w.entities(&d.mem)[1].name, "hero_lash");
     }
 
     #[test]

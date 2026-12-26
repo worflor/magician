@@ -53,6 +53,7 @@ mod doctor;
 mod frontdoor;
 mod gamefiles;
 mod gameinfo;
+mod headlesscheck;
 mod headlesscmd;
 mod heroes;
 mod initcmd;
@@ -395,6 +396,14 @@ Every other command:
                                                 updating the game (one that is running then ends itself). Windows only.
                                                 What a server can't show: materials, colours, particles, sound and
                                                 flicker; a run says nothing about how a mod looks
+  magician headless check [<mod folder | mod.toml | pak>...] [--hero NAME] [--pak FILE]... [--map NAME] [--seats N]
+                          [--limit SECONDS] [--out DIR] [--json]
+                                                what a mod changes for the game's own server: the same scene with the
+                                                mod and without, both at once, where the hero shoots, reloads, swings,
+                                                jumps and uses each ability. Does it load, do the hero's model and
+                                                animation graph resolve, what does the console complain of that it
+                                                doesn't without the mod, and does every action fall on the ticks it did.
+                                                Exit 1 when something differs, never on how it looks: a server can't see
   magician headless up [the options of run]     the same server, left running on its own: up when this returns, gone after
                                                 `down` or --limit; `send <seat> '<command>'... [--script FILE]` types into its
                                                 console, `status [--json]` lists what is running, `down [<seat> | --all]`

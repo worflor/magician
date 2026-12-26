@@ -92,6 +92,14 @@ magician witness <pak> --log <dir>/console_witness.txt --vanilla <vanilla dir>/c
 ```
 Each finding comes back confirmed (the game said it), contradicted, not reached (with what would reach it), a frame's (look at the frames it names) or a file fact, then the game's complaints no finding predicted. `--force` installs a pak lint refuses, only for that look; say that you used it. `magician rules` shows each rule's record on this build.
 
+**Before an in-game pass, without the game** (Windows; takes no seat, needs no Steam):
+
+```
+magician headless check <mod folder> --json   # magician.headless-check/1: does it load, new console errors, and did any shot, reload, swing or cast move
+```
+
+Exit 1 is a real difference from the game's own server: fix it before spending a pass. Exit 0 is never a proof, and says nothing about how the mod looks: materials, colours, particles, sounds and flicker are the client's.
+
 **Build, release, install** (only when asked to ship or test in game; check the seat first, rule 3):
 ```
 magician release <addon> --hero <hero>   # compile with the CSDK, one pak, lint, grade, release-report.txt

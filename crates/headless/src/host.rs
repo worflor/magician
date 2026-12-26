@@ -111,8 +111,8 @@ thread_local! {
 }
 static TICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The top of the update loop: a tick has ended and the next has not begun.
-fn on_tick() {
+/// The top of the update loop: a tick has ended and the next has not begun. Returns the ticks since the map was up.
+fn on_tick() -> u64 {
     TICKED.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut d, errors) = match HOOK_AT.take() {
         Some(Hook::Running(d, e)) => (d, e),
@@ -120,12 +120,14 @@ fn on_tick() {
             let (d, e) = make();
             (Box::new(d), e)
         }
-        None => return,
+        None => return u64::MAX,
     };
     if let Err(why) = d.tick(&Own) {
         let _ = std::fs::write(&errors, why);
     }
+    let ticks = d.ticks();
     HOOK_AT.set(Some(Hook::Running(d, errors)));
+    ticks
 }
 
 /// The entities, through the engine's resource service and the server's own class tables.
@@ -398,6 +400,9 @@ mod clock {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
+    /// Ticks of a map that go by in real time: two seconds.
+    const SETTLE: u64 = 128;
+
     static MAIN: AtomicU32 = AtomicU32::new(0);
     static FAST: AtomicBool = AtomicBool::new(false);
     static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -438,11 +443,14 @@ mod clock {
     }
     extern "C" fn nano_sleep(n: u64) {
         let main = win::this_thread() == MAIN.load(Relaxed);
-        if main {
-            on_tick();
-        }
-        if !main || !FAST.load(Relaxed) {
+        let ticks = if main { on_tick() } else { 0 };
+        let fast = FAST.load(Relaxed);
+        // A map's heroes come when their files are read, which takes real time however fast the game's clock goes. Its
+        // first ticks therefore keep to the wall, so that they come on the same tick every time.
+        if !main || !fast || (1..=SETTLE).contains(&ticks) {
             unsafe { std::mem::transmute::<usize, extern "C" fn(u64)>(REAL[3].load(Relaxed))(n) };
+        }
+        if !main || !fast {
             return;
         }
         if !RUNNING.load(Relaxed) {

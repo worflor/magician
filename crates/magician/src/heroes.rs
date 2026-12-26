@@ -19,6 +19,13 @@ pub struct Hero {
     pub model: String,
     /// Neither disabled nor in development: a hero someone can pick.
     pub playable: bool,
+    /// `m_HeroID`, the number the game's commands name it by; 0 when it has none.
+    pub id: i64,
+    /// Its gun and its fists, by the names their entities get (`citadel_weapon_lash_set`, `ability_melee_lash`).
+    pub weapon: String,
+    pub melee: String,
+    /// What its four ability slots hold, in order (`citadel_ability_lash_down_strike`).
+    pub abilities: Vec<String>,
 }
 
 impl Hero {
@@ -94,12 +101,17 @@ impl Heroes {
             if !key.starts_with("hero_") || key == "hero_base" || !matches!(h, Value::Object(_)) {
                 continue;
             }
+            let slot = |s: &str| h.get("m_mapBoundAbilities").and_then(|m| m.get(&format!("ESlot_{s}"))).and_then(Value::as_str).map(String::from);
             let flag = |k: &str| h.get(k).and_then(Value::as_bool).unwrap_or(false);
             list.push(Hero {
                 key: key.clone(),
                 name: names.get(key).cloned().unwrap_or_else(|| key.trim_start_matches("hero_").to_string()),
                 model: h.get("m_strModelName").and_then(Value::as_str).map(norm).unwrap_or_default(),
                 playable: !flag("m_bDisabled") && !flag("m_bInDevelopment"),
+                id: h.get("m_HeroID").and_then(Value::as_f64).map_or(0, |n| n as i64),
+                weapon: slot("Weapon_Primary").unwrap_or_default(),
+                melee: slot("Weapon_Melee").unwrap_or_default(),
+                abilities: (1..=4).filter_map(|n| slot(&format!("Signature_{n}"))).collect(),
             });
         }
         Heroes { list }
@@ -230,7 +242,7 @@ pub(crate) mod tests {
     pub const VDATA: &str = r#"{
         generic_data_type = "CitadelHeroData_t"
         hero_base = { m_bDisabled = false }
-        hero_lash = { m_bDisabled = false m_bInDevelopment = false m_strModelName = "models/heroes_wip/lash/lash.vmdl" }
+        hero_lash = { m_HeroID = 31 m_mapBoundAbilities = { ESlot_Weapon_Primary = "citadel_weapon_lash_set" ESlot_Signature_1 = "slam" ESlot_Signature_2 = "grapple" } m_bDisabled = false m_bInDevelopment = false m_strModelName = "models/heroes_wip/lash/lash.vmdl" }
         hero_skyrunner = { m_bDisabled = true m_bInDevelopment = true m_strModelName = "models/heroes_wip/lash/lash.vmdl" }
         hero_ghost = { m_bDisabled = false m_strModelName = "models/heroes_wip/geist/geist.vmdl" }
         hero_magician = { m_strModelName = "models/heroes_staging/magician_v2/magician.vmdl" }
@@ -245,6 +257,7 @@ pub(crate) mod tests {
     fn a_hero_is_named_the_way_a_person_names_it() {
         let h = table();
         assert_eq!(h.list.len(), 4, "hero_base and generic_data_type are not heroes");
+        assert_eq!(h.resolve("lash").map(|x| (x.id, x.abilities.clone())), Ok((31, vec!["slam".to_string(), "grapple".to_string()])));
         for arg in ["lash", "hero_lash", "Lash", "LASH", "models/heroes_wip/lash/lash.vmdl", "models\\heroes_wip\\lash\\lash.vmdl_c"] {
             assert_eq!(h.resolve(arg).map(|x| x.key.as_str()), Ok("hero_lash"), "{arg}");
         }

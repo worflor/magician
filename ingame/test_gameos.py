@@ -33,6 +33,8 @@ class Processes(unittest.TestCase):
         self.assertFalse(gameos.is_game_process("vim", "vim\0notes/deadlock.exe\0"))
         self.assertFalse(gameos.is_game_process("bash", "bash\0-c\0echo\0deadlock.exe"))
         self.assertFalse(gameos.is_game_process("steam", "/usr/bin/steam\0"))
+        # `magician headless` runs the game's server in a process of its own: it takes no seat and must not be stopped
+        self.assertFalse(gameos.is_game_process("magician-headless.exe", "C:\\seats\\0\\game\\bin\\win64\\magician-headless.exe\0--headless-host\0C:\\runs\\host.txt\0"))
 
     def test_this_process_has_a_start_time_and_a_reused_number_is_not_it(self):
         me = gameos.process_started(os.getpid())

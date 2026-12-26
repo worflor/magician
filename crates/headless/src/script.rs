@@ -3,6 +3,7 @@
 //! ```text
 //! citadel_bot_shoot 1                      a console command, one a tick
 //! @wait 64                                 let 64 ticks pass (`@wait 2s`: two seconds of game time)
+//! @at 10s                                  let the game's own clock come to 10 seconds
 //! @until player m_iHealth < 100 640        go on when it is so, or fail after 640 ticks
 //! @watch player m_iHealth m_vecVelocity    record these from now on
 //! @mark reload                             a word in the record at this tick
@@ -15,6 +16,8 @@
 pub enum Line {
     Console(String),
     Wait(u64),
+    /// Until the game's clock is there, in ticks.
+    At(u64),
     Until { who: String, path: String, test: Test, value: f64, limit: u64 },
     Watch { who: String, paths: Vec<String> },
     Mark(String),
@@ -63,6 +66,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let rest: Vec<&str> = words.collect();
     match (what, rest.as_slice()) {
         ("wait", [n]) => ticks(n).map(Line::Wait),
+        ("at", [n]) => ticks(n).map(Line::At),
         ("step", [n]) => ticks(n).map(Line::Step),
         ("mark", [_, ..]) => Ok(Line::Mark(rest.join(" "))),
         ("entities", []) => Ok(Line::Entities),
@@ -86,7 +90,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             },
             limit: limit.first().map_or(Ok(UNTIL), |l| ticks(l))?,
         }),
-        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@until`, `@watch`, `@mark`, `@step`, `@entities`, `@fields`)")),
+        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`, `@fields`)")),
     }
 }
 
@@ -99,6 +103,7 @@ mod tests {
         assert_eq!(parse(" say hi "), Ok(Line::Console("say hi".into())));
         assert_eq!(parse("@wait 64"), Ok(Line::Wait(64)));
         assert_eq!(parse("@wait 1.5s"), Ok(Line::Wait(96)));
+        assert_eq!(parse("@at 10s"), Ok(Line::At(640)));
         assert_eq!(parse("@step 1"), Ok(Line::Step(1)));
         assert_eq!(parse("@mark two words"), Ok(Line::Mark("two words".into())));
         assert_eq!(parse("@watch player a b.c"), Ok(Line::Watch { who: "player".into(), paths: vec!["a".into(), "b.c".into()] }));
