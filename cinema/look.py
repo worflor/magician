@@ -1,0 +1,692 @@
+"""What a take's cameras will see before anything is filmed, where to stand instead, and what a film showed after.
+
+    magician camera check <shots.txt | scene.toml> --take <take.dem> [--marks marks.tsv] [--w0 auto|T] [--fix OUT.txt]
+    magician camera find  "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--dur S] [--marks ...]
+    magician camera seen  <shots.txt> <film folder> --take <take.dem> [--marks ...] [--matte FOLDER] [--retakes N]
+                          [--fix OUT.txt] [--pictures DIR]
+    magician camera matte "<what to see>" --take <take.dem> --out <name_dir.vpk>
+
+    all of them: [--actor NAME] [--mod DIR|mod.toml]... [--pak FILE]... [--clip NAME[@S]] [--see "<what>"] [--size WORD|N]
+               [--from front|left|back|right|any] [--name SHOT] [--count N] [--pictures DIR] [--json]
+
+`check` works out every shot of the list (replay.py's, or a scene's) against the map's own geometry, the posed heroes
+and where the take says they stood, and says which will not show what they are of, why, when, and what to film instead.
+`find` takes what you want to see and gives the shot. Neither starts the game.
+
+`seen` watches the film of each shot (<film folder>/<shot>.mkv, as `magician session film` leaves them) and holds it
+against what was worked out: was it filmed from where it was meant to be, did something nobody accounts for fill the
+picture, did the hero blink, is a material missing, did a region that must stay dark light up (`keep = "dark"` below).
+For a film that isn't good it gives the retake, at most --retakes N of them (3), under a new name (<shot>_2): the first
+film stays. --pictures saves the frame each flaw shows best in, with the place marked.
+
+`matte` writes a copy of the mod's pak in which what you want to see is painted one flat colour and the rest of the
+hero another. Film the same shots of the same take with it, and `seen --matte <that folder>` counts how much of the
+target really showed, moment by moment, instead of taking the forecast's word. For films on this machine only.
+
+What to see (`--see`, or `see=` on a shot line with commas for spaces): `all`, `upper`, `face`; a word of a mesh's or
+material's name (`hat|crown` for either); `bone hand_R 8`, what is within 8 units of a bone; `ahead 30 160`, the air in
+front of the hero that shots and bolts fly through; or a region the mod names in its mod.toml:
+
+    [regions]
+    hat     = "hat|crown"
+    mirror  = { see = "mirror_glass", keep = "dark" }      # nothing may light it up: `seen` watches
+
+A shot line may also say how it wants to be found: `size=full|medium|close|N` (N: units from the top of the picture to
+the bottom), `from=front|left|back|right|any`. A line that is found keeps its own beat, anchor and speed.
+
+Exit codes: 0 every shot shows what it is of; 1 one doesn't; 2 usage. The question put to `magician sight`, and its
+answer, are in docs/reference/camera.md.
+"""
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import replay as R  # noqa: E402
+
+FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 50), "back": (180, 50), "right": (-90, 50)}
+SIZES = {"full": 1.0, "medium": 0.7, "close": 0.45}
+STEP = 0.2          # seconds between the moments of a shot that are looked at
+HIDDEN_FOR = 0.15   # hidden for more of a shot than this, it doesn't show it (sight's plan::lines)
+RETAKES = 3         # how many a pass proposes when nobody says
+
+
+class LookError(ValueError):
+    """Something the caller has to put right (exit 2)."""
+
+
+# ---- pure parts (test_look.py) -------------------------------------------------------------------------------------
+
+def moments(dur, step=STEP):
+    """The seconds of a shot that are looked at: its first and last, and evenly between them."""
+    n = max(2, min(61, int(math.ceil(dur / step)) + 1))
+    return [dur * i / (n - 1) for i in range(n)]
+
+
+def regions(mod):
+    """mod.toml's [regions] -> {name: {see, keep}}."""
+    out = {}
+    for name, v in (mod.get("regions") or {}).items():
+        v = {"see": v} if isinstance(v, str) else v
+        if not isinstance(v, dict) or not isinstance(v.get("see"), str) or v.get("keep", "dark") != "dark":
+            raise LookError(f'[regions] {name}: a string, or {{ see = "...", keep = "dark" }}')
+        out[name] = {"see": v["see"], "keep": v.get("keep")}
+    return out
+
+
+def target_of(words, named):
+    """`see=` as written on a shot line (commas for spaces) or a flag -> what `magician sight` is asked."""
+    words = words.replace(",", " ").strip()
+    return named[words]["see"] if words in named else words
+
+
+def wish(k):
+    """How a shot wants to be found, from its own options."""
+    out = {}
+    if "from" in k:
+        if k["from"] not in FROM:
+            raise LookError(f"from={k['from']}: one of {', '.join(FROM)}")
+        out["from"] = list(FROM[k["from"]])
+    if "size" in k:
+        if k["size"] in SIZES:
+            out["scale"] = SIZES[k["size"]]
+        else:
+            try:
+                out["tall"] = [float(k["size"])]
+            except ValueError:
+                raise LookError(f"size={k['size']}: one of {', '.join(SIZES)}, or how many units tall the picture is") from None
+    return out
+
+
+def turn(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def shot_line(name, k, flags, cam, feet, heading):
+    """The shot line that puts replay.camera at `cam` (x, y, z, pitch, yaw), told by where the actor stood (`feet`,
+    `heading` at the shot's anchor), so it holds for another take of the same performance."""
+    x, y, z, pitch, yaw = cam
+    dx, dy = x - feet[0], y - feet[1]
+    d = math.hypot(dx, dy)
+    bear = turn(math.degrees(math.atan2(dy, dx)) - heading)
+    keep = {a: b for a, b in k.items() if a not in ("pos", "ang", "dist", "bear", "height", "look", "off", "tick", "beat")}
+    first = [f"{a}={k[a]}" for a in ("beat", "tick") if a in k]
+    at_feet = math.degrees(math.atan2(-dy, -dx))
+    # look at the actor's height the pitch reaches there; what is left of the yaw is `off`
+    look = z - feet[2] - d * math.tan(math.radians(pitch))
+    put = [f"bear=h{round(bear, 1):+g}", f"dist={d:.0f}", f"height={z - feet[2]:.0f}", f"look={look:.0f}"]
+    off = turn(yaw - at_feet)
+    if abs(off) >= 0.05:
+        put.append(f"off={off:.1f}")
+    return " ".join([name, *first, *(f"{a}={b}" for a, b in keep.items()), *put, *sorted(flags)])
+
+
+def move_scene(name, take, tick, dur, path):
+    """A found move as a scene (scene.py): the camera's keys through the shot."""
+    step = max(1, (len(path) - 1) // 12)
+    keys = path[::step] + ([path[-1]] if (len(path) - 1) % step else [])
+    name = re.sub(r"[^A-Za-z0-9_]", "_", name)     # all scene.py takes
+    lines = [f'[scene]\nname = "{name}"\ntake = {json.dumps(take)}\nfps = 32\n',
+             f'[[shot]]\nname = "{name}"\ntick = {tick}\nlength = {dur:g}\n[shot.camera]\ntype = "keys"\nease = "linear"\nkeys = [']
+    yaw = None
+    for p in keys:
+        c = p["cam"]
+        yaw = c[4] if yaw is None else yaw + turn(c[4] - yaw)
+        lines.append(f"  {{ t = {p['t']:g}, pos = [{c[0]:g}, {c[1]:g}, {c[2]:g}], ang = [{c[3]:g}, {yaw:g}] }},")
+    return "\n".join(lines + ["]", ""])
+
+
+def verdict(shot):
+    """One shot's answer in words."""
+    v = shot["typed"]
+    return f"{shot['name']:<14} {shot['see']}: {v['seen']:.0%} of it shows, {v['worst']:.0%} at its worst" + ("" if v["wrong"] else ": good")
+
+
+def instead(shot, best):
+    """What the found place gives, in words."""
+    s = f"{best['seen']:.0%} shows, {best['worst']:.0%} at its worst"
+    if best.get("picked_over_typed", 0) >= 0.5:
+        s += f"; as a view of the hero, {best['picked_over_typed'] * 100:.0f} people in 100 would pick it over yours"
+    return s
+
+
+# ---- the take and the question ---------------------------------------------------------------------------------------
+
+class Take:
+    def __init__(self, path, marks, w0, actor):
+        import track
+        self.path = path
+        self.tr = track.Tracks(path)
+        self.beats = {}
+        if marks:
+            with open(marks, encoding="utf-8") as f:
+                self.beats = R.read_marks(f.read())
+        try:
+            self.w0 = R.take_start(os.path.getmtime(path), self.tr.total_ticks, self.beats) if w0 == "auto" and marks else float(0 if w0 == "auto" else w0)
+        except ValueError as e:
+            raise LookError(str(e)) from None
+        names = self.tr.names()
+        if not names:
+            raise LookError(f"{path} has no actors")
+        self.names = names
+        self.actor = self.named(actor) if actor else names[0]
+
+    def named(self, name):
+        """The numbered name of an actor (`Haze` is `Haze#0`)."""
+        a = self.tr.get(name)
+        return next((n for n in self.names if self.tr.get(n) is a), self.names[0])
+
+    def place(self, name, tick):
+        """[x, y, z, the way it looks] at a tick, or None before it is seen."""
+        a = self.tr.get(name)
+        first, last = a.span()
+        if not first - 64 <= tick <= last + 64:
+            return None
+        x, y, z = a.at(tick)[:3]
+        i, s = a._index(tick)
+        yaw = a.yaw[i] + (turn(a.yaw[i + 1] - a.yaw[i]) * s if s else 0.0)
+        return [round(x, 2), round(y, 2), round(z, 2), round(yaw % 360, 2)]
+
+
+def ask(take, shots, o):
+    """Put shots ({name, see, actor, samples: [(t, tick, cam or None)], ...}) to `magician sight`. Shots of another actor
+    are another question: a question has one subject. The answers come back in the shots' order."""
+    import gamepaths
+    answers = {}
+    for who in dict.fromkeys(s["actor"] for s in shots):
+        cast = [who] + [n for n in take.names if n != who]
+        mine = [s for s in shots if s["actor"] == who]
+        clip, _, at = (o.get("clip") or "").partition("@")
+        q = {"schema": "magician.sight.question/1", "map": take.tr.map, "paks": o["paks"],
+             "cast": [dict(name=n, hero=n.split("#")[0], **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
+             "shots": []}
+        for s in mine:
+            row = {k: v for k, v in s.items() if k not in ("samples", "actor")}
+            row["samples"] = [dict({"t": round(t, 4), "at": [take.place(n, tick) for n in cast]}, **({"cam": list(cam)} if cam else {}))
+                              for t, tick, cam in s["samples"]]
+            q["shots"].append(row)
+        args = [gamepaths.magician(), "sight", "-"] + (["--pictures", o["pictures"]] if o.get("pictures") else [])
+        args += ["--matte", o["matte_out"]] if o.get("matte_out") else []
+        r = subprocess.run(args, input=json.dumps(q), capture_output=True, text=True, encoding="utf-8")
+        if r.returncode:
+            raise LookError(r.stderr.strip().replace("magician: ", "", 1) or f"magician sight failed ({r.returncode})")
+        a = json.loads(r.stdout)
+        for n in a["notes"]:
+            print("note:", n, file=sys.stderr)
+        for s, got in zip(mine, a["shots"]):
+            answers[id(s)] = got
+    return [answers[id(s)] for s in shots]
+
+
+def listed(path, take, o, find):
+    """The shots of a shots.txt, as `ask` wants them, each with what it was made from (`line`)."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    out = []
+    for name, k, flags in R.read_shots(text):
+        if o.get("name") and name != o["name"]:
+            continue
+        try:
+            t0, tick, dur = R.shot_ticks(k, take.beats, take.w0)
+        except KeyError as e:
+            raise LookError(f"{name}: the marks have no beat {e}") from None
+        if tick > take.tr.total_ticks:
+            print(f"note: {name} starts past the take's end: left out", file=sys.stderr)
+            continue
+        out.append(shot(name, k, flags, t0, tick, dur, take, o, find, typed=True))
+    if not out:
+        raise LookError(f"{path} has no shots to look at")
+    return out
+
+
+def shot(name, k, flags, t0, tick, dur, take, o, find, typed):
+    who = take.named(k["actor"]) if "actor" in k else take.actor
+    cam = R.camera(k, take.tr, t0, tick, who) if typed else None
+    hints = {**wish({**({"size": o["size"]} if o.get("size") else {}), **({"from": o["from"]} if o.get("from") else {}), **k})}
+    words = k.get("see") or o.get("see") or "all"
+    d = dict(name=name, see=target_of(words, o["regions"]), actor=who, find=find, count=int(o.get("count") or 1), **hints,
+             samples=[(t, tick + t * R.TICKS, cam) for t in moments(dur)])
+    return {"ask": d, "line": (name, k, flags), "t0": t0, "tick": tick, "dur": dur, "who": who, "said": words}
+
+
+def scened(path, take, o, find):
+    """A scene's shots from this take: every camera is known frame by frame, moves and zooms included."""
+    import scene
+    s = scene.load(path)
+    out = []
+    for sh in s.shots:
+        if o.get("name") and sh.name != o["name"] or sh.tracks is not s.tracks:
+            continue
+        frames = s.frames(sh)
+        pick = [frames[round(i * (len(frames) - 1) / (max(2, min(61, len(frames))) - 1))] for i in range(max(2, min(61, len(frames))))]
+        t = [(f.k - frames[0].k) / s.fps for f in pick]
+        d = dict(name=sh.name, see=target_of(o.get("see") or "all", o["regions"]), actor=take.actor, find=find, count=int(o.get("count") or 1),
+                 samples=[(a, f.ft if f.ft is not None else f.tick, [*f.pos, f.pitch, f.yaw, f.zoom]) for a, f in zip(t, pick)])
+        out.append({"ask": d, "line": None, "tick": frames[0].tick, "dur": t[-1], "who": take.actor, "said": d["see"]})
+    return out
+
+
+def line_for(s, best, take):
+    """The found place as a shot line, or the scene of a move."""
+    name, k, flags = s["line"]
+    if best["moves"]:
+        return None
+    ta = s["t0"] + int(round(float(k["anchor"]) * R.TICKS)) if "anchor" in k else s["tick"]
+    a = take.tr.get(s["who"])
+    return shot_line(name, k, flags, best["path"][0]["cam"], a.at(ta)[:3], a.heading(ta))
+
+
+# ---- the verbs -----------------------------------------------------------------------------------------------------
+
+def report(shots, answers, take, o):
+    """Print what was found, shot by shot; the replacement lines by shot name, and how many shots are wrong."""
+    better, wrong = {}, 0
+    for s, a in zip(shots, answers):
+        v = a["typed"]
+        print(verdict(dict(a, see=s["said"])))
+        for w in v["wrong"]:
+            print("    " + w)
+        wrong += bool(v["wrong"])
+        if not v["wrong"] or not a.get("found"):
+            if v["wrong"]:
+                print("    no place round it does better" if "found" in a else "")
+            continue
+        best = a["found"][0]
+        if len(best["wrong"]) >= len(v["wrong"]) and best["seen"] < v["seen"] + 0.1:
+            print("    no place round it does better")
+            continue
+        print("    instead: " + instead(a, best))
+        better[s["ask"]["name"]] = given(s, best, take, o, "    ")
+        for f in a["found"][1:]:
+            if f["moves"] and not best["moves"]:
+                print("    or, from the side you asked for: " + instead(a, f))
+                given(s, f, take, o, "    ")
+    return better, wrong
+
+
+def given(s, best, take, o, pad):
+    """Print a found place as something to film; its shot line, or None for a move."""
+    line = line_for(s, best, take) if s["line"] else None
+    if line:
+        print(pad + line)
+        return line
+    text = move_scene(s["ask"]["name"], os.path.basename(take.path), s["tick"], s["dur"], best["path"] if best["moves"] else best["path"] * 2)
+    if o.get("fix"):
+        p = os.path.splitext(o["fix"])[0] + f".{s['ask']['name']}.toml"
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"{pad}a move, as a scene: {p}")
+    else:
+        print(pad + "a move; as a scene (cinema/film.py):")
+        print("\n".join(pad + x for x in text.splitlines()))
+    return None
+
+
+def fixed(text, better):
+    """A shot list with the found lines in place of the ones that don't show it, the old ones kept as comments."""
+    out = []
+    for raw in text.splitlines():
+        w = raw.split()
+        if w and not w[0].startswith("#") and w[0] in better and better[w[0]]:
+            out += ["# was: " + raw.strip(), better[w[0]]]
+        else:
+            out.append(raw)
+    return "\n".join(out) + "\n"
+
+
+def check(a, o):
+    if len(a) != 1:
+        raise LookError("check <shots.txt | scene.toml>")
+    scene_file = a[0].endswith((".toml", ".json"))
+    if scene_file and not o.get("take"):
+        import scene
+        o = dict(o, take=scene.load(a[0]).take_path())
+    take = opened(o)
+    shots = (scened if scene_file else listed)(a[0], take, o, False)
+    answers = ask(take, [s["ask"] for s in shots], o)
+    # only what is wrong is looked for: a search is most of the time
+    bad = [i for i, x in enumerate(answers) if x["typed"]["wrong"]]
+    if bad and not o.get("no-find"):
+        for i, x in zip(bad, ask(take, [dict(shots[i]["ask"], find=True) for i in bad], o)):
+            answers[i] = x
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers}))
+        return 1 if bad else 0
+    better, wrong = report(shots, answers, take, o)
+    if o.get("fix") and not scene_file:
+        with open(a[0], encoding="utf-8") as f:
+            text = fixed(f.read(), better)
+        with open(o["fix"], "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"written: {o['fix']}")
+    print(f"{len(shots)} shot{'s' * (len(shots) != 1)}, {wrong} that won't show what {'it is' if wrong == 1 else 'they are'} of" if wrong else f"{len(shots)} shot{'s' * (len(shots) != 1)}, all good")
+    return 1 if wrong else 0
+
+
+def find(a, o):
+    if len(a) != 1:
+        raise LookError('find "<what to see>"')
+    take = opened(o)
+    k = {x: o[x] for x in ("beat", "tick", "at", "dur", "anchor", "scale") if o.get(x) is not None}
+    if ("beat" in k) == ("tick" in k):
+        raise LookError("find needs --beat or --tick: the moment to see it at")
+    try:
+        t0, tick, dur = R.shot_ticks(k, take.beats, take.w0)
+    except KeyError as e:
+        raise LookError(f"the marks have no beat {e}") from None
+    s = shot(o.get("name") or "found", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, dict(o, count=o.get("count") or 3), True, typed=False)
+    got = ask(take, [s["ask"]], o)[0]
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": [got]}))
+    good = [f for f in got["found"] if not f["wrong"]]
+    if not o.get("json"):
+        for f in got["found"]:
+            print(f"{instead(got, f)}; picture {f['lovely']:.0%}" + "".join("\n    " + w for w in f["wrong"]))
+            given(s, f, take, o, "    ")
+        if not got["found"]:
+            print("nowhere round it can a camera stand and see it")
+    return 0 if good else 1
+
+
+def probe(path):
+    """(width, height, frames a second) of a film."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    m = re.match(r"(\d+),(\d+),(\d+)/(\d+)", r.stdout.strip())
+    if not m:
+        raise LookError(f"{path}: not a film ffprobe reads ({r.stderr.strip() or r.stdout.strip()})")
+    w, h, a, b = map(int, m.groups())
+    return w, h, a / b
+
+
+def footage(name, k, folder, matte, dark):
+    """The film of a shot as `magician sight` wants it, or None when the folder has none."""
+    path = os.path.join(folder, name + ".mkv")
+    if not os.path.isfile(path):
+        return None
+    w, h, fps = probe(path)
+    zero, warm, speed = R.film_clock(float(k.get("scale", 0.5)))
+    out = {"file": os.path.abspath(path), "width": w, "height": h, "fps": fps, "zero": zero, "warm": warm, "speed": speed}
+    if dark:
+        out["dark"] = dark
+    painted = os.path.join(matte, name + ".mkv") if matte else None
+    if painted and os.path.isfile(painted):
+        out.update(matte=os.path.abspath(painted), matte_fps=probe(painted)[2])
+    return out
+
+
+def judged(a):
+    """What a watched shot comes to: (what is wrong with how it was filmed, what is wrong with what was filmed, what the
+    film can't settle), each a list of sentences. The first is a retake's to put right; the second is the mod's."""
+    v, f = a["typed"], a["film"]
+    retake, mod, unsure = [], [], []
+    if f["camera"] == "elsewhere":
+        retake.append("the camera was not where the shot put it, or something covers the picture")
+    elif f["camera"] == "can't tell":
+        unsure.append("whether the camera was where the shot put it: hardly any of the set is in the picture")
+    if f.get("stuck"):
+        s = sum(b - a for a, b in f["stuck"])
+        retake.append(f"the film stands still {len(f['stuck'])} time{'s' * (len(f['stuck']) != 1)}, {s:.1f} s in all: the game or the recorder couldn't keep up")
+    if f.get("began", 0) is None:
+        unsure.append("when the take began to run in this film: the times into the shot may be a second or so out")
+    if f.get("matte_read") is False:
+        unsure.append("how much of it showed: the matte's film can't be timed or stands still, so film the matte again")
+    if "shown" in f:
+        if f["hidden_for"] > HIDDEN_FOR:
+            retake.append(f"{a['see']} showed {f['shown']:.0%} of itself, {f['shown_worst']:.0%} at its worst, and was hidden for {f['hidden_for']:.0%} of the shot")
+        # the matte is what happened: the forecast's own word on what is hidden falls to it
+        retake += [w for w in v["wrong"] if " in front " in w or "won't stay the size" in w or "speck" in w]
+    else:
+        retake += v["wrong"]
+    # a pak with a texture missing draws its flying things as big checkered cards: another side shows them too
+    broken = any(x["kind"] == "error checkers" for x in f["flaws"])
+    for x in f["flaws"]:
+        said = f"{x['says']} ({x['from']:.1f} to {x['to']:.1f} s in; film {x['look_at']:.2f} s)"
+        (retake if x["kind"] == "looms" and not broken else mod).append(said)
+    return retake, mod, unsure
+
+
+def as_it_is(a):
+    """Whether a shot has to be filmed again from the same place: the place wasn't what was wrong with it."""
+    f = a["film"]
+    return f["camera"] == "elsewhere" or bool(f.get("stuck")) and not a["typed"]["wrong"] and not any(x["kind"] == "looms" for x in f["flaws"])
+
+
+def kept_dark(answers):
+    """For each region that must stay dark, which films could be read for it: most shots don't show it well enough."""
+    out, names = [], {d["name"]: None for a in answers for d in a["film"].get("dark", [])}
+    for n in names:
+        each = [(a["name"], d) for a in answers for d in a["film"].get("dark", []) if d["name"] == n]
+        told = [who for who, d in each if d["told"]]
+        if not told:
+            out.append(f"can't tell whether {n} stayed dark: no film here shows it well enough (" + "; ".join(f"{who}: {d['why']}" for who, d in each[:2])
+                       + ("; ..." if len(each) > 2 else "") + ")")
+        else:
+            lit = [who for who, d in each if d["told"] and d["lit"]]
+            out.append(f"{n}: watched in {', '.join(told)}: " + (f"it lit up in {', '.join(lit)}" if lit else "it stayed dark")
+                       + (f" ({len(each) - len(told)} other film{'s' * (len(each) - len(told) != 1)} can't tell)" if len(told) < len(each) else ""))
+    return out
+
+
+def again(name, taken):
+    """A name for a retake that no film or shot has: the first film is kept."""
+    n = 2
+    while f"{name}_{n}" in taken:
+        n += 1
+    return f"{name}_{n}"
+
+
+def stills(shots, answers, folder):
+    """The frame each flaw shows best in, its place marked."""
+    os.makedirs(folder, exist_ok=True)
+    for s, a in zip(shots, answers):
+        for i, x in enumerate(a["film"]["flaws"]):
+            l, t, r, b = x["place"]
+            f = s["ask"]["film"]
+            w, h = f["width"], f["height"]
+            pad = 0.01
+            box = (max(0, int((l - pad) * w)), max(0, int((t - pad) * h)), min(w, int((r - l + 2 * pad) * w)), min(h, int((b - t + 2 * pad) * h)))
+            out = os.path.join(folder, f"{s['ask']['name']}.{x['kind'].replace(' ', '_')}{i + 1}.png")
+            subprocess.run(["ffmpeg", "-y", "-nostdin", "-v", "error", "-ss", f"{x['look_at']:.4f}", "-i", f["file"], "-frames:v", "1", "-vf",
+                            "drawbox=x={}:y={}:w={}:h={}:color=yellow:t=3".format(*box), out])
+            print(f"    picture: {out}")
+
+
+def seen(a, o):
+    if len(a) != 2:
+        raise LookError("seen <shots.txt> <film folder>")
+    folder = a[1]
+    if not os.path.isdir(folder):
+        raise LookError(f"{folder} is not a folder of films")
+    take = opened(o)
+    shots, unfilmed = [], []
+    # a region that must stay dark is watched in every film, whatever that shot is of
+    dark = [{"name": n, "see": r["see"]} for n, r in o["regions"].items() if r["keep"] == "dark"]
+    for s in listed(a[0], take, o, False):
+        f = footage(s["ask"]["name"], s["line"][1], folder, o.get("matte"), dark)
+        if f:
+            s["ask"]["film"] = f
+            shots.append(s)
+        else:
+            unfilmed.append(s["ask"]["name"])
+    if not shots:
+        raise LookError(f"{folder} has no film of any of these shots ({', '.join(unfilmed)}.mkv)")
+    answers = ask(take, [s["ask"] for s in shots], o)
+    said = [judged(x) for x in answers]
+    budget = int(o["retakes"]) if o.get("retakes") is not None else RETAKES
+    # the shots that show least come first in the budget
+    worst = sorted((i for i, (r, _, _) in enumerate(said) if r), key=lambda i: answers[i]["film"].get("shown", answers[i]["typed"]["seen"]) - len(said[i][0]))
+    go, left = worst[:budget], worst[budget:]
+    lines = {}
+    again_asked = [i for i in go if not as_it_is(answers[i])]
+    if again_asked:
+        tries = []
+        for i in again_asked:
+            q = dict(shots[i]["ask"], find=True)
+            q.pop("film")
+            if any(f["kind"] == "looms" for f in answers[i]["film"]["flaws"]):
+                # it is not in the forecast, so the forecast can't step round it: look from another side
+                q["from"] = [turn(bearing(shots[i], take) + 100.0), 45.0]
+            tries.append(q)
+        for i, x in zip(again_asked, ask(take, tries, dict(o, pictures=None))):
+            answers[i]["found"] = x["found"]
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "not_filmed": unfilmed}))
+        return 1 if any(r or m for r, m, _ in said) else 0
+    taken = {s["ask"]["name"] for s in shots} | {os.path.splitext(n)[0] for n in os.listdir(folder)}
+    for i, (s, x) in enumerate(zip(shots, answers)):
+        r, m, u = said[i]
+        f = x["film"]
+        how = f"{f['shown']:.0%} of it showed, {f['shown_worst']:.0%} at its worst (counted in the matte)" if "shown" in f else \
+              f"{x['typed']['seen']:.0%} of it should show (worked out, not counted: no matte)"
+        print(f"{s['ask']['name']:<14} {s['said']}: {how}" + ("" if r or m else ": good"))
+        for w in r + m:
+            print("    " + w)
+        for w in u:
+            print("    can't tell " + w)
+        if i in go:
+            name = again(s["ask"]["name"], taken)
+            taken.add(name)
+            if as_it_is(x):
+                print("    film it again as it is")
+                lines[name] = " ".join([name, *open_line(s)])
+            elif x.get("found"):
+                print("    retake: " + instead(x, x["found"][0]))
+                t = dict(s, line=(name, *s["line"][1:]), ask=dict(s["ask"], name=name))
+                lines[name] = given(t, x["found"][0], take, o, "    ")
+            else:
+                print("    no place round it does better")
+        elif i in left:
+            print(f"    a retake is over the budget (--retakes {budget})")
+        elif m:
+            print("    filming it again won't change that: it is the mod's")
+    for w in kept_dark(answers):
+        print(w)
+    if o.get("pictures"):
+        stills(shots, answers, o["pictures"])
+    if unfilmed:
+        print("not filmed:", ", ".join(unfilmed))
+    text = [x for x in lines.values() if x]
+    if o.get("fix") and text:
+        with open(o["fix"], "w", encoding="utf-8", newline="\n") as h:
+            h.write("\n".join(text) + "\n")
+        print(f"written: {o['fix']}, {len(text)} retake{'s' * (len(text) != 1)}; the first films stay")
+    bad = sum(bool(r or m) for r, m, _ in said)
+    print(f"{len(shots)} film{'s' * (len(shots) != 1)}, " + (f"{bad} not good" if bad else "all good"))
+    return 1 if bad else 0
+
+
+def open_line(s):
+    """A shot's own words, without its name."""
+    _, k, flags = s["line"]
+    return [f"{a}={b}" for a, b in k.items()] + sorted(flags)
+
+
+def bearing(s, take):
+    """The side a shot is taken from, degrees left of the way the actor faces."""
+    cam = s["ask"]["samples"][0][2]
+    a = take.tr.get(s["who"])
+    x, y = a.at(s["tick"])[:2]
+    return turn(math.degrees(math.atan2(cam[1] - y, cam[0] - x)) - a.heading(s["tick"]))
+
+
+def matte(a, o):
+    if len(a) != 1 or not o.get("out"):
+        raise LookError('matte "<what to see>" --out <name_dir.vpk>')
+    if not o["paks"]:
+        raise LookError("a matte is a copy of a mod's pak: --mod or --pak")
+    take = opened(o)
+    who = take.actor
+    tick = take.tr.get(who).span()[0]
+    s = dict(name="matte", see=target_of(a[0], o["regions"]), actor=who, find=False, samples=[(0.0, tick, None)])
+    ask(take, [s], dict(o, matte_out=os.path.abspath(o["out"])))
+    print(f"written: {o['out']}: {a[0]} in one flat colour, the rest of the hero in another; film the same shots with it "
+          "(magician session up --pak it, then film --take)")
+    return 0
+
+
+def opened(o):
+    if not o.get("take"):
+        raise LookError("--take <take.dem>: the performance the shots are of")
+    marks = o.get("marks")
+    if not marks:
+        near = os.path.join(os.path.dirname(os.path.abspath(o["take"])), "marks.tsv")
+        marks = near if os.path.isfile(near) else None
+    return Take(o["take"], marks, o.get("w0") or "auto", o.get("actor"))
+
+
+VALUES = ("take", "marks", "w0", "fix", "beat", "tick", "at", "dur", "anchor", "scale", "actor", "clip", "see", "size", "from", "name", "count",
+          "pictures", "retakes", "matte", "out")
+LISTS = ("mod", "pak")
+SWITCHES = ("json", "no-find")
+
+
+def options(argv):
+    """argv -> (positional, options)."""
+    pos, o = [], {"mod": [], "pak": []}
+    it = iter(argv)
+    for a in it:
+        if not a.startswith("--"):
+            pos.append(a)
+            continue
+        n = a[2:]
+        if n in SWITCHES:
+            o[n] = True
+        elif n in VALUES or n in LISTS:
+            v = next(it, None)
+            if v is None:
+                raise LookError(f"{a} wants a value")
+            if n in LISTS:
+                o[n].append(v)
+            else:
+                o[n] = v
+        else:
+            raise LookError(f"unknown option {a}")
+    return pos, o
+
+
+def with_mods(o):
+    """The paks a hero is dressed from and the regions the mods name: --mod's, --pak's, else the mod.toml this folder
+    is in."""
+    import mod_session as M
+    o = dict(o, paks=[os.path.abspath(p) for p in o["pak"]], regions={})
+    tomls = [M.find_mod_toml(m) for m in o["mod"]]
+    if None in tomls:
+        raise LookError(f"no mod.toml at {o['mod'][tomls.index(None)]}")
+    here = M.find_mod_toml(os.getcwd()) if not tomls and not o["pak"] else None
+    for t in tomls + ([here] if here else []):
+        import tomllib
+        with open(t, "rb") as f:
+            o["regions"].update(regions(tomllib.load(f)))
+        if not o["pak"]:
+            o["paks"] += [p for p in M.read_mod(t)["paks"] if os.path.isfile(p)]
+    return o
+
+
+VERBS = {"check": check, "find": find, "seen": seen, "matte": matte}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help") or "--help" in argv:
+        print(__doc__)
+        return 0
+    if argv[0] not in VERBS:
+        print(f"camera: unknown verb {argv[0]!r}: {', '.join(VERBS)}", file=sys.stderr)
+        return 2
+    try:
+        a, o = options(argv[1:])
+        return VERBS[argv[0]](a, with_mods(o))
+    except (LookError, OSError, ValueError) as e:
+        print(f"camera: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    for _s in (sys.stdout, sys.stderr):
+        _s.reconfigure(errors="replace")
+    sys.exit(main(sys.argv[1:]))

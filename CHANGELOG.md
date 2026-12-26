@@ -20,6 +20,20 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   and during each action. A hitbox a mod's model adds, loses, resizes or moves fails the check; what the mod's own
   animations move is told and not judged. Scripts can cast rays too (`@ray`, `@scan`).
   [docs/research/headless-roadmap.md](docs/research/headless-roadmap.md) says where this goes next.
+- **New: `magician camera`, which knows what a shot will show before the game is started.** Give it a take and your shot
+  list and it says which shots won't show their subject, who stands in the way, when, and by how much, with a place to
+  film from instead. Or say what you want to see (`magician camera find "hat|crown"`) and it finds the shot. It works from
+  the map's own geometry, the posed heroes and where the take says everyone stood
+  ([docs/reference/camera.md](docs/reference/camera.md)).
+- **New: `magician camera seen` reads a film for what went wrong in it.** A camera that wasn't where the shot put it,
+  a film that stands still because the machine was busy, something that looms over the picture, a hero who blinks, a
+  missing material or effect, and a region that must stay dark and didn't (`[regions]` in `mod.toml`). It gives the time and the place in the picture, and proposes a few retakes
+  under new names. The first films stay.
+- **New: `magician camera matte`** writes a copy of a mod's pak with what you want to see painted one flat colour. Film the
+  same take with it and `seen` counts how much of it really showed.
+- **`magician session film` looks first and reads after.** It prints what the shots will and won't show before it films
+  them, loads the take by itself, and leaves `film/seen.txt` and `film/retakes.txt` once the game has closed
+  (`--no-check` turns the first part off). A shot line takes `off=N` to turn the camera away from the subject.
 - **New deep lint rule M173 attachment-not-on-model (error).** A mod that puts an effect on a named point its own model
   doesn't have. The compiler says nothing, and in game the effect plays at the hero's feet. It reads the model's game
   data (the ambient effect) and the clips the mod ships.

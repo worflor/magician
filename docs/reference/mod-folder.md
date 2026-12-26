@@ -57,4 +57,7 @@ builds = [6864]                     # the summary `magician prove` keeps; the pr
 state = "cleared"                   # unreviewed | cleared | denied: a person's call
 [ingame]
 pass = ["lash_angles", "lash_motion"]   # the scenarios an in-game pass of this mod runs
+[regions]                           # optional: names for parts of the hero, for `magician camera` (camera.md)
+hat    = "hat|crown"
+mirror = { see = "mirror_glass", keep = "dark" }   # films are watched for it lighting up
 ```

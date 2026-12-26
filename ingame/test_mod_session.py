@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +105,61 @@ class Mod(unittest.TestCase):
         with open(S.resolve_item("enter_haze"), encoding="utf-8") as f:
             self.assertIn("selecthero hero_haze", f.read())
         self.assertTrue(T.parse_events("0:+w 1:-w"))
+
+
+class Films(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.shots, self.take = (os.path.join(self.d, n) for n in ("shots.txt", "t.dem"))
+        for p in (self.shots, self.take):
+            open(p, "w").close()
+        self.st = {"out": self.d, "holder": "x", "mod": os.path.join(self.d, "mod.toml"), "hero": None, "pak": "C:/a/pak11_dir.vpk"}
+        S.save(self.st)
+
+    def film(self, rcs, **o):
+        """(what film() ran, its exit code), with each command's exit code from `rcs`: the look, then the filming."""
+        ran = []
+
+        def run(cmd, **_):
+            ran.append(cmd)
+            return SimpleNamespace(returncode=rcs[os.path.basename(cmd[2])], stdout="", stderr="")
+        with patch.object(S.subprocess, "run", run), patch.object(S, "ours"):
+            rc = S.film(dict({"out": self.d, "take": self.take, "actor": "Haze"}, **o), self.shots)
+        return ran, rc
+
+    def test_a_take_is_loaded_once_and_a_bad_forecast_does_not_stop_the_film(self):
+        ran, rc = self.film({"look.py": 1, "replay.py": 0})
+        self.assertEqual([os.path.basename(c[2]) for c in ran], ["look.py", "replay.py"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--load", ran[1])
+        self.assertEqual(ran[0][ran[0].index("--pak") + 1], "C:/a/pak11_dir.vpk")
+        ran, _ = self.film({"replay.py": 0}, **{"no-check": True})
+        self.assertEqual(len(ran), 1)
+        self.assertNotIn("--load", ran[0], "the game is playing it already")
+        ran, rc = self.film({"look.py": 2, "replay.py": 1})        # a camera check that can't look, and a film that failed
+        self.assertEqual(rc, 1)
+        self.assertIn("--load", self.film({"look.py": 0, "replay.py": 0})[0][1], "after a failure it isn't known what the game plays")
+
+    def test_a_vanilla_pass_is_not_dressed_in_the_mod(self):
+        S.save(dict(self.st, vanilla=True, pak=None))
+        ran, _ = self.film({"look.py": 0, "replay.py": 0})
+        self.assertNotIn("--mod", ran[0])
+        self.assertNotIn("--pak", ran[0])
+
+    def test_what_the_films_show_is_kept_beside_them(self):
+        self.film({"look.py": 0, "replay.py": 0})
+        os.makedirs(os.path.join(self.d, "film"))
+        asked = []
+
+        def run(cmd, **_):
+            asked.append(cmd)
+            return SimpleNamespace(returncode=1, stdout="idle: 40% of it showed\n", stderr="")
+        with patch.object(S.subprocess, "run", run):
+            S.watch(self.d)
+        self.assertEqual(asked[0][3:6], ["seen", self.shots, os.path.join(self.d, "film")])
+        with open(os.path.join(self.d, "film", "seen.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "idle: 40% of it showed\n")
 
 
 class Sheets(unittest.TestCase):

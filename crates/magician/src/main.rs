@@ -75,6 +75,8 @@ mod proofs;
 mod rehearse;
 mod resources;
 mod scene;
+mod matte;
+mod sightcmd;
 mod specimenscmd;
 mod style;
 mod update;
@@ -126,6 +128,12 @@ either is not there):
                                                 that needs it gets a vanilla pass (when the build has no baseline) and
                                                 its own pass, and one report gives each a state (exit 0 ready, 4 look,
                                                 1 failed); `accept` records a pass that was looked at with `prove`
+  magician camera check <shots.txt> --take <take.dem> [--fix OUT.txt]
+  magician camera find <what to see> --take <take.dem> --beat B | seen <shots.txt> <film folder> --take <take.dem>
+                                                cinema/look.py: what a take's cameras will see before anything is
+                                                filmed (what hides it, who stands in front, where to film from
+                                                instead), a shot from what you want to see, and what a film really
+                                                showed, with the retake; `magician camera --help` for the rest
   magician bundle <bundle.json> [--zip] [--out DIR] [--target divine]
                                                 tools/bundle.py: the release, one zip of paks, readme, changelog and
                                                 previews for the store, DMM and Divine alike, its facts beside it; or
@@ -377,6 +385,16 @@ Every other command:
                                                 --pak) to its source: shader, features, parameters, dynamic expressions,
                                                 each input in its slot, and the pixels of every packed channel against
                                                 the source image's; exit 1 when one does not hold
+  magician sight <question.json | -> [--pictures DIR] [--passes DIR]
+                [--matte OUT_dir.vpk]
+                                                what the cameras of a take will see, worked out from the map's own
+                                                geometry, the posed heroes and where they stood, and where to stand
+                                                instead: JSON in, JSON out (docs/reference/camera.md). `magician camera`
+                                                asks it for you. --pictures also draws each shot's telling moment;
+                                                --passes writes each moment's object-ID and depth pass (320x180);
+                                                --matte writes a copy of the first pak that paints what the first shot
+                                                is of one flat colour and the rest of the hero another, to film the
+                                                same take with
   magician headless run ['<console command>'...] [--script FILE] [--pak FILE]... [--map NAME] [--set '<cvar> <value>']...
                         [--limit SECONDS] [--realtime] [--stay] [--seats N] [--out DIR] [--json]
                                                 Deadlock's own server with no window, from a private folder made for the
@@ -468,7 +486,7 @@ use cli::{Shared, Takers};
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
     "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
-    "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless",
+    "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
 /// The options several commands take, declared once: the usage text's section on them and every command's help are
@@ -606,6 +624,7 @@ fn dispatch(args: &[String]) -> R {
         Some("uninstall") => cmd_uninstall(&args[1..]),
         Some("headless") => headlesscmd::cmd_headless(&args[1..]),
         Some("scene") => scene::cmd_scene(&args[1..]),
+        Some("sight") => sightcmd::cmd_sight(&args[1..]),
         Some("sign") => markcmd::cmd_sign(&args[1..]).map_err(Stop::from),
         Some("paths") => cmd_paths(&args[1..]),
         Some("csdk") => csdk::cmd_csdk(&args[1..]),
@@ -726,7 +745,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
     "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
-    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "bundle", "source", "publish",
+    "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "sight", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "camera", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.

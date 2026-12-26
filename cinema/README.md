@@ -108,6 +108,21 @@ Spawn an enemy hero bot to take (`citadel_create_unit hero_haze enemy`, then `ci
 and `citadel_bot_brain_disable_attacks 1`, with `god` on your hero). The sandbox's own dummies stand along the
 streets and end up in wide shots; frame or crop past them.
 
+### Will the shot show it?
+
+```
+magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt     # or a scene .toml
+magician camera find "hat|crown" --take take.dem --beat dash --at 0.5 --dur 3
+magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures flaws/
+```
+
+`check` says which shots won't show what they are of, before the game is started: what hides it, who stands in front and
+for how long, and a line to film instead. `find` takes what you want to see and gives the shot. `seen` holds each film
+against what was worked out, says what is wrong in it and proposes the retake. `magician session film` runs the first and the last by
+itself. A shot line can say what it is of (`see=hat|crown`), how close (`size=close`) and from which side
+(`from=left`), and `off=N` turns the camera N degrees off its subject, for a hero who isn't in the middle.
+What it knows, what it only forecasts and where each line was set: [camera.md](../docs/reference/camera.md).
+
 ### Time
 
 | Write | Means |
@@ -440,6 +455,7 @@ Valve's cameras in `dl_midtown` (origin, then pitch and yaw; all in `stage.py li
 | `session.py` | One game session with the seat, the pak, the reset and `fps_max` guaranteed; `--script` or `--serve` runs step files |
 | `record.py` | Real-time screen capture (ddagrab, constant 60 fps), for the realtime fallback |
 | `replay.py`, `frames.py` | A staged take (`ingame/takes.py stage`) filmed from free cameras, recorded in real time per shot, and stills and contact sheets from those recordings; `magician session film` and `sheets` run them |
+| `look.py` | `magician camera`: what a shot will show, where to stand instead, what a film showed |
 | `bridge/` | Panorama JS (per-frame console commands from baked paths: played, or paced with `host_framerate`), its builder (the replay HUD and Testing Tools layouts) and its node test |
 | `studio_lights.py` | Particle systems that are nothing but dynamic lights, for a light rig on a hero |
 | `acting.py`, `vpkx.py` | Acting for a shoot: clips and models remapped onto paths the actors trigger or the map loads, folded into pak90 after `cinema.py build` (`check` refuses a target a lower pak masks); `vpkx.py` reads files out of any VPK |
@@ -449,7 +465,7 @@ Valve's cameras in `dl_midtown` (origin, then pitch and yaw; all in `stage.py li
 | `addon/` | The CSDK addon `cinema_dev`: cfgs (aliases, keypad, reset), the overhead-bar override, studio lights, the bridge layouts and chains (generated, git-ignored) |
 | `scenes/`, `scenarios/` | `example_run` (a worked example on a stock hero; a mod's own scenes live with the mod) and the bridge's probe scenario |
 | `shoot.py`, `shots/` | The first renderer, kept for `shots/example_orbit.json` |
-| `test_scene.py`, `test_replay.py`, `test_session.py` | Offline tests: the language, takes and the encode (needs ffmpeg); the free-camera film's shot list and demo-end check; the seat hand-back on a fake clock |
+| `test_scene.py`, `test_replay.py`, `test_look.py`, `test_session.py` | Offline tests: the language, takes and the encode (needs ffmpeg); the free-camera film's shot list and demo-end check; the camera's lines, verdicts and retakes; the seat hand-back on a fake clock |
 
 ## Not tried yet
 

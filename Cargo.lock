@@ -8,12 +8,14 @@ version = "0.10.1"
 dependencies = [
  "magician-expr",
  "magician-fuzz",
+ "magician-geom",
  "magician-grade",
  "magician-headless",
  "magician-lint",
  "magician-mark",
  "magician-mesh",
  "magician-resource",
+ "magician-sight",
  "magician-specimens",
  "magician-vpk",
 ]
@@ -83,6 +85,16 @@ version = "0.10.1"
 dependencies = [
  "magician-fuzz",
  "magician-vpk",
+]
+
+[[package]]
+name = "magician-sight"
+version = "0.10.1"
+dependencies = [
+ "magician-geom",
+ "magician-lint",
+ "magician-mesh",
+ "magician-resource",
 ]
 
 [[package]]

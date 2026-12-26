@@ -28,7 +28,7 @@ fn boxd(min: [f32; 3], max: [f32; 3], material: &str, joint: u8) -> SynthDraw {
     d
 }
 
-fn model(raw: bool, cloth: bool) -> Vec<u8> {
+fn model(raw: bool, cloth: bool, old: bool) -> Vec<u8> {
     let bones = vec![("root".to_string(), [0.0; 3]), ("head".to_string(), [0.0, 0.0, 55.0])];
     let m = SynthModel {
         name: "models/heroes_wip/x/x.vmdl".into(),
@@ -51,13 +51,14 @@ fn model(raw: bool, cloth: bool) -> Vec<u8> {
         attachments: vec![("head_fx".into(), "head".into(), [2.0, 0.0, 4.0]), ("aim".into(), "root".into(), [0.0, 0.0, 64.0]), ("shoot".into(), String::new(), [0.0, -15.0, 75.0])],
         nm_skeleton: String::new(),
         anim_graphs: vec![],
+        old,
     };
     mesh::synth::model(&m)
 }
 
 #[test]
 fn compiled_models() {
-    let mut seeds = vec![model(false, false), model(true, false), model(false, true), mesh::cloth::synth_model(mesh::cloth::fixture())];
+    let mut seeds = vec![model(false, false, false), model(true, false, false), model(false, true, false), model(false, false, true), model(true, false, true), mesh::cloth::synth_model(mesh::cloth::fixture())];
     seeds.extend(fuzz::corpus(cases_dir("models")));
     fuzz::run("model", fuzz::DEFAULT_CASES, seeds, |b| {
         if let Ok(m) = mesh::model::parse(b) {

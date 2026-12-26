@@ -4,7 +4,7 @@ use crate::pak::{File, Pak};
 use crate::release::{outline_shows, Mod, Ships};
 use crate::zip::Member;
 use crate::{Action, Effect, Group};
-use resource::kv3::{self, Value};
+use resource::kv3::Value;
 use std::collections::BTreeMap;
 
 /// One thing that goes wrong with mods, and what is true of any mod it happened to.
@@ -211,29 +211,6 @@ fn data_of(file: &[u8]) -> Option<Value> {
     resource::kv3_block(file, b"DATA")?.ok()
 }
 
-/// `file` with other data in its DATA block. Every other block is kept byte for byte.
-fn with_data(file: &[u8], data: &Value) -> Option<Vec<u8>> {
-    let r = resource::parse(file).ok()?;
-    // the marks that make a string a path: without them the game follows none of the file's references
-    let marks = kv3::decode_marked(resource::block_bytes(file, r.block(b"DATA")?)).ok()?.1;
-    let mut out = vec![0u8; 16 + 12 * r.blocks.len()];
-    for (i, b) in r.blocks.iter().enumerate() {
-        out.resize(out.len().next_multiple_of(16), 0);
-        let (at, entry) = (out.len(), 16 + 12 * i);
-        let bytes = if &b.tag == b"DATA" { kv3::encode_marked(data, &marks) } else { resource::block_bytes(file, b).to_vec() };
-        out[entry..entry + 4].copy_from_slice(&b.tag);
-        out[entry + 4..entry + 8].copy_from_slice(&((at - entry - 4) as u32).to_le_bytes());
-        out[entry + 8..entry + 12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        out.extend(bytes);
-    }
-    let total = out.len() as u32;
-    out[0..4].copy_from_slice(&total.to_le_bytes());
-    out[4..8].copy_from_slice(file.get(4..8)?);
-    out[8..12].copy_from_slice(&8u32.to_le_bytes());
-    out[12..16].copy_from_slice(&(r.blocks.len() as u32).to_le_bytes());
-    Some(out)
-}
-
 /// The first file ending in `ext`, by path, whose data `edit` finds something to change in. `edit` says what it did.
 fn edited(m: &Mod, ext: &str, edit: &dyn Fn(&str, &mut Value) -> Option<String>) -> Option<Made> {
     let mut paths: Vec<&File> = m.files.iter().filter(|f| f.path.ends_with(ext)).collect();
@@ -241,7 +218,7 @@ fn edited(m: &Mod, ext: &str, edit: &dyn Fn(&str, &mut Value) -> Option<String>)
     let (path, data, said) = paths.into_iter().find_map(|f| {
         let mut kv = data_of(&f.data)?;
         let said = edit(&f.path, &mut kv)?;
-        Some((f.path.clone(), with_data(&f.data, &kv)?, said))
+        Some((f.path.clone(), resource::with_data(&f.data, &kv)?, said))
     })?;
     let mut pak = m.whole();
     pak.files.iter_mut().filter(|f| f.path == path).for_each(|f| f.data = data.clone());
@@ -268,7 +245,7 @@ fn outlines(m: &Mod, edit: &dyn Fn(&mut Vec<Value>, usize)) -> Option<(Pak, Stri
         let Some(at) = all.iter().position(|p| p.get("m_name").and_then(Value::as_str) == Some(OUTLINE_NOW)) else { continue };
         let colour = all[at].get("m_value").map(Value::numbers).unwrap_or_default();
         edit(all, at);
-        let Some(data) = with_data(&f.data, &kv) else { continue };
+        let Some(data) = resource::with_data(&f.data, &kv) else { continue };
         shows |= outline_shows(&colour);
         f.data = data;
         names.push(f.path.clone());
@@ -313,7 +290,7 @@ fn saved_again(m: &Mod) -> Option<Made> {
         paths.sort_by(|&a, &b| pak.files[a].path.cmp(&pak.files[b].path));
         let again = paths.into_iter().find_map(|i| {
             let was = &pak.files[i].data;
-            Some((i, with_data(was, &data_of(was)?).filter(|is| is != was)?))
+            Some((i, resource::with_data(was, &data_of(was)?).filter(|is| is != was)?))
         });
         if let Some((i, data)) = again {
             pak.files[i].data = data;
@@ -971,6 +948,7 @@ pub const BREAKS: &[Break] = &[
 mod tests {
     use super::*;
     use crate::page;
+    use resource::kv3;
 
     struct Game;
     impl Ships for Game {
@@ -1172,7 +1150,7 @@ mod tests {
             if let Some(Value::Array(all)) = member(&mut kv, "m_vectorParams") {
                 all.iter_mut().filter_map(|p| member(p, "m_value")).for_each(|v| *v = Value::Array(vec![Value::Double(0.07), Value::Double(0.02), Value::Double(0.02), Value::Double(0.0)]));
             }
-            f.data = with_data(&f.data, &kv).unwrap();
+            f.data = resource::with_data(&f.data, &kv).unwrap();
         }
         assert!(old_outline_names(&dark).is_none());
     }

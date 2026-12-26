@@ -54,6 +54,33 @@ pub struct SynthModel {
     /// (`m_animGraph2Refs`): source paths, as a compiled model writes them.
     pub nm_skeleton: String,
     pub anim_graphs: Vec<String>,
+    /// Lay the buffers out as models compiled years ago do: both kinds in one VBIB block, and the mesh list's keys in
+    /// their old spelling.
+    pub old: bool,
+}
+
+/// One VBIB block: a vertex buffer and an index buffer behind their two lists (`model::vbib` reads it).
+fn vbib(v: &[u8], count: u32, stride: u32, i: &[u8], indices: u32) -> Vec<u8> {
+    let fields = [("POSITION", 6u32, 0u32), ("TEXCOORD", 37, 12), ("NORMAL", 42, 16), ("BLENDINDICES", 30, 20), ("BLENDWEIGHT", 28, 24)];
+    let (vertex, index, attributes) = (16u32, 40u32, 64u32);
+    let vdata = attributes + 56 * fields.len() as u32;
+    let idata = vdata + v.len() as u32;
+    // each offset counts from its own field
+    let words = [
+        vertex, 1, index - 8, 1, //
+        count, stride, attributes - (vertex + 8), fields.len() as u32, vdata - (vertex + 16), v.len() as u32, //
+        indices, 4, 0, 0, idata - (index + 16), i.len() as u32,
+    ];
+    let mut out: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for (name, format, offset) in fields {
+        let mut n = name.as_bytes().to_vec();
+        n.resize(32, 0);
+        out.extend(n);
+        out.extend([0, format, offset, 0, 0, 0].iter().flat_map(|w: &u32| w.to_le_bytes()));
+    }
+    out.extend_from_slice(v);
+    out.extend_from_slice(i);
+    out
 }
 
 fn s(x: &str) -> V {
@@ -138,14 +165,18 @@ pub fn model(m: &SynthModel) -> Vec<u8> {
         }
         let vblock = blocks.len();
         let venc = if m.raw { vdata.clone() } else { crate::meshopt::encode_vertex_buffer_v0(&vdata, vcount as usize, stride) };
-        blocks.push((*b"MVTX", venc));
-        let iblock = blocks.len();
+        let iblock = if m.old { vblock } else { vblock + 1 };
         let ienc = if m.raw {
             idata.iter().flat_map(|x| x.to_le_bytes()).collect()
         } else {
             crate::meshopt::encode_index_buffer_explicit(&idata)
         };
-        blocks.push((*b"MIDX", ienc));
+        if m.old {
+            blocks.push((*b"VBIB", vbib(&venc, vcount, stride as u32, &ienc, idata.len() as u32)));
+        } else {
+            blocks.push((*b"MVTX", venc));
+            blocks.push((*b"MIDX", ienc));
+        }
         let bones: Vec<V> = mesh
             .bones
             .iter()
@@ -199,6 +230,10 @@ pub fn model(m: &SynthModel) -> Vec<u8> {
         let dblock = blocks.len();
         blocks.push((*b"MDAT", resource::kv3::encode(&mdat)));
         let compressed = !m.raw;
+        if m.old {
+            embedded.push(obj(vec![("name", s(&mesh.name)), ("mesh_index", i(mi as i64)), ("data_block", i(dblock as i64)), ("vbib_block", i(vblock as i64)), ("morph_block", i(-1))]));
+            continue;
+        }
         embedded.push(obj(vec![
             ("m_Name", s(&mesh.name)),
             ("m_nMeshIndex", i(mi as i64)),
@@ -433,8 +468,8 @@ mod tests {
 
     #[test]
     fn synth_round_trips_through_the_reader() {
-        for raw in [false, true] {
-            let bytes = model(&sample(raw));
+        for (raw, old) in [(false, false), (true, false), (false, true), (true, true)] {
+            let bytes = model(&SynthModel { old, ..sample(raw) });
             let m = crate::parse(&bytes).unwrap();
             assert!(m.notes.is_empty(), "{:?}", m.notes);
             assert_eq!(m.meshes.len(), 2);
@@ -451,6 +486,23 @@ mod tests {
             assert_eq!(lod0[0].joints[0][0], 1);
             assert_eq!(m.surfaces(1).0.len(), 1);
             assert_eq!(m.skeleton.world()[1].1, [0.0, 0.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn an_old_models_buffers_are_never_read_past_their_block() {
+        let whole = vbib(&[0; 56], 2, 28, &[0; 24], 6);
+        assert!(crate::model::vbib(&whole, 0).is_some());
+        for n in 0..whole.len() {
+            let _ = crate::model::vbib(&whole[..n], 0);
+        }
+        // every word of the header turned to nonsense in turn: an answer or none, never a panic
+        for w in 0..16 {
+            for bad in [u32::MAX, u32::MAX / 2, 0, 0x7fff_fff0] {
+                let mut b = whole.clone();
+                b[w * 4..w * 4 + 4].copy_from_slice(&bad.to_le_bytes());
+                let _ = crate::model::vbib(&b, 0);
+            }
         }
     }
 

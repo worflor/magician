@@ -1,0 +1,166 @@
+# The camera
+
+What Magician knows about filming: how it works out what a camera in the game will see, how it finds a better place,
+how it reads a film afterwards, and where every number in it comes from. The commands are
+[`magician camera`](../../cinema/look.py) (`--help` has the options) and `magician sight` under it; the geometry is
+[`crates/sight`](../../crates/sight/src/lib.rs). What was read before it was built, and what was left out, is in
+[research/camera.md](../research/camera.md).
+
+## In use
+
+```
+magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt
+magician camera find "hat|crown" --take take.dem --beat heavy --at 0.5 --dur 3
+magician session film --out <dir> shots.txt --take take.dem            # says the same first, then films, then reads the films
+magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix again.txt --pictures <dir>/flaws
+```
+
+`check` and `find` start nothing: they need the take, the installed game's files and the mod's pak. Exit 0 when every
+shot shows what it is of, 1 when one doesn't, 2 for usage. Six shots of a take take 20 to 30 seconds, most of it
+reading the map and looking for other places.
+
+**What to see** is `all`, `upper` (hip to crown), `face`, a word of a mesh's or material's name (`hat|crown` for
+either), `bone hand_R 8` (what is within 8 units of a bone), `ahead 30 160` (the air in front of the hero, where shots
+and thrown things fly), or a region the mod names:
+
+```toml
+[regions]
+hat    = "hat|crown"
+mirror = { see = "mirror_glass", keep = "dark" }     # nothing may light it: `seen` watches it in every film
+```
+
+On a shot line it is `see=`, with commas for spaces. `size=` and `from=` say how a found shot should be.
+
+## What is known, and what is a forecast
+
+| | From | Good to |
+|---|---|---|
+| The set | The map's own files: world nodes, props, breakables and their collision | What the game draws. Effects, decals and moving scenery are not in it |
+| Where everybody stands and looks | The take, through Boon | The take's own ticks |
+| How the cast is posed | One clip of the hero's own (`weapon_stand_idle`, or `--clip NAME[@S]`) on its compiled model, the mod's when it has one | A hand's width for somebody standing, a limb's for somebody casting or running |
+| The camera | The shot line or the scene | `spec_goto`'s |
+| What flies through | Nothing | Not forecast. The film says |
+
+So `check` gives a forecast, and says so. `seen` gives measurements, except how much of the target showed, which it
+takes from the forecast unless there is a matte. A forecast is never printed as if the film had said it.
+
+**The lens.** The spectator's lens is 90 degrees across a 4:3 picture whatever the window's shape: 73.74 degrees up and
+down, 106.26 across at 16:9. It was measured by laying the worked-out edges of the set on six films (build 6965,
+`new_player_basics`): they fall on the film's own edges to within two cells of 320 by 180.
+
+## What makes a shot wrong
+
+`check` sends a shot back for these, each with who, when and how much. They are advice about a picture, not rules of the
+game, and `session film` warns and films anyway.
+
+| Line (`plan::lines`) | Value | Why there |
+|---|---|---|
+| A moment is hidden under this much of the target in sight | 50% | Half a hat still reads as a hat |
+| Hidden for this much of a shot | 15% | Half a second of three: a passer-by is a flaw, a hand crossing for four frames isn't |
+| One thing in front takes this much of the picture | 12% | The training dummy that spoiled a real shot took 33%; the good shots of that pass had 0.3% at most |
+| The subject gets this many times farther away | 1.8 | An anchored camera whose subject dashed off went from 72 to 153 units, 2.1 times; none of the good shots got past 1.3 |
+| The target is a speck under this much of the picture | 0.04% | 830 pixels at 1080p |
+| A found place keeps this much of the target at its worst | 85% | What shows, not what could: half of any body faces away and isn't counted |
+
+A camera also needs 10 units of clear room round it, and can't stand in a wall or in somebody.
+
+**Two scores, kept apart.** *Can you see it* is the share of the target in sight, and it is a floor: no picture is offered
+because it is pretty. *Is it lovely* only orders the places that see. It is Secord's five-number model of which view of
+a thing people pick, times how well the outline stands clear of what is behind it, headroom, room in front of the way the
+hero faces, a face that shows, a lens near their own height, and nobody else in the picture. "88 people in 100 would pick
+it over yours" is that model's own unit: people were shown pairs. It was fitted on single objects, so read it as a hint.
+
+**A move** is offered when no still place sees the target all the way through. It is planned over the whole shot at
+once, smoothed, looked at again, kept to about 160 units a second (more only when the subject itself is faster), and
+written as a scene for [`film.py`](../../cinema/README.md).
+
+## What a film is read for
+
+`seen` lays the forecast on the film, at 320 by 180.
+
+**When.** A recorder takes its time to start and a console its time to be typed into: over 27 films the take began to
+run 0.55 to 0.8 seconds into the film, and on a busy machine it had sometimes begun before the film did. So each
+film's clock is read off its own picture: it opens on the paused take, where nothing moves but the grain, and the
+first thing to move is the start. Where that can't be seen, `seen` says the times are loose and won't count a matte on
+them.
+
+| Said | How it is told | What it can't tell |
+|---|---|---|
+| The film stands still | The game draws its grain anew in every frame, so a frame that is the last one again to the cell was never drawn. A third of a second of them, and the shot is filmed again as it is. 7 of 32 films had one, three of them filmed while this toolkit was being compiled: leave the machine alone while it films | |
+| The camera wasn't where the shot put it, or a menu covers the picture | The set's worked-out edges on the film's edges, against the same edges moved elsewhere. Eleven films against eleven forecasts: each fitted its own by at least 0.18 of the picture's spread of steepness, none of the 110 others by more than 0.09, and the line is 0.12 | A picture with hardly any set in it: it says so |
+| Something looms | A thing with a hard outline that is in nobody's worked-out place, hides what is behind it and fills 12% of the picture. Held against the shot's usual picture and against the few seconds round the frame. Light has no outline of its own and hides nothing | What crosses the hero's own body, and anything in a shot whose camera moves. No good film raised one. Of discs painted over films for 8 frames, it found 28 in 60 at 15% of the picture and 50 in 60 at 30% |
+| The hero blinks | Their brightness jumps, by more than 22 of 255 in a tenth of a second and three times what the rest of the picture does, at least four times over at least a second, on a beat | A flicker that is over in under a second, and a hero who runs too small or too fast for their worked-out place to hold them |
+| A material is missing | The game's error material is flat red (`error.vfx`, tint 1 0 0), and nothing else on a hero is that red with no green or blue at all | A missing texture that falls back to white or grey |
+| An effect is missing something | The red and orange checkers the game draws instead, both at once | |
+| A region that must stay dark lit up | The dark patch of its shape with something brighter round it, near where it was worked out to be, followed frame by frame by its surround | A shot too wide to show it: come within a couple of metres. It says which films could tell |
+
+Everything here points at a time, a place in the picture and a frame. None of it accepts a film: that takes someone who
+looked.
+
+**Which flaw gets a retake.** A blocked view, a wrong size, a camera that was elsewhere or a thing that loomed is the
+shot's to put right, and gets one, at most `--retakes` a pass, the shots that show least first. A blink, a missing
+material or a lit region is the mod's, and filming again won't change it. Where the checkers are, so is what looms.
+
+**The matte.** `matte` writes the mod's pak with the target painted flat magenta and the rest of the hero flat green, in
+the game's own unlit material. The same shots of the same take filmed with it say where the target really was, with
+the game's own poses, cloth and passers-by. `seen --matte` counts it. It costs a second pass of the seat and is the
+only thing here that measures what showed. The pak is for filming on the machine that made it.
+
+## `magician sight`
+
+`magician sight <question.json | -> [--pictures DIR] [--passes DIR] [--matte OUT_dir.vpk]`. `look.py` writes the question and
+reads the answer; anything that knows where everybody stands can ask one.
+
+```json
+{"schema": "magician.sight.question/1", "map": "new_player_basics", "aspect": 1.7778, "paks": ["C:/mods/x_dir.vpk"],
+ "cast": [{"name": "Lash#0", "hero": "Lash", "clip": "weapon_stand_idle"}, {"name": "TargetDummy#5", "model": "models/..."}],
+ "shots": [{"name": "close", "see": "hat|crown", "find": true, "from": [0, 50], "tall": [80], "count": 3,
+            "samples": [{"t": 0.0, "cam": [120, 40, 70, 5, 200], "at": [[0, 0, 0, 90], [60, 10, 0, 180]]}],
+            "film": {"file": "close.mkv", "matte": "matte/close.mkv", "width": 1920, "height": 1080, "fps": 60, "matte_fps": 30,
+                     "zero": 4.75, "speed": 0.4, "dark": [{"name": "mirror", "see": "mirror_glass"}]}}]}
+```
+
+The cast's first member is the subject. A sample is one moment: seconds into the shot, the camera (x, y, z, pitch, yaw and
+maybe a zoom; none when a place is wanted) and where each of the cast stands (x, y, z, yaw; `null` for somebody who isn't
+there). `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
+with `film.warm`, the film seconds the take plays before the shot, the start is read off the film and `zero` is for when it can't be.
+
+The answer (`magician.sight/1`) has, for each shot, `typed` (`seen`, `worst`, `hidden_for`, `people`, `wrong` in words, and
+`looks`: every moment with what hid it and what stood in front), `found` (the same for each place found, with its `path`,
+`lovely` and `picked_over_typed`) and `film` (`camera`: `there`, `elsewhere` or `can't tell`; `shown`, `shown_worst`, `hidden_for`
+from a matte; `began`, the film's second at which the take began to run; `stuck`, where it stood still; `dark`;
+`flaws`, each with `kind`, `from`, `to`, `look_at` in the film's seconds, `share`, `place` and `says`). `notes` says
+what couldn't be read: a map with no geometry, a hero whose model wouldn't open and has a box standing in.
+
+`--passes` writes the forecast of every moment as a renderer would, 320 by 180: `<shot>.id.raw` (a byte a cell: 0 nothing, 1
+the set, 2 the subject, 3 the target, 4 and up the rest of the cast) and `<shot>.depth.raw` (32-bit depth, along the lens's axis).
+
+## Held against the game's own rays
+
+2,200 lines of sight, 200 from each of eleven real shots' cameras, were cast in the server's physics
+([`@ray`](headless.md#scripts-and-the-record)) and here. Of the 1,480 that met something within 400 units, where a
+subject and what blocks it stand, 90% stopped within 2 units of each other, 94% within 3% of the distance and 98%
+within 10%. Every line the forecast stopped, the server stopped too. What is left is mostly what physics is for: a
+chair or a crate is a plain hull there, and players' walls stand where nothing is drawn. So the forecast keeps the
+drawn triangles for what is seen.
+
+A small thing in a hand is the hard case. It was painted and filmed again in seven shots. The share of it the forecast
+expected, and the share counted:
+
+| | Standing | Reload | Two casts from behind | Cast from the front | Run | From the hero's far side |
+|---|---|---|---|---|---|---|
+| Forecast | 88% | 89% | 89%, 89% | 78% | 72% | 38% |
+| Counted | 77% | 85% | 77%, 79% | 64% | 66% | 40% |
+
+On average it is close. Moment by moment it isn't: in every cast the hand sweeps the thing behind the body for a
+moment, down to 1 to 24% of it, and one still pose can't know that.
+
+## Where it is weakest
+
+- **Poses.** Everybody stands in one pose. A cast, a slide or a run moves a hand or a coat by as much as a limb's length, so
+  a small target in a hand is forecast to within that. The matte measures it. Real bone positions from
+  [`magician headless`](headless.md) would close the gap: what is needed is each hero's bones in the world at a
+  tick of a recorded take.
+- **What flies.** Cards, bolts and smoke aren't forecast. `see = "ahead 30 160"` keeps the air they fly through in
+  the picture.
+- **Doors and breakables** are where the map file has them, whatever the match did to them.

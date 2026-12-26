@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/vpk", "crates/resource", "crates/mesh", "crates/geom", "crates/lint", "crates/grade", "crates/expr", "crates/mark", "crates/specimens", "crates/headless", "crates/magician", "crates/fuzz"]
+members = ["crates/vpk", "crates/resource", "crates/mesh", "crates/geom", "crates/lint", "crates/grade", "crates/expr", "crates/mark", "crates/specimens", "crates/headless", "crates/sight", "crates/magician", "crates/fuzz"]
 
 [workspace.package]
 version = "0.10.1"

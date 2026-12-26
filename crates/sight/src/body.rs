@@ -1,0 +1,358 @@
+//! The cast: a hero's compiled model in a pose of one of its clips, as triangles a ray can meet.
+//!
+//! A SourceTV take says where a hero stands and which way they look, not how their limbs are. The pose here is a clip
+//! of the game's own (standing with the weapon up unless a shot says otherwise), so a hand or a held thing is near
+//! where it will be, not exactly there: what is worked out from it is a forecast, and the film is what happened.
+
+use crate::stage::Read;
+use geom::bvh::{Bvh, Hit};
+use geom::v3::{add, V3};
+use resource::kv3::Value;
+use std::collections::HashMap;
+
+/// The clip a hero stands in when nothing says otherwise: every hero of the game has one by this name.
+pub const STANDING: &str = "weapon_stand_idle";
+
+type Turn = [[f64; 3]; 3];
+
+/// A model in a pose, at the origin and facing +x.
+pub struct Body {
+    pub mesh: Bvh,
+    /// Each triangle's surface.
+    pub surface: Vec<u32>,
+    pub surfaces: Vec<Surface>,
+    /// Every bone's place, by name.
+    pub bones: HashMap<String, V3>,
+    /// The pose's clip, or why there is none.
+    pub pose: Result<String, String>,
+    /// Top of the body in this pose.
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Surface {
+    pub mesh: String,
+    pub material: String,
+    /// Its back is drawn too.
+    pub two_sided: bool,
+}
+
+impl Surface {
+    /// Whether a word (a part of its mesh's or material's name) names this surface.
+    pub fn named(&self, word: &str) -> bool {
+        let w = word.to_ascii_lowercase();
+        self.mesh.to_ascii_lowercase().contains(&w) || self.material.to_ascii_lowercase().contains(&w)
+    }
+}
+
+impl Body {
+    /// A body of given triangles (tests, and stand-ins).
+    pub fn of(tris: Vec<[V3; 3]>, surface: Vec<u32>, surfaces: Vec<Surface>) -> Body {
+        let height = tris.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
+        Body { mesh: Bvh::new(tris), surface, surfaces, bones: HashMap::new(), pose: Err("made up".into()), height }
+    }
+
+    /// Where its eyes are, or where they would be: the first surface met coming at its head from the front, a third of
+    /// the way up from the head bone to the crown. A mask or a helmet has a face there all the same.
+    pub fn face(&self) -> Option<V3> {
+        let head = ["head", "head_0", "Head"].iter().find_map(|n| self.bones.get(*n)).copied()?;
+        // the crown is the skin over the bone, not the tip of a hat
+        let mut over = Vec::new();
+        self.mesh.ray_all(head, [0.0, 0.0, 1.0], 0.0, 24.0, &mut over);
+        let up = over.iter().map(|h| h.t).fold(0.0, f64::max).clamp(4.0, 11.0);
+        let eyes = add(head, [0.0, 0.0, up * 0.35]);
+        let front = add(eyes, [40.0, 0.0, 0.0]);
+        self.mesh.ray(front, [-1.0, 0.0, 0.0], 0.0, 46.0, &|_| true).map(|h| [front[0] - h.t, front[1], front[2]])
+    }
+
+    /// The middle of a triangle.
+    pub fn middle(&self, tri: usize) -> V3 {
+        self.mesh.tris.get(tri).map_or([0.0; 3], |t| [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0))
+    }
+
+    /// A stand-in the size of a hero, for a model that can't be read: a box round a person.
+    pub fn stand_in(why: String) -> Body {
+        let mut b = Body::of(block([-10.0, -14.0, 0.0], [10.0, 14.0, 76.0]), vec![0; 12], vec![Surface { mesh: "stand-in".into(), material: "stand-in".into(), two_sided: false }]);
+        b.pose = Err(why);
+        b
+    }
+}
+
+/// The twelve triangles of a box, facing out.
+pub fn block(lo: V3, hi: V3) -> Vec<[V3; 3]> {
+    let p = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+    [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+        .iter()
+        .flat_map(|q| [[p(q[0]), p(q[1]), p(q[2])], [p(q[0]), p(q[2]), p(q[3])]])
+        .collect()
+}
+
+fn turn(q: [f64; 4]) -> Turn {
+    let l = q.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
+    let [x, y, z, w] = q.map(|v| v / l);
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+fn by(m: &Turn, v: V3) -> V3 {
+    [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
+}
+fn after(a: &Turn, b: &Turn) -> Turn {
+    [0, 1, 2].map(|r| [0, 1, 2].map(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+/// Each bone's place in the model from its place against its parent.
+fn chain(parents: &[i32], local: &[(V3, Turn)]) -> Vec<(V3, Turn)> {
+    let mut out: Vec<(V3, Turn)> = Vec::with_capacity(local.len());
+    for (i, (p, r)) in local.iter().enumerate() {
+        match parents.get(i).and_then(|&k| usize::try_from(k).ok()).and_then(|k| out.get(k)) {
+            Some((pp, pr)) => out.push((add(*pp, by(pr, *p)), after(pr, r))),
+            None => out.push((*p, *r)),
+        }
+    }
+    out
+}
+
+/// The clip of a model whose file is named `name`: one made for a skeleton the model uses. `clips` is every clip of
+/// the paks; a name with a slash is a path.
+fn find_clip(name: &str, skeletons: &[String], clips: &[String], read: Read) -> Result<(String, Vec<u8>), String> {
+    let want = name.trim_end_matches("_c").trim_end_matches(".vnmclip").to_ascii_lowercase();
+    let tail = format!("/{want}.vnmclip_c");
+    let whole = format!("{want}.vnmclip_c");
+    let named: Vec<&String> = clips.iter().filter(|c| **c == whole || c.ends_with(&tail)).collect();
+    if named.is_empty() {
+        return Err(format!("no clip is named {name}"));
+    }
+    for c in named {
+        let Some(b) = read(c) else { continue };
+        let skeleton = resource::kv3_block(&b, b"DATA").and_then(Result::ok).and_then(|d| d.get("m_skeleton").and_then(Value::as_str).map(str::to_ascii_lowercase));
+        if skeleton.is_some_and(|s| skeletons.contains(&s)) {
+            return Ok((c.clone(), b));
+        }
+    }
+    Err(format!("no clip named {name} is made for this model's skeleton"))
+}
+
+/// A model posed by a clip (`clip`, `seconds` in). A clip that can't be used leaves the model as it was made, arms out,
+/// and says so.
+pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read) -> Result<Body, String> {
+    let path = if model.ends_with("_c") { model.to_string() } else { format!("{model}_c") };
+    let bytes = read(&path).ok_or_else(|| format!("{path} is missing"))?;
+    let m = mesh::model::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let data = resource::kv3_block(&bytes, b"DATA").and_then(Result::ok);
+    let skeletons: Vec<String> = data
+        .as_ref()
+        .and_then(|d| d.get("m_vecNmSkeletonRefs"))
+        .map(|v| v.strings().iter().map(|s| s.to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    let sk = &m.skeleton;
+    let made: Vec<(V3, Turn)> = (0..sk.names.len())
+        .map(|i| (sk.pos.get(i).copied().unwrap_or_default().map(f64::from), turn(sk.rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]).map(f64::from))))
+        .collect();
+    let mut local = made.clone();
+    let pose = find_clip(clip, &skeletons, clips, read).and_then(|(path, b)| {
+        let p = lint::carry::clip_pose(&b, seconds).ok_or_else(|| format!("{path} can't be read"))?;
+        if p.additive {
+            return Err(format!("{path} is laid over another pose, so it is not one by itself"));
+        }
+        let names = read(&lint::deep::compiled(&p.skeleton))
+            .and_then(|b| resource::kv3_block(&b, b"DATA"))
+            .and_then(Result::ok)
+            .and_then(|s| s.get("m_boneIDs").map(|v| v.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()))
+            .ok_or_else(|| format!("{} can't be read", p.skeleton))?;
+        for (n, (pos, rot, _)) in names.iter().zip(&p.bones) {
+            if let Some(i) = sk.names.iter().position(|x| x.eq_ignore_ascii_case(n)) {
+                local[i] = (*pos, turn(*rot));
+            }
+        }
+        Ok(path)
+    });
+    let (rest, posed) = (chain(&sk.parents, &made), chain(&sk.parents, &local));
+    // where each bone takes the skin it holds: out of the pose the model was made in, into this one
+    let moves: Vec<(Turn, V3)> = rest
+        .iter()
+        .zip(&posed)
+        .map(|((p0, r0), (p1, r1))| {
+            let back = [0, 1, 2].map(|r| [0, 1, 2].map(|c| r0[c][r]));
+            let m = after(r1, &back);
+            (m, geom::v3::sub(*p1, by(&m, *p0)))
+        })
+        .collect();
+    let (list, bad) = m.surfaces(0);
+    if list.is_empty() {
+        return Err(bad.first().cloned().unwrap_or_else(|| format!("{path} draws nothing")));
+    }
+    let (mut tris, mut surface, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
+    for s in &list {
+        // what is seen through hides nothing, and is not what a picture is of
+        let how = crate::stage::surfacing(&s.material, read(&lint::deep::compiled(&s.material)).as_deref());
+        if how.pass == crate::stage::Pass::Clear {
+            continue;
+        }
+        let at: Vec<V3> = s
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let p = p.map(f64::from);
+                let (mut out, mut sum) = ([0.0; 3], 0.0);
+                if let (true, Some(j), Some(w)) = (s.has_skin, s.joints.get(k), s.weights.get(k)) {
+                    for (j, w) in j.iter().zip(w) {
+                        if let (Some((m, t)), true) = (moves.get(*j as usize), *w > 0.0) {
+                            let q = add(by(m, p), *t);
+                            out = add(out, geom::v3::scale(q, f64::from(*w)));
+                            sum += f64::from(*w);
+                        }
+                    }
+                }
+                if sum > 0.0 {
+                    geom::v3::scale(out, 1.0 / sum)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        let id = surfaces.len() as u32;
+        surfaces.push(Surface { mesh: s.mesh.clone(), material: s.material.clone(), two_sided: how.two_sided });
+        for t in &s.tris {
+            let t = t.map(|k| at.get(k as usize).copied().unwrap_or([f64::NAN; 3]));
+            if t.iter().flatten().all(|x| x.is_finite()) {
+                tris.push(t);
+                surface.push(id);
+            }
+        }
+    }
+    let height = tris.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
+    let bones = sk.names.iter().cloned().zip(posed.iter().map(|p| p.0)).collect();
+    Ok(Body { mesh: Bvh::new(tris), surface, surfaces, bones, pose, height })
+}
+
+/// Where a body stands and which way it faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub feet: V3,
+    pub yaw: f64,
+}
+
+impl Mark {
+    pub fn to_world(&self, p: V3) -> V3 {
+        let (s, c) = self.yaw.to_radians().sin_cos();
+        [self.feet[0] + c * p[0] - s * p[1], self.feet[1] + s * p[0] + c * p[1], self.feet[2] + p[2]]
+    }
+    fn way_in(&self, d: V3) -> V3 {
+        let (s, c) = self.yaw.to_radians().sin_cos();
+        [c * d[0] + s * d[1], -s * d[0] + c * d[1], d[2]]
+    }
+    pub fn to_body(&self, p: V3) -> V3 {
+        self.way_in(geom::v3::sub(p, self.feet))
+    }
+    /// A world ray against a body standing here.
+    pub fn ray(&self, b: &Bvh, o: V3, d: V3, far: f64, keep: &dyn Fn(u32) -> bool) -> Option<Hit> {
+        b.ray(self.to_body(o), self.way_in(d), 1e-3, far, keep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage::tests::{boxd, vmat};
+    use mesh::synth::{nm_clip, nm_skeleton, SynthMesh, SynthModel};
+
+    /// A trunk and an arm: the arm's bone is at the shoulder, its box hangs down from there.
+    fn files() -> HashMap<String, Vec<u8>> {
+        let mut arm = boxd([-2.0, 12.0, 30.0], [2.0, 16.0, 60.0], "materials/sleeve.vmat");
+        arm.joints.iter_mut().for_each(|j| *j = [1, 0, 0, 0]);
+        let bones = vec![("root".to_string(), [0.0; 3]), ("arm".to_string(), [0.0, 14.0, 60.0])];
+        let m = SynthModel {
+            name: "models/man.vmdl".into(),
+            meshes: vec![SynthMesh {
+                name: "man".into(),
+                lod_mask: 1,
+                draws: vec![boxd([-8.0, -10.0, 0.0], [8.0, 10.0, 72.0], "materials/coat.vmat"), arm, boxd([-60.0; 3], [60.0; 3], "materials/aura.vmat")],
+                bones,
+                no_uv: false,
+            }],
+            skeleton: vec![("root".into(), -1, [0.0; 3]), ("arm".into(), 0, [0.0, 14.0, 60.0])],
+            nm_skeleton: "a/man.vnmskel".into(),
+            ..Default::default()
+        };
+        let still = ([0.0, 0.0, 0.0, 1.0], [0.0; 3]);
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        // a quarter turn about -y: what hung down points forward
+        let raised = ([0.0, -h, 0.0, h], [0.0, 14.0, 60.0]);
+        [
+            ("models/man.vmdl_c".to_string(), mesh::synth::model(&m)),
+            ("a/man.vnmskel_c".to_string(), nm_skeleton("a/man.vnmskel", &[("root", -1, [0.0; 3], still.0), ("arm", 0, [0.0, 14.0, 60.0], still.0)])),
+            ("b/weapon_stand_idle.vnmclip_c".to_string(), nm_clip("a/other.vnmskel", &[vec![still, still]], false)),
+            ("c/weapon_stand_idle.vnmclip_c".to_string(), nm_clip("a/man.vnmskel", &[vec![still, raised]], false)),
+            ("c/twitch.vnmclip_c".to_string(), nm_clip("a/man.vnmskel", &[vec![still, still]], true)),
+            ("materials/coat.vmat_c".to_string(), vmat("pbr.vfx", "F_NONE")),
+            ("materials/sleeve.vmat_c".to_string(), vmat("pbr.vfx", "F_NONE")),
+            ("materials/aura.vmat_c".to_string(), vmat("pbr.vfx", "F_TRANSLUCENT")),
+        ]
+        .into()
+    }
+    fn posed(clip: &str) -> Body {
+        let f = files();
+        let mut clips: Vec<String> = f.keys().filter(|k| k.ends_with(".vnmclip_c")).cloned().collect();
+        clips.sort();
+        load("models/man.vmdl", clip, 0.0, &clips, &|p| f.get(p).cloned()).unwrap()
+    }
+    fn arm(b: &Body) -> geom::v3::Aabb {
+        let mut out = geom::v3::Aabb::empty();
+        for (t, s) in b.mesh.tris.iter().zip(&b.surface) {
+            if b.surfaces[*s as usize].named("sleeve") {
+                t.iter().for_each(|p| out.grow(*p));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_hero_stands_in_the_clip_made_for_its_own_skeleton() {
+        let b = posed(STANDING);
+        assert_eq!(b.pose.as_deref(), Ok("c/weapon_stand_idle.vnmclip_c"), "the other hero's clip of the same name is passed over");
+        // the arm points forward from the shoulder instead of hanging
+        let a = arm(&b);
+        assert!((a.max[0] - 30.0).abs() < 0.1 && (a.min[0]).abs() < 0.1 && (a.max[2] - 62.0).abs() < 0.1 && (a.min[2] - 58.0).abs() < 0.1, "{a:?}");
+        assert!((b.height - 72.0).abs() < 1e-3);
+        assert!(geom::v3::dist(b.bones["arm"], [0.0, 14.0, 60.0]) < 1e-3);
+        // what is seen through is no part of it
+        assert_eq!(b.surfaces.len(), 2);
+    }
+
+    #[test]
+    fn a_clip_that_can_t_be_used_leaves_the_model_as_made_and_says_so() {
+        for (clip, why) in [("nothing", "no clip is named"), ("twitch", "laid over"), ("b/weapon_stand_idle", "skeleton")] {
+            let b = posed(clip);
+            assert!(b.pose.as_ref().is_err_and(|e| e.contains(why)), "{:?}", b.pose);
+            assert!((arm(&b).min[2] - 30.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_body_is_met_where_it_stands_and_as_it_faces() {
+        let b = posed(STANDING);
+        // facing +y at (100, 0): its raised arm, on its left, is now at x 86 and reaches to y 30
+        let m = Mark { feet: [100.0, 0.0, 5.0], yaw: 90.0 };
+        let h = m.ray(&b.mesh, [86.0, 200.0, 65.0], [0.0, -1.0, 0.0], 1e3, &|_| true).unwrap();
+        assert!((200.0 - h.t - 30.0).abs() < 0.1, "{}", h.t);
+        let p = [3.0, -7.0, 11.0];
+        assert!(geom::v3::dist(m.to_body(m.to_world(p)), p) < 1e-9);
+    }
+
+    #[test]
+    fn a_face_is_found_on_the_front_of_the_head_under_the_hat() {
+        let mut t = block([-10.0, -14.0, 0.0], [10.0, 14.0, 60.0]);
+        t.extend(block([-4.0, -4.0, 62.0], [5.0, 4.0, 72.0]));
+        t.extend(block([-9.0, -9.0, 72.0], [9.0, 9.0, 90.0]));
+        let n = t.len();
+        let mut b = Body::of(t, vec![0; n], vec![Surface { mesh: "m".into(), material: "m".into(), two_sided: false }]);
+        assert_eq!(b.face(), None, "no head, no face");
+        b.bones.insert("head".into(), [0.0, 0.0, 64.0]);
+        let f = b.face().unwrap();
+        assert!((f[0] - 5.0).abs() < 1e-6 && (64.0..70.0).contains(&f[2]), "{f:?}");
+    }
+}

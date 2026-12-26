@@ -1,0 +1,18 @@
+[package]
+name = "magician-sight"
+description = "What a camera in the game will see: the map, the posed heroes, how much of a target shows, who hides it, how the picture reads, and where to stand instead"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "sight"
+
+[dependencies]
+magician-geom = { path = "../geom" }
+magician-mesh = { path = "../mesh" }
+magician-resource = { path = "../resource" }
+magician-lint = { path = "../lint" }
+
+[lints]
+workspace = true

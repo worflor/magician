@@ -1,0 +1,288 @@
+"""Tests for look.py's own part (shots in, words and shot lines out), offline: python test_look.py
+
+What a camera sees is worked out by `magician sight` and tested in crates/sight; here a fake one answers."""
+import contextlib
+import io
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import tomllib
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import look as L  # noqa: E402
+import replay as R  # noqa: E402
+
+
+class Actor:
+    """Somebody who walks along x and looks along `yaw`."""
+
+    def __init__(self, yaw=30.0, x=0.0, speed=0.0):
+        self.way, self.x, self.speed, self.yaw = yaw, x, speed, [yaw, yaw]
+
+    def at(self, tick):
+        return self.x + self.speed * tick / 64, 50.0, 8.0, 100, True
+
+    def heading(self, tick):
+        return self.way
+
+    def span(self):
+        return 0, 6400
+
+    def _index(self, tick):
+        return 0, 0.0
+
+
+class Tracks:
+    map, total_ticks = "maps/somewhere.vpk", 6400
+
+    def __init__(self, **actors):
+        self.actors = actors or {"Haze#0": Actor()}
+
+    def get(self, name):
+        return self.actors[name if "#" in name else name + "#0"]
+
+    def names(self):
+        return list(self.actors)
+
+
+def take(tracks=None):
+    t = L.Take.__new__(L.Take)
+    t.path, t.tr, t.w0, t.beats = "somewhere/t.dem", tracks or Tracks(), 0.0, {"dash": (10.0, 4.0)}
+    t.names, t.actor = t.tr.names(), t.tr.names()[0]
+    return t
+
+
+def review(seen=1.0, wrong=(), **o):
+    return dict({"seen": seen, "worst": seen, "hidden_for": 0.0, "people": 1.0, "wrong": list(wrong), "looks": []}, **o)
+
+
+def film(flaws=(), camera="there", **o):
+    return dict({"camera": camera, "flaws": list(flaws)}, **o)
+
+
+def flaw(kind, says="x"):
+    return {"kind": kind, "says": says, "from": 1.0, "to": 2.0, "look_at": 4.0, "share": 0.4, "place": [0.1, 0.1, 0.5, 0.5]}
+
+
+class Lines(unittest.TestCase):
+    def test_a_found_place_written_as_a_line_puts_the_camera_back_there(self):
+        for heading in (0.0, 30.0, -140.0):
+            tr = Tracks(**{"Haze#0": Actor(yaw=heading, x=700)})
+            for cam in ([600.0, 120.0, 90.0, 12.0, -35.0], [760.0, -40.0, 30.0, -8.0, 200.0], [610.0, 50.0, 70.0, 0.0, 0.0]):
+                line = L.shot_line("near", {"beat": "dash", "at": "0.5", "dist": "9", "pos": "1,2,3", "see": "all"}, {"half"}, cam, (700, 50, 8), heading)
+                (name, k, flags), = R.read_shots(line)
+                self.assertEqual((name, flags, k["beat"], k["at"], k["see"]), ("near", {"half"}, "dash", "0.5", "all"))
+                x, y, z, pitch, yaw = R.camera(k, tr, 640, 672, "Haze#0")
+                self.assertLess(math.dist((x, y, z), cam[:3]), 1.0, line)
+                self.assertLess(abs(pitch - cam[3]), 0.7, line)
+                self.assertLess(abs(L.turn(yaw - cam[4])), 0.2, line)
+
+    def test_a_move_turns_the_short_way_and_keeps_its_ends(self):
+        # test_scene.py plays such a scene
+        path = [{"t": i * 0.2, "cam": [i, 2 * i, 60, 5, a]} for i, a in enumerate([170, 175, 179, -178, -170] * 4)]
+        keys = tomllib.loads(L.move_scene("hero shot/1", "t.dem", 700, 3.8, path))["shot"][0]["camera"]["keys"]
+        self.assertEqual((keys[0]["t"], keys[-1]["t"]), (0, 3.8))
+        turns = [abs(b["ang"][1] - a["ang"][1]) for a, b in zip(keys, keys[1:])]
+        self.assertLess(max(turns), 30, "over the back of the compass the short way")
+
+    def test_the_bad_line_stays_as_a_comment(self):
+        text = "# mine\nclose  beat=dash dist=60\nwide beat=dash dist=200\n"
+        self.assertEqual(L.fixed(text, {"close": "close beat=dash dist=90", "wide": None}),
+                         "# mine\n# was: close  beat=dash dist=60\nclose beat=dash dist=90\nwide beat=dash dist=200\n")
+
+    def test_a_retake_never_takes_a_films_name(self):
+        self.assertEqual(L.again("face", {"face"}), "face_2")
+        self.assertEqual(L.again("face", {"face", "face_2", "face_3"}), "face_4")
+
+
+class Words(unittest.TestCase):
+    def test_regions(self):
+        got = L.regions({"regions": {"a": "x|y", "b": {"see": "z", "keep": "dark"}}})
+        self.assertEqual(got, {"a": {"see": "x|y", "keep": None}, "b": {"see": "z", "keep": "dark"}})
+        self.assertEqual(L.target_of("b", got), "z")
+        self.assertEqual(L.target_of("ahead,30,160", got), "ahead 30 160")
+        for bad in ({"a": 3}, {"a": {"keep": "dark"}}, {"a": {"see": "x", "keep": "bright"}}):
+            with self.assertRaises(L.LookError):
+                L.regions({"regions": bad})
+
+    def test_how_a_shot_wants_to_be_found(self):
+        self.assertEqual(L.wish({"from": "left", "size": "close"}), {"from": [90, 50], "scale": 0.45})
+        self.assertEqual(L.wish({"size": "80"}), {"tall": [80.0]})
+        for bad in ({"from": "above"}, {"size": "big"}):
+            with self.assertRaises(L.LookError):
+                L.wish(bad)
+
+    def test_moments_hold_both_ends(self):
+        for dur in (0.05, 0.2, 3.2, 90):
+            m = L.moments(dur)
+            self.assertEqual((m[0], m[-1]), (0, dur))
+            self.assertLessEqual(len(m), 61)
+
+    def test_options(self):
+        self.assertEqual(L.options(["shots.txt", "--json", "--pak", "a", "--pak", "b", "--name", "x"]),
+                         (["shots.txt"], {"mod": [], "pak": ["a", "b"], "json": True, "name": "x"}))
+        for bad in (["--what"], ["--take"]):
+            with self.assertRaises(L.LookError):
+                L.options(bad)
+
+
+class Verdicts(unittest.TestCase):
+    """What a retake can cure is kept apart from what is wrong with the mod and from what the film can't settle."""
+
+    def test_a_good_film(self):
+        self.assertEqual(L.judged({"see": "all", "typed": review(), "film": film()}), ([], [], []))
+
+    def test_the_matte_overrules_the_forecast_on_what_is_hidden(self):
+        blocked = review(0.3, ["behind a wall all the way through", "Haze#1 stands in front and fills up to 30% of the picture"])
+        retake, _, _ = L.judged({"see": "hat", "typed": blocked, "film": film(shown=0.95, shown_worst=0.9, hidden_for=0.0)})
+        self.assertEqual(len(retake), 1)
+        self.assertIn(" in front ", retake[0])
+        retake, _, _ = L.judged({"see": "hat", "typed": review(), "film": film(shown=0.4, shown_worst=0.0, hidden_for=0.5)})
+        self.assertIn("hat showed 40%", retake[0])
+        self.assertEqual(len(L.judged({"see": "hat", "typed": blocked, "film": film()})[0]), 2, "no matte: the forecast's word")
+
+    def test_who_has_to_put_it_right(self):
+        a = {"see": "all", "typed": review(), "film": film([flaw("looms"), flaw("blinks"), flaw("lit")], camera="can't tell")}
+        retake, mod, unsure = L.judged(a)
+        self.assertEqual((len(retake), len(mod), len(unsure)), (1, 2, 1))
+        # what looms in a pak with a texture missing is the pak's: no place would be better
+        a["film"]["flaws"].append(flaw("error checkers"))
+        retake, mod, _ = L.judged(a)
+        self.assertEqual((len(retake), len(mod)), (0, 4))
+
+    def test_a_film_that_stands_still_is_filmed_again_from_the_same_place(self):
+        a = {"see": "all", "typed": review(), "film": film(stuck=[[5.0, 5.5], [6.0, 7.0]], began=1.0)}
+        retake, _, unsure = L.judged(a)
+        self.assertIn("stands still 2 times, 1.5 s in all", retake[0])
+        self.assertEqual(unsure, [])
+        self.assertTrue(L.as_it_is(a))
+        # where the place was wrong too, it gets the better place
+        self.assertFalse(L.as_it_is(dict(a, typed=review(0.1, ["behind a wall"]))))
+        self.assertFalse(L.as_it_is({"typed": review(), "film": film(stuck=[])}))
+
+    def test_a_film_with_no_beginning_says_its_times_are_loose(self):
+        _, _, unsure = L.judged({"see": "all", "typed": review(), "film": film(began=None, stuck=[], matte_read=False)})
+        self.assertEqual(len(unsure), 2)
+        self.assertIn("began to run", unsure[0])
+        self.assertIn("matte", unsure[1])
+
+    def test_a_dark_region_is_said_once_with_the_films_that_could_tell(self):
+        a = {"name": "far", "film": film(dark=[{"name": "mirror", "told": False, "why": "too small"}])}
+        b, c = ({"name": n, "film": film(dark=[{"name": "mirror", "told": True, "lit": k}])} for n, k in (("near", 0), ("nearer", 2)))
+        self.assertEqual(L.kept_dark([a, b]), ["mirror: watched in near: it stayed dark (1 other film can't tell)"])
+        self.assertEqual(L.kept_dark([b, c]), ["mirror: watched in near, nearer: it lit up in nearer"])
+        self.assertEqual(L.kept_dark([a]), ["can't tell whether mirror stayed dark: no film here shows it well enough (far: too small)"])
+        self.assertEqual(L.kept_dark([{"name": "x", "film": film()}]), [])
+
+
+class Asked(unittest.TestCase):
+    """The verbs, with a `magician sight` that answers from a list."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.shots = os.path.join(self.d, "shots.txt")
+        with open(self.shots, "w", encoding="utf-8") as f:
+            f.write("good beat=dash dur=1\nbad beat=dash dur=1 bear=h+90 dist=100\nworse beat=dash dur=1 see=hat\nlast beat=dash dur=1\n")
+        self.asked = []
+
+    def go(self, verb, args, answers, **o):
+        """(exit code, what it printed). `answers`: shot name -> its answer; a shot to be found gets one place."""
+        def run(cmd, input=None, **_):
+            if "sight" not in cmd:
+                return SimpleNamespace(returncode=0, stdout="1920,1080,60/1\n", stderr="")
+            q = json.loads(input)
+            self.asked.append(q)
+            out = []
+            for s in q["shots"]:
+                a = dict({"name": s["name"], "see": s["see"], "typed": review()}, **answers.get(s["name"], {}))
+                if s["find"]:
+                    a["found"] = [dict(review(), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, 50, 60, 5, 180]}], picked_over_typed=0.7)]
+                if "film" not in s:
+                    a.pop("film", None)
+                out.append(a)
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": out}), stderr="")
+        said = io.StringIO()
+        with patch.object(L.subprocess, "run", run), patch.object(L, "opened", lambda _: take(Tracks(**{"Haze#0": Actor(), "Lash#0": Actor(x=300)}))), \
+                contextlib.redirect_stdout(said):
+            rc = getattr(L, verb)(args, dict({"paks": [], "regions": {}}, **o))
+        return rc, said.getvalue()
+
+    def test_check_looks_for_another_place_only_for_what_is_wrong(self):
+        fix = os.path.join(self.d, "fix.txt")
+        rc, said = self.go("check", [self.shots], {"bad": {"typed": review(0.2, ["behind a wall"])}}, fix=fix)
+        self.assertEqual(rc, 1)
+        self.assertEqual([[s["name"] for s in q["shots"]] for q in self.asked], [["good", "bad", "worse", "last"], ["bad"]])
+        self.assertEqual(self.asked[0]["cast"][1]["hero"], "Lash")
+        self.assertEqual(len(self.asked[0]["shots"][0]["samples"][0]["at"]), 2, "everybody in the take can be in the way")
+        with open(fix, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("# was: bad beat=dash dur=1 bear=h+90 dist=100\nbad beat=dash dur=1 bear=h", text)
+        self.assertIn("4 shots, 1 that won't show what it is of", said)
+        rc, said = self.go("check", [self.shots], {"bad": {"typed": review(0.2, ["behind a wall"])}}, json=True)
+        self.assertEqual((rc, json.loads(said)["shots"][1]["name"]), (1, "bad"), "a script gets the same exit code")
+        rc, said = self.go("check", [self.shots], {})
+        self.assertEqual((rc, "all good" in said), (0, True))
+
+    def seen(self, answers, films=("good", "bad", "worse"), **o):
+        d = os.path.join(self.d, "film")
+        os.makedirs(d, exist_ok=True)
+        for n in films:
+            open(os.path.join(d, n + ".mkv"), "w").close()
+        self.asked.clear()
+        return self.go("seen", [self.shots, d], {n: dict({"film": film()}, **a) for n, a in dict({f: {} for f in films}, **answers).items()}, **o)
+
+    def test_seen_proposes_retakes_inside_the_budget_and_keeps_the_first_films(self):
+        fix = os.path.join(self.d, "again.txt")
+        answers = {"bad": {"film": film([flaw("looms")])}, "worse": {"typed": review(0.1, ["behind a wall", "a speck"])}}
+        rc, said = self.seen(answers, fix=fix, retakes="1")
+        self.assertEqual(rc, 1)
+        self.assertIn("over the budget", said)
+        self.assertIn("not filmed: last", said)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual([ln.split()[0] for ln in f.read().splitlines()], ["worse_2"], "the one that shows least")
+        rc, said = self.seen(answers, fix=fix)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual([ln.split()[0] for ln in f.read().splitlines()], ["bad_2", "worse_2"])
+        # what loomed isn't in the forecast, so another side is looked from
+        bad = next(s for q in self.asked for s in q["shots"] if s["name"] == "bad" and s["find"])
+        self.assertAlmostEqual(abs(L.turn(bad["from"][0] - 90)), 100, delta=1)
+        self.assertNotIn("film", bad)
+
+    def test_a_camera_that_was_elsewhere_is_filmed_again_as_it_is(self):
+        fix = os.path.join(self.d, "again.txt")
+        self.seen({"bad": {"film": film(camera="elsewhere")}}, fix=fix)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "bad_2 beat=dash dur=1 bear=h+90 dist=100\n")
+        self.assertEqual(len(self.asked), 1, "no other place is looked for")
+
+    def test_what_is_the_mods_gets_no_retake(self):
+        rc, said = self.seen({"good": {"film": film([flaw("lit", "mirror: it must stay dark")])}}, regions={"mirror": {"see": "glass", "keep": "dark"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("it is the mod's", said)
+        self.assertEqual(self.asked[0]["shots"][0]["film"]["dark"], [{"name": "mirror", "see": "glass"}])
+        self.assertEqual(self.seen({})[0], 0)
+
+    def test_a_films_clock_is_replays(self):
+        self.seen({})
+        f = self.asked[0]["shots"][0]["film"]
+        self.assertEqual((f["zero"], f["warm"], f["speed"], f["fps"]), (R.OPENS + 1.5 / 0.5, 1.5 / 0.5, 0.5, 60.0))
+
+
+class Off(unittest.TestCase):
+    def test_off_turns_the_camera_and_leaves_it_where_it_is(self):
+        tr = Tracks()
+        a, b = (R.camera({"dist": "100", "bear": "h+0", **o}, tr, 0, 0, "Haze#0") for o in ({}, {"off": "10"}))
+        self.assertEqual(a[:4], b[:4])
+        self.assertAlmostEqual(b[4] - a[4], 10.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

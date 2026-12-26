@@ -1,0 +1,760 @@
+//! `magician sight`: what a take's cameras will see, worked out from the map, the posed heroes and where they stood
+//! (the `sight` crate), and where to stand instead. `magician camera` (cinema/look.py) reads the take and writes the
+//! question; this answers it. The question and the answer are JSON (docs/reference/camera.md has both).
+
+use crate::cli::Stop;
+use crate::gamefiles::GameFiles;
+use geom::v3::{dist, dot, Aabb};
+use grade::json::{self, Obj};
+use mesh::glb::{parse_json, Json};
+use sight::body::{self, Body, Mark};
+use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
+use sight::lens::Camera;
+use sight::plan::{self, At, Found, Review, Subject, Wish};
+use sight::see::{Actor, Moment, Picture, Target, Thing};
+use sight::stage::{self, Stage};
+use sight::taste::Parts;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+pub const SCHEMA: &str = "magician.sight/1";
+
+/// How far round the action the map is read, in units.
+const REACH: f64 = 1400.0;
+
+fn at<'a>(j: &'a Json, k: &str) -> &'a [Json] {
+    j.get(k).map(Json::arr).unwrap_or(&[])
+}
+fn word<'a>(j: &'a Json, k: &str) -> Option<&'a str> {
+    j.get(k).and_then(Json::str)
+}
+fn nums(j: &Json) -> Vec<f64> {
+    j.arr().iter().filter_map(Json::num).filter(|x| x.is_finite()).collect()
+}
+
+struct Member {
+    name: String,
+    /// The compiled model, or the hero (as `magician heroes` names one) whose model it is.
+    model: String,
+    hero: String,
+    clip: String,
+    seconds: f64,
+}
+
+struct Moments {
+    t: Vec<f64>,
+    cameras: Option<Vec<Camera>>,
+    /// For each moment, where each of the cast is (`None`: not there).
+    cast: Vec<Vec<Option<Mark>>>,
+}
+
+struct Shot {
+    name: String,
+    see: String,
+    find: bool,
+    wish: Wish,
+    /// The size of a search's pictures against the usual one, when no height is given.
+    scale: f64,
+    sized: bool,
+    from_given: bool,
+    film: Option<Footage>,
+    moments: Moments,
+}
+
+struct Question {
+    map: Option<String>,
+    paks: Vec<PathBuf>,
+    aspect: f64,
+    /// The program that reads films.
+    ffmpeg: String,
+    cast: Vec<Member>,
+    shots: Vec<Shot>,
+}
+
+fn question(text: &str) -> Result<Question, String> {
+    let j = parse_json(text).map_err(|e| format!("the question is not JSON: {e}"))?;
+    if word(&j, "schema") != Some("magician.sight.question/1") {
+        return Err("the question's schema is not magician.sight.question/1".into());
+    }
+    let cast: Vec<Member> = at(&j, "cast")
+        .iter()
+        .map(|a| Member {
+            name: word(a, "name").unwrap_or("?").to_string(),
+            model: word(a, "model").unwrap_or("").to_string(),
+            hero: word(a, "hero").unwrap_or("").to_string(),
+            clip: word(a, "clip").unwrap_or(body::STANDING).to_string(),
+            seconds: a.get("clip_at").and_then(Json::num).unwrap_or(0.0),
+        })
+        .collect();
+    if cast.is_empty() {
+        return Err("the question has no cast: its first member is the subject".into());
+    }
+    let mut shots = Vec::new();
+    for (i, s) in at(&j, "shots").iter().enumerate() {
+        let name = word(s, "name").map_or_else(|| format!("shot {}", i + 1), str::to_string);
+        let bad = |what: &str| format!("shot {name}: {what}");
+        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new() };
+        for k in at(s, "samples") {
+            m.t.push(k.get("t").and_then(Json::num).ok_or_else(|| bad("a sample has no t"))?);
+            match k.get("cam").map(nums) {
+                Some(c) if c.len() >= 5 => {
+                    if let Some(all) = m.cameras.as_mut() {
+                        all.push(Camera { zoom: c.get(5).copied().unwrap_or(1.0).max(1e-3), ..Camera::new([c[0], c[1], c[2]], c[3], c[4]) });
+                    }
+                }
+                Some(_) => return Err(bad("a sample's cam is [x, y, z, pitch, yaw] and maybe the zoom")),
+                None => m.cameras = None,
+            }
+            let marks: Vec<Option<Mark>> = at(k, "at")
+                .iter()
+                .map(|p| match nums(p).as_slice() {
+                    [x, y, z, yaw, ..] => Some(Mark { feet: [*x, *y, *z], yaw: *yaw }),
+                    _ => None,
+                })
+                .collect();
+            if marks.first().copied().flatten().is_none() {
+                return Err(bad("a sample doesn't say where the subject is"));
+            }
+            m.cast.push(marks);
+        }
+        if m.t.is_empty() {
+            return Err(bad("it has no samples"));
+        }
+        let pair = |k: &str, d: (f64, f64)| match s.get(k).map(nums).as_deref() {
+            Some([a, b]) => (*a, *b),
+            _ => d,
+        };
+        let film = match s.get("film") {
+            None => None,
+            Some(f) => {
+                let n = |k: &str| f.get(k).and_then(Json::num).filter(|v| *v > 0.0).ok_or_else(|| bad(&format!("its film has no {k}")));
+                let file = word(f, "file").ok_or_else(|| bad("its film has no file"))?.to_string();
+                Some(Footage {
+                    file,
+                    matte: word(f, "matte").map(str::to_string),
+                    size: (n("width")? as usize, n("height")? as usize),
+                    fps: n("fps")?,
+                    matte_fps: f.get("matte_fps").and_then(Json::num).filter(|v| *v > 0.0).map_or_else(|| n("fps"), Ok)?,
+                    clock: Clock { zero: n("zero")?, speed: n("speed")? },
+                    warm: f.get("warm").and_then(Json::num),
+                    dark: at(f, "dark").iter().filter_map(|d| Some((word(d, "name")?.to_string(), word(d, "see")?.to_string()))).collect(),
+                })
+            }
+        };
+        let d = Wish::default();
+        shots.push(Shot {
+            film,
+            see: word(s, "see").unwrap_or("all").to_string(),
+            sized: s.get("tall").is_some() || s.get("scale").is_some(),
+            from_given: s.get("from").is_some(),
+            find: matches!(s.get("find"), Some(Json::Bool(true))),
+            scale: s.get("scale").and_then(Json::num).filter(|x| (0.1..10.0).contains(x)).unwrap_or(1.0),
+            wish: Wish {
+                heights: s.get("tall").map(nums).filter(|v| v.iter().all(|h| *h > 5.0)).unwrap_or_default(),
+                from: pair("from", d.from),
+                up: pair("up", d.up),
+                count: s.get("count").and_then(Json::num).map_or(d.count, |n| n.clamp(1.0, 12.0) as usize),
+                moves: d.moves,
+            },
+            name,
+            moments: m,
+        });
+    }
+    if shots.is_empty() {
+        return Err("the question has no shots".into());
+    }
+    Ok(Question {
+        map: word(&j, "map").filter(|m| !m.is_empty()).map(|m| m.rsplit(['/', '\\']).next().unwrap_or(m).to_string()),
+        paks: at(&j, "paks").iter().filter_map(Json::str).map(PathBuf::from).collect(),
+        aspect: j.get("aspect").and_then(Json::num).filter(|a| (0.2..8.0).contains(a)).unwrap_or(16.0 / 9.0),
+        ffmpeg: word(&j, "ffmpeg").unwrap_or("ffmpeg").to_string(),
+        cast,
+        shots,
+    })
+}
+
+/// What a shot is of. `all`, `upper` (hip to crown), `face`; `a word`, or several with `|`: the surfaces whose mesh or material name holds one;
+/// `bone NAME [R]`: what is within R units of a bone; `ahead A B [WIDE]`: the air in front of the subject from A to B
+/// units out, WIDE across, where what it throws or fires goes.
+fn target(see: &str, b: &Body) -> Result<Target, String> {
+    let words: Vec<&str> = see.split_whitespace().collect();
+    let n = |i: usize, d: f64| words.get(i).map_or(Ok(d), |w| w.parse::<f64>().map_err(|_| format!("{see:?}: {w} is not a number")));
+    match words.first().copied() {
+        None | Some("all") => Target::whole("the subject", b).ok_or_else(|| "the subject draws nothing".into()),
+        Some("upper") => {
+            let hip = b.height * 0.52;
+            Target::new("the subject", b, &|i| b.middle(i)[2] > hip).ok_or_else(|| "the subject has nothing above the hip".into())
+        }
+        Some("face") => {
+            let f = b.face().ok_or("the subject's head can't be found: name what to see")?;
+            Target::new("the face", b, &|i| dist(b.middle(i), f) <= 5.0).ok_or_else(|| "nothing is drawn where the subject's face should be".into())
+        }
+        Some("ahead") => {
+            let (a, z, wide) = (n(1, 30.0)?, n(2, 160.0)?, n(3, 24.0)?);
+            Target::air("the air ahead", [a, -wide / 2.0, 52.0 - wide / 2.0], [z, wide / 2.0, 52.0 + wide / 2.0]).ok_or_else(|| format!("{see:?}: ahead FROM TO [WIDE], FROM under TO"))
+        }
+        Some("bone") => {
+            let name = words.get(1).ok_or("bone NAME [RADIUS]")?;
+            let r = n(2, 8.0)?;
+            let at = b.bones.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, p)| *p).ok_or_else(|| {
+                let mut near: Vec<&str> = b.bones.keys().filter(|k| k.to_ascii_lowercase().contains(&name.to_ascii_lowercase())).map(String::as_str).collect();
+                near.sort_unstable();
+                format!("the subject has no bone {name:?}{}", if near.is_empty() { String::new() } else { format!("; it has {}", near.iter().take(8).copied().collect::<Vec<_>>().join(", ")) })
+            })?;
+            Target::new(name, b, &|i| dist(b.middle(i), at) <= r).ok_or_else(|| format!("nothing is drawn within {r} units of {name}"))
+        }
+        Some(_) => {
+            let any: Vec<&str> = see.split('|').map(str::trim).filter(|w| !w.is_empty()).collect();
+            let hit: Vec<bool> = b.surfaces.iter().map(|s| any.iter().any(|w| s.named(w))).collect();
+            Target::new(see, b, &|i| b.surface.get(i).and_then(|&s| hit.get(s as usize)).copied().unwrap_or(false)).ok_or_else(|| {
+                let mut has: Vec<String> = b.surfaces.iter().map(|s| short(&s.material).to_string()).collect();
+                has.sort_unstable();
+                has.dedup();
+                format!("nothing on the subject is named {see:?}; its materials are {}", has.join(", "))
+            })
+        }
+    }
+}
+
+/// How much of the world a picture of a target should hold from top to bottom: the target with air round it, and never
+/// so close that the lens is against it.
+fn size(t: &Target) -> f64 {
+    let b = &t.bounds;
+    let (tall, wide) = (b.max[2] - b.min[2], (b.max[0] - b.min[0]).hypot(b.max[1] - b.min[1]));
+    (tall * 1.4).max(wide * 0.9).clamp(38.0, 400.0)
+}
+
+/// Look for places. A typed shot said which side it wants and how close, so a still place near that comes first; then a
+/// still place anywhere, with a move that keeps to the side asked for beside it.
+fn search(s: &Subject, at: &[At], shot: &Shot, wish: &Wish) -> Vec<Found> {
+    let clean = |f: &[Found]| f.first().is_some_and(|f| f.review.wrong.is_empty() && f.review.worst >= 0.7);
+    let Some(c) = shot.moments.cameras.as_ref().filter(|_| !shot.from_given) else { return plan::find(s, at, wish) };
+    let (off, tall) = plan::asked(at, c, s.target);
+    let heights = if shot.sized { wish.heights.clone() } else { [1.0, 1.4, 2.0, 0.75].iter().map(|k| k * tall).collect() };
+    let near = Wish { from: (off, 50.0), heights, moves: false, ..wish.clone() };
+    let mut found = plan::find(s, at, &near);
+    if clean(&found) {
+        return found;
+    }
+    let wide = plan::find(s, at, &Wish { moves: false, ..wish.clone() });
+    let worth = |f: &[Found]| f.first().map_or((usize::MAX, 0.0), |f| (f.review.wrong.len(), -f.review.worst));
+    let (a, b) = (worth(&wide), worth(&found));
+    if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 {
+        found = wide;
+    }
+    let mv = plan::find(s, at, &Wish { moves: true, heights: near.heights[..1].to_vec(), ..near });
+    found.extend(mv.into_iter().filter(|f| f.path.len() > 1 && clean(std::slice::from_ref(f))).take(1));
+    if !clean(&found) {
+        found.sort_by_key(|f| f.review.wrong.len());
+    }
+    found
+}
+
+fn short(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p).trim_end_matches(".vmat")
+}
+
+fn r(x: f64, places: i32) -> f64 {
+    let k = 10f64.powi(places);
+    (x * k).round() / k
+}
+fn vec(v: &[f64]) -> String {
+    json::arr(v.iter().map(|x| json::num(r(*x, 2))))
+}
+fn shares(v: &[(String, f64)]) -> String {
+    json::arr(v.iter().take(4).map(|(n, x)| Obj::new().str("who", n).num("share", r(*x, 4)).build()))
+}
+fn cam(c: &Camera) -> String {
+    vec(&[c.pos[0], c.pos[1], c.pos[2], c.pitch, c.yaw])
+}
+
+fn review_json(v: &Review) -> Obj {
+    let looks = v.looks.iter().map(|l| {
+        Obj::new()
+            .num("t", r(l.t, 3))
+            .raw("cam", cam(&l.camera))
+            .num("seen", r(l.glance.seen, 4))
+            .num("framed", r(l.glance.framed, 4))
+            .num("size", r(l.glance.size, 5))
+            .raw("hidden_by", shares(&l.glance.hidden_by))
+            .raw("in_front", shares(&l.front))
+            .num("away", r(l.far, 1))
+            .num("tall", r(l.taste.tall, 3))
+            .num("face", r(l.taste.face, 3))
+            .num("outline", r(l.taste.outline, 3))
+            .num("headroom", r(l.taste.headroom, 3))
+            .num("lead", r(l.taste.lead, 3))
+            .num("alone", r(l.taste.alone, 3))
+            .num("level", r(l.taste.level, 3))
+            .opt_str("no_place", l.no_place.as_deref())
+            .build()
+    });
+    Obj::new().num("seen", r(v.seen, 4)).num("worst", r(v.worst, 4)).num("hidden_for", r(v.hidden_for, 4)).num("people", r(v.people, 3)).strs("wrong", &v.wrong).raw("looks", json::arr(looks))
+}
+
+fn found_json(f: &Found, typed: Option<&Review>, t: &[f64]) -> String {
+    let path = f.path.iter().zip(t).map(|(c, t)| Obj::new().num("t", r(*t, 3)).raw("cam", cam(c)).build());
+    let mut o = review_json(&f.review).num("lovely", r(f.lovely, 3)).bool("moves", f.path.len() > 1).raw("path", json::arr(path));
+    if let Some(y) = typed {
+        o = o.num("picked_over_typed", r(plan::picked_over(&f.review, y), 3));
+    }
+    o.build()
+}
+
+/// The moment a picture of a shot is made at: its worst, or half way through one that has none.
+fn telling(v: &Review) -> usize {
+    let worst = v.looks.iter().enumerate().min_by(|a, b| a.1.glance.seen.total_cmp(&b.1.glance.seen));
+    match worst {
+        Some((i, l)) if l.glance.seen < plan::lines::HIDDEN => i,
+        _ => v.looks.iter().enumerate().max_by(|a, b| crowd(a.1).total_cmp(&crowd(b.1))).filter(|(_, l)| crowd(l) >= plan::lines::CROWD).map_or(v.looks.len() / 2, |(i, _)| i),
+    }
+}
+fn crowd(l: &plan::Look) -> f64 {
+    l.front.first().map_or(0.0, |f| f.1)
+}
+
+fn picture(dir: &Path, name: &str, s: &Subject, a: &At, c: &Camera) -> Result<String, String> {
+    let (w, h) = (960, (960.0 / s.aspect).round() as usize);
+    let eye = c.eye(s.aspect);
+    let rows: Vec<usize> = (0..h).collect();
+    let cells = lint::par::map(&rows, |&j| {
+        (0..w).map(|i| a.moment.first(eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5)).collect::<Vec<_>>()
+    });
+    let p = Picture { w, h, cells: cells.into_iter().flatten().collect() };
+    let file = dir.join(format!("{}.png", file_name(name)));
+    std::fs::write(&file, geom::image::encode_png(w, h, &p.clay(&a.moment, s.target, &eye))).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file.display().to_string())
+}
+
+/// A shot's passes, moment by moment: which thing each cell shows (`sight::film`'s numbers) and how far ahead of the lens it is.
+fn passes(s: &Subject, at: &[At], cameras: &[Camera]) -> Vec<Pass> {
+    let (w, h) = PASS;
+    let pairs: Vec<(&At, &Camera)> = at.iter().zip(cameras).collect();
+    lint::par::map(&pairs, |(a, c)| {
+        let eye = c.eye(s.aspect);
+        let p = Picture::take(&a.moment, &eye, w, h);
+        let of = |c: &sight::see::Cell| match c {
+            None => film::NOTHING,
+            Some((Thing::Set(_), _)) => film::SET,
+            Some((Thing::Cast(0, t), _)) if s.target.of.get(*t as usize).copied().unwrap_or(false) => film::TARGET,
+            Some((Thing::Cast(0, _), _)) => film::SUBJECT,
+            Some((Thing::Cast(k, _), _)) => (film::OTHERS as usize + k - 1).min(255) as u8,
+        };
+        // a cell keeps how far its ray went; a depth pass is how far ahead of the lens that is
+        let ahead = |i: usize| dot(eye.forward, eye.through(((i % w) as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - ((i / w) as f64 + 0.5) / h as f64 * 2.0));
+        let far = p.cells.iter().enumerate().map(|(i, c)| c.map_or(0.0, |c| c.1 * ahead(i)) as f32).collect();
+        Pass { t: a.t, is: p.cells.iter().map(of).collect(), far }
+    })
+}
+
+/// Write a shot's passes as a renderer would hand them over: raw 8-bit ids and 32-bit depths, moment after moment.
+fn write_passes(dir: &Path, name: &str, all: &[Pass]) -> Result<(), String> {
+    let ids: Vec<u8> = all.iter().flat_map(|p| p.is.iter().copied()).collect();
+    let far: Vec<u8> = all.iter().flat_map(|p| p.far.iter().flat_map(|d| d.to_le_bytes())).collect();
+    for (ext, bytes) in [("id", ids), ("depth", far)] {
+        let f = dir.join(format!("{}.{ext}.raw", file_name(name)));
+        std::fs::write(&f, bytes).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
+/// A film of a shot, as the question gives it.
+struct Footage {
+    file: String,
+    /// The same shot of the same take with a matte pak on.
+    matte: Option<String>,
+    size: (usize, usize),
+    fps: f64,
+    matte_fps: f64,
+    clock: Clock,
+    /// Film seconds from the paused take's first movement to the shot's start.
+    warm: Option<f64>,
+    /// Parts that must stay dark: what they are called, and what they are (as `see`).
+    dark: Vec<(String, String)>,
+}
+
+/// A piece of a film: a corner and a size, in its own pixels.
+type Cut = (usize, usize, usize, usize);
+
+/// A film's frames from a little before the shot to a little after: the whole picture scaled to the pass, and each of
+/// `cuts` as it is. One reading of the file gives them all (a lossless film is slow to read): ffmpeg stacks them.
+fn reels(ffmpeg: &str, file: &str, fps: f64, c: &Clock, dur: f64, cuts: &[Cut]) -> Result<Vec<Reel>, String> {
+    let from = ((c.zero - 0.25).max(0.0) * fps).round() / fps;
+    let wide = cuts.iter().map(|c| c.2).fold(PASS.0, usize::max);
+    let mut graph = format!("[0:v]format=gbrp,split={}", cuts.len() + 1);
+    (0..=cuts.len()).for_each(|i| graph += &format!("[s{i}]"));
+    graph += &format!(";[s0]scale={}:{}:flags=area,pad={wide}:{}[p0]", PASS.0, PASS.1, PASS.1);
+    for (i, (x, y, w, h)) in cuts.iter().enumerate() {
+        graph += &format!(";[s{}]crop={w}:{h}:{x}:{y},pad={wide}:{h}[p{}]", i + 1, i + 1);
+    }
+    graph += ";";
+    (0..=cuts.len()).for_each(|i| graph += &format!("[p{i}]"));
+    graph += &if cuts.is_empty() { "null".to_string() } else { format!("vstack=inputs={}", cuts.len() + 1) };
+    graph += ",format=rgb24[out]";
+    let r = std::process::Command::new(ffmpeg)
+        .args(["-nostdin", "-v", "error", "-ss", &format!("{from:.4}"), "-t", &format!("{:.4}", c.zero - from + dur / c.speed + 0.25), "-i", file])
+        .args(["-filter_complex", &graph, "-map", "[out]", "-f", "rawvideo", "-"])
+        .output()
+        .map_err(|e| format!("{ffmpeg}: {e}"))?;
+    let sizes: Vec<(usize, usize)> = std::iter::once(PASS).chain(cuts.iter().map(|c| (c.2, c.3))).collect();
+    let row = wide * 3;
+    let one = row * sizes.iter().map(|s| s.1).sum::<usize>();
+    let n = r.stdout.len() / one;
+    if n < 5 {
+        return Err(format!("{file}: ffmpeg read {n} frames of the shot ({})", String::from_utf8_lossy(&r.stderr).trim()));
+    }
+    let mut top = 0;
+    Ok(sizes
+        .into_iter()
+        .map(|(w, h)| {
+            let mut data = Vec::with_capacity(n * w * h * 3);
+            for f in r.stdout.chunks_exact(one) {
+                (top..top + h).for_each(|y| data.extend_from_slice(&f[y * row..y * row + w * 3]));
+            }
+            top += h;
+            Reel { w, h, fps, from, data }
+        })
+        .collect())
+}
+
+fn flaw_json(f: &Flaw) -> String {
+    Obj::new().str("kind", f.kind).num("from", r(f.from, 2)).num("to", r(f.to, 2)).num("look_at", r(f.look_at, 3)).num("share", r(f.share, 3)).raw("place", json::arr(f.place.iter().map(|v| json::num(r(*v, 4))))).str("says", &f.says).build()
+}
+
+/// A film's clock. With `warm` it is read off the film itself: the moment the paused take begins to run, and `warm` film
+/// seconds on. Without, or when the film doesn't show that moment, it is the one that was given.
+fn clocked(ffmpeg: &str, file: &str, fps: f64, f: &Footage) -> Result<(Clock, Option<f64>), String> {
+    let Some(warm) = f.warm else { return Ok((f.clock, None)) };
+    let open = reels(ffmpeg, file, fps, &Clock { zero: 0.0, speed: 1.0 }, 3.0, &[])?.remove(0);
+    let began = film::begins(&open);
+    Ok((Clock { zero: began.map_or(f.clock.zero, |b| b + warm), ..f.clock }, began))
+}
+
+/// What a film of a shot shows, held against its forecast. `dark`: the parts that must stay dark.
+fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], cameras: &[Camera], v: &Review, all: &[Pass]) -> Result<String, String> {
+    let dur = at.last().map_or(0.0, |a| a.t);
+    let still = cameras.windows(2).all(|c| c[0] == c[1]);
+    let cuts: Vec<Result<Cut, String>> = dark.iter().map(|t| cut(f.size, t, s.aspect, at, cameras)).collect();
+    let good: Vec<Cut> = cuts.iter().filter_map(|c| c.as_ref().ok().copied()).collect();
+    let (clock, began) = clocked(ffmpeg, &f.file, f.fps, f)?;
+    let mut read = reels(ffmpeg, &f.file, f.fps, &clock, dur, &good)?.into_iter();
+    let main = read.next().ok_or("no picture")?;
+    let mut flaws = Vec::new();
+    let mut o = match film::placed(&main, &clock, all, still) {
+        Placed::There(x, y) => Obj::new().str("camera", "there").raw("off", json::arr([x, y].iter().map(|v| json::num(r(f64::from(*v) / PASS.1 as f64, 4))))),
+        Placed::Elsewhere => Obj::new().str("camera", "elsewhere"),
+        Placed::CantTell => Obj::new().str("camera", "can't tell"),
+    };
+    o = o.raw("began", began.map_or_else(|| "null".to_string(), |b| json::num(r(b, 3))));
+    let stuck = film::stuck(&main, &clock, dur);
+    o = o.raw("stuck", json::arr(stuck.iter().map(|(a, b)| json::arr([json::num(r(*a, 2)), json::num(r(*b, 2))]))));
+    // a moving picture has no usual self to hold a frame against, and in a film that stands still nobody is where they were due
+    let looked = still && stuck.is_empty();
+    o = o.bool("looked_for_strangers", looked);
+    if looked {
+        flaws.extend(film::looming(&main, &clock, all));
+    }
+    flaws.extend(film::blinking(&main, &clock, all));
+    flaws.extend(film::missing(&main, &clock, all));
+    flaws.extend(film::checkered(&main, &clock, all));
+    let mut kept = Vec::new();
+    for (((name, _), t), cut) in f.dark.iter().zip(dark).zip(cuts) {
+        let is = match cut {
+            Err(why) => Dark::CantTell(why),
+            Ok((x, y, w, h)) => {
+                let reel = read.next().ok_or("ffmpeg gave fewer pieces than it was asked for")?;
+                film::dark(&Close { reel, at: (x, y), film: f.size, masks: masks(f.size, (x, y, w, h), t, s.aspect, at, cameras) }, &clock)
+            }
+        };
+        let row = Obj::new().str("name", name);
+        kept.push(match is {
+            Dark::Watched(found) => {
+                let n = found.len();
+                flaws.extend(found.into_iter().map(|x| Flaw { says: format!("{name}: {}", x.says), ..x }));
+                row.bool("told", true).int("lit", n as i64).build()
+            }
+            Dark::CantTell(why) => row.bool("told", false).str("why", &why).build(),
+        });
+    }
+    if !kept.is_empty() {
+        o = o.raw("dark", json::arr(kept));
+    }
+    if let Some(m) = &f.matte {
+        let (clock, began) = clocked(ffmpeg, m, f.matte_fps, f)?;
+        let m = reels(ffmpeg, m, f.matte_fps, &clock, dur, &[])?.remove(0);
+        // a count on the wrong seconds would be passed off as a measurement
+        if began.is_none() && f.warm.is_some() || !film::stuck(&m, &clock, dur).is_empty() {
+            return Ok(o.bool("matte_read", false).raw("flaws", json::arr(flaws.iter().map(flaw_json))).build());
+        }
+        let shown: Vec<(f64, f64)> = v.looks.iter().filter(|l| l.glance.size > 0.0).map(|l| (l.t, (film::matted(&m, &clock, l.t) / l.glance.size).min(1.5))).collect();
+        let n = shown.len().max(1) as f64;
+        o = o
+            .num("shown", r(shown.iter().map(|s| s.1).sum::<f64>() / n, 4))
+            .num("shown_worst", r(shown.iter().map(|s| s.1).fold(1.5, f64::min), 4))
+            .num("hidden_for", r(shown.iter().filter(|s| s.1 < plan::lines::HIDDEN).count() as f64 / n, 4))
+            .raw("shows", json::arr(shown.iter().map(|(t, x)| Obj::new().num("t", r(*t, 3)).num("shown", r(*x, 4)).build())));
+    }
+    Ok(o.raw("flaws", json::arr(flaws.iter().map(flaw_json))).build())
+}
+
+/// The piece of a film a target stays in, with some room round it.
+fn cut((fw, fh): (usize, usize), target: &Target, aspect: f64, at: &[At], cameras: &[Camera]) -> Result<Cut, String> {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for (a, c) in at.iter().zip(cameras) {
+        let (Some(me), eye) = (a.moment.cast.first(), c.eye(aspect)) else { continue };
+        for (p, ..) in &target.points {
+            if let Some((x, y, _)) = eye.project(me.mark.to_world(*p)).filter(|(x, y, _)| x.abs() < 1.0 && y.abs() < 1.0) {
+                let q = [(x + 1.0) / 2.0 * fw as f64, (1.0 - y) / 2.0 * fh as f64];
+                (0..2).for_each(|k| (lo[k], hi[k]) = (lo[k].min(q[k]), hi[k].max(q[k])));
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        return Err("it is never in the picture".into());
+    }
+    let room = film::SWAYS as f64 * fh as f64 / 1080.0;
+    let (x0, y0) = ((lo[0] - room).max(0.0) as usize & !1, (lo[1] - room).max(0.0) as usize & !1);
+    let (w, h) = ((((hi[0] + room) as usize).min(fw) - x0) & !1, (((hi[1] + room) as usize).min(fh) - y0) & !1);
+    if w * h > 700 * 700 {
+        return Err("it crosses too much of the picture to be followed: it needs a shot in which the hero stands".into());
+    }
+    Ok((x0, y0, w, h))
+}
+
+/// Where a target shows in a piece of a film, moment by moment, pixel by pixel.
+fn masks((fw, fh): (usize, usize), (x0, y0, w, h): Cut, target: &Target, aspect: f64, at: &[At], cameras: &[Camera]) -> Vec<(f64, Vec<bool>)> {
+    let pairs: Vec<(&At, &Camera)> = at.iter().zip(cameras).collect();
+    lint::par::map(&pairs, |(a, c)| {
+        let eye = c.eye(aspect);
+        let of = |i: usize| {
+            let (x, y) = ((x0 + i % w) as f64 + 0.5, (y0 + i / w) as f64 + 0.5);
+            let d = eye.through(x / fw as f64 * 2.0 - 1.0, 1.0 - y / fh as f64 * 2.0);
+            matches!(a.moment.first(eye.pos, d, 1e5), Some((Thing::Cast(0, t), _)) if target.of.get(t as usize).copied().unwrap_or(false))
+        };
+        (a.t, (0..w * h).map(of).collect::<Vec<_>>())
+    })
+}
+
+/// The size a pass is written at.
+const PASS: (usize, usize) = (320, 180);
+
+fn file_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+}
+
+pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
+    let file = crate::positional(args).first().map(|s| s.to_string()).ok_or("sight <question.json | -> [--pictures DIR] [--passes DIR] [--matte OUT_dir.vpk] [--game DIR]")?;
+    let text = if file == "-" { std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())? } else { std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))? };
+    let mut q = question(&text)?;
+    let game = crate::paths::game(crate::flag(args, "--game")).map(|g| g.path)?;
+    let files = GameFiles::open(&game, None);
+    let map_pak = match &q.map {
+        Some(m) => {
+            let p = game.join("citadel").join("maps").join(format!("{m}.vpk"));
+            Some(vpk::Vpk::open(&p).map_err(|e| format!("{}: {e}", p.display()))?)
+        }
+        None => None,
+    };
+    let mut mods = Vec::new();
+    for p in &q.paks {
+        mods.push(vpk::Vpk::open(p).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    let read = |path: &str| -> Option<Vec<u8>> {
+        for p in mods.iter().chain(map_pak.as_ref()) {
+            if let Some(e) = p.find(path) {
+                return p.read(e).ok();
+            }
+        }
+        lint::Game::read(&files, path)
+    };
+    let mut clips: Vec<String> = Vec::new();
+    for p in mods.iter().chain(files.paks.iter().map(|p| &**p)) {
+        clips.extend(p.entries.iter().map(|e| e.path.clone()).filter(|p| p.ends_with(".vnmclip_c")));
+    }
+
+    let mut round = Aabb::empty();
+    for s in &q.shots {
+        s.moments.cast.iter().flatten().flatten().for_each(|m| round.grow(m.feet));
+        s.moments.cameras.iter().flatten().for_each(|c| round.grow(c.pos));
+    }
+    let keep = Aabb { min: round.min.map(|v| v - REACH), max: round.max.map(|v| v + REACH) };
+    let mut notes = Vec::new();
+    let set = match &q.map {
+        Some(m) => stage::load(m, &read, &keep)?,
+        None => {
+            notes.push("no map was named: the set is a bare floor".to_string());
+            Stage::bare(round.min[2])
+        }
+    };
+    notes.extend(set.notes.iter().cloned());
+    let heroes = crate::heroes::Heroes::from_game(&game)?;
+    for c in q.cast.iter_mut().filter(|c| c.model.is_empty()) {
+        match heroes.resolve(&c.hero) {
+            Ok(h) => c.model.clone_from(&h.model),
+            Err(e) => notes.push(format!("{}: {e}", c.name)),
+        }
+    }
+    // a hero in the same pose is one body, however many stand about
+    let mut bodies: Vec<(String, Body)> = Vec::new();
+    let mut which = Vec::new();
+    for c in &q.cast {
+        let key = format!("{}|{}|{}", c.model, c.clip, c.seconds);
+        let i = bodies.iter().position(|b| b.0 == key).unwrap_or_else(|| {
+            let b = body::load(&c.model, &c.clip, c.seconds, &clips, &read).unwrap_or_else(|e| Body::stand_in(format!("{e}; a box the size of a hero stands in")));
+            if let Err(e) = &b.pose {
+                notes.push(format!("{}: {e}", c.name));
+            }
+            bodies.push((key, b));
+            bodies.len() - 1
+        });
+        which.push(i);
+    }
+    let me = &bodies[which[0]].1;
+    let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
+    let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
+    let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
+    let pictures = crate::flag(args, "--pictures").map(PathBuf::from);
+    let pass_dir = crate::flag(args, "--passes").map(PathBuf::from);
+    for d in pictures.iter().chain(&pass_dir) {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+
+    if let Some(f) = crate::flag(args, "--matte") {
+        // one film, one matte: it is of what the first shot is of
+        let t = target(&q.shots[0].see, me)?;
+        let mut own = Vec::new();
+        if let Some(p) = mods.first() {
+            for e in &p.entries {
+                own.push((e.path.clone(), p.read(e).map_err(|x| format!("{}: {x}", e.path))?));
+            }
+        }
+        vpk::write(&f, &crate::matte::files(own, me, &t, &read)?).map_err(|e| format!("{f}: {e}"))?;
+    }
+
+    let mut out = Vec::new();
+    for s in &q.shots {
+        let t = target(&s.see, me).map_err(|e| format!("shot {}: {e}", s.name))?;
+        let subject = Subject { target: &t, parts: Parts { body: &whole, face: face.as_ref(), eyes: eyes.as_ref() }, aspect: q.aspect };
+        let ats: Vec<At> = s
+            .moments
+            .t
+            .iter()
+            .zip(&s.moments.cast)
+            .map(|(&t, marks)| At {
+                t,
+                moment: Moment {
+                    stage: &set,
+                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: &bodies[*which.get(i)?].1, mark: (*m)? })).collect(),
+                },
+            })
+            .collect();
+        let all = match &s.moments.cameras {
+            Some(c) if pass_dir.is_some() || s.film.is_some() => passes(&subject, &ats, c),
+            _ => Vec::new(),
+        };
+        if let Some(d) = &pass_dir {
+            write_passes(d, &s.name, &all)?;
+        }
+        let typed = s.moments.cameras.as_ref().map(|c| plan::review(&subject, &ats, c));
+        let mut wish = s.wish.clone();
+        if wish.heights.is_empty() {
+            let h = (size(&t) * s.scale).max(30.0);
+            wish.heights = vec![h, h * 0.75, h * 1.4];
+        }
+        let found = if s.find { search(&subject, &ats, s, &wish) } else { Vec::new() };
+        let mut o = Obj::new().str("name", &s.name).str("see", &s.see);
+        if let (Some(v), Some(c)) = (&typed, &s.moments.cameras) {
+            let mut j = review_json(v);
+            if let Some(d) = &pictures {
+                let k = telling(v);
+                j = j.str("picture", &picture(d, &s.name, &subject, &ats[k], &c[k])?).num("picture_t", ats[k].t);
+            }
+            o = o.raw("typed", j.build());
+            if let Some(f) = &s.film {
+                let dark = f.dark.iter().map(|(n, see)| target(see, me).map_err(|e| format!("region {n}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+                o = o.raw("film", watched(&q.ffmpeg, f, &subject, &dark, &ats, c, v, &all)?);
+            }
+        }
+        if s.find {
+            let mut list = Vec::new();
+            for (i, f) in found.iter().enumerate() {
+                if let Some(d) = &pictures {
+                    let k = telling(&f.review);
+                    picture(d, &format!("{}.found{}", s.name, i + 1), &subject, &ats[k], &f.review.looks[k].camera)?;
+                }
+                list.push(found_json(f, typed.as_ref(), &s.moments.t));
+            }
+            o = o.raw("found", json::arr(list));
+        }
+        out.push(o.build());
+    }
+    let poses = q.cast.iter().zip(&which).map(|(c, &i)| Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i].1.pose.as_deref().ok()).build());
+    say!("{}", Obj::new().str("schema", SCHEMA).raw("cast", json::arr(poses)).int("set_triangles", set.seen.tris.len() as i64).strs("notes", &notes).raw("shots", json::arr(out)).build());
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sight::body::{block, Surface};
+
+    fn asked(shot: &str) -> String {
+        format!(r#"{{"schema": "magician.sight.question/1", "map": "maps/street.vpk", "cast": [{{"name": "A", "hero": "A"}}, {{"name": "B", "model": "b"}}], "shots": [{shot}]}}"#)
+    }
+
+    #[test]
+    fn a_question_is_read_as_it_was_put() {
+        let q = question(&asked(
+            r#"{"name": "s", "see": "hat|crown", "find": true, "from": [90, 50], "scale": 0.45,
+                "samples": [{"t": 0, "cam": [1, 2, 3, 4, 5], "at": [[0, 0, 0, 90], null]}, {"t": 0.5, "cam": [1, 2, 3, 4, 5, 2], "at": [[9, 0, 0, 90], [5, 5, 5, 0]]}],
+                "film": {"file": "s.mkv", "width": 1920, "height": 1080, "fps": 60, "zero": 4.75, "speed": 0.4, "dark": [{"name": "m", "see": "glass"}]}}"#,
+        ))
+        .unwrap();
+        let s = &q.shots[0];
+        assert_eq!((q.map.as_deref(), s.see.as_str(), s.find, s.sized, s.from_given), (Some("street.vpk"), "hat|crown", true, true, true));
+        assert_eq!((s.wish.from, s.scale), ((90.0, 50.0), 0.45));
+        assert_eq!(s.moments.t, [0.0, 0.5]);
+        assert_eq!(s.moments.cameras.as_ref().unwrap()[1].zoom, 2.0);
+        // somebody who isn't there at a moment is nobody, not somebody at the origin
+        assert!(s.moments.cast[0][1].is_none() && s.moments.cast[1][1].is_some());
+        let f = s.film.as_ref().unwrap();
+        assert_eq!((f.matte_fps, f.clock.zero, f.dark.len()), (60.0, 4.75, 1));
+        // one sample without a camera: there is no typed shot to judge
+        let q = question(&asked(r#"{"samples": [{"t": 0, "at": [[0, 0, 0, 0]]}]}"#)).unwrap();
+        assert!(q.shots[0].moments.cameras.is_none() && q.shots[0].name == "shot 1");
+    }
+
+    #[test]
+    fn a_question_that_cant_be_answered_says_what_is_wrong_with_it() {
+        for (text, says) in [
+            ("{".to_string(), "not JSON"),
+            (r#"{"schema": "x"}"#.to_string(), "schema"),
+            (r#"{"schema": "magician.sight.question/1", "shots": []}"#.to_string(), "no cast"),
+            (asked(""), "no shots"),
+            (asked(r#"{"name": "s", "samples": []}"#), "shot s: it has no samples"),
+            (asked(r#"{"samples": [{"at": [[0, 0, 0, 0]]}]}"#), "no t"),
+            (asked(r#"{"samples": [{"t": 0, "cam": [1, 2], "at": [[0, 0, 0, 0]]}]}"#), "pitch"),
+            (asked(r#"{"samples": [{"t": 0, "at": [null, [0, 0, 0, 0]]}]}"#), "where the subject is"),
+            (asked(r#"{"samples": [{"t": 0, "at": [[0, 0, 0, 0]]}], "film": {"file": "x", "width": 1, "height": 1, "fps": 0}}"#), "no fps"),
+        ] {
+            let e = question(&text).err().unwrap_or_default();
+            assert!(e.contains(says), "{text}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn what_to_see_is_named_by_words_bones_and_air() {
+        let mut t = block([-5.0, -5.0, 60.0], [5.0, 5.0, 70.0]);
+        t.extend(block([-8.0, -8.0, 0.0], [8.0, 8.0, 60.0]));
+        let one = |m: &str| Surface { mesh: "body".into(), material: format!("materials/{m}.vmat"), two_sided: false };
+        let mut b = Body::of(t, (0..24).map(|i| i / 12).collect(), vec![one("top_hat"), one("coat")]);
+        b.bones.insert("hand_R".into(), [8.0, 0.0, 40.0]);
+        let on = |see: &str| target(see, &b).map(|t| t.of.iter().filter(|o| **o).count());
+        assert_eq!((on("all"), on("hat"), on("HAT|coat")), (Ok(24), Ok(12), Ok(24)));
+        assert!(on("bone hand_r 30").unwrap() > 0);
+        assert_eq!(target("ahead 30 160", &b).unwrap().of.iter().filter(|o| **o).count(), 0);
+        assert!(on("crown").unwrap_err().contains("its materials are coat, top_hat"));
+        assert!(on("bone hand").unwrap_err().contains("it has hand_R"));
+        assert!(on("bone hand_R far").unwrap_err().contains("not a number"));
+    }
+}

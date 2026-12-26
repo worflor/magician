@@ -552,6 +552,35 @@ fn clip(bytes: &[u8], skeleton: &str, reference: &[Pose]) -> Result<Option<Vec<M
     Ok(Some(out))
 }
 
+/// One moment of an animation clip: each bone's place against its parent, in its skeleton's order.
+pub struct ClipPose {
+    pub skeleton: String,
+    /// Laid over another pose: not one by itself.
+    pub additive: bool,
+    /// (position, rotation x y z w, scale); the bones' names are in the skeleton's own file.
+    pub bones: Vec<([f64; 3], [f64; 4], f64)>,
+}
+
+/// A clip's pose `seconds` in, held at its ends. `None` for a file that is not a readable clip.
+pub fn clip_pose(clip: &[u8], seconds: f64) -> Option<ClipPose> {
+    let d = resource::kv3_block(clip, b"DATA")?.ok()?;
+    let length = d.get("m_flDuration").and_then(Value::as_f64).unwrap_or(0.0);
+    let frames = d.get("m_compressedPoseOffsets").map(Value::numbers).unwrap_or_default().len().max(1);
+    let want = if length > 0.0 { ((seconds / length).clamp(0.0, 1.0) * (frames - 1) as f64).round() as usize } else { 0 };
+    let mut bones = Vec::new();
+    visit_clip_poses(&d, |frame, _, p| {
+        if frame == want {
+            bones.push((p.pos, p.rot, p.scale));
+        }
+    })
+    .ok()?;
+    Some(ClipPose {
+        skeleton: d.get("m_skeleton").and_then(Value::as_str).unwrap_or("").to_string(),
+        additive: d.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false),
+        bones,
+    })
+}
+
 /// Walk the primary tracks in skeleton order and report the stored frame number and local transform.
 fn visit_clip_poses(d: &Value, mut visit: impl FnMut(usize, usize, Pose)) -> Result<(), String> {
     let range = |t: &Value, k: &str| {

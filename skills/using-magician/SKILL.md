@@ -92,6 +92,14 @@ magician witness <pak> --log <dir>/console_witness.txt --vanilla <vanilla dir>/c
 ```
 Each finding comes back confirmed (the game said it), contradicted, not reached (with what would reach it), a frame's (look at the frames it names) or a file fact, then the game's complaints no finding predicted. `--force` installs a pak lint refuses, only for that look; say that you used it. `magician rules` shows each rule's record on this build.
 
+**Film a take, and know that it shows what it is of** (`check` and `find` need no seat; the rest is rules 3 and 4):
+```
+magician camera check <shots.txt> --take <take.dem> --fix better.txt   # exit 1: a shot won't show its subject; who is in the way, when, and a line to film instead
+magician camera find "<what to see>" --take <take.dem> --beat <beat>   # all, upper, face, a word of a material (hat|crown), a [regions] name of mod.toml
+magician session film --out <dir> better.txt                           # warns first, films, and reads the films afterwards into film/seen.txt
+```
+Read `film/seen.txt` and film the lines in `film/retakes.txt` once if a shot failed. "should show" in it is a forecast, "showed" was counted, and `good` means that none of the things it looks for were found: look at the sheets all the same (rule 6). [../../docs/reference/camera.md](../../docs/reference/camera.md).
+
 **Before an in-game pass, without the game** (Windows; takes no seat, needs no Steam):
 
 ```

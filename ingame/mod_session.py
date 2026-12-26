@@ -7,7 +7,7 @@ back, cut contact sheets. Standard library only; no Git Bash.
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
     python -I mod_session.py film   --out DIR <shots.txt> [--take FILE.dem] [--marks marks.tsv] [--w0 SECS] [--load]
-                                [--actor NAME] [--fps 30]
+                                [--actor NAME] [--fps 30] [--no-check]
     python -I mod_session.py down   --out DIR
     python -I mod_session.py sheets --out DIR
     python -I mod_session.py index  --out DIR                         index.md again, the log read against vanilla anew
@@ -59,6 +59,11 @@ folder; at `down` each folder gets the game's start and its own part of console.
 disk cache) to 4.5 minutes (cold), and a game shared saves it, and the stop, for every mod after the first. With
 --vanilla, group takes every mod's paks out (and puts them back). --no-frames (MAGICIAN_NO_FRAMES) films nothing:
 for a pass that only needs the game's log, a vanilla baseline.
+
+`film` first says which of the shots won't show what they are of (`magician camera check`, about ten seconds;
+--no-check skips it) and films them all the same, loading the take when the game isn't playing it. Once the game is
+closed, `down` holds every film against that forecast (`magician camera seen`): film/seen.txt says what each one
+shows and what is wrong in it, film/retakes.txt has the shots worth filming again, and film/flaws/ the frames to look at.
 
 As a session ends it clears the raw frames of earlier sessions over three days old whose contact sheets are cut, and
 the paks they kept to put back (sweep.py says what goes and what stays). `up --keep-frames` keeps this session's.
@@ -526,6 +531,7 @@ def _up(st, o, mod):
         uninstall_mod(st, holder, True, owners=taken)
         st["without"] = taken
         say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
+    st["pak"], st["vanilla"] = os.path.abspath(o["pak"]) if o.get("pak") else None, bool(o.get("vanilla"))
     if o.get("pak"):
         slot = o.get("as") or slot_of(rows, st["owner"])
         if not slot:
@@ -785,13 +791,60 @@ def film(o, shots):
         raise Stop(2, "no take: give --take (this session recorded none)")
     marks = o.get("marks") or st.get("marks") or os.path.join(st["out"], "marks.tsv")
     actor = o.get("actor") or hero_display(st["hero"])
+    if not o.get("no-check"):
+        # said, never refused: a shot can be of something the forecast doesn't know
+        look(st, "check", [shots, "--no-find"], take, marks, actor, o.get("w0"))
+    # a game that isn't playing this take films its map: the first film of a take loads it
+    loaded = os.path.normcase(os.path.abspath(take))
     cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "replay.py"), "film", take, marks, str(o.get("w0", "auto")),
-           shots, os.path.join(st["out"], "film")] + (["--actor", actor] if actor else []) + (["--load"] if o.get("load") else [])
+           shots, os.path.join(st["out"], "film")] + (["--actor", actor] if actor else []) + (["--load"] if o.get("load") or st.get("loaded") != loaded else [])
     cmd += ["--fps", str(o.get("fps", 30))] + (["--key", st["key"]] if st.get("key") else [])
     rc = subprocess.run(cmd).returncode
+    st["loaded"] = None if rc else loaded
+    st["filmed"] = [f for f in st.get("filmed", []) if f["shots"] != shots] + [
+        {"shots": shots, "take": take, "marks": marks, "actor": actor, "w0": str(o.get("w0", "auto"))}]
+    save(st)
     if rc == 6:
         raise Stop(6, "the demo ended before the film did (see above)")
     return 0 if rc == 0 else 1
+
+
+def look(st, verb, args, take, marks, actor, w0=None):
+    """`magician camera` on this session's shots: (exit code, what it said), or None when it couldn't look."""
+    dressed = [] if st.get("vanilla") else ["--mod", st["mod"]] + (["--pak", st["pak"]] if st.get("pak") else [])
+    cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "look.py"), verb, *args, "--take", take, "--w0", str(w0 or "auto"),
+           *dressed] + (["--marks", marks] if os.path.isfile(marks) else []) + (["--actor", actor] if actor else [])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=st["out"])
+    except (OSError, subprocess.TimeoutExpired) as e:
+        say(f"camera {verb}: {e}")
+        return None
+    said = r.stdout.rstrip()
+    print(said if r.returncode < 2 else f"camera {verb}: {r.stderr.strip()}", flush=True)
+    if verb == "check" and r.returncode == 1:
+        say("some of these shots won't show what they are of (above); `magician camera check` says where to stand instead. Filming them as they are")
+    return (r.returncode, said) if r.returncode < 2 else None
+
+
+def watch(out):
+    """Once the game is closed: what this session's films show, into film/seen.txt, and the retakes, into
+    film/retakes.txt (`magician camera seen`)."""
+    try:
+        st = load(out)
+    except Stop:
+        return
+    said, folder = [], os.path.join(out, "film")
+    for i, f in enumerate(st.get("filmed", [])):
+        if not os.path.isfile(f["shots"]) or not os.path.isfile(f["take"]):
+            continue
+        fix = os.path.join(folder, f"retakes{i + 1 if i else ''}.txt")
+        got = look(st, "seen", [f["shots"], folder, "--fix", fix, "--pictures", os.path.join(folder, "flaws")], f["take"], f["marks"], f["actor"], f["w0"])
+        if got:
+            said.append(got[1])
+    if said:
+        with open(os.path.join(folder, "seen.txt"), "w", encoding="utf-8", newline="\n") as h:
+            h.write("\n\n".join(said) + "\n")
+        say(f"what the films show: {os.path.join(folder, 'seen.txt')}")
 
 
 def hero_display(hero):
@@ -978,6 +1031,8 @@ def sheets(out):
                 made.append(sheet)
             except (subprocess.CalledProcessError, ValueError) as e:
                 say(f"no sheet for {os.path.basename(mkv)} ({e})")
+    if films:
+        watch(out)
     if made:
         say(f"{len(made)} contact sheet(s): " + ", ".join(os.path.relpath(m, out) for m in made))
     return made
@@ -1196,7 +1251,7 @@ def group(o, specs):
 
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
           "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
-FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-probe", "--as-installed",
+FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-check", "--no-probe", "--as-installed",
          "--no-frames", "--quick", "--keep-frames"}
 VERBS = ("up", "run", "film", "down", "sheets", "index", "all", "qa", "where", "join", "group")
 

@@ -26,13 +26,15 @@ before the log's "Recording SourceTV replay" line, so do not derive it from the 
 
 <shots.txt>, one shot a line (blank lines and # skipped):
     NAME  beat=large_a | tick=12345   [at=0.5] [dur=6] [actor=Haze#0] [dist=110] [bear=h+90 | 144] [height=45]
-          [look=40] [fps=10] [scale=0.5] [half] [anchor=2.5] [pos=x,y,z ang=pitch,yaw]
+          [look=40] [off=DEGREES] [fps=10] [scale=0.5] [half] [anchor=2.5] [pos=x,y,z ang=pitch,yaw]
 at: seconds into the beat where the film starts (may be negative). dur: seconds of take filmed. The camera stands
 <dist> units from the actor's feet at the shot's first tick (or `anchor` seconds into the beat), on bearing <bear>
 (degrees; h+N is relative to the way the actor faces: h+0 in front, h+90 on its left, h+180 behind), lens <height>
-above the feet, looking at a point <look> above them. pos/ang give the camera outright. scale is demo_timescale;
+above the feet, looking at a point <look> above them; `off` turns it that many degrees left of the actor (right when
+negative), which puts the actor off the middle of the picture. pos/ang give the camera outright. scale is demo_timescale;
 frames are full resolution unless `half`. actor defaults to --actor, else the take's first actor. The spectator's
-lens is fixed at 90 degrees: 110 units is a close view (ingame/README.md). Every shot seeks 1.5 s early and plays up
+lens is fixed at 90 degrees: 110 units is a close view (ingame/README.md). `see=`, `size=` and `from=` are for look.py
+(`magician camera check` says before filming which shots won't show what they are of). Every shot seeks 1.5 s early and plays up
 to its first frame, so cloth arrives simulated (README.md).
 """
 import math
@@ -44,6 +46,8 @@ sys.path.insert(0, HERE)
 import track as T  # noqa: E402
 
 WARM = 1.5
+LEAD = 1.0          # record.py films up to this long before it resumes the take ...
+OPENS = 0.7         # ... and this long as a rule; look.py reads each film's own off its first movement
 TICKS = 64
 DEMO_UP = "Host activate: Playing Demo"   # the demo runs; "Playing Demo" alone comes seconds before, and a pause then crashed the client
 DEMO_ENDED = ("Demo playback finished", "Not currently playing back a demo")
@@ -114,9 +118,16 @@ def camera(k, tr, t0, tick, default_actor):
     b = math.radians(float(b))
     d, h, lk = float(k.get("dist", 110)), float(k.get("height", 45)), float(k.get("look", 40))
     x, y, z = px + d * math.cos(b), py + d * math.sin(b), pz + h
-    yaw = math.degrees(math.atan2(py - y, px - x))
+    yaw = math.degrees(math.atan2(py - y, px - x)) + float(k.get("off", 0))
     pitch = math.degrees(math.atan2(z - (pz + lk), d))
     return x, y, z, pitch, yaw
+
+
+def film_clock(scale):
+    """(second of the film where the shot's first second is as a rule, film seconds the take plays before it, seconds of
+    the shot to a second of film): a recording opens on the paused take, which then plays WARM seconds up to the shot
+    at the shot's own speed."""
+    return OPENS + WARM / scale, WARM / scale, scale
 
 
 # ---- the game ------------------------------------------------------------------------------------------------------
@@ -143,7 +154,7 @@ def film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended):
         time.sleep(1.5)
         con.run("spec_goto %.1f %.1f %.1f %.1f %.1f" % (x, y, z, pitch, yaw))
         time.sleep(0.4)
-        secs = 1.0 + (WARM + dur) / scale + 0.5
+        secs = LEAD + (WARM + dur) / scale + 0.5
         mkv = os.path.join(out, name + ".mkv")
         r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "record.py"), mkv, "--seconds", "%.1f" % secs,
                             "--fps", rfps, "--then", "demo_timescale %g;demo_resume" % scale], capture_output=True, text=True)

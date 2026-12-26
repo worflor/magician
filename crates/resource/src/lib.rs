@@ -226,6 +226,29 @@ pub fn refs_by_range(read: &mut dyn FnMut(u64, u64) -> Option<Vec<u8>>) -> Optio
     Some(Vec::new())
 }
 
+/// `file` with other data in its DATA block. Every other block is kept byte for byte.
+pub fn with_data(file: &[u8], data: &kv3::Value) -> Option<Vec<u8>> {
+    let r = parse(file).ok()?;
+    // the marks that make a string a path: without them the game follows none of the file's references
+    let marks = kv3::decode_marked(block_bytes(file, r.block(b"DATA")?)).ok()?.1;
+    let mut out = vec![0u8; 16 + 12 * r.blocks.len()];
+    for (i, b) in r.blocks.iter().enumerate() {
+        out.resize(out.len().next_multiple_of(16), 0);
+        let (at, entry) = (out.len(), 16 + 12 * i);
+        let bytes = if &b.tag == b"DATA" { kv3::encode_marked(data, &marks) } else { block_bytes(file, b).to_vec() };
+        out[entry..entry + 4].copy_from_slice(&b.tag);
+        out[entry + 4..entry + 8].copy_from_slice(&((at - entry - 4) as u32).to_le_bytes());
+        out[entry + 8..entry + 12].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+    }
+    let total = out.len() as u32;
+    out[0..4].copy_from_slice(&total.to_le_bytes());
+    out[4..8].copy_from_slice(file.get(4..8)?);
+    out[8..12].copy_from_slice(&8u32.to_le_bytes());
+    out[12..16].copy_from_slice(&(r.blocks.len() as u32).to_le_bytes());
+    Some(out)
+}
+
 /// Build a minimal valid resource with the given external refs. Used by tests and lint fixtures,
 /// so every rule that reads references can be proven against a file we fully control.
 pub fn synth(ext_refs: &[&str]) -> Vec<u8> {

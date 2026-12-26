@@ -77,6 +77,29 @@ def load(text, scene_extra=""):
     return scn.load(p)
 
 
+class FoundMoves(unittest.TestCase):
+    """What look.py finds as a move is a scene this kit films, and look.py reads a scene's cameras back."""
+
+    def test_there_and_back(self):
+        import look
+        path = [{"t": round(i * 0.2, 3), "cam": [40.0 * i, 10.0 * i, 60.0, 5.0, a]} for i, a in enumerate([170, 175, 179, -178, -170, -165])]
+        p = os.path.join(TMP, "move.toml")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(look.move_scene("a move", TAKE.replace(chr(92), "/"), 1000, 1.0, path))
+        s = scn.load(p)
+        one = s.frames(s.shots[0])
+        for f, want in ((one[0], path[0]), (one[-1], path[-1])):
+            self.assertLess(max(abs(a - b) for a, b in zip(f.pos, want["cam"])), 2.0)
+            self.assertLess(abs(look.turn(f.yaw - want["cam"][4])), 2.0)
+        take = look.Take(TAKE, None, "0", "Lash")
+        (got,) = look.scened(p, take, {"regions": {}, "see": "hat"}, False)
+        t, tick, cam = got["ask"]["samples"][-1]
+        self.assertAlmostEqual(t, 31 / 32, places=3)
+        self.assertAlmostEqual(tick, 1000 + 64 * t, delta=1.0)
+        self.assertEqual(cam[:3], list(one[-1].pos))
+        self.assertEqual(got["ask"]["see"], "hat")
+
+
 class PakFreshness(unittest.TestCase):
     def setUp(self):
         import session

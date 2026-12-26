@@ -259,9 +259,11 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
     }
 
     for em in ctrl.get("embedded_meshes").map(Value::as_array).unwrap_or(&[]) {
-        let name = text(em, "m_Name");
-        let mesh_index = int(em, "m_nMeshIndex").max(0) as usize;
-        let data_block = int(em, "m_nDataBlock").max(0) as usize;
+        // a model compiled years ago spells its keys the old way and keeps its buffers together in one block
+        let old = em.get("vbib_block").is_some();
+        let name = text(em, if old { "name" } else { "m_Name" });
+        let mesh_index = int(em, if old { "mesh_index" } else { "m_nMeshIndex" }).max(0) as usize;
+        let data_block = int(em, if old { "data_block" } else { "m_nDataBlock" }).max(0) as usize;
         let lod_mask = lod_masks.get(mesh_index).copied().unwrap_or(1);
         let mut mesh = Mesh {
             name: name.clone(),
@@ -274,8 +276,16 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
             draws: vec![],
             bones: vec![],
             bone_weight_count: 0,
-            morph: int(em, "m_nMorphBlock") >= 0,
+            morph: int(em, if old { "morph_block" } else { "m_nMorphBlock" }) >= 0,
         };
+        if old {
+            let block = int(em, "vbib_block").max(0) as usize;
+            let raw = r.blocks.get(block).map(|b| resource::block_bytes(data, b)).unwrap_or(&[]);
+            match vbib(raw, block) {
+                Some((v, i)) => (mesh.vbs, mesh.ibs) = (v, i),
+                None => m.notes.push(format!("{name}: its buffers (block {block}) can't be read")),
+            }
+        }
         for vb in em.get("m_vertexBuffers").map(Value::as_array).unwrap_or(&[]) {
             let block = int(vb, "m_nBlockIndex").max(0) as usize;
             let count = int(vb, "m_nElementCount").max(0) as usize;
@@ -393,6 +403,53 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
         m.meshes.push(mesh);
     }
     Ok(m)
+}
+
+/// The buffers of an old model's one VBIB block. Two lists, vertex then index, each an offset from its own field and a
+/// count; a buffer is its element count and size, its attributes and its bytes, both again by offset from their own
+/// field, packed by meshopt when they are shorter than count x size. `None` when a list or a buffer runs past the end.
+pub(crate) fn vbib(b: &[u8], block: usize) -> Option<(Vec<VertexBuffer>, Vec<IndexBuffer>)> {
+    const BUFFER: usize = 24;
+    const ATTRIBUTE: usize = 56;
+    let u = |at: usize| Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize);
+    // where a list's nth item starts
+    let item = |field: usize, n: usize, size: usize| u(field)?.checked_add(field)?.checked_add(n.checked_mul(size)?);
+    let bytes = |at: usize| -> Option<(usize, usize, &[u8])> {
+        let (count, size) = (u(at)?, u(at + 4)?);
+        let from = u(at + 16)?.checked_add(at + 16)?;
+        Some((count, size, b.get(from..from.checked_add(u(at + 20)?)?)?))
+    };
+    let (vn, inn) = (u(4)?, u(12)?);
+    if vn > 64 || inn > 64 {
+        return None;
+    }
+    let mut vbs = Vec::new();
+    for n in 0..vn {
+        let at = item(0, n, BUFFER)?;
+        let (count, stride, raw) = bytes(at)?;
+        let attrs = (0..u(at + 12)?.min(32))
+            .map(|k| {
+                let a = item(at + 8, k, ATTRIBUTE)?;
+                let name = b.get(a..a.checked_add(32)?)?;
+                let name = name.split(|c| *c == 0).next().unwrap_or(&[]);
+                Some(Attribute { semantic: String::from_utf8_lossy(name).to_ascii_uppercase(), index: u(a + 32)? as u32, format: u(a + 36)? as u32, offset: u(a + 40)? as u32, shader_semantic: String::new() })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let whole = count.checked_mul(stride)?;
+        let data = if raw.len() == whole { Ok(raw.to_vec()) } else { meshopt::decode_vertex_buffer(count, stride, raw) };
+        vbs.push(VertexBuffer { block, count, stride, attrs, data, encoded_bytes: raw.len() });
+    }
+    let mut ibs = Vec::new();
+    for n in 0..inn {
+        let (count, size, raw) = bytes(item(8, n, BUFFER)?)?;
+        let data = match size {
+            2 if raw.len() == count.checked_mul(2)? => Ok(raw.as_chunks::<2>().0.iter().map(|c| u32::from(u16::from_le_bytes(*c))).collect()),
+            4 if raw.len() == count.checked_mul(4)? => Ok(raw.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()),
+            _ => meshopt::decode_index_buffer(count, raw),
+        };
+        ibs.push(IndexBuffer { block, count, size, data });
+    }
+    Some((vbs, ibs))
 }
 
 /// One draw call's geometry, gathered from its buffers: the vertices its triangles use (in
