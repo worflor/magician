@@ -1,19 +1,61 @@
 # Magician
 
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and AI agents.
+Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and agents.
 
-It treats a Deadlock mod the way a compiler treats a program, and each game build the way a compiler treats a target. A mod is built reproducibly from its sources, linted against the build that is installed, re-linked when Valve ships a new one, graded for which parts of a hero it makes its own, and installed or rolled back without touching a file Magician didn't put there. Every one of those steps is a command with a deterministic answer and an exit code that means something, so a script or an agent can run the whole loop with nobody at the desk. A person can run the same commands; they just aren't where the design starts.
+It treats a mod the way a compiler treats a program, and each game build as the target. Give it a mod's sources and it builds them, then checks every file against the Deadlock you have installed. It can play the mod in the real game and film it for you to look at. When Valve ships an update, one command tells you what changed under each of your mods. All of it runs from a script or an agent while you're away, or from your own terminal.
 
-Named for The Magnificent Sinclair, Deadlock's own magician, and a sibling to [Mycelium](https://github.com/worflor/mycelium), which does the same job for Minecraft mods.
+**[See it work, in pictures](https://woflo.dev/magician/)** · [How it compares](#how-it-compares) · [Getting started](#getting-started)
 
-<p>
-  <a href="docs/SHOWCASE.md"><img src="docs/showcase/maid-lash.jpg" alt="Maid Lash, a Lash skin, in game" height="270"></a>
-  <a href="docs/SHOWCASE.md"><img src="docs/showcase/loops-viscous.jpg" alt="Lööps Viscous, a Viscous skin, in game" height="270"></a>
-</p>
+## Made with it
 
-Two of the three full hero skins made with it: [Maid Lash](https://woflo.dev/deadlock-skins/maid-lash/), public, with an in-game proof on each of the four builds from 6864 to 6868, and Lööps Viscous, still in production. [What Magician says about each](docs/SHOWCASE.md), in its own output.
+Before you pick a Deadlock toolkit, mine included, look at what its author has released with it.
 
-**[woflo.dev/magician](https://woflo.dev/magician/)** walks a mod through all of it, in pictures.
+I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.dev/deadlock-skins/)**:
+
+<table>
+<tr>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/venator-grey-sweatpants/"><img src="docs/showcase/store/venator-grey-sweatpants.jpg" alt="Venator in nothing but grey sweatpants"></a><br><b><a href="https://woflo.dev/deadlock-skins/venator-grey-sweatpants/">Venator in nothing but grey sweatpants</a></b><br>A new body, smoke for guns, 68 reworked animations</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/maid-lash/"><img src="docs/showcase/store/maid-lash.jpg" alt="Maid Lash: N°7, Grand Service"></a><br><b><a href="https://woflo.dev/deadlock-skins/maid-lash/">Maid Lash: N°7, Grand Service</a></b><br>Layered outfit, cloth, effects, HUD art and sound</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/loops-viscous/"><img src="docs/showcase/store/loops-viscous.jpg" alt="Lööps Viscous"></a><br><b><a href="https://woflo.dev/deadlock-skins/loops-viscous/">Lööps Viscous</a></b><br>A cat in a suit of milk, with every ability made breakfast</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/fazclair-light-stick/"><img src="docs/showcase/store/fazclair-light-stick.jpg" alt="Fazclair Official Light Stick"></a><br><b><a href="https://woflo.dev/deadlock-skins/fazclair-light-stick/">Fazclair Official Light Stick</a></b><br>Sinclair's wand as a concert light stick with four looks</td>
+</tr>
+<tr>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/lash-grey-sweatpants/"><img src="docs/showcase/store/lash-grey-sweatpants.jpg" alt="Lash in nothing but grey sweatpants"></a><br><b><a href="https://woflo.dev/deadlock-skins/lash-grey-sweatpants/">Lash in nothing but grey sweatpants</a></b><br>Glass gauntlet, gym chalk, a ghost rope and new HUD art</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/xoxo-witch/"><img src="docs/showcase/store/xoxo-witch.jpg" alt="XOXO, Witch"></a><br><b><a href="https://woflo.dev/deadlock-skins/xoxo-witch/">XOXO, Witch</a></b><br>Baba's gun as a rhinestone flip phone that takes selfies</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/lash-ghost-gauntlet/"><img src="docs/showcase/store/lash-ghost-gauntlet.jpg" alt="Lash's Ghost Gauntlet"></a><br><b><a href="https://woflo.dev/deadlock-skins/lash-ghost-gauntlet/">Lash's Ghost Gauntlet</a></b><br>The glass gauntlet by itself, for Valve's Lash</td>
+</tr>
+</table>
+
+As of 26 December 2026 that comes to 28 releases in five weeks, with in-game proofs on 15 different builds of Deadlock between them. [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of the skins, warnings included.
+
+The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
+
+I also break my own mods on purpose. [Deadlock mod specimens](https://github.com/worflor/deadlock-mod-specimens) is 277 labelled cases made from those releases, free for anyone testing a mod manager or a tool of their own.
+
+Other people's mods get the same checks. I ran Magician over 75 of the most downloaded on GameBanana, 10.2 GB in 121 paks, and it got through all of them without a crash. It also raised some false alarms, and [the write-up](docs/research/rule-calibration-6871.md#the-community-corpus) lists them with their fixes.
+
+## How it compares
+
+### The usual way
+
+Most Deadlock mods are made with Blender, Source 2 Viewer and the CSDK, which is the community's build of Valve's tools. Then they're packed and tested by hand. If that's how you work, keep your setup: you still make the art in your own tools, and Magician calls the same compiler.
+
+What it adds is the checking. A missing texture is normally something you find in a match, and a patch can stop a mod working without showing an error. Magician names the file and says what a player would see, before you ship and again after each update.
+
+### Other toolkits
+
+Some of these will suit you better, depending on the job. As of December 2026:
+
+| You want to | Use |
+|---|---|
+| Put your own character model on a hero, step by step in a Windows app | [Deadlock Mod Builder](https://github.com/OverseerAlbedo/deadlock-mod-builder) |
+| Move and restyle the HUD live while the game runs, on Linux | [DeadlockMCP](https://github.com/johnsusek/DeadlockMCP) |
+| Describe a small change in chat and get a mod, on Windows | [deadlock-ai-mod-kit](https://github.com/UnExploration/deadlock-ai-mod-kit) |
+| Release a mod and still have it working after the next patch | Magician |
+
+I'm biased about that last row. I'm also the one who has to fix it when a patch breaks one of my seven mods, so Magician has had to be good at it. You can read [how it handled real patches](docs/PATCH-DAY.md#drills) and [what it still gets wrong](docs/STATUS.md#loose-ends).
+
+I built Magician for my own mods and I'll keep building it for them, whoever else turns up. Think of it as a walled garden with the gate left open. It's MIT licensed and works on your mods the same way it works on mine. If you already have a mod, `magician init` and `magician check` in its folder will tell you how it's doing, and neither one touches your game.
 
 ## What it does to a mod
 
@@ -144,7 +186,13 @@ Everything after the verb belongs to the tool (`magician bundle --help` is the b
 - **Not a mod loader or manager.** Deadlock has no runtime mod API: "loading" is a VPK in an addons folder plus one search-path line in `gameinfo.gi`, and [Deadlock Mod Manager](https://github.com/deadlock-mod-manager/deadlock-mod-manager) already does that well. Magician's install step exists so an automated pipeline can put a mod in the game and take it out again. For players it writes what the manager reads: a release bundle (`magician bundle`) and a static mod source they add to the manager once (`magician source`, [docs/reference/mod-source.md](docs/reference/mod-source.md)).
 - **Not an auto-updater.** It won't rewrite your mod for a new build. It tells you exactly what the build changed underneath the mod and whether that breaks it. The fix is still yours, or your agent's.
 
-Most Deadlock modding tools are built for a person at a desk: a GUI, a Blender extension, or a thin layer over the game files. Magician is built for the machine that is still running when nobody is.
+## Where it's going
+
+I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The [headless server](docs/reference/headless.md) already runs Deadlock's own simulation with no window, and compares a hero with and without the mod tick by tick.
+
+Next I want to try physics in there: raycasts and longer simulations while a hero moves and uses abilities, to catch problems that only show up in motion. I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU.
+
+These are experiments, so some may go nowhere. For now the in-game pass needs a desktop, and someone has to look at the pictures before a proof is recorded. [STATUS.md](docs/STATUS.md#between-here-and-fully-unattended) lists what's still in the way.
 
 ## Patch day on an always-on machine
 
@@ -208,7 +256,7 @@ What it leaves to the host:
 
 ## Lint
 
-`magician lint <mod.vpk>` runs 99 rules (M001 to M170) against the installed build. Every rule says what happens in the game when it fires, not just that something is "wrong", and an error means the game will not load or play something. `magician rules` prints the catalogue, and under each rule its record on this build: how often its test fires on Valve's own content, which works by definition (`magician corpus`), and what the game's own log confirmed or contradicted when a mod with that finding was played (`magician witness`). Findings are judged against Valve's own file at the same path, so what Valve already does is Valve's design, not a finding, and a mod is blamed only for references it introduced. Fair play is a category: a silhouette smaller than Valve's, a hidden VFX cue or a dropped sound is a finding, and a fair-play comparison that could not run (a file, or Valve's original, that did not decode) is said, M144, never passed in silence. Fair play is lenient by default and enforced with one switch: until a policy sets `[fair_play] enforce = true`, its findings are warnings, so `lint` doesn't fail and `install` doesn't refuse on them alone; enforced, they are errors. Every other error (a broken reference, a protected file) is an error either way. `--deep` adds the mesh family (M100 to M148), which decodes every triangle of a replaced model and compares it with Valve's.
+`magician lint <mod.vpk>` runs 100 rules (M001 to M173) against the installed build. Every rule says what happens in the game when it fires, not just that something is "wrong", and an error means the game will not load or play something. `magician rules` prints the catalogue, and under each rule its record on this build: how often its test fires on Valve's own content, which works by definition (`magician corpus`), and what the game's own log confirmed or contradicted when a mod with that finding was played (`magician witness`). Findings are judged against Valve's own file at the same path, so what Valve already does is Valve's design, not a finding, and a mod is blamed only for references it introduced. Fair play is a category: a silhouette smaller than Valve's, a hidden VFX cue or a dropped sound is a finding, and a fair-play comparison that could not run (a file, or Valve's original, that did not decode) is said, M144, never passed in silence. Fair play is lenient by default and enforced with one switch: until a policy sets `[fair_play] enforce = true`, its findings are warnings, so `lint` doesn't fail and `install` doesn't refuse on them alone; enforced, they are errors. Every other error (a broken reference, a protected file) is an error either way. `--deep` adds the mesh family (M100 to M148), which decodes every triangle of a replaced model and compares it with Valve's.
 
 A finding can be accepted only per site, in the addon's `magician.allow`, with a written reason. Allowed findings stay in the report, and an allowance that no longer matches anything is reported as stale. `grade --mod mod.toml` finds the mod's own file without `--allow`: `addon/magician.allow` or `magician.allow` beside the `mod.toml`, then the CSDK addon named by its slug and its `[mod] owners`. The record lists the files it read, or says none was found, and `magician paths --mod mod.toml` shows where they are.
 
@@ -450,7 +498,7 @@ docs/     design, status, the showcase, the patch-day runbook, engine and publis
 
 ## More
 
-- [docs/SHOWCASE.md](docs/SHOWCASE.md): two real skins, and what Magician says about each.
+- [docs/SHOWCASE.md](docs/SHOWCASE.md): two released skins, and what Magician says about each.
 - [docs/PDD.md](docs/PDD.md): what Magician is for, the taste that follows from it, and the name.
 - [docs/TDD.md](docs/TDD.md): how it is built.
 - [docs/PATCH-DAY.md](docs/PATCH-DAY.md): the patch-day runbook.
@@ -460,6 +508,8 @@ docs/     design, status, the showcase, the patch-day runbook, engine and publis
 - [CONTRIBUTING.md](CONTRIBUTING.md): working inside the repository.
 
 ## Credits
+
+Named for The Magnificent Sinclair, Deadlock's own magician. Its sibling, [Mycelium](https://github.com/worflor/mycelium), does the same job for Minecraft mods.
 
 Magician's readers are checked against [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) (ValveResourceFormat, MIT licence), and `grade`, `footprint` and `index` run its CLI to decompile the game's files. No part of it ships with Magician.
 

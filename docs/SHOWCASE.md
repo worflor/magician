@@ -1,11 +1,10 @@
 # Made with Magician
 
-Two of the three full hero skins built with this toolchain, and what Magician says about each. Every block below is
+Two of the skins built with this toolchain, and what Magician says about each. All of them are in [the store](https://woflo.dev/deadlock-skins/). Every block below is
 what `magician check` or `magician grade` printed on Deadlock build 6868, less the lines that name files on the
 author's disk; the proof ledger is the skin's own `proofs.tsv` without its hash and evidence columns. The lint rows
 are the same bytes linted again with the rules as measured against Valve's heroes on 6871 (the changelog says what
-moved). The third skin
-is not public yet and is not shown.
+moved). Both skins have had newer releases since.
 
 ## Maid Lash
 
@@ -83,7 +82,7 @@ What stands behind each line:
 ![Lööps Viscous in game](showcase/loops-viscous.jpg)
 
 Viscous, except a long-haired calico has got into the diving suit. The goo is milk and the skeleton is cereal. It is a
-new character on Viscous's rig, 468 files, and it is not released yet.
+new character on Viscous's rig, 468 files. It has been public since 26 November 2026, on [its page](https://woflo.dev/deadlock-skins/loops-viscous/).
 
 ```
 loops-viscous: ok  Echo (look, effects, sound) · ranked-safe  (build 6868)
