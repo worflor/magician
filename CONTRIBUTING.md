@@ -1,6 +1,6 @@
 # Contributing to Magician
 
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and AI agents. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](README.md) says what it is and how to start using it; this file is for changing it: what you need, how the repository is laid out, the rules every change follows, the gotchas the code already handles, how to verify your work, and how to send it.
+Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](README.md) says what it is and how to start using it; this file is for changing it: what you need, how the repository is laid out, the rules every change follows, the gotchas the code already handles, how to verify your work, and how to send it.
 
 ## What you need
 

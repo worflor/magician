@@ -1,6 +1,6 @@
 [package]
 name = "magician"
-description = "Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and AI agents."
+description = "Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 # Magician
 
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and agents.
+Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents.
 
 It treats a mod the way a compiler treats a program, and each game build as the target. Give it a mod's sources and it builds them, then checks every file against the Deadlock you have installed. It can play the mod in the real game and film it for you to look at. When Valve ships an update, one command tells you what changed under each of your mods. All of it runs from a script or an agent while you're away, or from your own terminal.
 

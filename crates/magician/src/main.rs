@@ -83,7 +83,7 @@ mod updateapply;
 /// only it takes, and those are the options it accepts (cli.rs): an option the code reads belongs in its command's
 /// paragraphs, or in `SHARED` when several commands take it.
 const USAGE_HEAD: &str = "\
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and AI agents.
+Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents.
 
 Start here:
   magician doctor [--mod mod.toml] [--updates] [--source LOCATION] [--json]
