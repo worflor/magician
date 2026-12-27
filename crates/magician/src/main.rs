@@ -2162,21 +2162,49 @@ fn cmd_unpack(args: &[String]) -> R {
     if out.is_dir() && std::fs::read_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?.next().is_some() {
         return Err(Stop::Usage(format!("{}: not empty; unpack writes into a new or empty folder", out.display())));
     }
+    let entries: Vec<_> = v.entries.iter().filter(|e| e.path.starts_with(prefix)).collect();
+    one_file_each(entries.iter().map(|e| e.path.as_str())).map_err(|why| Stop::Broken(format!("{}: {why}; nothing written", vp.display())))?;
     let mut n = 0;
-    for e in v.entries.iter().filter(|e| e.path.starts_with(prefix)) {
-        let rel = Path::new(&e.path);
-        if e.path.contains(':') || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            return Err(Stop::Broken(format!("{}: {} is not a path inside a folder; nothing more written", vp.display(), e.path)));
-        }
-        let dst = out.join(rel);
+    for e in entries {
+        let dst = out.join(&e.path);
         if let Some(dir) = dst.parent() {
             std::fs::create_dir_all(dir).map_err(|x| format!("{}: {x}", dir.display()))?;
         }
-        std::fs::write(&dst, v.read(e).map_err(|x| format!("{}: {}: {x}", vp.display(), e.path))?).map_err(|x| format!("{}: {x}", dst.display()))?;
+        let data = v.read(e).map_err(|x| format!("{}: {}: {x}", vp.display(), e.path))?;
+        // made new: two entries one file system takes for one (unforeseen above) stop here, not in silence
+        std::fs::File::create_new(&dst).and_then(|mut f| std::io::Write::write_all(&mut f, &data)).map_err(|x| format!("{}: {x}", dst.display()))?;
         n += 1;
     }
     say!("unpacked {n} files -> {}", out.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether every one of a pak's `paths` can be a file of its own in a folder. A pak can list what a folder can't hold:
+/// a path out of it, two paths that differ only in case or in slashes, a file where another path needs a folder.
+fn one_file_each<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    // as Windows and macOS compare names: every file, and every folder a file needs
+    let (mut files, mut folders) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+    for path in paths {
+        let parts: Vec<&str> = path.split(['/', '\\']).collect();
+        if parts.iter().any(|p| archive::plain_name(p) != Ok(p)) {
+            return Err(format!("{path:?} is not a path inside a folder"));
+        }
+        let mut key = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                folders.entry(key.clone()).or_insert(path);
+                key.push('/');
+            }
+            key.push_str(&part.to_lowercase());
+        }
+        if let Some(other) = files.insert(key, path) {
+            return Err(format!("{other:?} and {path:?} are one file in a folder"));
+        }
+    }
+    match files.iter().find_map(|(key, path)| folders.get(key).map(|under| (path, under))) {
+        Some((path, under)) => Err(format!("{path:?} is a file where {under:?} needs a folder")),
+        None => Ok(()),
+    }
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> std::io::Result<()> {

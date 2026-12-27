@@ -93,7 +93,7 @@ fn one_of_each(names: &[String]) -> Result<(), String> {
 }
 
 /// The file name a member is written under: its last component, when that is one plain name on every system.
-fn plain_name(member: &str) -> Result<&str, String> {
+pub(crate) fn plain_name(member: &str) -> Result<&str, String> {
     let name = base(member);
     let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")

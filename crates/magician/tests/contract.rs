@@ -1655,6 +1655,23 @@ fn pack_merges_paks_and_unpack_gives_back_the_same_files() {
 }
 
 #[test]
+fn unpack_refuses_what_a_folder_cannot_hold_before_writing() {
+    let d = scratch("unpack-clash");
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    for (i, clash) in [["r/A.txt", "r/a.txt"], ["r/x", "R/X/y.txt"], ["r/a.txt", "r\\a.txt"], ["r/fine.txt", "r/nul.txt"]].iter().enumerate() {
+        let pak = d.join(format!("p{i}_dir.vpk"));
+        let mut files = vec![("first.txt".to_string(), b"0".to_vec())];
+        files.extend(clash.iter().map(|p| (p.to_string(), b"1".to_vec())));
+        std::fs::write(&pak, vpk::to_bytes(&files).unwrap()).unwrap();
+        let out = d.join(format!("out{i}"));
+        let o = magician(&d, &["unpack", &s(&pak), &s(&out)]);
+        assert_eq!(o.status.code(), Some(1), "{clash:?}: {}", text(&o));
+        assert!(text(&o).contains("nothing written") && !out.exists(), "{clash:?}: {}", text(&o));
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn pack_only_cuts_a_smaller_mod_out_of_a_pak_with_what_it_references() {
     // a weapon skin cut from a full skin's pak: the weapon's effect, its child, the material it draws with and that
     // material's texture come along; the body, its own material and a clash outside the cut stay behind

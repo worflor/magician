@@ -40,6 +40,9 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **`unpack` no longer loses files.** A pak with `A.txt` and `a.txt` unpacked as "2 files" with one on disk. Paths a
+  folder can't hold apart, and names it can't take at all, are now refused before anything is written (exit 1).
+
 - **An archive writes only plain new files, and only as much as it says (`init`, `judge`).** A pak named
   `D:pak01_dir.vpk` in a zip was written over the file of that name in the folder you stood in, and a zip could inflate
   to gigabytes. A member's name must now be one plain file name, no file is ever written over, each member is held to the
