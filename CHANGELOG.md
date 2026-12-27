@@ -38,9 +38,10 @@ particles, sounds, animation and text.
   [docs/reference/commands.md](docs/reference/commands.md) lists them.
 - **`magician help --json`:** every command with its usage, purpose, options and exit codes, from the same source as
   the text. `magician help <command>` ends with the purpose and the exit codes.
-- **MCP:** new tools `diff`, `init`, `heroes`, `headless_check`
-  and `judge` (read-only, the `magician.judge/1` document); `release` and `build` take a `policy`; `lint` takes a
-  list of allow files; `policy` returns `magician.policy/1` (the fingerprint is under `policy`); `check` takes a pak or a folder of paks; every tool with a JSON form reads it, none reads text.
+- **MCP:** new tools `diff`, `init`, `heroes`, `headless_check` and `judge` (read-only, the `magician.judge/1`
+  document); `release` and `build` take a `policy`; `lint` takes a list of allow files; `policy` returns
+  `magician.policy/1` (the fingerprint is under `policy`); `check` takes a pak or a folder of paks; every tool with a
+  JSON form reads it, none reads text.
 - **`material export --images <DIR>`** writes each input image of a material as a `.png` under the name the preset asks
   for, cut back out of the compiled textures, and `material apply --images <DIR>` puts them in place for the new
   material. The images go only where git will not take them, and nothing is written over.
