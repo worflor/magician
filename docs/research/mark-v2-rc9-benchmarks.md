@@ -41,3 +41,34 @@ Measured directly on real Deadlock mod PNGs (`loops-viscous` & `maid-lash`, `mar
 1. **Dependence-Aware E-Value Pooling (`deadlock-loops-viscous`):** aHash dedup misses correlated recolors (`fx_fur_dark` vs `fx_fur_ginger`: `rho_sh = +0.4347`), and naive multiplication inflates $\mathbb{E}[E_1 E_2]$ to `8.346` on animation frames and `1.55e+17` on 10 copies. RC10 defaults to **fixed-weight arithmetic mean** (`combine_arbitrary_dependence_log_e`, $\mathbb{E}[\bar{E}] \le 1$ under arbitrary dependence) with optional **block-valid salt-bucket pooling** (`combine_salt_bucket_log_e`).
 2. **24-Bit Role-Bound MAC (`eBCH(128, 50)`) + Commercial Pack MAC (`RS(m, 4)` / `RS(m, 8)`):** Cuts raw OSD MAC collision probability by **`253×`** (`2.273% → 0.00898%`) at `-0.30 dB` distance cost, with `GF(2^8)` Reed-Solomon 64-bit / 128-bit pack MACs and full extra-share consistency verification.
 3. **Empirical $H_0$ Audits:** `0 / 7` forensic $H_0$ on real Deadlock textures + `0 / 4` adversarial synthetic $H_0$ in Rust + `0 / 234` prototype $H_0$ (`1.27%` Clopper-Pearson 95% UB; `10^-7` target rests on analytical `z_par >= 5.50 / 6.40` + 24-bit BLAKE3 MAC calibration).
+
+---
+
+## 4. Merciless White-Box Cheese Breach (RC10) → Aperiodic Fix (RC11) `[EMPIRICAL]`
+
+Red-teaming RC10's periodic `16×16` macro-tiling (`T = 128/64/32`) uncovered a **critical zero-key white-box cheese breach**: because 100% of RC10's carrier repeated modulo `T`, an attacker with no secret key and no original image could erase RC10 via either `1/T` FFT-comb zeroing (`1.56%–6.25%` of bins, restoring `lace_doily_color` to `54.08 dB` PSNR!) or self-folding mod `T` (`38.59 dB` on `loops_gun_color`, `35.50 dB` on `loops_cereal_color`, `31.76 dB` on `ribbon_rouge_color`).
+
+**RC11 Fix:** Replaced periodic tiling with a **100% aperiodic coordinate-keyed macro-block lattice** (`AperiodicLattice`: independent O(1) keyed signs per absolute `(cx, cy)` + independent `0..128` bit permutation per `(bx, by)` macro-block + aperiodic hoisted `ForensicD4Cache` + fine `±(ds-1)` 1-px crop refinement).
+
+### Before (RC10 Periodic) vs. After (RC11 Aperiodic) on Real Deadlock Textures (`--release`, Stealth)
+
+| Asset (`P`) | Attack (Keyless White-Box) | RC10 Periodic Result | RC11 Aperiodic Result (`z_par`) |
+|---|---|---|---|
+| `loops_gun_color` (`1024²`, `P=16`) | `1/T` FFT-comb zero | FAILED (`27.27 dB`) | **SURVIVED (`5.99`)** |
+| `loops_gun_color` (`1024²`, `P=16`) | Self-fold mod `128` (`α=1.0`) | **BREACHED (`37.21 dB`)** | **SURVIVED (`5.99`, attacker wrecks to `27.19 dB`)** |
+| `loops_gun_color` (`1024²`, `P=16`) | `5×5` Wiener filter | SURVIVED (`8.25`) | **SURVIVED (`8.36`)** |
+| `loops_cereal_color` (`512²`, `P=16`) | `1/T` FFT-comb zero | **BREACHED (`32.15 dB`)** | **SURVIVED (`7.94`)** |
+| `loops_cereal_color` (`512²`, `P=16`) | Self-fold mod `128` (`α=1.0`) | **BREACHED (`35.50 dB`)** | **SURVIVED (`7.94`)** |
+| `loops_cereal_color` (`512²`, `P=16`) | `5×5` Wiener filter | SURVIVED (`8.31`) | **SURVIVED (`8.38`)** |
+| `lace_doily_color` (`512²`, `P=16`) | `1/T` FFT-comb zero | **BREACHED (`54.08 dB`!)** | **SURVIVED (`8.83`, untouched)** |
+| `lace_doily_color` (`512²`, `P=16`) | Self-fold mod `128` (`α=1.0`) | SURVIVED (`8.47`) | **SURVIVED (`8.83`, untouched)** |
+| `lace_doily_color` (`512²`, `P=16`) | `5×5` Wiener filter | SURVIVED | **SURVIVED (`8.83`, untouched)** |
+| `ribbon_rouge_color` (`128×512`, `P=8`) | `1/T` FFT-comb zero | FAILED | **SURVIVED (`6.05`)** |
+| `ribbon_rouge_color` (`128×512`, `P=8`) | Self-fold mod `64` (`α=1.0`) | **BREACHED (`31.76 dB`)** | **SURVIVED (`6.05`)** |
+
+### Remaining Real-World Boundaries (From 448-Cell Signal & Geometric Breaker Matrix)
+- **Hero `P=16` (`1024²` / `512²`):** Rock-solid through `BC1`, `BC3`, `BC7`, `JPEG Q75–Q20`, `blur σ=1–3`, `0.5× / 0.35× / 0.25×` downscale (`100%` pass down to `26 dB`), `noise σ=10–30`, `gamma 0.7/1.5`, `sat 0.3×`, `hue +45°`, `5×5` Wiener, `1/T` FFT-comb, and self-folding.
+- **Honest open gaps if full geometric/tiny-sprite hardening is needed later:**
+  1. **Continuous rotation (`>= 2°`) and permanent non-round-trip rescaling (`0.98× / 1.02×`):** Current Rust `sync.rs` covers `D4` + arbitrary translation/crops, not continuous angle/scale (requires adding a log-polar Fourier-Mellin front-end).
+  2. **Extreme highlight clipping (`1.2× + 15` on near-white `lace_doily_color`):** Clipped `(255, 255, 255)` regions have zero variance and carry no pixels.
+  3. **Tiny `P=4` sprites (`48×192`, `128²`) under `JPEG Q50` / `0.5×` downscale / BC7 Mode-6 high-alpha-variance blocks (`feather_plume_seq0`):** Physical Nyquist limit of a `4 px` carrier.

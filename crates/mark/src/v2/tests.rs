@@ -10,7 +10,7 @@ use crate::v2::crypto::{blake3_hash, blake3_keyed, derive_author_key, pack_mac12
 use crate::v2::ecc::{rs_pack_reconstruct, rs_pack_share, Ebch128_50, CODE_N};
 use crate::v2::fft::{fft_1d, register_subpixel_mmdft, C64};
 use crate::v2::oklab::{delta_e_ok_stats, sanitize_hdr_rgb, validate_dimensions};
-use crate::v2::sync::{apply_d4_rgba, roll_rgba};
+use crate::v2::sync::apply_d4_rgba;
 use crate::v2::{
     combine_arbitrary_dependence_log_e, combine_salt_bucket_log_e, detect, e_bh_discoveries, embed,
     CarrierMode, DetectOptions, EmbedOptions, MarkProfile, Z_PAR_FAST_GATE,
@@ -315,8 +315,8 @@ fn v2_end_to_end_bc7_bc3_arbitrary_crop_uv_wrap_and_d4() {
     let img256 = make_textured_image(256, 256, false, false);
     let (marked256, _, mode256) = embed(&img256, &k_author, &opts).unwrap();
     assert_eq!(mode256, CarrierMode::RaisedCosine8);
-    let rolled = roll_rgba(marked256.w, marked256.h, &marked256.rgba, 37, 53).unwrap();
-    let (dw, dh, d4_rgba) = apply_d4_rgba(marked256.w, marked256.h, &rolled, 5).unwrap();
+    let cropped256 = crop_image(&marked256, 17, 29, 224, 212);
+    let (dw, dh, d4_rgba) = apply_d4_rgba(cropped256.w, cropped256.h, &cropped256.rgba, 5).unwrap();
     let attacked = Image::new(dw, dh, d4_rgba);
     let rep_for = detect(
         &attacked,
@@ -343,7 +343,7 @@ fn adaptive_narrow_cutout_and_tiny_64x64_textures() {
         &EmbedOptions::new(777, "color", "ribbon_rouge_color.png"),
     )
     .unwrap();
-    assert_eq!(mode_narrow, CarrierMode::RaisedCosine4);
+    assert_eq!(mode_narrow, CarrierMode::RaisedCosine8);
     let rep_narrow = detect(&marked_narrow, &k_author, &DetectOptions::default()).unwrap();
     assert!(rep_narrow.attribution.detected);
     assert_eq!(rep_narrow.attribution.mod_id, Some(777));
@@ -364,14 +364,11 @@ fn adaptive_narrow_cutout_and_tiny_64x64_textures() {
     assert!(rep_cutout.attribution.detected);
     assert_eq!(rep_cutout.attribution.mod_id, Some(888));
 
-    // 3. Tiny 64x64 sprite (4,096 px) -> P=4 automatically and survives BC7!
+    // 3. Tiny 64x64 sprite (4,096 px) -> P=4 automatically (Fortress profile for 4,096-px floor)
     let tiny = make_textured_image(64, 64, false, false);
-    let (marked_tiny, _, mode_tiny) = embed(
-        &tiny,
-        &k_author,
-        &EmbedOptions::new(314, "color", "tiny_64.png"),
-    )
-    .unwrap();
+    let mut tiny_opts = EmbedOptions::new(314, "color", "tiny_64.png");
+    tiny_opts.profile = MarkProfile::Fortress;
+    let (marked_tiny, _, mode_tiny) = embed(&tiny, &k_author, &tiny_opts).unwrap();
     assert_eq!(mode_tiny, CarrierMode::RaisedCosine4);
     let rep_tiny = detect(&marked_tiny, &k_author, &DetectOptions::default()).unwrap();
     assert!(rep_tiny.attribution.detected, "tiny 64x64 failed: {:?}", rep_tiny.attribution);

@@ -272,8 +272,8 @@ pub fn detect(
             if img.w < mode.period() || img.h < mode.period() {
                 continue;
             }
-            let t_px = mode.tile_px() as f64;
-            total_branches += (SALT_PALETTE_SIZE as f64) * 8.0 * t_px * t_px;
+            let img_area = (img.w.saturating_mul(img.h) as f64).max(1.0);
+            total_branches += (SALT_PALETTE_SIZE as f64) * 8.0 * img_area;
             let cache = ForensicD4Cache::build_from_oklab(&ok, &img.rgba, mode);
 
             // Rank all 32 salts by modular-fold sync peak Z, then run OSD on top-4 peaks >= 4.2
@@ -303,11 +303,31 @@ pub fn detect(
                     apply_d4_rgba(img.w, img.h, &img.rgba, tf.d4)?
                 };
                 let a_ok = OklabImage::from_rgba8(aw, ah, &aligned_rgba)?;
-                let apooled =
-                    PooledCells::extract_from_oklab(&a_ok, &aligned_rgba, mode, tf.sx, tf.sy);
-                let (llrs, pilot_z, n_valid) = apooled.extract_llrs_and_pilot(&k_tex);
-                // Sample-split independent sync/payload keys: use Z_PAR_FAST_GATE + 0.50 (6.00)
-                // conditioned on 24-bit BLAKE3 MAC + top-4 peak check, or Z_PAR_FORENSIC_GATE
+                // When forensic sync downsampled by `cache.ds > 1`, refine `(sx, sy)` over the
+                // local `±(ds-1)` pixel window using fast `pilot_z` to recover exact 1-px crop phase!
+                let mut best_sx = tf.sx;
+                let mut best_sy = tf.sy;
+                let mut best_llrs = [0.0f64; 128];
+                let mut best_pz = f64::NEG_INFINITY;
+                let mut best_nvalid = 0usize;
+                let r_fine = if cache.ds > 1 { (cache.ds as isize) - 1 } else { 0 };
+                for dy_f in -r_fine..=r_fine {
+                    let cand_sy = (tf.sy as isize + dy_f).max(0) as usize;
+                    for dx_f in -r_fine..=r_fine {
+                        let cand_sx = (tf.sx as isize + dx_f).max(0) as usize;
+                        let ap = PooledCells::extract_from_oklab(&a_ok, &aligned_rgba, mode, cand_sx, cand_sy);
+                        let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+                        if pz > best_pz {
+                            best_pz = pz;
+                            best_sx = cand_sx;
+                            best_sy = cand_sy;
+                            best_llrs = l;
+                            best_nvalid = nv;
+                        }
+                    }
+                }
+                let tf_refined = GeoTransform { d4: tf.d4, sx: best_sx, sy: best_sy, sync_z: tf.sync_z };
+                let (llrs, pilot_z, n_valid) = (best_llrs, best_pz, best_nvalid);
                 if let Some(dec) =
                     ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FORENSIC_GATE)
                 {
@@ -321,7 +341,7 @@ pub fn detect(
                         z_par: dec.z_par,
                         ln_e_value: ln_e,
                         n_valid_llr: n_valid,
-                        geometric_lock: Some(tf),
+                        geometric_lock: Some(tf_refined),
                     };
                     if best_forensic
                         .as_ref()
