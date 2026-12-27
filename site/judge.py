@@ -139,8 +139,8 @@ def silhouette(rs, hero, rules):
     worst = min(rs, key=lambda r: (r["measures"][0]["value"], list(VIEWS).index(r["why"].split()[0])))
     m, n = worst["measures"][0], len(rs) - 1
     assert m["limit"] == rules[0] and f"{m['value'] * 100:.1f}% of Valve's" in worst["why"]
-    more = {0: "", 1: " One more view is under it too."}.get(n, f" {n} more views are under it too.")
-    return f"{VIEWS[worst['why'].split()[0]]}, it covers {share(m['value'])}% of what Valve's {hero} does. Your limit is {share(m['limit'])}%.{more}", worst
+    more = {0: "", 1: " One more view is under it."}.get(n, f" {n} more views are under it.")
+    return f"{VIEWS[worst['why'].split()[0]]}, it covers {share(m['value'])}% of the area Valve's {hero} does. Your limit is {share(m['limit'])}%.{more}", worst
 
 
 def sticks_out(rs, hero, rules):

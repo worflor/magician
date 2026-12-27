@@ -329,12 +329,12 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
   <picture class="nojs"><source type="image/avif" srcset="img/city.avif"><img class="still" src="img/city.jpg" alt="Deadlock's city seen from above, drawn in points where rays landed" width="1600" height="900" loading="lazy"></picture>
   <div class="aim" id="aim" hidden></div>
   <div class="hit" id="hit" hidden><span role="status"></span><button type="button">Go there</button></div>
-  <button type="button" id="up" hidden>Back up</button>
+  <button type="button" id="up" hidden>Go back up</button>
   <div class="w">
     <h1>Magician</h1>
     <p class="lede">Magician builds Deadlock mods, checks them against the game you have installed, and <strong>tells you what broke</strong> when Valve ships an update. You can run it yourself, or leave it to a script or a coding agent.</p>
     <p class="get"><a class="btn" id="get" href="https://github.com/worflor/magician/releases/latest">Download Magician</a> <a href="https://github.com/worflor/magician">Source on GitHub</a> <span class="note" id="fresh">Free and MIT licensed, for Windows and Linux</span></p>
-    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#start" data-agent>I'm sending an agent</a> <a href="#why">I'm curious</a></nav>
+    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#start" data-agent>I work with agents</a> <a href="#why">I'm curious</a></nav>
     <p class="note">294,912 rays from Deadlock's server drew this city. That took 40 seconds and no window ever opened. <span id="yours" style="visibility:hidden">Click or tap to fire one more.</span></p>
   </div>
 </header>
@@ -343,8 +343,8 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
   <div class="pair">
     <div>
       <h2>Broken mods stay quiet</h2>
-      <p>A Deadlock mod is a file (a pak) that stands in for some of the game's own. Only the computer it's installed on shows it.</p>
-      <p>Break one and the game rarely says so. You get a pink hero, an ability with no sound, or a skin that can't be hit where it looks like it can. <strong>Usually you find out in a match.</strong></p>
+      <p>A Deadlock mod is a file (a pak) that stands in for some of the game's own files. Only the computer it's installed on shows it.</p>
+      <p>Break one and the game rarely says so. You get a pink hero, an ability with no sound, or a skin you can't hit where you see it. <strong>Usually you find out in a match.</strong></p>
     </div>
     <div>
       <p><span class="game">Cyan is the game as Valve ships it</span> and <span class="mod">red is the mod</span>. Where they agree, you get white.</p>
@@ -360,8 +360,8 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
       <p>I put Lash in a maid's dress. He deserves it, and the people shooting at him deserve to know where he is.</p>
       <p>Magician lines the skin up with the hitboxes, the invisible shapes bullets land on, and <strong>colours in whatever a bullet can't reach</strong>. The <span class="gold">gold</span> is cloth more than 5 units outside all of them.<span class="needs"> Drag the line across him.</span></p>
       <details class="how"><summary>How it does that</summary>
-        <p>At its furthest the skirt gets 11.3 units out. For an event, past 10 that needs a reason in writing. Past 18 the skin fails, whatever the reason.</p>
-        <p>It compares the outline from the front, the back, the side, above and below with <span class="game">Valve's</span>, and every ability's effects and sounds.</p>
+        <p>At its furthest the skirt gets 11.3 units out. For an event, anything past 10 needs a reason in writing. Past 18 the skin fails, whatever the reason.</p>
+        <p>It compares the outline with <span class="game">Valve's</span> from the front, the back, the side, above and below, and does the same for every ability's effects and sounds.</p>
         <p>Make a hero noticeably smaller, hide a sound people listen for, shrink a warning ring to a puff or draw something through walls, and under those rules the skin fails too.</p>
         <p>On your own machine these are warnings until a policy enforces them. In the rule list they're M124 for the outline, M140 for the hitboxes and M175 for walls.</p>
       </details>
@@ -391,7 +391,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
           <p class="needs">Drag to turn him, tap to fire one of your own.</p>
           <div class="said" id="said" aria-live="polite"><p>The copy with the oversized head, in the words of <code>magician headless check</code>:</p><pre>hitboxes MOVED at 17 of 17 moments, with the mod's own animations left out:
 rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit nearer or further, furthest by 10.7 units of 6668 rays</pre></div>
-          <p class="note">Recorded from the game's server on build 6965, 16 scans a second. The server has no window, which is what headless means, and runs on Windows, and on Linux through Wine. It has no textures, effects or sound, so Magician looks at those in the real game.<span data-soon> It's in the source now, and in the next download.</span></p>
+          <p class="note">Recorded from the game's server on build 6965, 16 scans a second. The server has no window, which is what headless means, and runs on Windows, and on Linux through Wine. It has no textures, effects or sound, so Magician checks those in the real game.<span data-soon> It's in the source now and will be in the next download.</span></p>
         </details>
       </div>
       <figure>
@@ -437,7 +437,7 @@ maid_lash: RE-PROVE (last proven on 6861)
     <details class="how"><summary>How it does that</summary>
       <p class="needs">You're looking at 192 of 57,093,633 bytes, and the words in them are file paths. Your browser works out the checksum of the whole file.</p>
       <p>Every mod not proven on the new build is on patch day's list. One with nothing changed under it needs a shorter look.</p>
-      <p><code>magician reprove</code> plays each mod that needs it, somebody looks at the pictures, and <code>magician reprove accept</code> records the new proof.</p>
+      <p><code>magician reprove</code> plays each mod on that list, somebody looks at the pictures, and <code>magician reprove accept</code> records the new proof.</p>
     </details>
   </div>
 
@@ -464,28 +464,28 @@ maid_lash: RE-PROVE (last proven on 6861)
     <div>
       <h2>If you run an event</h2>
       <p>Put everybody's downloads in one folder and each gets an answer, with <strong>a reason you can read out</strong> to the player who sent it.</p>
-      <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.<span data-soon> It's in the source now, and in the next download.</span></p>
+      <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.<span data-soon> It's in the source now and will be in the next download.</span></p>
       <p>These are my skins, and two hats I made up to sneak something in. The strictest outline setting fails two of mine: a bare chest covers less than a coat did.<span class="needs"> Change a rule.</span></p>
       <div class="needs rules-of" id="asks">
         <div class="ask"><label for="keeps">At least <output for="keeps">97%</output> of <span class="game">Valve's</span> outline has to stay</label>
           <div class="line"><input type="range" id="keeps" min="60" max="97" step="1" value="97"></div></div>
-        <fieldset class="ask" data-rule="sticks_out"><legend>How far a costume may pass the hitboxes, where bullets land</legend><div class="bar"><button type="button" aria-pressed="true">10 units</button><button type="button" aria-pressed="false">12 units</button></div></fieldset>
+        <fieldset class="ask" data-rule="sticks_out"><legend>How far a costume may stick out past the hitboxes, where bullets land</legend><div class="bar"><button type="button" aria-pressed="true">10 units</button><button type="button" aria-pressed="false">12 units</button></div></fieldset>
         <fieldset class="ask" data-rule="unread"><legend>Files no fair-play rule can read</legend><div class="bar"><button type="button" aria-pressed="true">Somebody looks</button><button type="button" aria-pressed="false">Take UI and maps</button><button type="button" aria-pressed="false">Take none</button></div></fieldset>
       </div>
-      <pre class="paper needs" id="cup" aria-label="cup.toml, the file these rules are"></pre>
+      <pre class="paper needs" id="cup" aria-label="cup.toml, these rules as a file"></pre>
       <details class="how also"><summary>How it does that</summary>
         <p><code>magician judge entries --policy cup.toml --csv answers.csv</code></p>
         <p>Zips go in as they came, and what a mod says about itself isn't read. A config lying loose beside the paks leaves that entry undecided.</p>
-        <p>Your rules can also name heroes, kinds of file, size and paths. Each answer carries the hash of every pak, so you can check that the skin on the day is the one you approved. <a href="https://github.com/worflor/magician/blob/main/docs/reference/judging.md#judging-other-peoples-mods">Judging other people's mods</a> has the whole of it.</p>
+        <p>Your rules can also cover heroes, kinds of file, sizes and paths. Each answer carries the hash of every pak, so you can check that the skin on the day is the one you approved. <a href="https://github.com/worflor/magician/blob/main/docs/reference/judging.md#judging-other-peoples-mods">Judging other people's mods</a> has the whole of it.</p>
       </details>
     </div>
     <div class="results">
       <ul class="nojs">
 <!-- judge -->
-<li><b>Lash in grey sweatpants: not allowed.</b> From above, it covers 79.9% of what Valve's Lash does. Your limit is 97%. 4 more views are under it too.</li>
+<li><b>Lash in grey sweatpants: not allowed.</b> From above, it covers 79.9% of the area Valve's Lash does. Your limit is 97%. 4 more views are under it.</li>
 <li><b>Maid Lash: not allowed.</b> At its worst it sticks out 11.27 units past the hitboxes. Past 10, it needs an exception written by you. It ships an interface file and a map. No fair-play rule reads those, so somebody has to look.</li>
 <li><b>Lööps Viscous: undecided.</b> It ships a map. No fair-play rule reads that, so somebody has to look.</li>
-<li><b>Venator in grey sweatpants: not allowed.</b> From the side, it covers 61.1% of what Valve's Venator does. Your limit is 97%. 4 more views are under it too. At its worst it sticks out 10.07 units past the hitboxes. Past 10, it needs an exception written by you. The ghost gun and ghost shotgun are see-through. None of the 10 materials on Valve's Venator is.</li>
+<li><b>Venator in grey sweatpants: not allowed.</b> From the side, it covers 61.1% of the area Valve's Venator does. Your limit is 97%. 4 more views are under it. At its worst it sticks out 10.07 units past the hitboxes. Past 10, it needs an exception written by you. The ghost gun and ghost shotgun are see-through. None of the 10 materials on Valve's Venator is.</li>
 <li><b>Official Light Stick: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
 <li><b>XOXO, Witch: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
 <li><b>Lash's Ghost Gauntlet: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
@@ -505,7 +505,7 @@ maid_lash: RE-PROVE (last proven on 6861)
   <div class="pair">
     <div>
       <h2>Then somebody looks</h2>
-      <p>Magician films the mod in the game and cuts the take into a contact sheet, <strong>for a person or an agent</strong> that can read pictures. Looking caught these flaps of skin under Maid Lash's petticoat.</p>
+      <p>Magician films the mod in the game and cuts the take into a contact sheet, <strong>for a person</strong>, or <strong>an agent</strong> that can read pictures. Looking caught these flaps of skin under Maid Lash's petticoat.</p>
     </div>
     <figure><div class="wipe">
       <picture><source type="image/avif" srcset="img/hem-before.avif"><img src="img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="1200" height="428" loading="lazy"></picture>
@@ -518,12 +518,12 @@ maid_lash: RE-PROVE (last proven on 6861)
   <div class="pair second">
     <div>
       <h3>Check the shot before you film</h3>
-      <p>With the game closed, Magician said a brick wall would fill this shot from 4.1 to 4.5 seconds.<span class="needs"> Drag there.</span></p>
+      <p>With the game closed, Magician said a brick wall would fill this shot from 4.1 to 4.5 seconds.<span class="needs"> Drag to it.</span></p>
       <details class="how"><summary>How it does that</summary>
         <p>A camera that ends up in a wall costs you the take.</p>
-        <p><code>magician camera check</code> works from the map, the heroes and the recorded match.</p>
+        <p><code>magician camera check</code> works from the map, the heroes and a recorded match.</p>
         <p>I filmed this one in November, before Magician could do that. Later I gave it the old recording and the camera path.</p>
-        <p>You're seeing sixteen moments, each beside the picture worked out for that instant. The worked-out Lash holds one pose, and the street ornaments are newer than my footage.</p>
+        <p>You're seeing sixteen frames of it, each beside the picture worked out for that instant. The worked-out Lash holds one pose, and the street ornaments are newer than my footage.</p>
       </details>
     </div>
     <figure>
@@ -541,7 +541,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 
 <section class="w" id="rules">
   <h2><span data-rules>110</span> things that go wrong</h2>
-  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file does it too, <strong>the mod isn't blamed</strong>. A bright name is one that breaks the mod; the rest are warnings and notes. Full text: <a href="rules.md?v=dc1b05ca">rules.md</a>.</p>
+  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file has the same fault, <strong>the mod isn't blamed</strong>. A bright name is an error; the rest are warnings and notes. Full text: <a href="rules.md?v=dc1b05ca">rules.md</a>.</p>
   <div class="rules">
 <!-- rules -->
 <details class="group"><summary>Fair play <span class="n">16</span></summary>
@@ -695,13 +695,13 @@ maid_lash: RE-PROVE (last proven on 6861)
   <div class="try">
   <div>
   <h2>Try it on a mod you already have</h2>
-  <p>You need Deadlock from Steam, on Windows or 64-bit Linux. Put the unpacked folder on your PATH. <strong>None of these change your game.</strong></p>
+  <p>You need Deadlock from Steam, on Windows or 64-bit Linux. Unpack the download and put its folder on your PATH. <strong>None of the commands below change your game.</strong></p>
   <div class="who" role="radiogroup" aria-label="Who is typing">
     <input type="radio" name="who" id="as-you" checked><label for="as-you">You</label>
     <input type="radio" name="who" id="as-agent"><label for="as-agent">Your agent</label>
     <div class="steps you">
-      <div><code>magician doctor</code><p>Checks your setup and gives each fix.</p></div>
-      <div><code>magician init</code><p>Beside a mod file: which hero, and what it changes.</p></div>
+      <div><code>magician doctor</code><p>Checks your setup and says how to fix what's missing.</p></div>
+      <div><code>magician init</code><p>Run it beside a mod file: it says which hero that's for and what it changes.</p></div>
       <div><code>magician check</code><p>One verdict, then the evidence.</p></div>
       <div><code>magician new lash</code><p>A folder for a new Lash skin.</p></div>
     </div>
@@ -710,12 +710,12 @@ maid_lash: RE-PROVE (last proven on 6861)
       <div><code>magician init --json</code><p>Writes <code>mod.toml</code> and says what it found.</p></div>
       <div><code>magician check --json</code><p>Exit 0 is clean, 1 is broken, 4 means somebody has to see it in the game.</p></div>
       <div><code>magician new lash</code><p>No JSON from this one; read the exit code.</p></div>
-      <p>Give it <a href="llms.txt">llms.txt</a> first.</p>
+      <p>Give your agent <a href="llms.txt">llms.txt</a> first.</p>
     </div>
   </div>
   </div>
   <div>
-  <p>You make the art; it builds, checks, installs and bundles. Building needs Valve's CSDK, grading needs Source 2 Viewer, in-game sessions need Python. It carries none of Valve's files.</p>
+  <p>You make the art; Magician builds, checks, installs and bundles it. Building needs Valve's CSDK, grading needs Source 2 Viewer, in-game sessions need Python. It carries none of Valve's files.</p>
   <div class="links">
     <div><h3>Using it</h3><ul>
       <li><a href="https://github.com/worflor/magician#readme">What it does and how it compares</a></li>
@@ -1601,7 +1601,7 @@ const place = (D, key, d) => {
 };
 
 const SAID = {
-  again: ['Two runs of <span class="game">Valve’s</span> own Lash, to see how steady the game is. In all 100 moments, every one of the 642,874 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
+  again: ['Two runs of <span class="game">Valve’s</span> own Lash, to see how steady the game is. At all 100 moments, every one of the 642,874 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
   head: ['The copy with the oversized head, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 160 hit where the game\'s hero isn\'t, 209 hit another box, 357 hit nearer or further, furthest by 10.7 units of 6668 rays'],
   hand: ['The copy with no right hand, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nhitboxes CHANGED: the game\'s hero has and this one hasn\'t: hand_capsule_R\nrest +0: 190 shots that hit the game\'s hero miss, 138 hit another box, no hand_capsule_R of 6668 rays'],
 };
@@ -1782,7 +1782,7 @@ near($('#body'), () => orPicture($('#body'), body));
 // ---- the event: data/judge.json is what `magician judge` answered for each entry under every set of rules here (judge.py)
 
 const event = async () => {
-  const r = await fetch('data/judge.json?v=ed0a5fe6');
+  const r = await fetch('data/judge.json?v=612da269');
   if (!r.ok) throw Error(`judge.json: ${r.status}`);
   const D = await r.json(), WORDS = ['Allowed', 'Not allowed', 'Undecided'];
   const table = $('#slips'), tally = $('#tally'), answer = $('#answer'), cup = $('#cup'), heard = $('#heard'), keeps = $('#keeps'), line = $('.line');
