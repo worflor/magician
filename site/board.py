@@ -5,7 +5,7 @@
 
 The page's own script reads the same documents when somebody visits and redraws the rows if they differ, so this is what
 shows with no JavaScript, no network, or a store that doesn't answer. It fills what stands between <!-- board --> and
-<!-- /board -->, a row a mod that can be downloaded, and the date in <time data-board>. The builds are the ones a mod's
+<!-- /board -->, a row a mod that can be downloaded. The builds are the ones a mod's
 store page says that version was proven in game on. A mod the page has no picture for (img/mods/<id>.avif and .jpg) gets
 the store's.
 """
@@ -73,8 +73,6 @@ def main():
             sys.exit(f"{page.name}: the store has moved on; run python site/board.py")
         print(f"{page.name}: the rows are what the store says ({len(mods)} mods)")
         return
-    t = datetime.date.today()
-    new = re.sub(r"<time data-board[^>]*>.*?</time>", f'<time data-board datetime="{t}">{t.day} {t:%B %Y}</time>', new)
     page.write_bytes(new.encode("utf-8"))
     print(f"{page.name}: {len(mods)} mods")
 

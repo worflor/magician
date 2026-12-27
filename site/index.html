@@ -226,7 +226,7 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 .rules{margin-top:1.6rem;display:grid;gap:0 3rem;align-items:start}
 @media(min-width:58rem){.rules{grid-template-columns:1fr 1fr}.group[open]{grid-column:1/-1}}
 .group{border-top:1px solid var(--line)}
-.group>summary{cursor:pointer;padding:.7rem 0;font-weight:620;display:flex;gap:.7rem;justify-content:space-between;align-items:baseline;list-style:none}
+.group>summary{text-wrap:balance;cursor:pointer;padding:.7rem 0;font-weight:620;display:flex;gap:.7rem;justify-content:space-between;align-items:baseline;list-style:none}
 .group>summary::-webkit-details-marker{display:none}
 .group>summary::after{content:"+";font-weight:400;color:var(--soft);width:1ch;text-align:center}
 .group[open]>summary::after{content:"\2212"}
@@ -334,7 +334,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
     <h1>Magician</h1>
     <p class="lede">Magician builds Deadlock mods, checks them against the game you have installed, and <strong>tells you what broke</strong> when Valve ships an update. You can run it yourself, or leave it to a script or a coding agent.</p>
     <p class="get"><a class="btn" id="get" href="https://github.com/worflor/magician/releases/latest">Download Magician</a> <a href="https://github.com/worflor/magician">Source on GitHub</a> <span class="note" id="fresh">Free and MIT licensed, for Windows and Linux</span></p>
-    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#start" data-agent>I work with agents</a> <a href="#why">I'm curious</a></nav>
+    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#agents">I work with agents</a> <a href="#why">I'm curious</a></nav>
     <p class="note">294,912 rays from Deadlock's server drew this city. That took 40 seconds and no window ever opened. <span id="yours" style="visibility:hidden">Click or tap to fire one more.</span></p>
   </div>
 </header>
@@ -443,7 +443,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 
   <div class="kept">
   <h3>The mods I keep alive with it</h3>
-  <p>All free. Numbers are game builds. <span class="note" id="asof">From my store on <time data-board datetime="2026-12-27">27 December 2026</time>.</span></p>
+  <p>All free. Numbers are game builds. <span class="note" id="asof">From my store.</span></p>
   <table class="board"><caption hidden>Released mods, their versions and the builds they were proven on</caption><tbody id="board">
 <!-- board -->
 <tr data-id="venator-grey-sweatpants"><th scope="row"><a href="https://woflo.dev/deadlock-skins/venator-grey-sweatpants/"><picture><source type="image/avif" srcset="img/mods/venator-grey-sweatpants.avif"><img src="img/mods/venator-grey-sweatpants.jpg" alt="" width="480" height="270" loading="lazy"></picture><span><b>Venator in nothing but grey sweatpants</b><i>1.0.1, updated 23 December</i></span></a></th><td></td><td></td><td></td><td></td><td></td><td></td><td>6950</td></tr>
@@ -470,7 +470,7 @@ maid_lash: RE-PROVE (last proven on 6861)
         <div class="ask"><label for="keeps">At least <output for="keeps">97%</output> of <span class="game">Valve's</span> outline has to stay</label>
           <div class="line"><input type="range" id="keeps" min="60" max="97" step="1" value="97"></div></div>
         <fieldset class="ask" data-rule="sticks_out"><legend>How far a costume may stick out past the hitboxes, where bullets land</legend><div class="bar"><button type="button" aria-pressed="true">10 units</button><button type="button" aria-pressed="false">12 units</button></div></fieldset>
-        <fieldset class="ask" data-rule="unread"><legend>Files no fair-play rule can read</legend><div class="bar"><button type="button" aria-pressed="true">Somebody looks</button><button type="button" aria-pressed="false">Take UI and maps</button><button type="button" aria-pressed="false">Take none</button></div></fieldset>
+        <fieldset class="ask" data-rule="unread"><legend>Files no fair-play rule can read</legend><div class="bar"><button type="button" aria-pressed="true">Flag for review</button><button type="button" aria-pressed="false">Allow UI &amp; maps</button><button type="button" aria-pressed="false">Reject all</button></div></fieldset>
       </div>
       <pre class="paper needs" id="cup" aria-label="cup.toml, these rules as a file"></pre>
       <details class="how also"><summary>How it does that</summary>
@@ -531,7 +531,7 @@ maid_lash: RE-PROVE (last proven on 6861)
         <picture><source type="image/avif" media="(min-width:48rem)" srcset="img/camera-forecast-l.avif"><source type="image/avif" srcset="img/camera-forecast.avif"><img src="img/camera-forecast.jpg" alt="The shot as Magician worked it out: grey city, Lash in yellow" width="2560" height="1440" loading="lazy"></picture>
         <picture><source type="image/avif" media="(min-width:48rem)" srcset="img/camera-film-l.avif"><source type="image/avif" srcset="img/camera-film.avif"><img src="img/camera-film.jpg" alt="The same moment as the game filmed it: Lash swinging on his grapple past lit windows" width="2560" height="1440" loading="lazy"></picture>
         <input type="range" min="0" max="100" value="45.5" step="any" aria-label="Show more of the worked-out picture or more of the film">
-        <b>Worked out</b><b>Filmed</b>
+        <b>Predicted</b><b>Filmed</b>
       </div>
       <div class="run needs"><button type="button" class="play" id="camplay" aria-pressed="false" aria-label="Play the shot"><svg class="off" viewBox="0 0 16 16"><path d="M3 1l11 7-11 7z"/></svg><svg class="on" viewBox="0 0 16 16"><path d="M2 1h4v14H2zM10 1h4v14h-4z"/></svg></button><input type="range" id="shot" min="0" max="159" value="50" aria-label="Moment in the shot" style="--track:linear-gradient(to right,rgb(245 245 245/.2) 70%,rgb(245 245 245/.45) 70% 82%,#f5f5f5 82% 91%,rgb(245 245 245/.45) 91%)"></div>
       <p class="verdict needs" id="verdict" aria-live="off">1.6 s. He's in view.</p>
@@ -713,7 +713,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 </section>
 
 <section class="w" id="start">
-  <div class="try">
+  <div class="try" id="agents">
   <div>
   <h2>Try it on a mod you already have</h2>
   <p>You need Deadlock from Steam, on Windows or 64-bit Linux. Unpack the download and put its folder on your PATH. <strong>None of the commands below change your game.</strong></p>
@@ -730,7 +730,7 @@ maid_lash: RE-PROVE (last proven on 6861)
       <div><code>magician doctor --json</code><p>Each part of the setup, with its fix.</p></div>
       <div><code>magician init --json</code><p>Writes <code>mod.toml</code> and says what it found.</p></div>
       <div><code>magician check --json</code><p>Exit 0 is clean, 1 is broken, 4 means somebody has to see it in the game.</p></div>
-      <div><code>magician new lash</code><p>No JSON from this one; read the exit code.</p></div>
+      <div><code>magician new lash</code><p>Makes a folder for a new Lash skin.</p></div>
       <p>Give your agent <a href="llms.txt">llms.txt</a> first.</p>
     </div>
   </div>
@@ -2020,7 +2020,10 @@ for (const w of $$('.wipe')) {
     } catch { book = null; }
   }, true);
 }
-for (const a of $$('a[data-agent]')) a.addEventListener('click', () => { $('#as-agent').checked = true; });
+// #agents opens the agent's half, whether it's clicked, shared or in a new tab; "I make mods" goes back to yours
+const whose = () => { if (location.hash === '#agents') $('#as-agent').checked = true; };
+whose(); addEventListener('hashchange', whose); addEventListener('pageshow', whose);
+for (const a of $$('.jumps a')) if (a.hash === '#agents' || a.hash === '#start') a.addEventListener('click', () => { $(a.hash === '#agents' ? '#as-agent' : '#as-you').checked = true; });
 
 // ---- what's new: the store on this same site, and GitHub's public API, which allows 60 questions an hour, so an answer
 // is kept for one. Whatever doesn't answer leaves the page as it was written.
