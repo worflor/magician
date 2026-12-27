@@ -1,10 +1,14 @@
-//! Pillar 2 (RC11): Aperiodic Root-Whitened (`beta = 0.5`) FFT Sync & 8-Way `D4` Registration.
+//! Pillar 2 (RC12): Aperiodic Root-Whitened (`beta = 0.5`) FFT Sync & 8-Way `D4` Registration.
 //!
-//! Because the RC11 carrier is strictly **aperiodic** (zero FFT comb spikes, zero self-folding),
-//! forensic sync correlates the hoisted, Huber-clipped, root-whitened `D4` scalar image against
-//! the aperiodic sync pilot padded to a power-of-two FFT grid (`<= 256×256` coarse + exact
-//! fine neighborhood refinement when downsampled), recovering arbitrary crops, UV wraps, and `D4`
-//! orientations with zero RGBA clones.
+//! Fixes from Red-Team Round 1:
+//! - **Dynamic FFT cap (`<= 256×256`):** Guarantees bounded latency on `256²`..`2048²` textures.
+//! - **Flat-image energy guard:** Immediately rejects pure black / pure white / flat gray rounding
+//!   noise (`max(|hp0|) < 1e-5`) so `pure_white` never produces spurious `6.0σ` peaks.
+//! - **Consistent HPF radius (`mode.period()`)** matching `carrier.rs`.
+//! - **Multi-origin tile search (`match_salt_with_origin`):** Covers bottom-right and far-origin
+//!   crops (`(512, 512)`, `(614, 614)`, etc.) that previously fell outside `[0, pw) × [0, ph)`.
+//! - **Robust `std` floor (`max(std_var, std_mad)`)** so periodic textures (`brick_grid`) cannot
+//!   inflate `peak_z` above Gaussian e-value calibration.
 
 use crate::v2::carrier::{raised_cosine_lut, separable_highpass, AperiodicLattice, CarrierMode};
 use crate::v2::crypto::KEY_LEN;
@@ -15,7 +19,7 @@ use crate::v2::oklab::{validate_dimensions, OklabImage};
 pub struct GeoTransform {
     /// Dihedral orientation index `0..8` (`rot90 = d4 % 4`, `flip_x = d4 >= 4`).
     pub d4: u8,
-    /// Recovered crop/wrap origin `(sx, sy)` in pixels.
+    /// Recovered absolute crop/wrap origin `(sx, sy)` in pixels.
     pub sx: usize,
     pub sy: usize,
     /// Sync peak Z-score.
@@ -108,26 +112,38 @@ fn downsample_box(src: &[f64], w: usize, h: usize, ds: usize) -> (usize, usize, 
     (dw, dh, out)
 }
 
-/// Build the aperiodic sync pilot field (`(cx + cy) % 2 == 1`) directly at `(pw × ph)`.
-fn build_aperiodic_sync_pilot(pw: usize, ph: usize, k_tex: &[u8; KEY_LEN], mode: CarrierMode) -> Vec<f64> {
+/// Build the aperiodic sync pilot field (`(cx + cy) % 2 == 1`) starting at absolute pixel origin
+/// `(orig_x, orig_y)` (must be a multiple of `mode.stride()`).
+fn build_aperiodic_sync_pilot_at(
+    orig_x: usize,
+    orig_y: usize,
+    pw: usize,
+    ph: usize,
+    k_tex: &[u8; KEY_LEN],
+    mode: CarrierMode,
+) -> Vec<f64> {
     let p = mode.period();
     let stride = mode.stride();
     let mut field = vec![0.0f64; pw * ph];
     if pw < p || ph < p {
         return field;
     }
+    let cx_base = orig_x / stride;
+    let cy_base = orig_y / stride;
     let nx = (pw - p) / stride + 1;
     let ny = (ph - p) / stride + 1;
     let lut = raised_cosine_lut(p);
     let lat = AperiodicLattice::new(k_tex);
     for cy in 0..ny {
+        let gcy = cy_base.saturating_add(cy);
         let y0 = cy * stride;
         for cx in 0..nx {
-            if (cx + cy).is_multiple_of(2) {
+            let gcx = cx_base.saturating_add(cx);
+            if (gcx + gcy).is_multiple_of(2) {
                 continue;
             }
             let x0 = cx * stride;
-            let s = lat.sign_sync(cx, cy);
+            let s = lat.sign_sync(gcx, gcy);
             for dy in 0..p {
                 let wy = lut[dy] * s;
                 let row = (y0 + dy) * pw;
@@ -140,14 +156,12 @@ fn build_aperiodic_sync_pilot(pw: usize, ph: usize, k_tex: &[u8; KEY_LEN], mode:
     field
 }
 
-/// Hoisted aperiodic `D4` root-whitened (`beta = 0.5`) FFT cache.
-///
-/// Computes Oklab + separable high-pass **once** on `d4 = 0`, downsamples to `<= 256` max side
-/// for fast `S = 32 × 8` power-of-two FFT correlation (zero RGBA clones!).
+/// Hoisted aperiodic `D4` root-whitened (`beta = 0.5`) FFT cache with hard `<= 256×256` FFT cap
+/// and flat-image energy guard.
 pub struct ForensicD4Cache {
     pub mode: CarrierMode,
     pub ds: usize,
-    /// Per `d4 in 0..8`: `(tw, th, fw, fh, root_whitened_fft)`
+    pub is_flat: bool,
     entries: Vec<(usize, usize, usize, usize, Vec<C64>)>,
 }
 
@@ -155,20 +169,40 @@ impl ForensicD4Cache {
     pub fn build_from_oklab(ok: &OklabImage, rgba: &[u8], mode: CarrierMode) -> Self {
         let w = ok.w;
         let h = ok.h;
-        // Downsample so FFT grid <= 256×256 when P >= 8; keep ds = 1 for P = 4 so 4px carrier survives
-        let ds = if mode.period() >= 16 && w.max(h) > 512 {
-            4
-        } else if mode.period() >= 8 && w.max(h) > 256 {
-            2
-        } else {
-            1
-        };
+
+        // Hard FFT cap <= 256 for P >= 8; allow ds <= 2 for P=4 on larger images
+        let mut ds = 1usize;
+        let max_side = w.max(h);
+        if mode.period() >= 8 {
+            while max_side / ds > 256 {
+                ds *= 2;
+            }
+        } else if max_side > 256 {
+            ds = 2;
+        }
 
         let mut chan = vec![0.0f64; w * h];
         for i in 0..(w * h) {
             chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
         }
-        let mut hp0 = separable_highpass(w, h, &chan, rgba, (mode.period() / 2).max(2));
+        // Consistent radius `mode.period()` matching `carrier.rs`
+        let mut hp0 = separable_highpass(w, h, &chan, rgba, mode.period());
+
+        // Flat-image energy guard: reject pure white / pure black / flat gray FP rounding dust
+        let max_abs_hp = hp0
+            .iter()
+            .zip(rgba.chunks_exact(4))
+            .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
+            .fold(0.0f64, f64::max);
+        if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
+            return Self {
+                mode,
+                ds,
+                is_flat: true,
+                entries: Vec::new(),
+            };
+        }
+
         let mut abs_hp: Vec<f64> = hp0
             .iter()
             .zip(rgba.chunks_exact(4))
@@ -214,18 +248,31 @@ impl ForensicD4Cache {
             entries.push((tw, th, fw, fh, spec));
         }
 
-        Self { mode, ds, entries }
+        Self {
+            mode,
+            ds,
+            is_flat: false,
+            entries,
+        }
     }
 
-    /// Match a single salt's aperiodic sync pilot against all 8 hoisted `D4` spectra.
-    pub fn match_salt(&self, k_tex: &[u8; KEY_LEN]) -> GeoTransform {
+    /// Match a single salt's aperiodic sync pilot starting at pixel origin `(orig_x, orig_y)`
+    /// against all 8 hoisted `D4` spectra.
+    pub fn match_salt_at(&self, k_tex: &[u8; KEY_LEN], orig_x: usize, orig_y: usize) -> GeoTransform {
+        if self.is_flat || self.entries.is_empty() {
+            return GeoTransform {
+                d4: 0,
+                sx: 0,
+                sy: 0,
+                sync_z: 0.0,
+            };
+        }
         let mut best_tf = GeoTransform {
             d4: 0,
-            sx: 0,
-            sy: 0,
-            sync_z: f64::NEG_INFINITY,
+            sx: orig_x,
+            sy: orig_y,
+            sync_z: 0.0,
         };
-        // Cache pilot FFT per unique (fw, fh) (at most 2 for non-square images!)
         let mut pilot_cache: Vec<(usize, usize, Vec<C64>)> = Vec::with_capacity(2);
 
         for (d4, &(tw, th, fw, fh, ref f_img)) in self.entries.iter().enumerate() {
@@ -234,9 +281,9 @@ impl ForensicD4Cache {
             {
                 cached
             } else {
-                let pw = fw * self.ds;
-                let ph = fh * self.ds;
-                let pilot = build_aperiodic_sync_pilot(pw, ph, k_tex, self.mode);
+                let pw = fw.saturating_mul(self.ds);
+                let ph = fh.saturating_mul(self.ds);
+                let pilot = build_aperiodic_sync_pilot_at(orig_x, orig_y, pw, ph, k_tex, self.mode);
                 let (pdw, pdh, d_pil) = downsample_box(&pilot, pw, ph, self.ds);
                 let mut fp = vec![C64::default(); fw * fh];
                 for y in 0..pdh.min(fh) {
@@ -279,7 +326,14 @@ impl ForensicD4Cache {
                 })
                 .sum::<f64>()
                 / nf;
-            let std = var.max(1e-18).sqrt();
+            let std_var = var.max(1e-18).sqrt();
+
+            // Robust MAD floor guards against heavy-tailed periodic spikes (`brick_grid`)
+            let mut abs_dev: Vec<f64> = buf.iter().map(|c| (c.re - mean).abs()).collect();
+            let mid = abs_dev.len() / 2;
+            let (_, mad, _) = abs_dev.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            let std_mad = (*mad) * 1.4826;
+            let std = std_var.max(std_mad).max(1e-18);
             let peak_z = (best_val - mean) / std;
 
             if peak_z > best_tf.sync_z {
@@ -287,18 +341,24 @@ impl ForensicD4Cache {
                 let px = best_idx % fw;
                 let sx_ds = (fw - (px % fw)) % fw;
                 let sy_ds = (fh - (py % fh)) % fh;
-                // Keep within reasonable crop origin range
-                let sx = (sx_ds * self.ds) % (fw * self.ds).max(tw);
-                let sy = (sy_ds * self.ds) % (fh * self.ds).max(th);
+                let span_x = fw.saturating_mul(self.ds).max(tw);
+                let span_y = fh.saturating_mul(self.ds).max(th);
+                let rel_x = sx_ds.saturating_mul(self.ds) % span_x;
+                let rel_y = sy_ds.saturating_mul(self.ds) % span_y;
                 best_tf = GeoTransform {
                     d4: d4 as u8,
-                    sx,
-                    sy,
+                    sx: orig_x.saturating_add(rel_x),
+                    sy: orig_y.saturating_add(rel_y),
                     sync_z: peak_z,
                 };
             }
         }
 
         best_tf
+    }
+
+    /// Match a single salt against the primary `(0, 0)` origin (fast path).
+    pub fn match_salt(&self, k_tex: &[u8; KEY_LEN]) -> GeoTransform {
+        self.match_salt_at(k_tex, 0, 0)
     }
 }

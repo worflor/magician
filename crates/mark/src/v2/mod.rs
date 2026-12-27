@@ -1,4 +1,4 @@
-//! Mark v2 (RC10) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC12) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -34,7 +34,7 @@ use crate::image::Image;
 use crate::v2::binding::{
     cosine_similarity, dqft_albedo_normal_signature, normal_holonomy_chirality,
 };
-use crate::v2::carrier::{embed_spatial_carrier_from_oklab, PooledCells};
+use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache};
 
@@ -72,7 +72,7 @@ pub struct DetectOptions {
     pub role: String,
     /// Optional explicit carrier mode; `None` uses adaptive selection + automatic fallback modes.
     pub carrier_override: Option<CarrierMode>,
-    /// If true, runs Tier-2 modular-fold `D4` + crop-phase forensic search when fast-path misses.
+    /// If true, runs Tier-2 aperiodic `D4` + multi-origin crop forensic search when fast-path misses.
     pub forensic: bool,
     /// Optional paired tangent-space normal map (`RGBA8`, same dimensions) to populate `BindingIntegrity`.
     pub normal_map: Option<Image>,
@@ -100,8 +100,6 @@ pub struct AttributionResult {
     pub carrier_mode: CarrierMode,
     pub pilot_z: f64,
     pub z_par: f64,
-    /// Multiplicity-adjusted log E-value (for decoded results, conditioned on passing the
-    /// 24-bit role-bound BLAKE3 MAC + `z_par` gate).
     pub ln_e_value: f64,
     pub n_valid_llr: usize,
     pub geometric_lock: Option<GeoTransform>,
@@ -133,10 +131,6 @@ fn compute_binding_integrity(img: &Image, opts: &DetectOptions) -> BindingIntegr
     bi
 }
 
-/// Embed Mark v2 (RC10) into an RGBA8 [`Image`].
-///
-/// Computes [`OklabImage`] **once**, enforces `0 px` Pass-2 idempotency when
-/// `opts.skip_if_already_marked == true`, and strictly preserves source alpha (`max|dA_src| == 0`).
 pub fn embed(
     img: &Image,
     k_author: &[u8; KEY_LEN],
@@ -225,7 +219,89 @@ fn fast_detect_mode(
     Ok((None, best_salt, best_pilot_z, best_n_valid))
 }
 
-/// Blindly detect Mark v2 (RC10) on an RGBA8 [`Image`].
+/// Evaluate a candidate forensic `(salt, tf)` lock with hoisted `hp` (zero redundant highpass work!)
+/// and condition `z_par` gate on independent sample-split sync lock strength.
+fn try_forensic_candidate(
+    img: &Image,
+    k_author: &[u8; KEY_LEN],
+    role: &str,
+    mode: CarrierMode,
+    salt: u8,
+    tf: GeoTransform,
+    ds: usize,
+    ebch: &Ebch128_50,
+    penalty_forensic: f64,
+) -> Result<Option<AttributionResult>, String> {
+    let k_tex = derive_texture_key(k_author, role, salt)?;
+    let (aw, ah, aligned_rgba) = if tf.d4 == 0 {
+        (img.w, img.h, img.rgba.clone())
+    } else {
+        apply_d4_rgba(img.w, img.h, &img.rgba, tf.d4)?
+    };
+    let a_ok = OklabImage::from_rgba8(aw, ah, &aligned_rgba)?;
+    // Hoist scalar channel + separable high-pass ONCE outside the `(dy_f, dx_f)` refinement loop!
+    let mut chan = vec![0.0f64; aw * ah];
+    for i in 0..(aw * ah) {
+        chan[i] = 0.90 * a_ok.l[i] + 0.05 * a_ok.a[i] + 0.05 * a_ok.b[i];
+    }
+    let hp = separable_highpass(aw, ah, &chan, &aligned_rgba, mode.period());
+    let stride = mode.stride();
+
+    let mut best_sx = tf.sx;
+    let mut best_sy = tf.sy;
+    let mut best_llrs = [0.0f64; 128];
+    let mut best_pz = f64::NEG_INFINITY;
+    let mut best_nvalid = 0usize;
+    let r_fine = if ds > 1 { (ds as isize) - 1 } else { 0 };
+    for dy_f in -r_fine..=r_fine {
+        let cand_sy = (tf.sy as isize + dy_f).max(0) as usize;
+        let oy = (stride - (cand_sy % stride)) % stride;
+        let cy0 = cand_sy.saturating_add(oy) / stride;
+        for dx_f in -r_fine..=r_fine {
+            let cand_sx = (tf.sx as isize + dx_f).max(0) as usize;
+            let ox = (stride - (cand_sx % stride)) % stride;
+            let cx0 = cand_sx.saturating_add(ox) / stride;
+            let ap = PooledCells::pool_from_highpass(aw, ah, &hp, &aligned_rgba, mode, ox, oy, cx0, cy0);
+            let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+            if pz > best_pz {
+                best_pz = pz;
+                best_sx = cand_sx;
+                best_sy = cand_sy;
+                best_llrs = l;
+                best_nvalid = nv;
+            }
+        }
+    }
+
+    // Conditioned on strong independent sample-split sync lock (sync_z >= 8.0) + 24-bit role-bound MAC
+    let z_gate = if tf.sync_z >= 8.0 {
+        Z_PAR_FAST_GATE
+    } else {
+        Z_PAR_FORENSIC_GATE
+    };
+    if let Some(dec) = ebch.decode_osd(&best_llrs, k_author, role, salt, z_gate) {
+        let tf_refined = GeoTransform {
+            d4: tf.d4,
+            sx: best_sx,
+            sy: best_sy,
+            sync_z: tf.sync_z,
+        };
+        let ln_e = z_to_log_evalue(dec.z_par, penalty_forensic);
+        return Ok(Some(AttributionResult {
+            detected: true,
+            mod_id: Some(dec.mod_id),
+            salt_index: Some(salt),
+            carrier_mode: mode,
+            pilot_z: best_pz,
+            z_par: dec.z_par,
+            ln_e_value: ln_e,
+            n_valid_llr: best_nvalid,
+            geometric_lock: Some(tf_refined),
+        }));
+    }
+    Ok(None)
+}
+
 pub fn detect(
     img: &Image,
     k_author: &[u8; KEY_LEN],
@@ -244,7 +320,7 @@ pub fn detect(
     }
     let mode_penalty = (modes_to_try.len() as f64).ln();
 
-    // Tier-1 fast path (reuses single OklabImage across all candidate modes)
+    // Tier-1 fast path
     let mut best_miss = (primary_mode, 0u8, f64::NEG_INFINITY, 0usize);
     for &mode in &modes_to_try {
         let (hit, salt, pz, n_valid) =
@@ -260,136 +336,152 @@ pub fn detect(
         }
     }
 
-    // Tier-2 sub-second modular-fold forensic path (handles arbitrary crops, UV wraps, and D4)
+    // Tier-2 bounded aperiodic forensic search (hoisted D4 + dynamic <=256 FFT + far-origin fallback)
     if opts.forensic {
-        let mut best_forensic: Option<AttributionResult> = None;
-        let mut best_sync_z = f64::NEG_INFINITY;
-        let mut best_for_salt = best_miss.1;
-        let mut best_for_mode = best_miss.0;
-        let mut total_branches = 0.0f64;
+        let eligible_modes: Vec<CarrierMode> = modes_to_try
+            .iter()
+            .copied()
+            .filter(|&m| img.w >= m.period() && img.h >= m.period())
+            .collect();
 
-        for &mode in &modes_to_try {
-            if img.w < mode.period() || img.h < mode.period() {
-                continue;
-            }
+        if !eligible_modes.is_empty() {
+            // Symmetric multiplicity penalty precomputed across ALL eligible modes
             let img_area = (img.w.saturating_mul(img.h) as f64).max(1.0);
-            total_branches += (SALT_PALETTE_SIZE as f64) * 8.0 * img_area;
-            let cache = ForensicD4Cache::build_from_oklab(&ok, &img.rgba, mode);
-
-            // Rank all 32 salts by modular-fold sync peak Z, then run OSD on top-4 peaks >= 4.2
-            let mut salt_peaks: Vec<(u8, GeoTransform)> =
-                Vec::with_capacity(SALT_PALETTE_SIZE as usize);
-            for salt in 0..SALT_PALETTE_SIZE {
-                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                let tf = cache.match_salt(&k_tex);
-                if tf.sync_z > best_sync_z {
-                    best_sync_z = tf.sync_z;
-                    best_for_salt = salt;
-                    best_for_mode = mode;
-                }
-                salt_peaks.push((salt, tf));
-            }
-            salt_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
-
+            let total_branches =
+                (SALT_PALETTE_SIZE as f64) * 8.0 * (eligible_modes.len() as f64) * img_area;
             let penalty_forensic = total_branches.max(1.0).ln();
-            for &(salt, tf) in salt_peaks.iter().take(4) {
-                if tf.sync_z < 4.2 {
-                    break;
+
+            let mut best_sync_z = 0.0f64;
+            let mut best_for_salt = best_miss.1;
+            let mut best_for_mode = best_miss.0;
+
+            for &mode in &eligible_modes {
+                let cache = ForensicD4Cache::build_from_oklab(&ok, &img.rgba, mode);
+                if cache.is_flat {
+                    continue;
                 }
-                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                let (aw, ah, aligned_rgba) = if tf.d4 == 0 {
-                    (img.w, img.h, img.rgba.clone())
-                } else {
-                    apply_d4_rgba(img.w, img.h, &img.rgba, tf.d4)?
-                };
-                let a_ok = OklabImage::from_rgba8(aw, ah, &aligned_rgba)?;
-                // When forensic sync downsampled by `cache.ds > 1`, refine `(sx, sy)` over the
-                // local `±(ds-1)` pixel window using fast `pilot_z` to recover exact 1-px crop phase!
-                let mut best_sx = tf.sx;
-                let mut best_sy = tf.sy;
-                let mut best_llrs = [0.0f64; 128];
-                let mut best_pz = f64::NEG_INFINITY;
-                let mut best_nvalid = 0usize;
-                let r_fine = if cache.ds > 1 { (cache.ds as isize) - 1 } else { 0 };
-                for dy_f in -r_fine..=r_fine {
-                    let cand_sy = (tf.sy as isize + dy_f).max(0) as usize;
-                    for dx_f in -r_fine..=r_fine {
-                        let cand_sx = (tf.sx as isize + dx_f).max(0) as usize;
-                        let ap = PooledCells::extract_from_oklab(&a_ok, &aligned_rgba, mode, cand_sx, cand_sy);
-                        let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
-                        if pz > best_pz {
-                            best_pz = pz;
-                            best_sx = cand_sx;
-                            best_sy = cand_sy;
-                            best_llrs = l;
-                            best_nvalid = nv;
+
+                // Pass A: Fast primary (0, 0) origin search
+                let mut salt_peaks: Vec<(u8, GeoTransform)> =
+                    Vec::with_capacity(SALT_PALETTE_SIZE as usize);
+                for salt in 0..SALT_PALETTE_SIZE {
+                    let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                    let tf = cache.match_salt_at(&k_tex, 0, 0);
+                    if tf.sync_z > best_sync_z {
+                        best_sync_z = tf.sync_z;
+                        best_for_salt = salt;
+                        best_for_mode = mode;
+                    }
+                    salt_peaks.push((salt, tf));
+                }
+                salt_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+
+                for &(salt, tf) in salt_peaks.iter().take(4) {
+                    if tf.sync_z < 4.2 {
+                        break;
+                    }
+                    if let Some(attr) = try_forensic_candidate(
+                        img,
+                        k_author,
+                        &opts.role,
+                        mode,
+                        salt,
+                        tf,
+                        cache.ds,
+                        ebch,
+                        penalty_forensic,
+                    )? {
+                        return Ok(MarkReport {
+                            attribution: attr,
+                            binding_integrity,
+                        });
+                    }
+                }
+
+                // Pass B: Far-origin crop recovery (non-overlapping quadrant tiles up to 1024×1024 source)
+                let step_x = img.w.next_power_of_two().max(mode.stride());
+                let step_y = img.h.next_power_of_two().max(mode.stride());
+                let stride = mode.stride();
+                let mut far_origins = Vec::new();
+                let max_orig = 1024usize;
+                for oy_raw in (0..max_orig).step_by(step_y) {
+                    let oy = (oy_raw / stride) * stride;
+                    for ox_raw in (0..max_orig).step_by(step_x) {
+                        let ox = (ox_raw / stride) * stride;
+                        if ox == 0 && oy == 0 {
+                            continue;
+                        }
+                        if ox + img.w <= max_orig && oy + img.h <= max_orig {
+                            far_origins.push((ox, oy));
                         }
                     }
                 }
-                let tf_refined = GeoTransform { d4: tf.d4, sx: best_sx, sy: best_sy, sync_z: tf.sync_z };
-                let (llrs, pilot_z, n_valid) = (best_llrs, best_pz, best_nvalid);
-                if let Some(dec) =
-                    ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FORENSIC_GATE)
-                {
-                    let ln_e = z_to_log_evalue(dec.z_par, penalty_forensic);
-                    let cand = AttributionResult {
-                        detected: true,
-                        mod_id: Some(dec.mod_id),
-                        salt_index: Some(salt),
-                        carrier_mode: mode,
-                        pilot_z,
-                        z_par: dec.z_par,
-                        ln_e_value: ln_e,
-                        n_valid_llr: n_valid,
-                        geometric_lock: Some(tf_refined),
-                    };
-                    if best_forensic
-                        .as_ref()
-                        .is_none_or(|b| cand.z_par > b.z_par)
-                    {
-                        best_forensic = Some(cand);
+                for (ox, oy) in far_origins {
+                    let mut fp_peaks: Vec<(u8, GeoTransform)> = Vec::new();
+                    for salt in 0..SALT_PALETTE_SIZE {
+                        let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                        let tf = cache.match_salt_at(&k_tex, ox, oy);
+                        if tf.sync_z > best_sync_z {
+                            best_sync_z = tf.sync_z;
+                            best_for_salt = salt;
+                            best_for_mode = mode;
+                        }
+                        if tf.sync_z >= 5.0 {
+                            fp_peaks.push((salt, tf));
+                        }
+                    }
+                    fp_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+                    for &(salt, tf) in fp_peaks.iter().take(2) {
+                        if let Some(attr) = try_forensic_candidate(
+                            img,
+                            k_author,
+                            &opts.role,
+                            mode,
+                            salt,
+                            tf,
+                            cache.ds,
+                            ebch,
+                            penalty_forensic + 2.0,
+                        )? {
+                            return Ok(MarkReport {
+                                attribution: attr,
+                                binding_integrity,
+                            });
+                        }
                     }
                 }
             }
-            if best_forensic.is_some() {
-                break;
-            }
-        }
 
-        if let Some(attr) = best_forensic {
+            // Conservative +2.0 nat tail-calibration margin on unverified periodic/forensic fallback sync_z
+            let fallback_z = if best_sync_z.is_finite() { best_sync_z } else { 0.0 };
+            let ln_e = z_to_log_evalue(fallback_z, penalty_forensic + 2.0);
             return Ok(MarkReport {
-                attribution: attr,
+                attribution: AttributionResult {
+                    detected: false,
+                    mod_id: None,
+                    salt_index: Some(best_for_salt),
+                    carrier_mode: best_for_mode,
+                    pilot_z: fallback_z,
+                    z_par: 0.0,
+                    ln_e_value: ln_e,
+                    n_valid_llr: best_miss.3,
+                    geometric_lock: None,
+                },
                 binding_integrity,
             });
         }
-
-        let penalty_forensic = total_branches.max(1.0).ln();
-        let ln_e = z_to_log_evalue(best_sync_z, penalty_forensic);
-        return Ok(MarkReport {
-            attribution: AttributionResult {
-                detected: false,
-                mod_id: None,
-                salt_index: Some(best_for_salt),
-                carrier_mode: best_for_mode,
-                pilot_z: best_sync_z,
-                z_par: 0.0,
-                ln_e_value: ln_e,
-                n_valid_llr: best_miss.3,
-                geometric_lock: None,
-            },
-            binding_integrity,
-        });
     }
 
     let penalty_fast = (SALT_PALETTE_SIZE as f64).ln() + mode_penalty;
-    let ln_e = z_to_log_evalue(best_miss.2, penalty_fast);
+    let fallback_pz = if best_miss.2.is_finite() { best_miss.2 } else { 0.0 };
+    let ln_e = z_to_log_evalue(fallback_pz, penalty_fast);
     Ok(MarkReport {
         attribution: AttributionResult {
             detected: false,
             mod_id: None,
             salt_index: Some(best_miss.1),
             carrier_mode: best_miss.0,
-            pilot_z: best_miss.2,
+            pilot_z: fallback_pz,
             z_par: 0.0,
             ln_e_value: ln_e,
             n_valid_llr: best_miss.3,
@@ -399,15 +491,11 @@ pub fn detect(
     })
 }
 
-/// Pool per-texture reports across a mod pack using **fixed-weight arithmetic mean**
-/// (default: mathematically valid under arbitrary cross-texture dependence).
 pub fn pool_mod_arbitrary_dependence(reports: &[MarkReport]) -> f64 {
     let log_es: Vec<f64> = reports.iter().map(|r| r.attribution.ln_e_value).collect();
     combine_arbitrary_dependence_log_e(&log_es)
 }
 
-/// Pool per-texture reports using **block-valid salt-bucket aggregation** (arithmetic mean
-/// within each `salt_index` bucket, multiplying only across distinct occupied salts).
 pub fn pool_mod_salt_buckets(reports: &[MarkReport]) -> f64 {
     let entries: Vec<(u8, f64)> = reports
         .iter()

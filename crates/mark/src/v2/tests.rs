@@ -586,3 +586,51 @@ fn review_regressions_nan_oob_idempotency_and_profile_upgrade() {
         assert!(v.is_finite() && (0.0..=1.0).contains(&v));
     }
 }
+
+#[test]
+fn round1_redteam_regressions_bottom_right_crop_flat_white_and_overflow() {
+    let k_author = derive_author_key("rt1-regression-suite-key-0123456789abcdef");
+
+    // 1. Sub-period 1x1 forensic must return finite pilot_z & ln_e_value (never -inf!)
+    let one = Image::new(1, 1, vec![128, 128, 128, 255]);
+    let rep1 = detect(&one, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(!rep1.attribution.detected);
+    assert!(rep1.attribution.pilot_z.is_finite());
+    assert!(rep1.attribution.ln_e_value.is_finite());
+
+    // 2. Pure white 256x256 forensic must NOT manufacture spurious 6-sigma FP rounding peak
+    let white = Image::new(256, 256, vec![255u8; 256 * 256 * 4]);
+    let rep_w = detect(&white, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(!rep_w.attribution.detected);
+    assert_eq!(rep_w.attribution.pilot_z, 0.0);
+
+    // 3. build_bit_grid near usize::MAX must NOT panic on integer overflow
+    let lat = crate::v2::carrier::AperiodicLattice::new(&k_author);
+    let _ = lat.build_bit_grid(usize::MAX - 2, 0, 4, 1);
+    let _ = lat.build_bit_grid(0, usize::MAX - 2, 1, 4);
+
+    // 4. Bottom-right quadrant crop (256,256) on 512x512 MUST recover via far-origin search!
+    let img = make_textured_image(512, 512, false, false);
+    let opts = EmbedOptions::new(98765, "color", "br_crop_test.png");
+    let (marked, _, _) = embed(&img, &k_author, &opts).unwrap();
+    let br = crop_image(&marked, 256, 256, 256, 256);
+    let rep_br = detect(&br, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(rep_br.attribution.detected, "bottom-right crop failed: {:?}", rep_br.attribution);
+    assert_eq!(rep_br.attribution.mod_id, Some(98765));
+
+    // 5. Periodic brick grid H0 forensic E-value must stay <= 1.0 (ln_e <= 0.0)
+    let mut brick = vec![0u8; 256 * 256 * 4];
+    for y in 0..256 {
+        let row_off = if (y / 16) % 2 == 1 { 16 } else { 0 };
+        for x in 0..256 {
+            let mortar = (y % 16 == 0) || ((x + row_off) % 32 == 0);
+            let i = (y * 256 + x) * 4;
+            let v = if mortar { 210 } else { 120 };
+            brick[i] = v; brick[i+1] = v; brick[i+2] = v; brick[i+3] = 255;
+        }
+    }
+    let brick_img = Image::new(256, 256, brick);
+    let rep_b = detect(&brick_img, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(!rep_b.attribution.detected);
+    assert!(rep_b.attribution.ln_e_value <= 0.0, "brick ln_e={} > 0", rep_b.attribution.ln_e_value);
+}

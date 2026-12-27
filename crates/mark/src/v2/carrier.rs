@@ -196,22 +196,28 @@ impl AperiodicLattice {
     /// Precompute per-cell `bit_idx` for a rectangular cell window `[cx0..cx0+nx) × [cy0..cy0+ny)`
     /// by generating each covered `(bx, by)` macro-block's independent permutation once.
     pub fn build_bit_grid(&self, cx0: usize, cy0: usize, nx: usize, ny: usize) -> Vec<u8> {
-        let mut grid = vec![0u8; nx * ny];
+        let Some(grid_len) = nx.checked_mul(ny) else {
+            return Vec::new();
+        };
+        let mut grid = vec![0u8; grid_len];
         if nx == 0 || ny == 0 {
             return grid;
         }
+        let (Some(cx_end), Some(cy_end)) = (cx0.checked_add(nx), cy0.checked_add(ny)) else {
+            return grid;
+        };
         let bx_min = cx0 / MACRO_BLOCK_CELLS;
-        let bx_max = (cx0 + nx - 1) / MACRO_BLOCK_CELLS;
+        let bx_max = (cx_end - 1) / MACRO_BLOCK_CELLS;
         let by_min = cy0 / MACRO_BLOCK_CELLS;
-        let by_max = (cy0 + ny - 1) / MACRO_BLOCK_CELLS;
+        let by_max = (cy_end - 1) / MACRO_BLOCK_CELLS;
 
         for by in by_min..=by_max {
             let g_y_lo = (by * MACRO_BLOCK_CELLS).max(cy0);
-            let g_y_hi = ((by + 1) * MACRO_BLOCK_CELLS).min(cy0 + ny);
+            let g_y_hi = by.saturating_add(1).saturating_mul(MACRO_BLOCK_CELLS).min(cy_end);
             for bx in bx_min..=bx_max {
                 let perm = self.macro_block_perm(bx, by);
                 let g_x_lo = (bx * MACRO_BLOCK_CELLS).max(cx0);
-                let g_x_hi = ((bx + 1) * MACRO_BLOCK_CELLS).min(cx0 + nx);
+                let g_x_hi = bx.saturating_add(1).saturating_mul(MACRO_BLOCK_CELLS).min(cx_end);
                 for gy in g_y_lo..g_y_hi {
                     let ly = gy % MACRO_BLOCK_CELLS;
                     let row = (gy - cy0) * nx;
@@ -343,8 +349,8 @@ impl PooledCells {
         let stride = mode.stride();
         let ox = (stride - (sx % stride)) % stride;
         let oy = (stride - (sy % stride)) % stride;
-        let cx0 = (sx + ox) / stride;
-        let cy0 = (sy + oy) / stride;
+        let cx0 = sx.saturating_add(ox) / stride;
+        let cy0 = sy.saturating_add(oy) / stride;
 
         if w < ox + p || h < oy + p {
             return Self {
@@ -485,18 +491,32 @@ impl PooledCells {
             (*med * 3.5).max(1e-4)
         };
 
+        let mut vars: Vec<f64> = self
+            .variance
+            .iter()
+            .zip(self.valid.iter())
+            .filter_map(|(&var, &v)| if v { Some(var) } else { None })
+            .collect();
+        let var_scale = if vars.is_empty() {
+            1e-3
+        } else {
+            let mid = vars.len() / 2;
+            let (_, med_var, _) = vars.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            (*med_var * 2.0).max(1e-5)
+        };
+
         let bit_grid = lat.build_bit_grid(self.cx0, self.cy0, self.nx, self.ny);
 
         for cy in 0..self.ny {
-            let gy = self.cy0 + cy;
+            let gy = self.cy0.saturating_add(cy);
             let row = cy * self.nx;
             for cx in 0..self.nx {
                 let idx = row + cx;
                 if !self.valid[idx] {
                     continue;
                 }
-                let gx = self.cx0 + cx;
-                let w_cell = 1.0 / (1.0 + (self.variance[idx] / 1e-3).min(9.0));
+                let gx = self.cx0.saturating_add(cx);
+                let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
                 let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
                 if (gx + gy).is_multiple_of(2) {
                     let bit_idx = bit_grid[idx] as usize;
