@@ -141,6 +141,23 @@ class Films(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("--load", self.film({"look.py": 0, "replay.py": 0})[0][1], "after a failure it isn't known what the game plays")
 
+    def test_a_take_still_recording_is_stopped_before_it_is_filmed(self):
+        typed = []
+
+        def close(line):
+            typed.append(line)
+            with open(self.take, "wb") as f:
+                f.write(b"PBDEMS2\0" + b"\x45\x9d\x1a\0")
+        with open(self.take, "wb") as f:
+            f.write(b"PBDEMS2\0" + bytes(4))
+        self.assertTrue(S.recording(self.take))
+        with patch.dict(sys.modules, console=SimpleNamespace(Console=lambda key: SimpleNamespace(run=close))), \
+                patch.object(S.time, "sleep"):
+            _, rc = self.film({"look.py": 0, "replay.py": 0})
+            self.assertEqual((typed, rc), (["tv_stoprecord"], 0))
+            self.film({"look.py": 0, "replay.py": 0})
+        self.assertEqual(typed, ["tv_stoprecord"], "a finished take is left alone")
+
     def test_a_vanilla_pass_is_not_dressed_in_the_mod(self):
         S.save(dict(self.st, vanilla=True, pak=None))
         ran, _ = self.film({"look.py": 0, "replay.py": 0})

@@ -13,6 +13,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 - **A pass puts back what was there, whatever today's rules think of it.** `session --restore` refused to start when a pak
   already in the game had a lint error, so one new rule could stop every pass. Now it says so and puts the pak back.
+- `session film` stops the session's own recording first. It used to fail on a take that was still being written.
 
 ## 0.11.0 (2026-12-27)
 

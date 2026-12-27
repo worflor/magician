@@ -894,6 +894,31 @@ def refuse_walks(paths, game_map, hero):
         raise Stop(2, "not run, the walk would leave its spot: " + "; ".join(found))
 
 
+def recording(take):
+    """The take is still being written: a SourceTV demo's header gets the place of its last part only when it stops."""
+    try:
+        with open(take, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        return False
+    return head[:7] == b"PBDEMS2" and head[8:] == bytes(4)
+
+
+def finish(st, take, patience=20.0):
+    """Stop this session's own take before it is read or played: an open one can be neither."""
+    if not recording(take):
+        return
+    say("the take is still recording: tv_stoprecord")
+    import console as C
+    C.Console(st.get("key")).run("tv_stoprecord")
+    end = time.monotonic() + patience
+    while recording(take):
+        if time.monotonic() >= end:
+            raise Stop(1, f"{take} is still being written after tv_stoprecord: nothing to film yet")
+        time.sleep(0.5)
+    time.sleep(1.0)
+
+
 def film(o, shots):
     st = load(o["out"])
     os.environ["MAGICIAN_GAME_HOLDER"] = st["holder"]
@@ -901,6 +926,7 @@ def film(o, shots):
     take = o.get("take") or st.get("take")
     if not take:
         raise Stop(2, "no take: give --take (this session recorded none)")
+    finish(st, take)
     marks = o.get("marks") or st.get("marks") or os.path.join(st["out"], "marks.tsv")
     actor = o.get("actor") or hero_display(st["hero"])
     if not o.get("no-check"):
