@@ -12,7 +12,7 @@ A replaced model lost or reparented a bone of Valve's, lost an attachment, moved
 ### sound-cue-reduced (M063)
 Error where fair play is enforced.
 
-A replaced sound event or file plays quieter, shorter, over less distance, to fewer players, or not at all compared with Valve's. Enemies rely on those cues: hiding them is a fair-play break. A changed base is read through the game's own base events: one Valve's base inherits from differs only by what lies between, and only a level or a reach there is a finding (louder is M064). A voice line (sounds/vo/), its file or its event, is not judged by its length: Valve's own voices fail that test against each other on 46% of shared lines (`magician corpus`).
+A replaced sound event or file plays quieter, shorter, later, at another speed, over less distance, to fewer players, fewer at once, or not at all compared with Valve's, or many of Valve's cues become one and the same sound. An event is judged by the sounds it plays, measured from their samples, so sounds of the mod's own are fine where they are there, as loud and about as long. Every key of an event that isn't Valve's is measured, known to be harmless, or named as not checked (M144). Enemies rely on those cues: hiding them is a fair-play break. A changed base is read through the game's own base events: one Valve's base inherits from differs only by what lies between, and only a level or a reach there is a finding (louder is M064). A voice line (sounds/vo/), its file or its event, is not judged by its length: Valve's own voices fail that test against each other on 46% of shared lines (`magician corpus`).
 
 ### particle-energy (M081)
 Warning.
@@ -62,7 +62,7 @@ A new material on a target (a model Valve gives hitboxes) switches on a feature 
 ### effect-cue-reduced (M174)
 Error where fair play is enforced.
 
-A replaced effect shows a player far less than Valve's at the same path: it draws nothing, or reaches much less far, puts up a small part of the picture (area covered x how solid or bright), lasts much shorter, is drawn from much nearer or for fewer players, or no longer follows the size the game gives it on a control point (the ring that shows how far an ability reaches). A replaced effect texture or decal that shows almost nothing is the same. Measured on the compiled system with every child under it, against Valve's measured the same way; colours do not count, so a recolour is silent. What can't be measured is M144. The rule cannot tell a cue from a decoration: Valve's idle smoke taken off a hero is a finding too, and an allowance with a reason accepts it.
+A replaced effect shows a player far less than Valve's at the same path: it draws nothing, or draws somewhere else, or is seen later, or reaches much less far, puts up a small part of the picture (area covered x how solid or bright), lasts much shorter, is drawn from much nearer or for fewer players, or no longer follows the size the game gives it on a control point (the ring that shows how far an ability reaches). A replaced picture, material, model or snapshot that one of Valve's effects draws with is judged by what it leaves of that effect, wherever in the game's folders it lies, from far and from close by. A picture is measured on the frames of its sheet that are played, a model in the skin and level of detail it is drawn with. Measured on the compiled system with every child under it, against Valve's measured the same way; colours do not count, so a recolour is silent. A setting that isn't Valve's is measured, known to change nothing a player reads, or named as not checked (M144). The rule cannot tell a cue from a decoration: Valve's idle smoke taken off a hero is a finding too, and an allowance with a reason accepts it.
 
 ### material-through-walls (M175)
 Error where fair play is enforced.
@@ -72,7 +72,7 @@ A material that is drawn over what is in front of it, so a player sees it throug
 ### effect-through-walls (M176)
 Error where fair play is enforced.
 
-An effect that is drawn over what is in front of it, so a player sees it through walls: a renderer with m_bDisableZBuffering or m_bReverseZBuffering, or a system laid over the picture (m_bScreenSpaceEffect), where Valve's effect at the same path has none, or in an effect of the mod's own that no effect of Valve's that does the same leads to. Valve does it in 311 of 18,445 effects (pings, indicators, screen effects).
+An effect that is drawn over what is in front of it, so a player sees it through walls: a renderer with m_bDisableZBuffering or m_bReverseZBuffering, or a system laid over the picture (m_bScreenSpaceEffect), where Valve's effect at the same path has none (or none as large, as solid and as long), or in an effect of the mod's own that no effect of Valve's that does the same leads to. Valve does it in 311 of 18,445 effects (pings, indicators, screen effects).
 
 ### game-data-changed (M177)
 Warning.
@@ -129,7 +129,7 @@ A *_c file that isn't a valid compiled resource fails to load: error model, pink
 ### unreadable-data (M190)
 Breaks the mod.
 
-A compiled file has a good header and nothing usable behind it: pixel data or sound samples cut short, a data block that does not decode, a mesh buffer that does not open. The game cannot use it, and what the player gets in its place (nothing, an error model, a crash) is UNVERIFIED per type. A cut download or a damaged copy: get the file again, or compile it again.
+A compiled file has a good header and nothing usable behind it: pixel data or sound samples cut short, a data block that does not decode, a mesh buffer that does not open. The game cannot use it, and what the player gets in its place (nothing, an error model, a crash) is UNVERIFIED per type. A sound whose samples are not the sound its header tells of (silent, another length, far quieter) is the same: the game plays the samples. A cut download or a damaged copy: get the file again, or compile it again.
 
 ### data-not-checked (M191)
 Worth knowing.
