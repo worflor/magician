@@ -7,7 +7,7 @@
 
 The game starts through Steam (`-applaunch 1422450`; gameos.steam_command says which Steam) with -condebug, which
 writes game/citadel/console.log for console.py to read back. No -dev: on build 6864 it crashes client.dll (null read)
-when hero_testing loads.
+when hero_testing loads. MAGICIAN_RENDERER=vulkan asks for Source 2's Vulkan renderer.
 
 One user of the game at a time (gamelock.py): the launch takes the game lock for --holder (default
 MAGICIAN_GAME_HOLDER, else "anonymous") and refuses, exit 3, while another holder has it; --wait waits (up to SECS,

@@ -79,5 +79,5 @@ An agent that drives the CLI itself can load a skill, in the Agent Skills format
 What it leaves to the host:
 
 - **Noticing the update.** Magician reads the installed build. Watching Steam, scheduling the check and sending the message are the scheduler's.
-- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). It can't run as a service with nobody logged in, and on Linux it is not yet proven with the game itself ([Platforms](setup.md#platforms)).
+- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). It can't run as a service with nobody logged in. What Linux needs is under [Platforms](setup.md#platforms).
 - **The look.** A pass ends in contact sheets, and something that can see has to read them before a proof is recorded.

@@ -9,7 +9,7 @@ The game reads keyboard input through SDL raw scancodes, so pasted text and virt
 this sends hardware keys (SendInput scancodes on Windows, XTest key events on X11; gameos.py has both). The game
 window is brought to the front first, and the
 console is toggled with the key bound to it (--key, else MAGICIAN_CONSOLE_KEY, else the player's own bind read
-from citadel/cfg/user_keys_0_slot0.vcfg, else grave). Output comes back
+from their Steam userdata or citadel/cfg/user_keys_0_slot0.vcfg, else grave). Output comes back
 through console.log (launch with -condebug).
 
 Scenario lines: a console command, or a directive:
@@ -75,8 +75,7 @@ def console_key():
     if explicit:
         return explicit.lower()
     game = gamepaths.try_game()
-    steam_keys = getattr(gamepaths, "steam_keys", lambda _game: ())
-    candidates = [*steam_keys(game)]
+    candidates = [*gamepaths.steam_keys(game)]
     if game:
         candidates.append(os.path.join(game, "citadel", "cfg", "user_keys_0_slot0.vcfg"))
     for path in candidates:
