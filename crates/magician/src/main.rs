@@ -392,16 +392,22 @@ Every other command:
   magician material diff <a> [<b> | --against valve] [--mode authored|layout|pixels] [--verbose] [--json]
                                                 compare source values, compiled slots, or decoded texture mips;
                                                 exit 0 when nothing differs, 1 when something does
-  magician material export <material> [--out FILE]
+  magician material export <material> [--out FILE] [--images DIR]
                                                 a portable preset of the setup (shader, features, parameters, inputs
                                                 with the slot and channel each fills, dynamic expressions, a .vtex input
                                                 and an image's settings .txt), its paths written against the material's
                                                 own ({base}_color.png); from a compiled file the inputs are guessed from
-                                                the images it was compiled from, and say so
-  magician material apply <preset> --to <.../materials/.../new.vmat> [--force]
+                                                the images it was compiled from, and say so. --images also writes each
+                                                input image as a .png into DIR, cut back out of the compiled textures
+                                                (mip 0; a source's own images are copied), under the game path the preset
+                                                asks for; DIR is a mod's source/reference (git-ignored) or a new or
+                                                empty folder outside a mod, and nothing there is written over (exit 3)
+  magician material apply <preset> --to <.../materials/.../new.vmat> [--images DIR] [--force]
                                                 write the preset's setup as a new .vmat, its paths rewritten for the new
-                                                material, and name each image it still needs; never over a file without
-                                                --force (exit 3)
+                                                material, and name each image it still needs; --images puts the ones
+                                                `export --images` wrote into DIR at their new names, listed in a
+                                                .gitignore beside them since they may be Valve's; never over a file
+                                                without --force (exit 3)
   magician material verify <addon | content folder> [--pak FILE] [--verbose] [--json]
                                                 hold every compiled material of an addon (its CSDK game folder, or
                                                 --pak) to its source: shader, features, parameters, dynamic expressions,

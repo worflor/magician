@@ -492,10 +492,178 @@ fn unesc(s: &str) -> String {
 
 pub const PRESET_HEAD: &str = "magician-material-preset\t1";
 
-/// The preset text of a material: its setup, with paths written against its own (`tokenise`).
-fn preset(l: &Loaded) -> String {
+/// Words an input's image is named by when the compiled material lists none that says which input it was.
+const ROLE_NAMES: &[(&str, &str)] = &[
+    ("TextureColor", "color"),
+    ("TextureMetalness", "metal"),
+    ("TextureTranslucency", "trans"),
+    ("TextureNormal", "normal"),
+    ("TextureRoughness", "rough"),
+    ("TextureSheenColor", "sheen"),
+    ("TextureSheenRoughness", "sheenrough"),
+    ("TextureTintMask", "tint"),
+    ("TextureRimLightMask", "rim"),
+    ("TextureSelfIllumMask", "selfillum"),
+    ("TextureAmbientOcclusion", "ao"),
+    ("TextureNprOutlineMask", "outline"),
+    ("TextureNprTramsissiveColor", "transmissive"),
+];
+
+/// An input of a compiled material that can be taken back out of the slot it was packed into.
+#[derive(Debug, PartialEq)]
+struct Packed {
+    role: &'static str,
+    /// The image the preset asks for, a `.png` at a game path.
+    image: String,
+    slot: &'static str,
+    channels: &'static str,
+    texture: String,
+}
+
+/// Every input whose slot holds a texture of its own (not the engine's default, not a colour the compiler generated),
+/// named as the compile's source image where one says which input it is, else after the material.
+fn packed_inputs(m: &Material, material: &str) -> Vec<Packed> {
+    let cut = ["F_TRANSLUCENT", "F_ALPHA_TEST"].iter().any(|f| m.int(f).unwrap_or(0) != 0);
+    let guessed = guessed_inputs(m);
+    let base = material.strip_suffix(".vmat").unwrap_or(material);
+    let mut out: Vec<Packed> = Vec::new();
+    for (role, word) in ROLE_NAMES {
+        let Some(route) = mat::route_of(role) else { continue };
+        // the colour's alpha is coverage under a translucent or alpha-tested material, else metalness (`place`)
+        if *role == "TextureTranslucency" && !cut || m.constants.iter().any(|(k, _)| mat::input_role(k).eq_ignore_ascii_case(role)) || m.vectors.iter().any(|(k, _)| mat::input_role(k).eq_ignore_ascii_case(role) && k.starts_with("Texture")) {
+            continue;
+        }
+        let (slot, channels) = route.place(m);
+        let Some(texture) = m.texture(slot).filter(|t| !is_default(t) && !t.contains("_vmat_g_t")) else { continue };
+        let mut image = guessed.iter().find(|g| g.0 == *role).map(|g| g.1.rsplit_once('.').map_or(g.1.as_str(), |x| x.0).to_string() + ".png").unwrap_or_else(|| format!("{base}_{word}.png"));
+        if out.iter().any(|p| p.image.eq_ignore_ascii_case(&image)) {
+            image = format!("{base}_{word}.png");
+        }
+        out.push(Packed { role, image, slot, channels, texture: texture.to_string() });
+    }
+    out
+}
+
+/// A tangent-space normal from the two channels `pbr.vfx` keeps it in (hemi-octahedral).
+fn hemi_normal(r: u8, g: u8) -> [u8; 3] {
+    let (ex, ey) = (f64::from(r) / 255.0 * 2.0 - 1.0, f64::from(g) / 255.0 * 2.0 - 1.0);
+    let (x, y) = ((ex + ey) / 2.0, (ex - ey) / 2.0);
+    let z = (1.0 - x.abs() - y.abs()).max(0.0);
+    let len = (x * x + y * y + z * z).sqrt().max(f64::EPSILON);
+    [x, y, z].map(|v| ((v / len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+/// The PNG of one input, cut out of its compiled slot's top mip.
+fn unpack_input(p: &Packed, texture: &[u8]) -> Option<Vec<u8>> {
+    let (w, h, mut px) = mark::addon::decode_mip(texture, 0)?;
+    let at = |c: u8| "rgba".bytes().position(|x| x == c).unwrap_or(0);
+    let mut grey = false;
+    for t in px.chunks_exact_mut(4) {
+        let v = match p.channels.as_bytes() {
+            b"rg" => hemi_normal(t[0], t[1]),
+            [c] => {
+                grey = true;
+                [t[at(*c)]; 3]
+            }
+            _ => [t[0], t[1], t[2]],
+        };
+        t.copy_from_slice(&[v[0], v[1], v[2], 255]);
+    }
+    Some(mark::png::write(w, h, &px, if grey { 0 } else { 2 }, &[]))
+}
+
+/// A path a file's own text may name: relative and inside the folder it is joined to.
+fn stays_inside(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    !rel.is_empty() && !rel.contains(':') && Path::new(&rel).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Images taken out of a compiled material may be Valve's, so they go only where git will not take them: a mod's
+/// `source/reference` or `source/generated` (ignored by `magician new`), or, outside a mod, a new or empty folder that
+/// is given a `.gitignore` of everything.
+fn images_folder(dir: &Path) -> Result<(), crate::Stop> {
+    let abs = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if let Some(toml) = crate::modctx::find_upward(&abs) {
+        let root = toml.parent().unwrap_or(&abs);
+        if ["reference", "generated"].iter().any(|d| abs.starts_with(root.join("source").join(d))) {
+            return Ok(());
+        }
+        return Err(crate::Stop::Refused(format!("{} is in the mod at {} where git would take these images, and they may be Valve's: give --images a folder under {}", dir.display(), root.display(), root.join("source").join("reference").display())));
+    }
+    let ignore = abs.join(".gitignore");
+    if std::fs::read_to_string(&ignore).is_ok_and(|t| t.lines().any(|l| l.trim() == "*")) {
+        return Ok(());
+    }
+    if std::fs::read_dir(&abs).is_ok_and(|mut d| d.next().is_some()) {
+        return Err(crate::Stop::Refused(format!("{} holds files already and does not keep them all out of git: give --images a new or empty folder (or one under a mod's source/reference)", dir.display())));
+    }
+    std::fs::create_dir_all(&abs).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(&ignore, "# images taken out of a compiled material: they may be Valve's, never committed\n*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
+    Ok(())
+}
+
+/// Name a file in its folder's `.gitignore`, unless it is ignored there already.
+fn keep_out_of_git(file: &Path) -> std::io::Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().map(|n| n.to_string_lossy().into_owned())) else { return Ok(()) };
+    let ignore = dir.join(".gitignore");
+    let mut text = std::fs::read_to_string(&ignore).unwrap_or_else(|_| "# images taken out of another material (`magician material apply --images`): they may be Valve's, never committed\n".into());
+    if text.lines().any(|l| l.trim() == "*" || l.trim() == name) {
+        return Ok(());
+    }
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text += &name;
+    text.push('\n');
+    std::fs::write(ignore, text)
+}
+
+/// `export --images`: every input image the preset asks for, written into `dir` under its game path. A source
+/// material's images are copied; a compiled one's are cut back out of its textures. Nothing is written over.
+fn export_images(l: &Loaded, text: &str, dir: &Path) -> Result<usize, crate::Stop> {
+    images_folder(dir)?;
+    let wanted: Vec<(String, Option<Packed>)> = if l.m.compiled {
+        packed_inputs(&l.m, &l.path).into_iter().map(|p| (p.image.clone(), Some(p))).collect()
+    } else {
+        from_preset(text, &l.path)?.2.into_iter().map(|i| (i, None)).collect()
+    };
+    for (image, _) in &wanted {
+        if !stays_inside(image) {
+            return Err(crate::Stop::Broken(format!("{}: the material names {image}, which is not a path inside a folder", l.path)));
+        }
+        let at = dir.join(crate::build::native(image));
+        if at.exists() {
+            return Err(crate::Stop::Refused(format!("{} already exists; nothing written (give --images another folder)", at.display())));
+        }
+    }
+    let mut n = 0;
+    for (image, packed) in &wanted {
+        let bytes = match packed {
+            Some(p) => l.read(&format!("{}_c", p.texture)).and_then(|d| unpack_input(p, &d)),
+            None => l.read(image),
+        };
+        let Some(bytes) = bytes else {
+            say!("no image {image}: {}", if packed.is_some() { "its texture could not be read or decoded" } else { "not found beside the material" });
+            continue;
+        };
+        let at = dir.join(crate::build::native(image));
+        if let Some(d) = at.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        std::fs::write(&at, bytes).map_err(|e| format!("{}: {e}", at.display()))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// The preset text of a material: its setup, with paths written against its own (`tokenise`). With `images`, a
+/// compiled material's inputs are the ones `export_images` writes, and the preset says which path they are under.
+fn preset(l: &Loaded, images: bool) -> String {
     let m = &l.m;
     let mut o = format!("{PRESET_HEAD}\n# {} ({})\n", l.path, l.label);
+    if images {
+        o += &format!("images-of\t{}\n", l.path);
+    }
     o += &format!("shader\t{}\n", m.shader);
     for (k, v) in &m.ints {
         o += &format!("{}\t{k}\t{v}\n", if k.starts_with("F_") { "feature" } else { "int" });
@@ -516,7 +684,11 @@ fn preset(l: &Loaded) -> String {
         o += &format!("constant\t{k}\t{}\n", fmt4(v));
     }
     if m.compiled {
-        for (role, img) in guessed_inputs(m) {
+        let guessed = if images { Vec::new() } else { guessed_inputs(m) };
+        for p in if images { packed_inputs(m, &l.path) } else { Vec::new() } {
+            o += &format!("input\t{}1\t{}\t# cut from {}.{}\n", p.role, tokenise(&p.image, &l.path), p.slot, p.channels);
+        }
+        for (role, img) in guessed {
             let (slot, ch) = mat::route_of(&role).map(|r| r.place(m)).unwrap_or(("", ""));
             o += &format!("input\t{role}1\t{}\t# guessed from the compiled-from image {img}; lands in {slot}.{ch}\n", tokenise(&img, &l.path));
         }
@@ -563,15 +735,24 @@ fn tokenise_text(t: &str, material: &str) -> String {
 
 fn export(args: &[String]) -> crate::R {
     let pos = crate::positional(args);
-    let spec = pos.first().ok_or("material export <material> [--out FILE]")?;
+    let spec = pos.first().ok_or("material export <material> [--out FILE] [--images DIR]")?;
     let l = load(spec, args)?;
-    let text = preset(&l);
+    let images = crate::flag(args, "--images").map(PathBuf::from);
+    let text = preset(&l, images.is_some());
+    let written = match &images {
+        Some(dir) => Some((dir, export_images(&l, &text, dir)?)),
+        None => None,
+    };
     match crate::flag(args, "--out") {
         Some(o) => {
             std::fs::write(&o, &text).map_err(|e| format!("{o}: {e}"))?;
             say!("wrote {o}: {} line(s), the setup of {}", text.lines().count(), l.path);
         }
         None => out!("{text}"),
+    }
+    if let Some((dir, n)) = written {
+        // stderr without --out, so the preset on stdout stays a preset
+        errln!("magician: {n} image(s) in {}; `magician material apply <preset> --to <new.vmat> --images {}` puts them in place", dir.display(), dir.display());
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -610,7 +791,7 @@ pub fn from_preset(text: &str, material: &str) -> Result<(String, Vec<(String, S
                 inputs.extend(text.split('"').filter(|s| [".png", ".tga", ".psd"].iter().any(|e| s.to_ascii_lowercase().ends_with(e))).map(str::to_string));
                 files.push((untokenise(p, material), text));
             }
-            (Some("expect"), _, _) => {}
+            (Some("expect" | "images-of"), _, _) => {}
             _ => return Err(format!("preset line {}: {l:?} is not one this preset format has", n + 2)),
         }
     }
@@ -625,7 +806,7 @@ pub fn from_preset(text: &str, material: &str) -> Result<(String, Vec<(String, S
 
 fn apply(args: &[String]) -> crate::R {
     let pos = crate::positional(args);
-    let preset_file = pos.first().ok_or("material apply <preset> --to <.../materials/.../new.vmat> [--force]")?;
+    let preset_file = pos.first().ok_or("material apply <preset> --to <.../materials/.../new.vmat> [--images DIR] [--force]")?;
     let to = PathBuf::from(crate::flag(args, "--to").ok_or("material apply needs --to <the new .vmat>")?);
     let force = args.iter().any(|a| a == "--force");
     let (root, path) = game_rel(&to).ok_or_else(|| format!("{}: no materials/ or models/ folder in its path, so its game path is not known", to.display()))?;
@@ -636,7 +817,32 @@ fn apply(args: &[String]) -> crate::R {
     let (vmat, files, inputs) = from_preset(&text, &path)?;
     let mut writes = vec![(to.clone(), vmat)];
     writes.extend(files.into_iter().map(|(p, t)| (root.join(crate::build::native(&p)), t)));
-    let clash: Vec<String> = writes.iter().filter(|(p, _)| p.exists()).map(|(p, _)| p.display().to_string()).collect();
+    // a preset's own text names these paths: none may leave the content folder
+    for p in inputs.iter().chain(std::iter::once(&path)) {
+        if !stays_inside(p) {
+            return Err(crate::Stop::Broken(format!("{preset_file}: {p} is not a path inside a folder; nothing written")));
+        }
+    }
+    if writes.iter().any(|(p, _)| p.components().any(|c| matches!(c, std::path::Component::ParentDir)) || !p.starts_with(&root)) {
+        return Err(crate::Stop::Broken(format!("{preset_file}: it names a file outside {}; nothing written", root.display())));
+    }
+    // `--images`: each input the preset asks for, from where `export --images` put it, under its new name
+    let mut images: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let Some(dir) = crate::flag(args, "--images").map(PathBuf::from) {
+        let of = text.lines().find_map(|l| l.strip_prefix("images-of\t")).ok_or_else(|| format!("{preset_file} was exported without --images: export it with --images to say which images are its own"))?;
+        for (new, old) in inputs.iter().zip(from_preset(&text, of.trim_end())?.2) {
+            if !stays_inside(&old) {
+                return Err(crate::Stop::Broken(format!("{preset_file}: {old} is not a path inside a folder; nothing written")));
+            }
+            let (from, to) = (dir.join(crate::build::native(&old)), root.join(crate::build::native(new)));
+            // the same bytes there already (applied over its own export, or a second time) are nothing to do
+            let same = || std::fs::read(&from).is_ok_and(|a| std::fs::read(&to).is_ok_and(|b| a == b));
+            if from.is_file() && !same() && !images.iter().any(|(_, t)| *t == to) {
+                images.push((from, to));
+            }
+        }
+    }
+    let clash: Vec<String> = writes.iter().map(|(p, _)| p).chain(images.iter().map(|(_, to)| to)).filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
     if !clash.is_empty() && !force {
         return Err(crate::Stop::Refused(format!("{} already there (--force replaces): {}", clash.len(), clash.join(", "))));
     }
@@ -647,6 +853,15 @@ fn apply(args: &[String]) -> crate::R {
         // no byte-order mark: the compiler refuses a source that starts with one
         std::fs::write(p, t.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
         say!("wrote {}", p.display());
+    }
+    for (from, to) in &images {
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        // ignored before it exists, so no moment sees it stageable
+        keep_out_of_git(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))?;
+        say!("wrote {}", to.display());
     }
     let mut missing = 0;
     for i in &inputs {
@@ -968,7 +1183,8 @@ mod tests {
         let src = "\"Layer0\"\n{\n\t\"shader\"\t\"pbr.vfx\"\n\t\"F_SHEEN\"\t\"1\"\n\t\"TextureColor1\"\t\"materials/a/cloth_color.png\"\n\t\"TextureMetalness1\"\t\"materials/a/cloth_metal.png\"\n\t\"TextureAmbientOcclusion1\"\t\"materials/shared/ao.png\"\n\t\"TextureNprTramsissiveColor1\"\t\"[0 0.5 0 0]\"\n\t\"g_flSelfIllumScale1\"\t\"2\"\n\t\"DynamicParams\"\n\t{\n\t\t\"g_vSheenColorTint1\"\t\"v0 = 1;\\nreturn float3(1,1,1)*v0;\"\n\t}\n}\n";
         let m = mat::from_source(src).unwrap();
         let l = Loaded { m, path: "materials/a/cloth.vmat".into(), label: "test".into(), srcs: vec![] };
-        let p = preset(&l);
+        let p = preset(&l, false);
+        assert!(!p.contains("images-of"));
         assert!(p.starts_with(PRESET_HEAD));
         assert!(p.contains("input\tTextureColor1\t{base}_color.png\t# lands in g_tColor.rgb"), "{p}");
         assert!(p.contains("input\tTextureMetalness1\t{base}_metal.png\t# lands in g_tColor.a"), "{p}");
