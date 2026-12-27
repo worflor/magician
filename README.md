@@ -170,7 +170,7 @@ Magician has its own readers for Deadlock's files: paks, textures, materials, an
 
 ## Where it's going
 
-I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The [headless server](docs/reference/headless.md) already runs Deadlock's own simulation with no window, and compares a hero with and without the mod tick by tick. It's Windows only, and it's in the source here but not in a release yet (the latest is 0.10.1).
+I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The [headless server](docs/reference/headless.md) already runs Deadlock's own simulation with no window, and compares a hero with and without the mod tick by tick. It runs on Windows, and on Linux under Wine. It's in the source here but not in a release yet (the latest is 0.10.1).
 
 Next I want to try physics in there: raycasts and longer simulations while a hero moves and uses abilities, to catch problems that only show up in motion. I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU.
 

@@ -11,7 +11,7 @@ How Magician is built and why. What it is for is in [PDD.md](PDD.md); facts abou
 | Program | A mod: one or more VPKs built from an addon's sources, described by a `mod.toml` (`[target]` model and skeleton, `[proven] builds`) |
 | Link | Every reference a mod's compiled files make (the RERL of each resource), resolved against the mod plus the build |
 | Contract | What a replaced file must keep from Valve's file at the same path: bones, attachments, hitboxes (M062), the material and texture expectations of the mesh family |
-| Diagnostics | Lint rules M001 to M149, each with an in-game consequence and a fixture that triggers it |
+| Diagnostics | Lint rules, each with an in-game consequence and a fixture that triggers it |
 | Re-link on a new target | `drift` and `patchday`: what changed under a mod between two builds |
 | Test on hardware | The in-game harness (`ingame/`, `magician session` and `reprove`), recorded with `prove` as a proof of the bytes that were seen |
 
