@@ -3,8 +3,9 @@
 //!
 //! A zip is read here (stored and deflated members, each checked against its CRC). Any other archive goes through
 //! `bsdtar` (libarchive), which Windows 10 and later ship as `tar.exe` and Linux has as `bsdtar` (`libarchive-tools`);
-//! when there is none, the message says so and how to unpack it by hand. Nothing in an archive is ever run, and only
-//! a member's file name is used, so a path in an archive can't write outside the folder.
+//! when there is none, the message says so and how to unpack it by hand. Nothing in an archive is ever run. Only a
+//! member's file name is used, and only when it is one plain file name, so a path in an archive can't write outside the
+//! folder; a file is made new, never written over one; and what comes out is bounded, whatever the archive says.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +20,11 @@ pub struct Unpacked {
 }
 
 /// The largest member taken out: a VPK past this is not a mod, and a member that claims more is refused before it is read.
-const MAX_MEMBER: u64 = 8 << 30;
+const MAX_MEMBER: u64 = 4 << 30;
+/// The most taken out of one archive, all members together.
+const MAX_TOTAL: u64 = 8 << 30;
+/// The longest a tar may take over one member, in seconds.
+const TAR_SECONDS: u64 = 600;
 
 const ENDINGS: [&str; 8] = [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"];
 
@@ -87,47 +92,94 @@ fn one_of_each(names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The file name a member is written under: its last component, when that is one plain name on every system.
+fn plain_name(member: &str) -> Result<&str, String> {
+    let name = base(member);
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|d| stem.strip_prefix(d).is_some_and(|n| n.chars().count() == 1 && "0123456789\u{b9}\u{b2}\u{b3}".contains(n)));
+    let plain = !matches!(name, "" | "." | "..") && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c.is_control() || ":<>\"|?*".contains(c));
+    match plain && !device {
+        true => Ok(name),
+        false => Err(format!("{member:?} is no plain file name (a drive or stream colon, a device's name, a trailing dot or space), so nothing is taken out")),
+    }
+}
+
+/// Where the paks of an archive go.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// All into the folder, so two of one name are refused.
+    OneFolder,
+    /// The nth pak of a name into the folder `n`: variants of a skin, each with its own parts.
+    Numbered,
+}
+
 /// Take every VPK out of `archive` into `into` (which must exist), by its file name only.
 pub fn unpack_vpks(archive: &Path, into: &Path) -> Result<Unpacked, String> {
-    let lower = archive.to_string_lossy().to_ascii_lowercase();
-    if lower.ends_with(".zip") {
-        let data = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-        let members = zip_members(&data).map_err(|e| format!("{}: {e}", archive.display()))?;
-        one_of_each(&members.iter().map(|m| m.name.clone()).collect::<Vec<_>>())?;
-        let mut out = Unpacked::default();
-        for m in &members {
-            if m.link {
-                out.notes.push(format!("{} is a link, and a mod has no use for one", m.name));
-                continue;
-            }
-            out.notes.extend(note(&m.name));
-            if m.name.ends_with('/') {
-                continue;
-            }
-            if !is_vpk(&m.name) {
-                out.left.push(m.name.clone());
-                continue;
-            }
-            let bytes = zip_read(&data, m).map_err(|e| format!("{}: {}: {e}", archive.display(), m.name))?;
-            let dest = into.join(base(&m.name));
-            std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
-            out.vpks.push(dest);
-        }
-        return Ok(out);
-    }
-    with_bsdtar(archive, into)
+    unpack(archive, into, Layout::OneFolder)
 }
 
 /// `unpack_vpks`, for an archive that may hold two paks of one name (a skin's variants): each goes into a numbered
 /// folder of its own.
 pub fn unpack_each(archive: &Path, into: &Path) -> Result<Unpacked, String> {
-    if !archive.to_string_lossy().to_ascii_lowercase().ends_with(".zip") {
-        return with_bsdtar(archive, into);
+    unpack(archive, into, Layout::Numbered)
+}
+
+/// Where each of `members` (the paks to take out) goes. Says why when one of them can't go anywhere.
+fn places(members: &[&str], into: &Path, layout: Layout) -> Result<Vec<PathBuf>, String> {
+    if layout == Layout::OneFolder {
+        one_of_each(&members.iter().map(|m| m.to_string()).collect::<Vec<_>>())?;
     }
-    let data = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let members = zip_members(&data).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let mut out = Unpacked::default();
     let mut taken: std::collections::BTreeMap<String, usize> = Default::default();
+    members
+        .iter()
+        .map(|m| {
+            let name = plain_name(m)?;
+            Ok(match layout {
+                Layout::OneFolder => into.join(name),
+                Layout::Numbered => {
+                    let n = taken.entry(name.to_ascii_lowercase()).or_default();
+                    *n += 1;
+                    into.join(n.to_string()).join(name)
+                }
+            })
+        })
+        .collect()
+}
+
+/// A new file at `dest`, in a folder made for it when the layout numbers them: never one that is there already.
+fn create(dest: &Path) -> Result<std::fs::File, String> {
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(dest).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("{} is there already, and nothing is written over", dest.display()),
+        _ => format!("{}: {e}", dest.display()),
+    })
+}
+
+/// Write the paks one by one with `write`, which puts member `i` into the file at its place. A failure removes what
+/// this call made, and nothing else.
+fn take_out(places: &[PathBuf], mut write: impl FnMut(usize, std::fs::File, &Path) -> Result<(), String>) -> Result<(), String> {
+    for (i, dest) in places.iter().enumerate() {
+        let made = create(dest).and_then(|f| write(i, f, dest).inspect_err(|_| drop(std::fs::remove_file(dest))));
+        if let Err(e) = made {
+            places[..i].iter().for_each(|p| drop(std::fs::remove_file(p)));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+fn unpack(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, String> {
+    if !archive.to_string_lossy().to_ascii_lowercase().ends_with(".zip") {
+        return with_bsdtar(archive, into, layout);
+    }
+    let said = |e: String| format!("{}: {e}", archive.display());
+    let data = std::fs::read(archive).map_err(|e| said(e.to_string()))?;
+    let members = zip_members(&data).map_err(said)?;
+    let mut out = Unpacked::default();
+    let mut wanted = Vec::new();
     for m in &members {
         if m.link {
             out.notes.push(format!("{} is a link, and a mod has no use for one", m.name));
@@ -137,20 +189,27 @@ pub fn unpack_each(archive: &Path, into: &Path) -> Result<Unpacked, String> {
         if m.name.ends_with('/') {
             continue;
         }
-        if !is_vpk(&m.name) {
-            out.left.push(m.name.clone());
-            continue;
+        match is_vpk(&m.name) {
+            true => wanted.push(m),
+            false => out.left.push(m.name.clone()),
         }
-        let bytes = zip_read(&data, m).map_err(|e| format!("{}: {}: {e}", archive.display(), m.name))?;
-        let n = taken.entry(base(&m.name).to_ascii_lowercase()).or_default();
-        *n += 1;
-        let dir = into.join(n.to_string());
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let dest = dir.join(base(&m.name));
-        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
-        out.vpks.push(dest);
     }
+    within_total(wanted.iter().map(|m| m.size)).map_err(said)?;
+    out.vpks = places(&wanted.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), into, layout).map_err(said)?;
+    take_out(&out.vpks, |i, mut file, dest| {
+        let bytes = zip_read(&data, wanted[i]).map_err(|e| said(format!("{}: {e}", wanted[i].name)))?;
+        std::io::Write::write_all(&mut file, &bytes).map_err(|e| format!("{}: {e}", dest.display()))
+    })?;
     Ok(out)
+}
+
+/// Refuse an archive whose members say they hold more than [`MAX_TOTAL`] together.
+fn within_total(sizes: impl Iterator<Item = u64>) -> Result<(), String> {
+    let total = sizes.fold(0u64, u64::saturating_add);
+    match total <= MAX_TOTAL {
+        true => Ok(()),
+        false => Err(format!("its members hold {total} bytes together: larger than any mod")),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------- zip
@@ -214,6 +273,7 @@ pub(crate) fn zip_files(d: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     if let Some(l) = members.iter().find(|m| m.link) {
         return Err(format!("{} is a link", l.name));
     }
+    within_total(members.iter().map(|m| m.size))?;
     members.iter().filter(|m| !m.name.ends_with('/')).map(|m| Ok((m.name.clone(), zip_read(d, m).map_err(|e| format!("{}: {e}", m.name))?))).collect()
 }
 
@@ -229,7 +289,7 @@ pub(crate) fn zip_read(d: &[u8], m: &Member) -> Result<Vec<u8>, String> {
     let packed = d.get(start..start + m.packed as usize).ok_or("the member runs past the end of the archive")?;
     let bytes = match m.method {
         0 => packed.to_vec(),
-        8 => mark::zlib::inflate(packed)?,
+        8 => mark::zlib::inflate_max(packed, m.size as usize)?,
         n => return Err(format!("compression method {n} is not one this reads (stored or deflate): unpack it yourself")),
     };
     if bytes.len() as u64 != m.size {
@@ -254,7 +314,7 @@ fn bsdtar(archive: &Path) -> Option<PathBuf> {
     (tar.is_absolute() || [".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"].iter().any(|e| n.ends_with(e))).then_some(tar)
 }
 
-fn with_bsdtar(archive: &Path, into: &Path) -> Result<Unpacked, String> {
+fn with_bsdtar(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, String> {
     let how = "a .7z or .rar needs bsdtar (Windows 10 and later have it as tar.exe; on Linux install libarchive-tools), or unpack it yourself and give init the .vpk";
     let tar = bsdtar(archive).ok_or_else(|| format!("{}: no bsdtar on this machine to read it: {how}", archive.display()))?;
     let listed = crate::updateapply::run(std::process::Command::new(&tar).arg("-tf").arg(archive), Some(120)).map_err(|e| format!("{} did not run ({e}): {how}", tar.display()))?;
@@ -262,34 +322,61 @@ fn with_bsdtar(archive: &Path, into: &Path) -> Result<Unpacked, String> {
         return Err(format!("{} could not read {}: {}; {how}", tar.display(), archive.display(), listed.err.trim()));
     }
     let names: Vec<String> = listed.out.lines().map(str::to_string).filter(|n| !n.is_empty()).collect();
-    one_of_each(&names)?;
     let mut out = Unpacked { left: names.iter().filter(|n| !n.ends_with('/') && !is_vpk(n)).cloned().collect(), notes: names.iter().filter_map(|n| note(n)).collect(), ..Default::default() };
-    let wanted: Vec<&String> = names.iter().filter(|n| is_vpk(n) && !n.ends_with('/')).collect();
-    if wanted.is_empty() {
-        return Ok(out);
+    let wanted: Vec<&str> = names.iter().map(String::as_str).filter(|n| is_vpk(n) && !n.ends_with('/')).collect();
+    out.vpks = places(&wanted, into, layout).map_err(|e| format!("{}: {e}", archive.display()))?;
+    // one path twice would come out of the tar as one file after the other
+    if let Some(twice) = wanted.iter().enumerate().find(|(i, n)| wanted[..*i].contains(n)) {
+        return Err(format!("{}: {} is listed twice", archive.display(), twice.1));
     }
-    // Into a fresh folder of its own, then each pak up by its file name; tar refuses `..` and absolute member paths.
-    let tmp = into.join(format!(".magician-unpack-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let mut cmd = std::process::Command::new(&tar);
-    cmd.arg("-xf").arg(archive).arg("-C").arg(&tmp);
-    cmd.args(wanted.iter().map(|s| s.as_str()));
-    let r = crate::updateapply::run(&mut cmd, Some(600));
-    let moved = (|| {
-        let r = r.map_err(|e| format!("{} did not run ({e}): {how}", tar.display()))?;
-        if !r.ok {
-            return Err(format!("{} could not unpack {}: {}", tar.display(), archive.display(), r.err.trim()));
-        }
-        for n in &wanted {
-            let from = tmp.join(n.replace('\\', "/"));
-            let dest = into.join(base(n));
-            std::fs::rename(&from, &dest).map_err(|e| format!("{}: {e}", from.display()))?;
-            out.vpks.push(dest);
-        }
+    let mut left = MAX_TOTAL;
+    take_out(&out.vpks, |i, file, dest| {
+        let most = left.min(MAX_MEMBER);
+        left -= member_out(&tar, archive, wanted[i], file, dest, most)?;
         Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    moved.map(|_| out)
+    })?;
+    Ok(out)
+}
+
+/// One member of a tar-readable archive into `file`, which this made: the tar writes to it and nowhere else, and is
+/// stopped when the file passes `most` bytes. Returns its length.
+fn member_out(tar: &Path, archive: &Path, member: &str, file: std::fs::File, dest: &Path, most: u64) -> Result<u64, String> {
+    use std::process::Stdio;
+    // the tar takes a member's name as a pattern
+    let pattern: String = member.chars().flat_map(|c| "*?[]\\".contains(c).then_some('\\').into_iter().chain([c])).collect();
+    let mut child = std::process::Command::new(tar)
+        .arg("-xOf")
+        .arg(archive)
+        .arg("--")
+        .arg(pattern)
+        .stdin(Stdio::null())
+        .stdout(file)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{} did not run ({e})", tar.display()))?;
+    let started = std::time::Instant::now();
+    let written = || std::fs::metadata(dest).map(|m| m.len()).map_err(|e| format!("{}: {e}", dest.display()));
+    let done = loop {
+        let done = child.try_wait().map_err(|e| e.to_string())?;
+        let over = written()? > most;
+        if over || (done.is_none() && started.elapsed().as_secs() > TAR_SECONDS) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(match over {
+                true => format!("{}: {member} holds more than {most} bytes: larger than any mod", archive.display()),
+                false => format!("{}: {member} took over {TAR_SECONDS} s to unpack", archive.display()),
+            });
+        }
+        match done {
+            Some(done) => break done,
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    let n = written()?;
+    match done.success() && n > 0 {
+        true => Ok(n),
+        false => Err(format!("{} could not unpack {member} from {}", tar.display(), archive.display())),
+    }
 }
 
 #[cfg(test)]
@@ -380,6 +467,77 @@ pub(crate) mod tests {
         std::fs::write(d.join("d.zip"), zip(&[("../../escape.vpk", b"x", false)])).unwrap();
         assert_eq!(unpack_vpks(&d.join("d.zip"), &into).unwrap().vpks, vec![into.join("escape.vpk")]);
         assert!(!d.join("escape.vpk").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_no_plain_file_name_takes_nothing_out() {
+        let d = scratch("names");
+        let into = d.join("out");
+        std::fs::create_dir_all(&into).unwrap();
+        for bad in ["D:pak01_dir.vpk", "pak01_dir.vpk:x.vpk", "a/NUL.vpk", "com1.vpk", "a/b?.vpk"] {
+            let z = d.join("a.zip");
+            std::fs::write(&z, zip(&[("fine.vpk", b"1", false), (bad, b"2", false)])).unwrap();
+            for unpack in [unpack_vpks, unpack_each] {
+                let e = unpack(&z, &into).unwrap_err();
+                assert!(e.contains("no plain file name"), "{bad}: {e}");
+            }
+            assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0, "{bad}");
+        }
+        for fine in ["console.vpk", "com10.vpk", "My Mod (v2) [final].vpk"] {
+            assert_eq!(plain_name(fine), Ok(fine));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_pak_is_never_written_over_a_file_and_a_failure_leaves_none() {
+        let d = scratch("over");
+        let into = d.join("out");
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::write(into.join("b.vpk"), b"mine").unwrap();
+        std::fs::write(d.join("a.zip"), zip(&[("a.vpk", b"1", false), ("b.vpk", b"2", false)])).unwrap();
+        assert!(unpack_vpks(&d.join("a.zip"), &into).unwrap_err().contains("nothing is written over"));
+        assert_eq!(std::fs::read(into.join("b.vpk")).unwrap(), b"mine");
+        assert!(!into.join("a.vpk").exists(), "what was made before the refusal goes again");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_member_is_held_to_the_size_the_directory_says() {
+        let d = scratch("bomb");
+        let big = vec![0u8; 3 << 20];
+        let mut z = zip(&[("pak01_dir.vpk", &big, true)]);
+        // the directory says ten bytes
+        let at = z.windows(4).rposition(|w| w == 0x0201_4b50u32.to_le_bytes()).unwrap();
+        z[at + 24..at + 28].copy_from_slice(&10u32.to_le_bytes());
+        std::fs::write(d.join("a.zip"), &z).unwrap();
+        let e = unpack_vpks(&d.join("a.zip"), &d).unwrap_err();
+        assert!(e.contains("more than the 10 bytes"), "{e}");
+        assert!(!d.join("pak01_dir.vpk").exists());
+        assert!(within_total([MAX_TOTAL, 1].into_iter()).is_err() && within_total([MAX_TOTAL].into_iter()).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn two_paks_of_one_name_go_into_numbered_folders_through_a_tar_too() {
+        let d = scratch("tar");
+        if bsdtar(&d.join("a.tar")).is_none() {
+            return;
+        }
+        for (dir, body) in [("x [1]", "one"), ("y", "two")] {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+            std::fs::write(d.join(dir).join("pak01_dir.vpk"), body).unwrap();
+        }
+        let tar = bsdtar(&d.join("a.tar")).unwrap();
+        let made = std::process::Command::new(&tar).current_dir(&d).args(["-cf", "a.tar", "x [1]/pak01_dir.vpk", "y/pak01_dir.vpk"]).status().unwrap();
+        assert!(made.success());
+        let into = d.join("out");
+        std::fs::create_dir_all(&into).unwrap();
+        assert!(unpack_vpks(&d.join("a.tar"), &into).unwrap_err().contains("two paks named"));
+        let u = unpack_each(&d.join("a.tar"), &into).unwrap();
+        assert_eq!(u.vpks, vec![into.join("1").join("pak01_dir.vpk"), into.join("2").join("pak01_dir.vpk")]);
+        assert_eq!([std::fs::read(&u.vpks[0]).unwrap(), std::fs::read(&u.vpks[1]).unwrap()], [b"one".to_vec(), b"two".to_vec()]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

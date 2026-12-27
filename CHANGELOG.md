@@ -40,6 +40,11 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **An archive writes only plain new files, and only as much as it says (`init`, `judge`).** A pak named
+  `D:pak01_dir.vpk` in a zip was written over the file of that name in the folder you stood in, and a zip could inflate
+  to gigabytes. A member's name must now be one plain file name, no file is ever written over, each member is held to the
+  size the archive gives, and one archive gives up 8 GB at most. A `.7z` or `.rar` is held to the same.
+
 - **A pak with nothing usable behind its headers is BROKEN (new rules M190 and M191).** `lint` read a compiled file's
   header and dependency list and little else, so textures with no pixels, sounds cut short and data blocks of noise
   passed, and `check` said nothing in the files breaks the mod. Every block it knows is now decoded and every stream

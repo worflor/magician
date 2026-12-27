@@ -119,7 +119,14 @@ impl Huff {
 
 /// Inflate a raw deflate stream.
 pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out: Vec<u8> = Vec::with_capacity(src.len() * 4);
+    inflate_max(src, usize::MAX)
+}
+
+/// The same, refusing as soon as the output passes `max` bytes: deflate packs a thousand bytes into one, so a file from
+/// outside says how much it holds and is held to it.
+pub fn inflate_max(src: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    let over = || format!("inflates to more than the {max} bytes it may");
+    let mut out: Vec<u8> = Vec::with_capacity(src.len().saturating_mul(4).min(max));
     let mut r = BitIn { d: src, pos: 0, buf: 0, n: 0 };
     loop {
         let last = r.bits(1)?;
@@ -134,6 +141,9 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                 }
                 for _ in 0..len {
                     out.push(r.bits(8)? as u8);
+                }
+                if out.len() > max {
+                    return Err(over());
                 }
             }
             1 | 2 => {
@@ -174,6 +184,9 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                     (Huff::new(&lens[..hlit])?, Huff::new(&lens[hlit..])?)
                 };
                 loop {
+                    if out.len() > max {
+                        return Err(over());
+                    }
                     let s = lit.decode(&mut r)?;
                     if s < 256 {
                         out.push(s as u8);
@@ -209,6 +222,9 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
         if r.pos > src.len() + 8 {
             return Err("deflate stream truncated".into());
         }
+    }
+    if out.len() > max {
+        return Err(over());
     }
     Ok(out)
 }
