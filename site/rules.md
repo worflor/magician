@@ -1,4 +1,4 @@
-# Magician's 111 rules
+# Magician's 112 rules
 
 What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them. `magician judge` enforces them.
 
@@ -83,6 +83,11 @@ A replaced file of the game's rules (.vdata_c, .vrr_c, .vsurf_c) with values tha
 Error where fair play is enforced.
 
 A sound stack of Valve's that the mod changes, drops or takes the name of. Every sound event runs through a stack, which sets how loud it is, how far it carries and who hears it, so one changed stack changes every sound that uses it, an enemy's included, and the sound events themselves say nothing of it (M063). Compared stack by stack with every stack Valve ships. A stack of the mod's own under a new name is nothing to say.
+
+### sound-cue-boosted (M182)
+Error where fair play is enforced.
+
+One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064.
 
 ## Files and paks
 
@@ -551,7 +556,7 @@ A pbr material shows one cell of a sheet through a texture transform (a scale of
 ### sound-louder (M064)
 Warning.
 
-A replaced sound plays louder, longer or carries further than Valve's. Not an advantage, but it pushes the hero over the game's mix and masks other players' cues.
+A replaced sound plays a little louder, longer or further than Valve's. It pushes the hero over the game's mix and masks other players' cues. Much louder or further is M182.
 
 ### sound-format-parity (M065)
 Worth knowing.

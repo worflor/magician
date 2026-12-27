@@ -24,6 +24,9 @@ pub enum Kind {
     Mix,
     Post,
     Maps,
+    /// One of Valve's models, materials or textures that is no hero's, no effect's and no picture on the screen: a wall, a
+    /// bush, a trooper. It is known by the path and by its being Valve's (`in_the_world`).
+    World,
     Other,
 }
 
@@ -54,6 +57,7 @@ pub const KINDS: &[Kind] = &[
     Kind::Mix,
     Kind::Post,
     Kind::Maps,
+    Kind::World,
     Kind::Other,
 ];
 
@@ -75,6 +79,7 @@ impl Kind {
             Kind::Mix => "mix",
             Kind::Post => "post",
             Kind::Maps => "maps",
+            Kind::World => "world",
             Kind::Other => "other",
         }
     }
@@ -97,6 +102,7 @@ impl Kind {
             Kind::Mix => "the sound mix",
             Kind::Post => "a screen filter",
             Kind::Maps => "a map",
+            Kind::World => "the look of something in the world",
             Kind::Other => "a file of no kind Magician knows",
         }
     }
@@ -111,7 +117,16 @@ impl Kind {
             Kind::Textures | Kind::Animation | Kind::Text => Reads::Cosmetic,
             // Data: M177 fails a replaced file whose numbers are not Valve's. A file that passes it is still unread: it can
             // name another model, effect or sound (M178), and one at a path of its own is held to nothing.
-            Kind::Ui | Kind::Scripts | Kind::Data | Kind::Config | Kind::Mix | Kind::Post | Kind::Maps | Kind::Other => Reads::Unread,
+            Kind::Ui | Kind::Scripts | Kind::Data | Kind::Config | Kind::Mix | Kind::Post | Kind::Maps | Kind::World | Kind::Other => Reads::Unread,
+        }
+    }
+
+    /// The kind of a file a mod ships at `path`; `valves` is whether the game has one there, which the mod's takes the place
+    /// of. A new file in a folder of the map's is not in the map.
+    pub fn shipped_as(path: &str, valves: bool) -> Kind {
+        match Kind::of(path) {
+            Kind::Models | Kind::Materials | Kind::Textures if valves && in_the_world(path) => Kind::World,
+            k => k,
         }
     }
 
@@ -145,6 +160,24 @@ impl Kind {
     }
 }
 
+/// Whether the game's model, material or texture at `path` is part of the world a match is played in: the map's walls and
+/// plants, what stands in it, who walks through it. Everything under `models/` and `materials/` is, but for the folders
+/// that hold heroes, what they carry, their abilities' effects and what is drawn on the screen. So a folder the game adds is
+/// taken for the world's until it is listed here. An invisible wall or a small bush shows a player what others can't see,
+/// and no rule measures that.
+pub fn in_the_world(path: &str) -> bool {
+    const NOT: [&str; 15] = [
+        // heroes and what is theirs
+        "models/heroes", "models/weapons/", "models/abilities/", "materials/models/heroes", "materials/models/weapons/",
+        // what effects are drawn with
+        "models/particle/", "materials/particle/", "materials/particles/", "materials/models/particle/", "materials/models/statuseffects/", "materials/status/",
+        // what is on the screen, not in the world
+        "models/ui/", "materials/ui/", "materials/vgui/", "materials/voting/",
+    ];
+    let p = path.to_ascii_lowercase().replace('\\', "/");
+    (p.starts_with("models/") || p.starts_with("materials/")) && !NOT.iter().any(|d| p.starts_with(d))
+}
+
 /// How many files of one kind a mod ships, and one of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shipped {
@@ -160,11 +193,11 @@ impl Shipped {
     }
 }
 
-/// The kinds a set of paths holds, in `KINDS` order.
-pub fn shipped<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<Shipped> {
+/// The kinds a set of paths holds, in `KINDS` order; `valves` is whether the game has a file at a path.
+pub fn shipped<'a>(paths: impl IntoIterator<Item = &'a str>, valves: impl Fn(&str) -> bool) -> Vec<Shipped> {
     let mut by: BTreeMap<Kind, Shipped> = BTreeMap::new();
     for p in paths {
-        let kind = Kind::of(p);
+        let kind = Kind::shipped_as(p, valves(p));
         let s = by.entry(kind).or_insert_with(|| Shipped { kind, files: 0, example: p.to_string() });
         s.files += 1;
         if p < s.example.as_str() {
@@ -205,14 +238,26 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_is_the_worlds_and_a_hero_or_an_effect_is_not() {
+        for p in ["models/foliage/bush_01.vmdl_c", "models/props_nature/bush_street_01.vmdl_c", "materials/brick/brick_01.vmat_c", "Materials/Models/Props_Nature/ivy_01.vmat_c", "materials/default/default_ao_tga_559f1ac6.vtex_c", "models/npc_units/trooper/trooper.vmdl_c", "materials/minimap/2bases_2lanes.vmat_c"] {
+            assert_eq!(Kind::shipped_as(p, true), Kind::World, "{p}");
+            assert_ne!(Kind::shipped_as(p, false), Kind::World, "a file of the mod's own is in no map: {p}");
+        }
+        for p in ["models/heroes_wip/lash/lash.vmdl_c", "models/heroes_staging/lash_v2/lash.vmat_c", "models/weapons/engineer/x.vtex_c", "materials/particle/a.vtex_c", "materials/models/particle/lash_flog_cone.vmat_c", "panorama/images/heroes/lash.vtex_c", "models/ui/glyphs/a.vtex_c"] {
+            assert_ne!(Kind::shipped_as(p, true), Kind::World, "{p}");
+        }
+        assert_eq!(Kind::shipped_as("cfg/a.cfg", true), Kind::Config);
+    }
+
+    #[test]
     fn a_kind_no_rule_reads_is_never_called_judged_and_every_id_reads_back() {
         for k in KINDS {
             assert_eq!(Kind::parse(k.id()), Some(*k));
         }
-        for k in [Kind::Config, Kind::Scripts, Kind::Data, Kind::Ui, Kind::Mix, Kind::Post, Kind::Maps, Kind::Other] {
+        for k in [Kind::Config, Kind::Scripts, Kind::Data, Kind::Ui, Kind::Mix, Kind::Post, Kind::Maps, Kind::World, Kind::Other] {
             assert_eq!(k.reads(), Reads::Unread, "{}", k.id());
         }
-        let s = shipped(["cfg/b.cfg", "cfg/a.cfg", "models/x.vmdl_c"]);
+        let s = shipped(["cfg/b.cfg", "cfg/a.cfg", "models/x.vmdl_c"], |_| false);
         assert_eq!(s.iter().map(|x| (x.kind, x.files)).collect::<Vec<_>>(), vec![(Kind::Models, 1), (Kind::Config, 2)]);
         assert_eq!(s[1].says(), "a config file (cfg/a.cfg and 1 more)");
     }

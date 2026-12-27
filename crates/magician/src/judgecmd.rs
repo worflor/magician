@@ -124,6 +124,7 @@ impl Reason {
             "M176" => "It has an effect that shows through walls.".into(),
             "M177" => "It changes numbers in the game's own rules.".into(),
             "M180" => "It changes how the game mixes its sounds.".into(),
+            "M182" => "A sound is much louder than Valve's, or carries further.".into(),
             _ => return None,
         })
     }
@@ -167,7 +168,7 @@ fn cut(s: &str, most: usize) -> String {
 /// where the game keeps heroes' things, the first when it carries two (`particles/abilities/lash/ghost_trail`).
 /// Elsewhere (a map's `ivy_leaf` material) only a whole folder or file name counts.
 pub fn touched(heroes: &Heroes, paths: &[&str]) -> Vec<Touched> {
-    const THEIRS: [&str; 8] = ["models/heroes", "models/weapons", "particles/", "soundevents/", "sounds/", "panorama/images/hero", "panorama/images/hud", "resource/"];
+    const THEIRS: [&str; 14] = ["models/heroes", "models/weapons", "models/abilities/", "models/particle/", "materials/models/heroes", "materials/models/weapons/", "materials/models/particle/", "materials/particle/", "particles/", "soundevents/", "sounds/", "panorama/images/hero", "panorama/images/hud", "resource/"];
     // A hero the game's data keeps out of matches for now counts too when the model folder is nobody else's: the file is
     // the game's own, so its name in the path is no chance.
     let alone = |h: &crate::heroes::Hero| !h.model.is_empty() && !heroes.list.iter().any(|o| o.key != h.key && o.model_dir() == h.model_dir());
@@ -216,9 +217,11 @@ struct Bench {
 
 impl Bench {
     fn open(args: &[String]) -> Result<Bench, Stop> {
-        let policy = load_policy(args)?;
+        let mut policy = load_policy(args)?;
         // An organiser who writes no `enforce` line still asks for a judgement; one who writes `false` means it.
         let enforce = policy.enforce || !policy.set_by.contains_key("fair_play.enforce");
+        // so that the fingerprint names what was asked
+        policy.enforce = enforce;
         let base = load_base(args)?;
         let gf = game_files(args, &base.build)?;
         let heroes = Heroes::from_game(&game_dir(args)?).ok();
@@ -271,7 +274,7 @@ impl Bench {
         let changed: Vec<&str> = paths.iter().map(String::as_str).collect();
         let replaced: Vec<&str> = changed.iter().copied().filter(|p| self.base.contains(p)).collect();
         let heroes = self.heroes.as_ref().map(|t| touched(t, &replaced)).unwrap_or_default();
-        for r in accept::refusals(&accept::Mod { paths: &changed, heroes: &heroes, bytes, findings: &kept }, &self.policy) {
+        for r in accept::refusals(&accept::Mod { paths: &changed, replaced: &replaced, heroes: &heroes, bytes, findings: &kept }, &self.policy) {
             reasons.push(Reason { kind: "house_rule", rule: r.rule.map(String::from), path: r.path, why: r.why, measures: Vec::new(), key: Some(r.key.into()), set_by: Some(r.set_by), with: None });
         }
         if self.enforce && fair.state != State::Pass {
@@ -279,6 +282,11 @@ impl Bench {
             let refused: BTreeSet<Option<String>> = reasons.iter().filter(|r| r.kind == "house_rule").map(|r| r.path.clone()).collect();
             reasons.extend(fair.unknown.iter().filter(|u| u.path.is_none() || !refused.contains(&u.path)).map(|u| Reason::undecided("unchecked", u.path.clone(), if u.rules.is_empty() { u.why.clone() } else { format!("{} (not run: {})", u.why, u.rules.join(", ")) })));
         }
+        let not_asked = (!self.enforce && fair.state != State::Pass).then(|| {
+            let first = fair.violations.first().map(|v| v.message.clone()).or_else(|| fair.unknown.first().map(|u| u.why.clone())).unwrap_or_default();
+            let more = (fair.violations.len() + fair.unknown.len()).saturating_sub(1);
+            format!("your policy doesn't enforce fair play, which this {}: {first}{}", if fair.state == State::Fail { "is past" } else { "could not be judged on" }, if more > 0 { format!(" (and {more} more)") } else { String::new() })
+        });
         let warnings = kept.iter().filter(|f| f.severity == Severity::Warn && !reasons.iter().any(|r| r.rule.as_deref() == Some(f.code) && r.path == f.path)).count();
         Ok(Judged {
             reasons,
@@ -288,6 +296,7 @@ impl Bench {
             fair_play: fair.state.id(),
             unchecked: fair.taken_unchecked.iter().map(|s| s.says()).collect(),
             let_through,
+            not_asked,
         })
     }
 }
@@ -300,6 +309,8 @@ struct Judged {
     fair_play: &'static str,
     unchecked: Vec<String>,
     let_through: Vec<String>,
+    /// What fair play would have said, where the policy doesn't ask it.
+    not_asked: Option<String>,
 }
 
 /// What a folder holds: its paks, its archives, and by its path in the folder everything else that is no document.
@@ -324,7 +335,9 @@ fn found_in(top: &Path, dir: &Path, found: &mut Found) -> Result<(), String> {
         } else if archive::is_archive(&p) {
             found.archives.push(p);
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
-            found.paks.push(p);
+            if !archive::is_mac_file(&p) {
+                found.paks.push(p);
+            }
         } else if !archive::is_document(&named) {
             found.others.push(named);
         }
@@ -337,14 +350,24 @@ fn found_in(top: &Path, dir: &Path, found: &mut Found) -> Result<(), String> {
 fn ways(paks: &[PathBuf]) -> Result<Vec<(Option<String>, Vec<PathBuf>)>, String> {
     let mut ordered = paks.to_vec();
     ordered.sort_by_key(|p| resources::slot(p));
-    let mut winner: BTreeMap<String, u32> = BTreeMap::new();
+    let mut winner: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut opened: Vec<vpk::Vpk> = Vec::new();
     let mut out = vec![(None, ordered.clone())];
     for (i, p) in ordered.iter().enumerate() {
         let v = open(p)?;
-        let loses = v.entries.iter().any(|e| winner.get(&e.path).is_some_and(|crc| *crc != e.crc));
-        for e in &v.entries {
-            winner.entry(e.path.clone()).or_insert(e.crc);
+
+        // by the bytes: two files can be given one CRC on purpose
+        let loses = v.entries.iter().any(|e| {
+            winner.get(&e.path).is_some_and(|&(pak, at)| {
+                let first = &opened[pak];
+                let f = &first.entries[at];
+                f.crc != e.crc || f.size() != e.size() || first.read(f).ok() != v.read(e).ok()
+            })
+        });
+        for (at, e) in v.entries.iter().enumerate() {
+            winner.entry(e.path.clone()).or_insert((i, at));
         }
+        opened.push(v);
         if loses {
             let mut on_top = vec![p.clone()];
             on_top.extend(ordered.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, p)| p.clone()));
@@ -420,7 +443,11 @@ fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
     let paks = open_ones;
     let mut fingerprints = Vec::new();
     for p in &paks {
-        fingerprints.push((called(p, &paks), grade::sha256::file(p).map_err(|e| format!("{}: {e}", p.display()))?));
+        // a split pak is its numbered parts too
+        let v = open(p)?;
+        for (file, sha) in v.files().iter().zip(diffcmd::hashes(&v)?) {
+            fingerprints.push((if file == p { called(p, &paks) } else { name_for_json(file) }, sha));
+        }
     }
     let mut doc = Obj::new();
     let mut heroes = BTreeSet::new();
@@ -446,7 +473,7 @@ fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
                 _ => "pass",
             };
             heroes.extend(j.heroes);
-            for n in j.unchecked.iter().map(|s| format!("taken without a check: {s}")).chain(j.let_through) {
+            for n in j.unchecked.iter().map(|s| format!("taken without a check: {s}")).chain(j.let_through).chain(j.not_asked) {
                 if !notes.contains(&n) {
                     notes.push(n);
                 }

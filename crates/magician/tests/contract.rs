@@ -823,7 +823,7 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     let game = fake_install(&d, "6864", b"valve clip");
     // which files the game's effects draw is read from its effects, so it has one
     let effect = resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ _class = \"CParticleSystemDefinition\" }").unwrap()))]);
-    vpk::write(game.join("citadel").join("pak01_dir.vpk"), &[(CLIP.to_string(), b"valve clip".to_vec()), (EVTS.to_string(), events(3.0)), ("materials/x/a.vmat_c".to_string(), resource::synth(&[])), ("particles/x/a.vpcf_c".to_string(), effect)]).unwrap();
+    vpk::write(game.join("citadel").join("pak01_dir.vpk"), &[(CLIP.to_string(), b"valve clip".to_vec()), (EVTS.to_string(), events(3.0)), ("materials/particle/x/a.vmat_c".to_string(), resource::synth(&[])), ("materials/brick/wall.vmat_c".to_string(), resource::synth(&[])), ("particles/x/a.vpcf_c".to_string(), effect)]).unwrap();
     let pak = |files: &[(&str, Vec<u8>)]| {
         let p = d.join("tmp_dir.vpk");
         vpk::write(&p, &files.iter().map(|(n, b)| (n.to_string(), b.clone())).collect::<Vec<_>>()).unwrap();
@@ -831,7 +831,7 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     };
     let cup = d.join("entries");
     std::fs::create_dir_all(cup.join("quiet")).unwrap();
-    let looks = pak(&[("materials/x/a.vmat_c", resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"mine\" }").unwrap()))]))]);
+    let looks = pak(&[("materials/particle/x/a.vmat_c", resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"mine\" }").unwrap()))]))]);
     let quiet = pak(&[(EVTS, events(-4.0))]);
     std::fs::write(cup.join("looks.zip"), zip(&[("readme.txt", b"hello"), ("pak10_dir.vpk", &looks)])).unwrap();
     // the finding its author accepts for themselves is still the organiser's to judge
@@ -848,6 +848,17 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     // what a player would copy in by hand is nobody's to pass over: beside a good pak, or on its own
     std::fs::write(cup.join("loose.zip"), zip(&[("readme.txt", b"hello"), ("pak10_dir.vpk", &looks), ("cfg/autoexec.cfg", b"bind x"), ("cfg/more.txt", b"bind y")])).unwrap();
     std::fs::write(cup.join("gameinfo.gi"), "GameInfo {}").unwrap();
+    // a pak is one whatever it is called: as a Mac's note, as a numbered part of a pak in another folder, past the end of
+    // the list. A wall that isn't Valve's is a person's to look at. All of these were allowed once.
+    std::fs::write(cup.join("mac.zip"), zip(&[("pak10_dir.vpk", &looks), ("__MACOSX/._pak10_dir.vpk", &quiet)])).unwrap();
+    std::fs::write(cup.join("part.zip"), zip(&[("pak10_dir.vpk", &looks), ("steps/pak10_001.vpk", &quiet)])).unwrap();
+    let mut short = zip(&[("pak10_dir.vpk", &looks), ("pak11_dir.vpk", &quiet)]);
+    let end = short.len() - 22;
+    short[end + 8] = 1;
+    short[end + 10] = 1;
+    std::fs::write(cup.join("short.zip"), short).unwrap();
+    std::fs::write(cup.join("wall_dir.vpk"), pak(&[("materials/brick/wall.vmat_c", resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"glass\" }").unwrap()))]))])).unwrap();
+    std::fs::write(cup.join("loud_dir.vpk"), pak(&[(EVTS, events(20.0))])).unwrap();
     let (g, c) = (game.to_string_lossy().into_owned(), cup.to_string_lossy().into_owned());
     let sheet = d.join("sheet.csv");
     let run = |more: &[&str]| {
@@ -857,13 +868,13 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
 
     let (code, out, all) = run(&["--csv", &sheet.to_string_lossy()]);
     assert_eq!(code, Some(1), "{all}");
-    for says in ["ALLOWED  looks.zip  the same paks as =looks_again.zip", "ALLOWED  =looks_again.zip", "NOT ALLOWED  quiet", "NOT ALLOWED  two.zip", "UNDECIDED  config_dir.vpk", "UNDECIDED  cut.zip", "UNDECIDED  loose.zip", "Magician can't judge cfg/autoexec.cfg and 1 more beside its paks", "UNDECIDED  gameinfo.gi", "2 allowed, 2 not allowed, 4 undecided", "passed over, nothing in them to judge: notes.txt"] {
+    for says in ["ALLOWED  looks.zip  the same paks as =looks_again.zip", "ALLOWED  =looks_again.zip", "NOT ALLOWED  quiet", "NOT ALLOWED  two.zip", "UNDECIDED  config_dir.vpk", "UNDECIDED  cut.zip", "UNDECIDED  loose.zip", "Magician can't judge cfg/autoexec.cfg and 1 more beside its paks", "UNDECIDED  gameinfo.gi", "NOT ALLOWED  mac.zip", "NOT ALLOWED  part.zip", "UNDECIDED  short.zip", "another program would find more", "UNDECIDED  wall_dir.vpk", "the look of something in the world (materials/brick/wall.vmat_c)", "NOT ALLOWED  loud_dir.vpk", "it is heard 17.0 dB louder than Valve's [M182; db_louder 17, limit 6; fair_play.sound_louder_db, the default]", "2 allowed, 5 not allowed, 6 undecided", "passed over, nothing in them to judge: notes.txt"] {
         assert!(out.contains(says), "{says}: {all}");
     }
     assert!(out.contains("volume -4 dB, Valve's 3 [M063; db_quieter 7, limit 0.05; fair_play.sound_volume_slack_db, the default]"), "{all}");
     assert!(out.contains("with 2/pak10_dir.vpk on top"), "{all}");
     let csv = std::fs::read_to_string(&sheet).unwrap();
-    assert!(csv.starts_with('\u{feff}') && csv.lines().count() == 9 && csv.contains("\"'=looks_again.zip\",\"allowed\""), "a file name is never a formula: {csv}");
+    assert!(csv.starts_with('\u{feff}') && csv.lines().count() == 14 && csv.contains("\"'=looks_again.zip\",\"allowed\""), "a file name is never a formula: {csv}");
 
     assert!(csv.contains("\"A sound people listen for is quieter, shorter or gone.\"") && out.contains("  A sound people listen for is quieter, shorter or gone.\n    "), "{csv}{all}");
     // the sheet is never written over a submission or into one, nor found to be unwritable after the work
@@ -877,11 +888,11 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
 
     // the organiser's own rules, each named with its line; and a kind of file they take as it comes
     let rules = d.join("cup.toml");
-    std::fs::write(&rules, "[accept]\nfiles = [\"materials\", \"sounds\", \"config\"]\nunchecked = [\"config\"]\nnot_paths = [\"materials/x/\"]\n").unwrap();
+    std::fs::write(&rules, "[accept]\nfiles = [\"materials\", \"sounds\", \"config\"]\nunchecked = [\"config\"]\nnot_paths = [\"materials/particle/x/\"]\n").unwrap();
     let r = rules.to_string_lossy().into_owned();
     let (code, out, all) = run(&["--policy", &r, "--json"]);
     assert_eq!((code, out.lines().count()), (Some(1), 1), "{all}");
-    assert!(out.starts_with("{\"schema\":\"magician.judge/1\",\"build\":\"6864\"") && out.contains("\"counts\":{\"allowed\":1,\"not_allowed\":5,\"undecided\":2}"), "{all}");
+    assert!(out.starts_with("{\"schema\":\"magician.judge/1\",\"build\":\"6864\"") && out.contains("\"counts\":{\"allowed\":1,\"not_allowed\":9,\"undecided\":3}"), "{all}");
     assert!(out.contains("\"policy_key\":\"accept.not_paths\",\"set_by\":\"cup.toml line 4\"") && out.contains("taken without a check: a config file (cfg/autoexec.cfg)"), "{all}");
     // an allowance the organiser wrote counts, and a policy that says so leaves fair play alone
     let allow = d.join("cup.allow");
@@ -892,6 +903,14 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
         magician(&d, &[&["judge", &q, "--game", &g], more].concat()).status.code()
     };
     assert_eq!((one(&[]), one(&["--policy", &r])), (Some(1), Some(0)));
+    // what it lets by is said, and its fingerprint is not that of a policy that asks
+    let print = |more: &[&str]| {
+        let o = magician(&d, &[&["judge", &cup.join("quiet").to_string_lossy(), "--game", &g, "--json"], more].concat());
+        let t = String::from_utf8_lossy(&o.stdout).into_owned();
+        (t.split("\"fingerprint\":\"").nth(1).unwrap().split('"').next().unwrap().to_string(), t)
+    };
+    let (asks, leaves) = (print(&[]), print(&["--policy", &r]));
+    assert!(asks.0 != leaves.0 && leaves.1.contains("your policy doesn't enforce fair play, which this is past"), "{}", leaves.1);
     assert_eq!(one(&["--allow", &allow.to_string_lossy()]), Some(1), "M063 is never allowable by default");
     std::fs::write(&rules, "[compliance]\nnever_allowable = []\n").unwrap();
     assert_eq!(one(&["--allow", &allow.to_string_lossy(), "--policy", &r]), Some(0));

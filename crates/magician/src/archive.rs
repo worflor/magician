@@ -46,12 +46,24 @@ fn base(name: &str) -> &str {
 }
 
 fn is_vpk(name: &str) -> bool {
-    base(name).to_ascii_lowercase().ends_with(".vpk") && !is_mac_note(name)
+    base(name).to_ascii_lowercase().ends_with(".vpk")
 }
 
 /// What macOS puts beside a file in a zip: `__MACOSX/._pak01_dir.vpk` has a pak's name and holds the Finder's notes.
 fn is_mac_note(name: &str) -> bool {
-    base(name).starts_with("._") || name.split(['/', '\\']).any(|p| p == "__MACOSX")
+    base(name).starts_with("._") && !is_vpk(name)
+}
+
+/// Whether these bytes are what a Mac writes beside a file (AppleDouble). A pak is told from one by this and never by its
+/// name: a mod manager gives any `.vpk` a slot, whatever it was called.
+fn is_apple_double(first: &[u8]) -> bool {
+    first.starts_with(&[0x00, 0x05, 0x16, 0x07])
+}
+
+/// `is_apple_double` of a file on disk.
+pub fn is_mac_file(p: &Path) -> bool {
+    let mut first = [0u8; 4];
+    std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first)).is_ok() && is_apple_double(&first)
 }
 
 /// Whether a file beside a pak is only something to read or look at (a readme, a preview, a licence, what an operating
@@ -210,8 +222,11 @@ fn unpack(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, Strin
         if m.name.ends_with('/') {
             continue;
         }
-        match is_vpk(&m.name) {
+        // the notes of a Mac are a few hundred bytes; one that doesn't unpack is taken for a pak, and said there
+        let notes = base(&m.name).starts_with("._") && m.size < 1 << 20 && zip_read(&data, m).is_ok_and(|b| is_apple_double(&b));
+        match is_vpk(&m.name) && !notes {
             true => wanted.push(m),
+            false if notes => {}
             false => out.left.push(m.name.clone()),
         }
     }
@@ -258,7 +273,11 @@ fn u32_at(d: &[u8], at: usize) -> Option<u32> {
 pub(crate) fn zip_members(d: &[u8]) -> Result<Vec<Member>, String> {
     // The end record is in the last 64 KiB + 22 bytes (its comment is at most 64 KiB).
     let lo = d.len().saturating_sub(0xFFFF + 22);
-    let eocd = (lo..d.len().saturating_sub(21)).rev().find(|&i| u32_at(d, i) == Some(0x0605_4b50)).ok_or_else(|| not_a_zip(d))?;
+    let ends: Vec<usize> = (lo..d.len().saturating_sub(21)).filter(|&i| u32_at(d, i) == Some(0x0605_4b50) && u16_at(d, i + 20).is_some_and(|n| i + 22 + n as usize == d.len())).collect();
+    let eocd = *ends.last().ok_or_else(|| not_a_zip(d))?;
+    if ends.len() > 1 {
+        return Err("it has two lists of files, and which one a program reads is anyone's guess".into());
+    }
     let count = u16_at(d, eocd + 10).ok_or("truncated end record")? as usize;
     let mut at = u32_at(d, eocd + 16).ok_or("truncated end record")? as usize;
     if count == 0xFFFF || at == 0xFFFF_FFFF {
@@ -282,10 +301,46 @@ pub(crate) fn zip_members(d: &[u8]) -> Result<Vec<Member>, String> {
             return Err(format!("{name} is encrypted: unpack it yourself"));
         }
         let link = field(4)? >> 8 == 3 && word(38)? >> 28 == 0o12;
+        // some programs go by the name beside the file, not the one in the list
+        let there = usize::try_from(local).ok().filter(|&l| u32_at(d, l) == Some(0x0403_4b50)).and_then(|l| d.get(l + 30..l + 30 + u16_at(d, l + 26)? as usize));
+        if there.is_some_and(|n| n != raw) {
+            return Err(format!("{name} goes by another name inside the archive than in its list"));
+        }
         out.push(Member { name, method, crc, packed, size, local, link });
         at += 46 + name_len + extra_len + comment_len;
     }
+    // The list ends where the end record begins, and says of every file in the archive that it is there.
+    if at != eocd {
+        return Err(match u32_at(d, at) {
+            Some(0x0201_4b50) => format!("its end record counts {count} file(s), and its list goes on after them: another program would find more"),
+            _ => "there is something between its list of files and its end that this doesn't read: unpack it yourself".into(),
+        });
+    }
+    if let Some(at) = unlisted(d, &out, u32_at(d, eocd + 16).unwrap_or(0) as usize) {
+        return Err(format!("it holds a file that its list leaves out (at byte {at})"));
+    }
     Ok(out)
+}
+
+/// Where a file begins that none of `members` is, in the part of the archive before its list.
+fn unlisted(d: &[u8], members: &[Member], list: usize) -> Option<usize> {
+    let mut spans: Vec<(usize, usize)> = members
+        .iter()
+        .filter_map(|m| {
+            let at = usize::try_from(m.local).ok()?;
+            Some((at, at + 30 + u16_at(d, at + 26)? as usize + u16_at(d, at + 28)? as usize + usize::try_from(m.packed).ok()?))
+        })
+        .collect();
+    spans.sort();
+    spans.push((list, list));
+    let mut from = 0;
+    for (at, end) in spans {
+        if let Some(i) = d.get(from..at).and_then(|gap| gap.windows(4).position(|w| w == b"PK\x03\x04")) {
+            return Some(from + i);
+        }
+        from = from.max(end);
+    }
+    None
 }
 
 /// Every file of a zip with its bytes, in the zip's order. Folders are left out; a link or an encrypted pak is an error.
@@ -362,6 +417,7 @@ fn with_bsdtar(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, 
         left -= member_out((&tar, gnu), archive, wanted[i], file, dest, most)?;
         Ok(())
     })?;
+    out.vpks.retain(|p| !(is_mac_file(p) && std::fs::remove_file(p).is_ok()));
     Ok(out)
 }
 
@@ -572,11 +628,38 @@ pub(crate) mod tests {
         let d = scratch("mac");
         let into = d.join("out");
         std::fs::create_dir_all(&into).unwrap();
-        std::fs::write(d.join("a.zip"), zip(&[("pak01_dir.vpk", b"1", false), ("__MACOSX/._pak01_dir.vpk", b"notes", false)])).unwrap();
+        std::fs::write(d.join("a.zip"), zip(&[("pak01_dir.vpk", b"1", false), ("__MACOSX/._pak01_dir.vpk", b"\x00\x05\x16\x07notes", false)])).unwrap();
         let u = unpack_vpks(&d.join("a.zip"), &into).unwrap();
         assert_eq!((u.vpks, u.notes), (vec![into.join("pak01_dir.vpk")], vec![]));
         assert_eq!(std::fs::read(into.join("pak01_dir.vpk")).unwrap(), b"1");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_zip_that_two_programs_would_read_differently_is_refused() {
+        let two = zip(&[("pak01_dir.vpk", b"1", false), ("pak02_dir.vpk", b"2", false)]);
+        assert_eq!(zip_members(&two).unwrap().len(), 2);
+        let said = |d: &[u8]| zip_members(d).unwrap_err();
+        let end = two.len() - 22;
+        // the end record counts one of the two
+        let mut short = two.clone();
+        short[end + 10] = 1;
+        assert!(said(&short).contains("another program would find more"), "{}", said(&short));
+        // the list begins at the second, so the first is in the archive and in no list
+        let first = u32_at(&two, end + 16).unwrap() as usize;
+        let second = (first + 4..two.len()).find(|&i| u32_at(&two, i) == Some(0x0201_4b50)).unwrap();
+        let mut skips = short.clone();
+        skips[end + 16..end + 20].copy_from_slice(&(second as u32).to_le_bytes());
+        assert!(said(&skips).contains("leaves out"), "{}", said(&skips));
+        // the file itself goes by another name
+        let mut named = two.clone();
+        named[30] = b'q';
+        assert!(said(&named).contains("another name"), "{}", said(&named));
+        // a second end after the first
+        let mut twice = two.clone();
+        twice[end + 20] = 22;
+        twice.extend_from_slice(&two[end..]);
+        assert!(said(&twice).contains("two lists"), "{}", said(&twice));
     }
 
     #[test]

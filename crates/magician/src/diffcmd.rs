@@ -1,6 +1,6 @@
 //! `magician diff <a.vpk> <b.vpk>`: whether two paks are the same mod, the proof a move or a rebuild needs.
 //!
-//! The same file (one sha256) is the end of it. Otherwise every path is one of: only in the first, only in the second,
+//! The same file (one sha256, and one for each numbered part of a split pak) is the end of it. Otherwise every path is one of: only in the first, only in the second,
 //! the same bytes, or different bytes; and a compiled file with different bytes is either the same contents (every
 //! block but the compiler's own record, RED2 or REDI, and any data after the blocks, byte for byte: what two compiles
 //! of one source give) or different contents, with the blocks that differ. Exit 0 when no file differs in what it
@@ -58,11 +58,13 @@ pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk) -> Result<Vec<(String, Change)
     for (p, e) in &ours {
         match theirs.get(p) {
             None => out.push((p.to_string(), Change::OnlyFirst)),
-            Some(f) if f.crc == e.crc && f.size() == e.size() => {}
+            // the bytes themselves: the CRC in a pak's directory is only what its maker wrote there
             Some(f) => {
                 let x = a.read(e).map_err(|err| format!("{}: {p}: {err}", a.dir_path.display()))?;
                 let y = b.read(f).map_err(|err| format!("{}: {p}: {err}", b.dir_path.display()))?;
-                out.push((p.to_string(), if x == y { Change::Recompiled } else { compare_resource(&x, &y) }));
+                if x != y {
+                    out.push((p.to_string(), compare_resource(&x, &y)));
+                }
             }
         }
     }
@@ -71,6 +73,11 @@ pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk) -> Result<Vec<(String, Change)
     }
     out.sort_by(|x, y| x.0.cmp(&y.0));
     Ok(out)
+}
+
+/// The SHA-256 of every file a pak's bytes are in, its own first.
+pub(crate) fn hashes(v: &vpk::Vpk) -> Result<Vec<String>, String> {
+    v.files().iter().map(|p| grade::sha256::file(p).map_err(|e| format!("{}: {e}", p.display()))).collect()
 }
 
 /// `diff --json`: the two paks (path, sha256, file count), the counts the first text line says, and every path that is
@@ -105,12 +112,12 @@ pub fn cmd_diff(args: &[String]) -> R {
         return Err(Stop::Usage("diff <a.vpk> <b.vpk>".into()));
     };
     let (pa, pb) = (Path::new(pa.as_str()), Path::new(pb.as_str()));
-    let sha = |x: &Path| grade::sha256::file(x).map_err(|e| format!("{}: {e}", x.display()));
-    let (sa, sb) = (sha(pa)?, sha(pb)?);
     let (a, b) = (open(pa)?, open(pb)?);
+    let (all_a, all_b) = (hashes(&a)?, hashes(&b)?);
+    let (sa, sb) = (all_a[0].clone(), all_b[0].clone());
     let label = |x: &Path| x.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (na, nb) = (label(pa), label(pb));
-    if sa == sb {
+    if all_a == all_b {
         say!("the same file: {} files, sha256 {sa}", a.entries.len());
         if json_mode() {
             outln!("{}", diff_json("the same file", [(pa, &sa, a.entries.len()), (pb, &sb, b.entries.len())], a.entries.len(), &[]));
@@ -208,6 +215,13 @@ mod tests {
             ("materials/old.vmat_c".to_string(), Change::OnlyFirst),
         ]);
         assert!(compare(&open(&a).unwrap(), &open(&a).unwrap()).unwrap().is_empty());
+        // Real case: a file's bytes changed under the CRC its directory gives, and the two were "the same"
+        let mut bytes = std::fs::read(&a).unwrap();
+        let last = bytes.len() - 1 - bytes.iter().rev().position(|&x| x == b'c').unwrap();
+        bytes[last] = b'k';
+        let t = d.join("pak20_dir.vpk");
+        std::fs::write(&t, &bytes).unwrap();
+        assert_eq!(compare(&open(&a).unwrap(), &open(&t).unwrap()).unwrap().len(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

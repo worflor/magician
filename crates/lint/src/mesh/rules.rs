@@ -125,6 +125,10 @@ pub const SOUND_ODD_ONE_DB: f64 = 10.0;
 pub const SOUND_LOUDER_SLACK_DB: f64 = 0.05;
 pub const SOUND_LONGER_RATIO: f64 = 1.10;
 pub const SOUND_PEAK_LOUDER_DB: f64 = 1.5;
+/// M182: how much louder than Valve's one of Valve's sounds may be heard, and how many times as far it may carry. Twice
+/// the pressure (6 dB) is heard from about twice as far. No released skin measured is over either.
+pub const SOUND_LOUDER_DB: f64 = 6.0;
+pub const SOUND_REACH_RATIO: f64 = 1.1;
 /// SKIN-FLAWS A1: share of our area outside Valve's range that warns; absolute black and white.
 pub const ALBEDO_OUTSIDE: f64 = 0.10;
 pub const ALBEDO_BLACK: f64 = 0.003;

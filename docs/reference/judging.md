@@ -34,6 +34,7 @@ The **release gate** is separate from the label: it decides whether automated pa
 | Rule | Reads | Doesn't read |
 |---|---|---|
 | M063 sound-cue-reduced | Every key of a replaced sound event: which sounds it plays, how loud and for whom, how late, how long, how far, at what speed, how many at once. The sounds themselves, from their samples: whether they are there, as loud, about as long, and heard as soon. Many of Valve's cues that become one sound | Whether another sound means the same: a scream swapped for a song as loud and as long passes. What another sound stack or mix group does with one of Valve's events (M144 says so). Samples that are neither MP3 nor 16-bit PCM (M144) |
+| M182 sound-cue-boosted | How loud one of Valve's sounds is heard, as a whole: its event's level, the levels of its parts and what is in its sounds, on average and for the loudest. How far it carries | Which of the sounds tell a player something: an enemy's footstep is held to the same line as a taunt |
 | M081 particle-energy, M082 particle-light-budget | A replaced effect that is brighter, bigger or lit harder than Valve's | |
 | M174 effect-cue-reduced | A replaced effect that shows far less than Valve's: where it draws, how far it reaches, how much picture it puts up, when it starts and how long it lasts, from how far and by whom it is seen, and whether it still follows the size the game gives it. Read from the compiled systems with all their children. A picture is measured on the frames of its sheet that are played, a model in the skin and level of detail it is drawn with. The same for a picture, a material, a model or a snapshot that Valve's effects draw with, in whatever folder it lies | How a model's animation moves it, and a frame or a part of a picture that only the game picks (M144 says so, unless all of it shows about as much). Whether another shape means the same: a ring swapped for a cloud of the same size and strength reads as a restyle. A colour that is hard to see against the map |
 | M175 material-through-walls | A material whose shader feature turns the depth test off, where Valve's at that path doesn't | A shader that states no depth test (M144 says so) |
@@ -98,7 +99,8 @@ What it does with a stranger's file:
 
 - **Everything in it is answered for.** A `cfg` or an effect lying beside the paks can be copied into the game by hand, and nothing here judges it there, so it leaves the entry undecided, by name. A readme, a preview picture or a licence doesn't.
 - **A mod's own word isn't read.** A `magician.allow`, a cleared right or a recorded proof in the entry counts for nothing. An exception is yours to write, in a file you pass with `--allow`, and an entry it let something through for says so, with your reason.
-- **Fair play is enforced** unless your policy file says `[fair_play] enforce = false`.
+- **Fair play is enforced** unless your policy file says `[fair_play] enforce = false`. An entry it lets by for that says what it would have been.
+- **A pak is known by its bytes, not its name.** One that calls itself a Mac's note or a numbered part of another pak is judged like any other, and an archive that two programs would unpack differently is undecided.
 - **Variants are judged one by one.** When an entry holds two paks that change the same file, each is judged as the one a player installs.
 - **Each entry is judged in a process of its own**, with a time limit (`--timeout`, 900 seconds). One that breaks its check is undecided, and the others go on. Nothing in an archive is ever run.
 
@@ -121,9 +123,9 @@ silhouette_min = 0.9
 
 A hero is called by name or by key, and one the game doesn't have is an error with its line.
 
-The kinds of file are `models`, `materials`, `textures`, `particles`, `sounds`, `animation`, `text`, `ui`, `scripts`, `data`, `config`, `stacks`, `mix`, `post`, `maps` and `other`. Fair play has rules for models, materials, particles, sounds and sound stacks. How a mod looks, moves and reads is its own business, so textures, animation and text pass and are listed as what no rule has a say on. No rule decides the rest (for `data` one speaks when a number is changed, and nothing says that an unchanged one is fine), so a mod that ships one of them is undecided until `unchecked` names it.
+The kinds of file are `models`, `materials`, `textures`, `particles`, `sounds`, `animation`, `text`, `ui`, `scripts`, `data`, `config`, `stacks`, `mix`, `post`, `maps`, `world` and `other`. `world` is one of Valve's own models, materials or textures that is no hero's, no effect's and no picture on the screen: a wall, a bush, a trooper. Fair play has rules for models, materials, particles, sounds and sound stacks. How a mod looks, moves and reads is its own business, so textures, animation and text pass and are listed as what no rule has a say on. No rule decides the rest (for `data` one speaks when a number is changed, and nothing says that an unchanged one is fine), so a mod that ships one of them is undecided until `unchecked` names it.
 
-The same rules work on your own mod: `check` and `grade` take the policy too, and list what it refuses among the release gate's blockers.
+The same rules work on your own mod: `check` and `grade` take the policy too. `check` says `NOT ALLOWED` (exit 1) for what it refuses, and `grade` lists it among the release gate's blockers.
 
 ## Reading the game natively
 

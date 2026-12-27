@@ -1,4 +1,4 @@
-//! What of a sound event's settings is accounted for (M063, M064). `deep::sound_events` holds an event's volume, reach,
+//! What of a sound event's settings is accounted for (M063, M064, M182). `deep::sound_events` holds an event's volume, reach,
 //! base and length to Valve's. This holds every other key: the sounds it plays, by what is in them; the levels of its
 //! parts; when it starts, at what pitch, and how many of it may play. A key that is none of these is either known to
 //! hide nothing (`HARMLESS`, with the reason beside each group) or said to be unread (M144). So a key no one has
@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Told {
     pub less: Vec<String>,
     pub more: Vec<String>,
+    /// Cues that are heard much louder than Valve's: the event, and what of it.
+    pub loud: Vec<(String, String)>,
     /// Keys that differ and are not read, and sounds that can't be measured.
     pub unread: Vec<String>,
 }
@@ -122,8 +124,10 @@ fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 
 /// How the replaced events of a file compare with Valve's in every key `deep::sound_events` does not read. `mine` and
-/// `theirs` give an event of each side by name, `heard` what a sound of each side is measured to be (ours first).
-pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -> Option<Value>, theirs: &dyn Fn(&str) -> Option<Value>, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>) -> Told {
+/// `theirs` give an event of each side by name, `heard` what a sound of each side is measured to be (ours first), `changed`
+/// whether the mod ships a sound of its own at a path.
+#[allow(clippy::too_many_arguments)]
+pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -> Option<Value>, theirs: &dyn Fn(&str) -> Option<Value>, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>, shipped: &dyn Fn(&str) -> bool) -> Told {
     let mut out = Told::default();
     // the cues whose sounds are other ones now: the sounds they play, and what each played as Valve made it
     let mut played: BTreeMap<Vec<String>, (Vec<String>, Vec<(String, Vec<String>)>)> = BTreeMap::new();
@@ -135,6 +139,9 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
         let mut unread: Vec<&str> = Vec::new();
         let mut cues: BTreeSet<String> = BTreeSet::new();
         let (mut waits, mut pitches, mut limits) = (false, false, false);
+        // how much one level for an occasion (who hears it, how it is meant) adds to the event's own
+        let mut raised = 0f64;
+        let mut levels = keys.iter().any(|k| *k == "volume") || o.iter().any(|(k, x)| k.contains("vsnd_files") && crate::deep::vsnd_refs(x).iter().any(|p| shipped(p)));
         for k in keys {
             // a switch that keeps it from someone, and how far it carries, are held to Valve's by `deep::sound_events`
             let switch = |m: &BTreeMap<String, Value>| m.get(k).is_none_or(|x| x.as_bool().is_some() || matches!(x.as_f64(), Some(0.0 | 1.0)));
@@ -146,11 +153,16 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
             let named = |cue: &str| cue.is_empty() || [&o, &v].iter().any(|m| m.contains_key(&format!("vsnd_files_{cue}")));
             match kind(k) {
                 Kind::Plays(cue) if named(&cue) => {
+                    levels = true;
                     cues.insert(cue);
                 }
                 Kind::Plays(_) | Kind::Level => match (num(&o), num(&v)) {
                     (Some(a), Some(b)) if a < b - fp.sound_volume_slack_db => out.less.push(format!("{name}: {k} {a} dB, Valve's {b}")),
-                    (Some(a), Some(b)) if a > b + crate::mesh::rules::SOUND_LOUDER_SLACK_DB => out.more.push(format!("{name}: {k} {a} dB, Valve's {b}")),
+                    (Some(a), Some(b)) if a > b + crate::mesh::rules::SOUND_LOUDER_SLACK_DB => {
+                        levels = true;
+                        raised = raised.max(a - b);
+                        out.more.push(format!("{name}: {k} {a} dB, Valve's {b}"));
+                    }
                     (Some(_), Some(_)) => {}
                     _ => unread.push(k),
                 },
@@ -162,6 +174,15 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
         }
         for cue in &cues {
             sounds(name, cue, &o, &v, fp, heard, &mut out);
+        }
+        if levels {
+            let own = String::new();
+            for cue in cues.iter().chain((!cues.contains("")).then_some(&own)) {
+                if let Some(m) = louder(cue, &o, &v, raised, fp, heard) {
+                    out.loud.push((name.clone(), format!("{name}: {m}")));
+                    break;
+                }
+            }
         }
         if cues.contains("") {
             // a cue is the same one when the bytes it plays are, whatever they are called
@@ -237,6 +258,8 @@ struct Total {
     /// Its power on average over the sounds it picks from, and with the quietest of each part.
     mean: f64,
     least: f64,
+    /// Its power with the loudest of each part.
+    most: f64,
     /// The quietest sound of the loudest part.
     quietest: String,
     /// Of the parts that are heard beside the loudest: how long the longest lasts at the least, and is heard, whether it
@@ -250,12 +273,12 @@ struct Total {
 }
 
 fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>) -> Total {
-    // each part: its sounds, its level in dB on average, and at the least
-    let mut parts: Vec<(Vec<String>, f64, f64)> = Vec::new();
+    // each part: its sounds, its level in dB on average, at the least and at the most
+    let mut parts: Vec<(Vec<String>, f64, f64, f64)> = Vec::new();
     let mut part = |files: &str, offset: f64, low: f64, high: f64| {
         let list = m.get(files).map(crate::deep::vsnd_refs).unwrap_or_default();
         let level = get(m, "volume", 0.0) + offset;
-        parts.push((list, level + (low + high) / 2.0, level + low.min(high)));
+        parts.push((list, level + (low + high) / 2.0, level + low.min(high), level + low.max(high)));
     };
     if cue.is_empty() {
         let of = |t: &str| TRACK_LEVELS.map(|k| get(m, &format!("{t}{k}"), 0.0));
@@ -270,7 +293,7 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
     }
     let mut out = Total::default();
     let mut read: Vec<(f64, f64, String, Vec<Heard>)> = Vec::new();
-    for (list, mean, low) in parts {
+    for (list, mean, low, high) in parts {
         if list.len() > MOST {
             out.unread.push(format!("{} sounds are more than are measured", list.len()));
         }
@@ -287,6 +310,7 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
         let Some((name, quiet)) = all.iter().map(|(p, h)| (p.clone(), h.loud)).min_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
         let power = |db: f64| 10f64.powf(db / 10.0);
         let level = all.iter().map(|(_, h)| h.loud * h.loud).sum::<f64>() / all.len() as f64 * power(mean);
+        out.most += all.iter().map(|(_, h)| h.loud * h.loud).fold(0.0, f64::max) * power(high);
         read.push((level, quiet * quiet * power(low), name, all.into_iter().map(|x| x.1).collect()));
     }
     out.mean = read.iter().map(|x| x.0).sum();
@@ -301,6 +325,29 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
     out.loops = with.iter().any(|l| l.iter().all(|h| h.loops));
     out.begins = with.iter().map(|l| l.iter().map(|h| h.begins).fold(0.0, f64::max)).fold(f64::INFINITY, f64::min);
     out
+}
+
+/// Whether one cue of an event is heard past the limit over Valve's: its levels, its parts' and what is in its sounds,
+/// together, since each of them alone can stay under any limit. `raised` is what a level for an occasion adds.
+fn louder(cue: &str, o: &BTreeMap<String, Value>, v: &BTreeMap<String, Value>, raised: f64, fp: &FairPlay, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>) -> Option<String> {
+    let whose = if cue.is_empty() { String::new() } else { format!(" ({cue})") };
+    let (a, b) = (total(cue, o, true, heard), total(cue, v, false, heard));
+    // one that names no sound on either side is played with one the game picks, at its level all the same
+    if a.sounds.is_empty() != b.sounds.is_empty() || a.sounds.is_empty() && !cue.is_empty() {
+        return None;
+    }
+    let level = get(o, "volume", 0.0) - get(v, "volume", 0.0);
+    let silent = resource::sound::SILENCE.powi(2);
+    let by = if !a.unread.is_empty() || !b.unread.is_empty() || a.quietest.is_empty() || b.quietest.is_empty() {
+        // what can't be measured, or is in neither pak, is said elsewhere; the level it is played at is known all the same
+        level
+    } else if b.most <= silent {
+        return (a.most > silent).then(|| format!("it plays {}, and Valve's plays silence{whose}", a.sounds.first().map_or("a sound", String::as_str)));
+    } else {
+        let db = |x: f64, y: f64| 10.0 * (x.max(1e-12) / y.max(1e-12)).log10();
+        db(a.mean, b.mean).max(db(a.most, b.most))
+    } + raised;
+    (by > fp.sound_louder_db).then(|| format!("it is heard {by:.1} dB louder than Valve's{whose}"))
 }
 
 /// What one cue of an event plays on both sides, by what is in the sounds and at the levels the event plays them.

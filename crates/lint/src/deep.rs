@@ -416,12 +416,12 @@ pub fn stacks_swapped(ours: &Value, valve: &Value, events: &dyn Fn(&str) -> Opti
     Some(format!("{} sound event(s) of Valve's play through another sound stack: {first}{more}; whether they are as loud and carry as far is not known", moved.len()))
 }
 
-/// Compare a replaced sound-event file with Valve's. Returns (reduced cues, louder cues): the first at the fair-play
-/// limits in `fp` (M063), the second at the mix limits in `mesh::rules` (M064). `events` gives an event's definition
+/// Compare a replaced sound-event file with Valve's. Returns (reduced cues, louder cues, cues that carry too far): the first
+/// and the last at the fair-play limits in `fp` (M063, M182), the second at the mix limits in `mesh::rules` (M064). `events` gives an event's definition
 /// from the game's sound-event files, to read what a changed base really changes.
-pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, events: &dyn Fn(&str) -> Option<Value>) -> (Vec<String>, Vec<String>) {
+pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, events: &dyn Fn(&str) -> Option<Value>) -> (Vec<String>, Vec<String>, Vec<String>) {
     use crate::mesh::rules::SOUND_LOUDER_SLACK_DB;
-    let (mut less, mut more) = (Vec::new(), Vec::new());
+    let (mut less, mut more, mut far) = (Vec::new(), Vec::new(), Vec::new());
     for (name, ve) in valve.members() {
         let Some(oe) = ours.get(name) else {
             less.push(format!("{name}: event removed"));
@@ -488,6 +488,8 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, e
                 if let (true, Some(a), Some(b)) = (reach_is_ordered(k), num(oe, k), num(ve, k)) {
                     if a < b - 1e-3 {
                         less.push(format!("{name}: {k} {a}, Valve's {b}"));
+                    } else if a > if b < 0.0 { b + fp.sound_louder_db } else { b * fp.sound_reach_ratio + 1e-3 } {
+                        far.push(format!("{name}: it carries further ({k} {a}, Valve's {b})"));
                     } else if a > b + 1e-3 {
                         more.push(format!("{name}: {k} {a}, Valve's {b}"));
                     }
@@ -512,7 +514,7 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, e
             }
         }
     }
-    (less, more)
+    (less, more, far)
 }
 
 /// From a `.vsnd_c` CTRL block: duration in seconds and the envelope's peak (linear).

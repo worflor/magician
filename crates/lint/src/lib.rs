@@ -81,7 +81,7 @@ pub struct Rule {
 /// 10: M081 reads a colour by gradient, M082 the lights that state an intensity; M063 and M174 answer for every
 /// difference from Valve's, and a sound is judged by its samples (6965).
 /// 11: M181 holds a replaced clip's climb to the stock clip's.
-pub const JUDGEMENT: u32 = 11;
+pub const JUDGEMENT: u32 = 12;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -138,7 +138,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M063", name: "sound-cue-reduced", severity: Severity::Error,
         in_game: "A replaced sound event or file plays quieter, shorter, later, at another speed, over less distance, to fewer players, fewer at once, or not at all compared with Valve's, or many of Valve's cues become one and the same sound. An event is judged by the sounds it plays, measured from their samples, so sounds of the mod's own are fine where they are there, as loud and about as long. Every key of an event that isn't Valve's is measured, known to be harmless, or named as not checked (M144). Enemies rely on those cues: hiding them is a fair-play break. A changed base is read through the game's own base events: one Valve's base inherits from differs only by what lies between, and only a level or a reach there is a finding (louder is M064). A voice line (sounds/vo/), its file or its event, is not judged by its length: Valve's own voices fail that test against each other on 46% of shared lines (`magician corpus`)." },
     Rule { code: "M064", name: "sound-louder", severity: Severity::Warn,
-        in_game: "A replaced sound plays louder, longer or carries further than Valve's. Not an advantage, but it pushes the hero over the game's mix and masks other players' cues." },
+        in_game: "A replaced sound plays a little louder, longer or further than Valve's. It pushes the hero over the game's mix and masks other players' cues. Much louder or further is M182." },
     Rule { code: "M065", name: "sound-format-parity", severity: Severity::Info,
         in_game: "A replaced sound file has another sample rate or channel count than Valve's file at the same path (most of Valve's are mono, 44,100 Hz), said with both lengths and the pitch and volume the game's event plays it at. Heard in game on 6880, it plays right: a 48,000 Hz file and a stereo file play at their own speed and pitch, a stereo file through a hero's 3D event is placed and as loud as a mono one, and played flat (`play`) it keeps its channels apart. So it is a note, not a fault: a replacement that sounds sped up or quiet comes from its own content or its event (M063, M064), not its format. CSDK 13 resamples a 48,000 Hz WAV to 44,100 Hz when it compiles one." },
     Rule { code: "M072", name: "light-cookie-texture", severity: Severity::Error,
@@ -307,6 +307,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A sound stack of Valve's that the mod changes, drops or takes the name of. Every sound event runs through a stack, which sets how loud it is, how far it carries and who hears it, so one changed stack changes every sound that uses it, an enemy's included, and the sound events themselves say nothing of it (M063). Compared stack by stack with every stack Valve ships. A stack of the mod's own under a new name is nothing to say." },
     Rule { code: "M181", name: "clip-climb-lost", severity: Severity::Error,
         in_game: "A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more." },
+    Rule { code: "M182", name: "sound-cue-boosted", severity: Severity::Error,
+        in_game: "One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -1375,6 +1377,19 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
     };
     // which of the game's events play each sound file, read once and only for a replaced sound encoded unlike Valve's
     let players: std::cell::OnceCell<HashMap<String, Vec<(String, Option<f64>, Option<f64>)>>> = std::cell::OnceCell::new();
+    // the game's events that play each sound: name, pitch, volume
+    let played_index = || {
+        let mut m: HashMap<String, Vec<(String, Option<f64>, Option<f64>)>> = HashMap::new();
+        for (name, e) in all_events() {
+            for f in deep::vsnd_refs(e) {
+                m.entry(f).or_default().push((name.clone(), e.get("pitch").and_then(Value::as_f64), e.get("volume").and_then(Value::as_f64)));
+            }
+        }
+        m.values_mut().for_each(|v| v.sort_by(|a, b| a.0.cmp(&b.0)));
+        m
+    };
+    // the events the mod defines
+    let own_events: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
 
     // The model rules (contract and the mesh family) are the expensive part: each model's verdict is
     // computed (or read from the findings cache) up front, the models side by side, and the file loop below
@@ -1403,11 +1418,22 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         h
     };
     let sound_keys = |p: &str, kv: &Value, vk: &Value, out: &mut Vec<Finding>| {
+        let events = |n: &str| -> Option<Value> { all_events().get(n).cloned() };
+        if let Some(m) = deep::stacks_swapped(kv, vk, &events) {
+            out.push(finding("M144", Some(p), format!("{m} (M063)")));
+        }
         let theirs = |n: &str| -> Option<Value> { vk.get(n).cloned().or_else(|| all_events().get(n).cloned()) };
         let mine = |n: &str| -> Option<Value> { kv.get(n).cloned().or_else(|| all_events().get(n).cloned()) };
-        let told = soundkeys::compare(kv, vk, fp, &mine, &theirs, &heard);
+        let told = soundkeys::compare(kv, vk, fp, &mine, &theirs, &heard, &|q| by_path.contains_key(q));
+        let (less, more, far) = deep::sound_events(kv, vk, fp, &events);
+        less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
+        // what is too loud is said once
+        let said = |m: &String| told.loud.iter().any(|(name, _)| m.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with(':')));
+        more.into_iter().filter(|m| !said(m)).for_each(|m| out.push(finding("M064", Some(p), m)));
+        let more: Vec<String> = told.more.iter().filter(|m| !said(m)).cloned().collect();
+        told.loud.into_iter().map(|(_, m)| m).chain(far).for_each(|m| out.push(finding("M182", Some(p), m)));
         told.less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
-        told.more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
+        more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
         if let Some(first) = told.unread.first() {
             let more = if told.unread.len() > 1 { format!("; and {} more event(s)", told.unread.len() - 1) } else { String::new() };
             out.push(finding("M144", Some(p), format!("what a player hears of it is not known: {first}{more} (M063)")));
@@ -1586,13 +1612,6 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     }
                     continue;
                 };
-                let events = |n: &str| -> Option<Value> { all_events().get(n).cloned() };
-                if let Some(m) = deep::stacks_swapped(&kv, &vk, &events) {
-                    out.push(finding("M144", Some(p), format!("{m} (M063)")));
-                }
-                let (less, more) = deep::sound_events(&kv, &vk, fp, &events);
-                less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
-                more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
                 sound_keys(p, &kv, &vk, out);
             }
             // an event of Valve's that the mod defines in a file of its own takes its place, if the game loads the file
@@ -1601,13 +1620,6 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 let theirs: Vec<(String, Value)> = kv.members().iter().filter_map(|(n, _)| Some((n.clone(), all_events().get(n)?.clone()))).collect();
                 if !theirs.is_empty() {
                     let vk = Value::Object(theirs);
-                    let events = |n: &str| -> Option<Value> { all_events().get(n).cloned() };
-                    if let Some(m) = deep::stacks_swapped(&kv, &vk, &events) {
-                        out.push(finding("M144", Some(p), format!("{m} (M063)")));
-                    }
-                    let (less, more) = deep::sound_events(&kv, &vk, fp, &events);
-                    less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
-                    more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
                     sound_keys(p, &kv, &vk, out);
                 }
             }
@@ -1639,6 +1651,21 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 };
                 let voice = p.starts_with("sounds/vo/");
                 let (mut less, more) = deep::vsnd_compare(&kv, &vk, fp, voice);
+                // M182: an event of Valve's that the mod writes anew is measured with its sounds; any other plays them as it did
+                let as_valve_plays_it = || {
+                    let mine = own_events.get_or_init(|| input.files.iter().filter(|f| f.path.ends_with(".vsndevts_c")).filter_map(|f| data_of(&f.data)).flat_map(|kv| kv.members().iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()).collect());
+                    let index = players.get_or_init(played_index);
+                    index.get(p).is_none_or(|by| by.iter().any(|(name, ..)| !mine.contains(name)))
+                };
+                if let (Some(Ok(a)), Some(Ok(b))) = (heard(true, p), heard(false, p)) {
+                    let silent = resource::sound::SILENCE;
+                    let by = 20.0 * (a.loud.max(1e-9) / b.loud.max(1e-9)).log10();
+                    if b.peak <= silent && a.peak > silent && as_valve_plays_it() {
+                        out.push(finding("M182", Some(p), "it is a sound, and Valve's is silence".into()));
+                    } else if b.peak > silent && by > fp.sound_louder_db && as_valve_plays_it() {
+                        out.push(finding("M182", Some(p), format!("it is heard {by:.1} dB louder than Valve's")));
+                    }
+                }
                 match (heard(true, p), heard(false, p)) {
                     // the same thing is not said twice
                     (Some(Ok(a)), Some(Ok(b))) if less.is_empty() => less = deep::heard_compare(&a, &b, fp, voice),
@@ -1649,16 +1676,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
                 // M065: another sample rate or channel count than Valve's, said with how the game's events play it
                 if deep::vsnd_format(&kv).zip(deep::vsnd_format(&vk)).is_some_and(|(a, b)| a.0 != b.0 || a.1 != b.1) {
-                    let index = players.get_or_init(|| {
-                        let mut m: HashMap<String, Vec<(String, Option<f64>, Option<f64>)>> = HashMap::new();
-                        for (name, e) in all_events() {
-                            for f in deep::vsnd_refs(e) {
-                                m.entry(f).or_default().push((name.clone(), e.get("pitch").and_then(Value::as_f64), e.get("volume").and_then(Value::as_f64)));
-                            }
-                        }
-                        m.values_mut().for_each(|v| v.sort_by(|a, b| a.0.cmp(&b.0)));
-                        m
-                    });
+                    let index = players.get_or_init(played_index);
                     if let Some(m) = deep::vsnd_format_parity(&kv, &vk, index.get(p).map(Vec::as_slice).unwrap_or(&[])) {
                         out.push(finding("M065", Some(p), m));
                     }

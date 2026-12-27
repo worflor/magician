@@ -92,6 +92,8 @@ struct Compared {
     reads: Option<(String, String)>,
     /// What the fair-play rules make of it, in the default policy's limits.
     less: Vec<String>,
+    /// What of a sound is heard much louder or further.
+    louder: Vec<String>,
     unjudged: Vec<String>,
     /// A clip's bones that are held other than in Valve's: name, degrees, units.
     moved: Vec<(String, f64, f64)>,
@@ -145,7 +147,7 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
         l.side.pak.as_ref().and_then(|v| v.find(p).and_then(|e| v.read(e).ok())).or_else(|| if l.side.game { lint::Game::read(game, p) } else { None })
     };
     let fp = lint::policy::DEFAULT;
-    let (mut reads, mut less, mut unjudged, mut moved) = (None, Vec::new(), Vec::new(), Vec::new());
+    let (mut reads, mut less, mut louder, mut unjudged, mut moved) = (None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     match kind {
         "effect" => {
             let measure = |l: &Loaded, v: &Value| {
@@ -174,8 +176,9 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             // a base in another file is the same on both sides unless an event names another one
             let (mine, theirs) = (|n: &str| x.get(n).cloned(), |n: &str| y.get(n).cloned());
             let play = |ours: bool, p: &str| bytes(if ours { a } else { b }, p).map(|d| heard(&d));
-            let (quieter, _) = lint::deep::sound_events(&x, &y, &fp, &theirs);
-            let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play);
+            let (quieter, _, far) = lint::deep::sound_events(&x, &y, &fp, &theirs);
+            let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play, &|p| bytes(a, p) != bytes(b, p));
+            louder = told.loud.into_iter().map(|(_, m)| m).chain(far).collect();
             less = quieter.into_iter().chain(told.less).collect();
             unjudged = told.unread;
         }
@@ -222,7 +225,7 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
     if let Some((name, m, n)) = rest.filter(|(_, m, n)| m != n) {
         changes.list.push(Change { path: name.into(), ours: Some(format!("{} bytes", m.len())), valve: Some(format!("other ones, {} bytes", n.len())), art: false });
     }
-    Ok(Compared { path: a.path.clone(), kind, a: a.label.clone(), b: b.label.clone(), reads, less, unjudged, moved, changes })
+    Ok(Compared { path: a.path.clone(), kind, a: a.label.clone(), b: b.label.clone(), reads, less, louder, unjudged, moved, changes })
 }
 
 fn state(c: &Change) -> &'static str {
@@ -239,6 +242,7 @@ fn to_json(c: &Compared) -> String {
         o = o.str("a_shows", x).str("b_shows", y);
     }
     o.strs("shows_less", &c.less)
+        .strs("louder", &c.louder)
         .strs("not_judged", &c.unjudged)
         .int("differ", c.differ() as i64)
         .int("not_listed", c.changes.more as i64)
@@ -256,6 +260,9 @@ fn print(c: &Compared, verbose: bool) {
     }
     for l in &c.less {
         outln!("less\t{l}");
+    }
+    for l in &c.louder {
+        outln!("louder\t{l}");
     }
     for u in &c.unjudged {
         outln!("not judged\t{u}");

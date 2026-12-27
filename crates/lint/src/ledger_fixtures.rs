@@ -341,6 +341,45 @@ fn m063_every_key_of_a_sound_event_is_accounted_for() {
 }
 
 #[test]
+fn m182_a_sound_much_louder_or_further_than_valves() {
+    // Real case (6965): footsteps at `volume = 20` were allowed, with a warning nobody was shown
+    let run = |ours: Value, beside: &[(&str, Vec<u8>)]| heard(lash("volume_falloff_max = 1000.0"), ours, beside);
+    let with = |from: &str, to: &str| kv(&lash("volume_falloff_max = 1000.0").to_text().replacen(from, to, 1));
+    let loud = |f: &[Finding], why: &str| assert!(of(f, "M182").iter().any(|x| x.message.contains(why)) && of(f, "M064").is_empty(), "{why}: {f:?}");
+    assert!(with("volume = 0.0", "volume = 20.0").to_text().contains("20.0"));
+    loud(&run(with("volume = 0.0", "volume = 20.0"), &[]), "heard 20.0 dB louder");
+    loud(&run(with("volume_falloff_max = 1000.0", "volume_falloff_max = 5000.0"), &[]), "it carries further (volume_falloff_max 5000, Valve's 1000)");
+    // a little louder is the mix's business, and a reach's hair is nothing
+    let f = run(with("volume = 0.0", "volume = 3.0"), &[]);
+    assert!(of(&f, "M182").is_empty() && of(&f, "M064").len() == 1, "{f:?}");
+    // each part of it under the limit, and over it together: the level, a part's level, the samples
+    let three = with("volume = 0.0", "volume = 3.0 track_1.vsnd_track_vol_offset_db = 3.0");
+    assert!(of(&run(three.clone(), &[]), "M182").is_empty());
+    let f = run(three, &[(IMPACT, tone(2.0, 0.75, 0.0))]);
+    assert!(of(&f, "M182").len() == 1 && of(&f, "M182")[0].message.contains("9.5 dB louder"), "{f:?}");
+    // for one side only, and one of several
+    loud(&run(with("volume = 0.0", "volume = 0.0 volume_offset_opponent = 12.0"), &[]), "heard 12.0 dB louder");
+    let f = run(with("\"sounds/abilities/lash/impact.vsnd\"", "\"sounds/abilities/lash/impact.vsnd\", \"sounds/mine/a.vsnd\""), &[("sounds/mine/a.vsnd_c", tone(2.0, 1.0, 0.0))]);
+    assert!(of(&f, "M182").len() == 1, "{f:?}");
+}
+
+#[test]
+fn m182_a_louder_sound_under_valves_own_event() {
+    let run = |ours: f64, events: Option<Value>| {
+        let mut files = vec![(IMPACT, tone(2.0, ours, 0.0))];
+        files.extend(events.map(|e| (EVTS, data(e))));
+        judged(&[(IMPACT, tone(2.0, 0.2, 0.0)), (EVTS, data(lash("")))], &files, None)
+    };
+    assert!(of(&run(0.3, None), "M182").is_empty());
+    assert!(of(&run(0.8, None), "M182").iter().any(|x| x.message.contains("12.0 dB louder")));
+    // the mod turned the event down by as much, so what is heard is Valve's level
+    let down = kv(&lash("").to_text().replacen("volume = 0.0", "volume = -12.0", 1));
+    assert!(of(&run(0.8, Some(down)), "M182").is_empty());
+    let from_nothing = judged(&[(IMPACT, tone(2.0, 0.0, 0.0)), (EVTS, data(lash("")))], &[(IMPACT, tone(2.0, 0.5, 0.0))], None);
+    assert!(of(&from_nothing, "M182").iter().any(|x| x.message.contains("Valve's is silence")), "{from_nothing:?}");
+}
+
+#[test]
 fn m063_swapped_sounds_are_judged_by_what_is_in_them() {
     let swap = |files: &str| kv(&lash("").to_text().replace("\"sounds/abilities/lash/impact.vsnd\"", files));
     const MINE: &str = "sounds/mine/impact.vsnd_c";

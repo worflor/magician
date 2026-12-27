@@ -254,6 +254,12 @@ impl Vpk {
         PathBuf::from(format!("{base}_{index:03}.vpk"))
     }
 
+    /// Every file the pak's bytes are in: this one, then the numbered parts its entries name, whether they are there or not.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let parts: std::collections::BTreeSet<u16> = self.entries.iter().filter(|e| !e.is_inline() && e.length > 0).map(|e| e.archive_index).collect();
+        std::iter::once(self.dir_path.clone()).chain(parts.into_iter().map(|i| self.chunk_path(i))).collect()
+    }
+
     /// The file an entry's bytes are in: this one, or the numbered part beside it. A part that is not there is named,
     /// since the system's own words ("cannot find the file") leave a reader looking for the pak.
     fn part(&self, e: &Entry) -> Result<File> {

@@ -92,12 +92,20 @@ fn rel_to(dir: &Path, pak: &Path) -> String {
     }
 }
 
-/// A pak's data chunk (`pak01_000.vpk` beside `pak01_dir.vpk`): part of that pak, never a pak of its own.
+/// A pak's data chunk (`pak01_000.vpk` beside `pak01_dir.vpk`, in the same folder): part of that pak, never a pak of its
+/// own. One that begins as a pak does is a pak, whatever it is called.
 pub(crate) fn is_chunk(p: &Path, all: &[PathBuf]) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let Some(stem) = n.strip_suffix(".vpk") else { return false };
     let Some((head, num)) = stem.rsplit_once('_') else { return false };
-    num.len() == 3 && num.chars().all(|c| c.is_ascii_digit()) && all.iter().any(|o| o.file_name().is_some_and(|m| m.to_string_lossy().to_ascii_lowercase() == format!("{head}_dir.vpk")))
+    let whole = || {
+        let mut first = [0u8; 4];
+        std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut first)).is_ok() && first == [0x34, 0x12, 0xAA, 0x55]
+    };
+    num.len() == 3
+        && num.chars().all(|c| c.is_ascii_digit())
+        && all.iter().any(|o| o.parent() == p.parent() && o.file_name().is_some_and(|m| m.to_string_lossy().to_ascii_lowercase() == format!("{head}_dir.vpk")))
+        && !whole()
 }
 
 /// Every `.vpk` in `dir` that is a pak (not a chunk of one), sorted.

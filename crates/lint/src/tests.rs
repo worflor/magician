@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -1029,12 +1029,12 @@ fn m063_reads_only_the_keys_that_set_how_far_a_sound_carries() {
     // and how far a limiter counts instances name a distance but are not reach: changing or adding them hides no cue.
     let valve = kv("{ Lash.Cast = { volume = 0.0 mono_downmix_min_distance = 400.0 distance_lpf_on = 1.0 limiter_global_event_distance_max = 2000.0 volume_falloff_max = 3000.0 } }");
     let ours = kv("{ Lash.Cast = { volume = 0.0 mono_downmix_min_distance = 100.0 mono_downmix_max_distance = 300.0 distance_lpf_on = 0.0 limiter_global_event_distance_max = 500.0 volume_falloff_max = 3000.0 } }");
-    let (less, _) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
     assert!(less.is_empty(), "{less:?}");
     // the true catches still fire: a shorter falloff, a cut-off added, a falloff curve dropped, occlusion sooner
     let valve = kv("{ Lash.Cast = { volume = 0.0 volume_falloff_max = 3000.0 volume_falloff_curve_db = [ 0.0, -6.0 ] occlusion_radius = 40.0 } }");
     let ours = kv("{ Lash.Cast = { volume = 0.0 volume_falloff_max = 1500.0 cull_at_distance = 1000.0 occlusion_radius = 10.0 } }");
-    let (less, _) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
     for want in ["volume_falloff_max 1500", "cull_at_distance added", "volume_falloff_curve_db removed", "occlusion_radius 10"] {
         assert!(less.iter().any(|l| l.contains(want)), "{want}: {less:?}");
     }
@@ -1047,7 +1047,7 @@ fn m063_a_voice_lines_event_is_not_judged_by_its_length() {
     // so neither is its event; a shorter ability sound still is.
     let valve = kv(r#"{ Atlas.Kill = { vsnd_files = [ "sounds/vo/atlas/atlas_kill_01.vsnd" ] vsnd_duration = 2.28 } Atlas.Cast = { vsnd_files = "sounds/abilities/atlas/cast.vsnd" vsnd_duration = 1.0 } }"#);
     let ours = kv(r#"{ Atlas.Kill = { vsnd_files = [ "sounds/vo/atlas/atlas_kill_01.vsnd" ] vsnd_duration = 1.95 } Atlas.Cast = { vsnd_files = "sounds/abilities/atlas/cast.vsnd" vsnd_duration = 0.5 } }"#);
-    let (less, _) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
     assert_eq!(less, vec!["Atlas.Cast: plays 0.50 s, Valve's 1.00 s".to_string()]);
 }
 

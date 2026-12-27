@@ -97,14 +97,14 @@ impl Applicable {
     /// From the paths a mod ships (less the ones byte-identical to Valve's) and whether Valve has a file at a path.
     pub fn of<'a>(paths: impl IntoIterator<Item = &'a str> + Clone, valves: impl Fn(&str) -> bool) -> Applicable {
         let replaced = |ext: &str| paths.clone().into_iter().any(|p| p.ends_with(ext) && valves(p));
-        let ships = files::shipped(paths.clone());
+        let ships = files::shipped(paths.clone(), &valves);
         let any = |kind: Kind| ships.iter().any(|s| s.kind == kind);
         let effects = paths.clone().into_iter().any(|p| p.ends_with(".vpcf_c"));
         Applicable {
             models: replaced(".vmdl_c"),
             particles: replaced(".vpcf_c"),
             sounds: replaced(".vsndevts_c") || replaced(".vsnd_c"),
-            materials: any(Kind::Materials),
+            materials: paths.clone().into_iter().any(|p| p.ends_with(".vmat_c")),
             effects,
             stacks: any(Kind::Stacks),
             data: lint::DATA_EXTS.iter().any(|e| replaced(&format!(".{e}"))),
@@ -128,7 +128,7 @@ impl Applicable {
             out.push(("M180", false));
         }
         if self.sounds {
-            out.push(("M063", false));
+            out.extend([("M063", false), ("M182", false)]);
         }
         if self.materials {
             out.push(("M175", false));
@@ -272,6 +272,8 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M063" if message.starts_with("envelope peak ") => one("db_under_valves_peak", after(message, "envelope peak ").map(|x| -x), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
         "M081" if message.starts_with("colour x alpha") => one("times_valves_glow", times(after(message, "overbright "), valves), f.particle_energy_ratio, "fair_play.particle_energy_ratio"),
         "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
+        "M182" if message.contains("it is heard ") => one("db_louder", after(message, "it is heard "), f.sound_louder_db, "fair_play.sound_louder_db"),
+        "M182" if message.contains("it carries further") => one("times_as_far", times(before(message, ", Valve's "), valves.or(Some(0.0))), f.sound_reach_ratio, "fair_play.sound_reach_ratio"),
         "M082" if message.contains(" lumens, ") => one("times_valves_lumens", times(before(message, " lumens, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
         "M082" if message.contains(" intensity, ") => one("times_valves_intensity", times(before(message, " intensity, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
         "M082" if message.contains("x the luminous output") => one("times_valves_light", before(message, "x the luminous output"), f.light_output_ratio, "fair_play.light_output_ratio"),
@@ -414,7 +416,7 @@ mod tests {
     fn nothing_found_on_a_deep_run_is_a_pass_naming_the_checks_that_ran() {
         let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true, materials: true, effects: true, stacks: true, data: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Pass);
-        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180"]);
+        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180", "M182"]);
         assert_eq!(r.state.mark(), Some("ranked-safe"));
     }
 

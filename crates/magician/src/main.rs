@@ -1794,9 +1794,25 @@ fn own_word(args: &[String], policy: &grade::Policy) -> bool {
     policy.accept.own_word && !args.iter().any(|a| a == "--no-mod-allow")
 }
 
+/// What the policy's `[accept]` says against these paks as one mod, worded as the release gate words it. For a mod with a
+/// hero the grade asks it; this asks it of one that has none.
+fn house_rules(paks: &[PathBuf], findings: &[lint::Finding], policy: &grade::Policy, args: &[String]) -> Result<Vec<String>, Stop> {
+    if !policy.overrides().iter().any(|k| k.starts_with("accept.")) {
+        return Ok(Vec::new());
+    }
+    let base = load_base(args)?;
+    let files = resources::View::open(paks)?.files;
+    let same: std::collections::HashSet<String> = valves_own(&files, &base).into_iter().collect();
+    let changed: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !same.contains(*p)).collect();
+    let replaced: Vec<&str> = changed.iter().copied().filter(|p| base.contains(p)).collect();
+    let heroes = heroes::Heroes::from_game(&game_dir(args)?).map(|t| judgecmd::touched(&t, &replaced)).unwrap_or_default();
+    let refusals = grade::accept::refusals(&grade::accept::Mod { paths: &changed, replaced: &replaced, heroes: &heroes, bytes: pak_bytes(paks), findings }, policy);
+    Ok(refusals.iter().map(|r| format!("house rules: {} ({}, {})", r.why, r.key, r.set_by)).collect())
+}
+
 /// The files that are byte for byte Valve's at the same path: they change nothing.
 fn valves_own(files: &[ModFile], base: &Baseline) -> Vec<String> {
-    files.iter().filter(|f| base.get(&f.path).is_some_and(|b| b.crc == f.stored_crc && b.size == f.data.len() as u64)).map(|f| f.path.clone()).collect()
+    files.iter().filter(|f| base.get(&f.path).is_some_and(|b| b.size == f.data.len() as u64 && b.crc == vpk::crc32(&f.data))).map(|f| f.path.clone()).collect()
 }
 
 /// What a mod ships that changes something, by kind: what fair play has rules for, and what it has none for.
@@ -2057,6 +2073,9 @@ fn cmd_lint(args: &[String]) -> R {
     let p = positional(args);
     if p.is_empty() {
         return Err("lint <mod.vpk>...".into());
+    }
+    if load_policy(args)?.overrides().iter().any(|k| k.starts_with("accept.")) {
+        errln!("magician: note: lint asks its rules about files; what the policy's [accept] says of a whole mod is asked by `magician judge`, `check` and `grade`");
     }
     print_lint(&lint_group(&p.iter().map(PathBuf::from).collect::<Vec<_>>(), args)?)
 }
@@ -2757,7 +2776,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     let replaced: Vec<&str> = changed.iter().copied().filter(|p| base.contains(p)).collect();
     let touched = heroes::Heroes::from_game(&game).map(|t| judgecmd::touched(&t, &replaced)).unwrap_or_default();
     let bytes = pak_bytes(&paks);
-    let refusals = grade::accept::refusals(&grade::accept::Mod { paths: &changed, heroes: &touched, bytes, findings: &kept }, &policy);
+    let refusals = grade::accept::refusals(&grade::accept::Mod { paths: &changed, replaced: &replaced, heroes: &touched, bytes, findings: &kept }, &policy);
 
     let facts = grade::ModFacts {
         model_anim_changed: model_anim_changed(&files, args).unwrap_or(false),

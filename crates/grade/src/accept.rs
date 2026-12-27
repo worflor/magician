@@ -28,6 +28,8 @@ pub struct Touched {
 /// What of a mod the rules are asked about.
 pub struct Mod<'a> {
     pub paths: &'a [&'a str],
+    /// Those of them the game has a file at.
+    pub replaced: &'a [&'a str],
     /// Every hero it changes, each by the words a policy may name it with (its name, its key) and one of its files.
     /// Empty when no file is a hero's.
     pub heroes: &'a [Touched],
@@ -69,7 +71,8 @@ pub fn refusals(m: &Mod, p: &Policy) -> Vec<Refusal> {
     let set_by = |key: &str| p.set_by.get(key).cloned().unwrap_or_else(|| "default".into());
     let mut out = Vec::new();
     let mut refuse = |key: &'static str, path: Option<String>, rule: Option<&'static str>, why: String| out.push(Refusal { key, set_by: set_by(key), path, why, rule });
-    for s in shipped(m.paths.iter().copied()) {
+    let replaced: std::collections::HashSet<&str> = m.replaced.iter().copied().collect();
+    for s in shipped(m.paths.iter().copied(), |p| replaced.contains(p)) {
         if !p.accept.files.iter().any(|k| Kind::parse(k) == Some(s.kind)) {
             refuse("accept.files", Some(s.example.clone()), None, format!("ships {}, and the kinds taken are {}", s.says(), p.accept.files.join(", ")));
         }
@@ -106,20 +109,20 @@ mod tests {
     use super::*;
 
     fn ask(policy: &str, paths: &[&str], heroes: &[Touched], bytes: u64) -> Vec<Refusal> {
-        refusals(&Mod { paths, heroes, bytes, findings: &[] }, &crate::policy::parse(policy, "cup.toml").unwrap())
+        refusals(&Mod { paths, replaced: paths, heroes, bytes, findings: &[] }, &crate::policy::parse(policy, "cup.toml").unwrap())
     }
 
     #[test]
     fn with_no_rules_everything_is_taken() {
-        assert!(refusals(&Mod { paths: &["cfg/a.cfg", "models/a.vmdl_c"], heroes: &[], bytes: 1 << 40, findings: &[] }, &Policy::default()).is_empty());
+        assert!(refusals(&Mod { paths: &["cfg/a.cfg", "models/a.vmdl_c"], replaced: &[], heroes: &[], bytes: 1 << 40, findings: &[] }, &Policy::default()).is_empty());
     }
 
     #[test]
     fn each_refusal_names_the_file_and_the_line_of_the_rule() {
-        let r = ask("[accept]\nfiles = [\"materials\", \"textures\"]\n", &["materials/a.vmat_c", "models/b.vmdl_c", "models/a.vmdl_c"], &[], 0);
+        let r = ask("[accept]\nfiles = [\"materials\", \"textures\"]\n", &["materials/particle/a.vmat_c", "models/heroes/b.vmdl_c", "models/heroes/a.vmdl_c"], &[], 0);
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].key, r[0].set_by.as_str(), r[0].path.as_deref()), ("accept.files", "cup.toml line 2", Some("models/a.vmdl_c")));
-        assert_eq!(r[0].why, "ships models (models/a.vmdl_c and 1 more), and the kinds taken are materials, textures");
+        assert_eq!((r[0].key, r[0].set_by.as_str(), r[0].path.as_deref()), ("accept.files", "cup.toml line 2", Some("models/heroes/a.vmdl_c")));
+        assert_eq!(r[0].why, "ships models (models/heroes/a.vmdl_c and 1 more), and the kinds taken are materials, textures");
         let r = ask("[accept]\nnot_paths = [\"sounds/vo/\", \"*/banner_*.vtex_c\"]\n", &["Sounds/VO/lash/a.vsnd_c", "panorama/banner_x.vtex_c", "panorama/x.vtex_c"], &[], 0);
         assert_eq!(r.iter().map(|x| x.path.as_deref().unwrap()).collect::<Vec<_>>(), vec!["Sounds/VO/lash/a.vsnd_c", "panorama/banner_x.vtex_c"]);
         // however the folder was typed, it is the folder
