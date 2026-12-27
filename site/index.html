@@ -391,7 +391,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
           <p class="needs">Drag to turn him, tap to fire one of your own.</p>
           <div class="said" id="said" aria-live="polite"><p>The copy with the oversized head, in the words of <code>magician headless check</code>:</p><pre>hitboxes MOVED at 17 of 17 moments, with the mod's own animations left out:
 rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit nearer or further, furthest by 10.7 units of 6668 rays</pre></div>
-          <p class="note">Recorded from the game's server on build 6965, 16 scans a second. The server has no window, which is what headless means, and runs on Windows, and on Linux through Wine. It has no textures, effects or sound, so Magician looks at those in the real game.</p>
+          <p class="note">Recorded from the game's server on build 6965, 16 scans a second. The server has no window, which is what headless means, and runs on Windows, and on Linux through Wine. It has no textures, effects or sound, so Magician looks at those in the real game.<span data-soon> It's in the source now, and in the next download.</span></p>
         </details>
       </div>
       <figure>
@@ -464,7 +464,7 @@ maid_lash: RE-PROVE (last proven on 6861)
     <div>
       <h2>If you run an event</h2>
       <p>Put everybody's downloads in one folder and each gets an answer, with <strong>a reason you can read out</strong> to the player who sent it.</p>
-      <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.</p>
+      <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.<span data-soon> It's in the source now, and in the next download.</span></p>
       <p>These are my skins, and two hats I made up to sneak something in. The strictest outline setting fails two of mine: a bare chest covers less than a coat did.<span class="needs"> Change a rule.</span></p>
       <div class="needs rules-of" id="asks">
         <div class="ask"><label for="keeps">At least <output for="keeps">97%</output> of <span class="game">Valve's</span> outline has to stay</label>
@@ -2024,6 +2024,8 @@ github('releases/latest').then(r => {
   const file = os && r.files.find(f => f[0].includes(os[0])), v = r.tag.replace(/^v/, ''), when = ago(r.date);
   if (file) { const a = $('#get'); a.href = file[1]; text(a, `Download ${v} for ${os[1]}`); }
   text($('#fresh'), `${file ? (file[2] / 1e6).toFixed(1) + ' MB, released' : v + ' was released'}${when ? ' ' + when : ''}. Free and MIT licensed.`);
+  // what the page shows that 0.10.1 doesn't have yet
+  if (v !== '0.10.1') document.querySelectorAll('[data-soon]').forEach(s => s.remove());
 }).catch(() => {});
 near($('footer'), () => github('commits?per_page=1').then(c => {
   const p = $('#last'), a = document.createElement('a'), when = ago(c.date);

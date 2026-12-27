@@ -150,6 +150,8 @@ magician policy --template > cup.toml        # every rule you can set, explained
 magician judge entries --policy cup.toml --csv answers.csv
 ```
 
+Like the headless server, `magician judge` is in the source here and comes with the next release.
+
 Each one is allowed, not allowed or undecided, with the rule, the file, the number and the limit, so you can tell the player exactly why. The rules are yours: which heroes, which kinds of file, how much of the silhouette has to stay. A mod can't vouch for itself. One that shows through walls, or shrinks an effect people need to see, is refused. One that hides a config or a script is undecided until you say otherwise, with the file named, and so is anything else no fair-play rule can read. That's never a pass. The answer carries the hash of every pak, so you can check that the skin on the day is the skin you approved.
 
 [Judging other people's mods](docs/reference/judging.md#judging-other-peoples-mods) has the whole of it.
