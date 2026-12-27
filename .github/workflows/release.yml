@@ -17,6 +17,12 @@ jobs:
       MAGICIAN_THREADS: "2"
     steps:
       - uses: actions/checkout@v7
+      - name: What builds the Windows half of the headless server on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
       - name: Build the release files
         shell: pwsh
         run: ./tools/make-release.ps1 -Out dist -Tag "${{ github.ref_name }}"

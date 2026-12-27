@@ -11,11 +11,13 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
   game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the
   game runs with it, never how it looks. A script waits for, watches and marks things tick by tick, with every entity
-  and field by its own name, and runs faster than real time. Windows only
+  and field by its own name, and runs faster than real time. On Linux
+  it runs under Wine, with no display and no Steam
   ([docs/reference/headless.md](docs/reference/headless.md)).
 - **New: `magician headless check`, a mod against the game's own server.** The hero shoots, reloads, swings, jumps and uses
   each ability, with the mod and without, and the check says whether the mod loads, which console errors are new and
-  whether any action moved by so much as a tick. From half a minute to a few minutes, with no game running.
+  whether any action moved by so much as a tick. From half a minute to a few minutes, with no game running. The game's
+  own scene is kept, so the next mod of that hero needs only its own.
 - **`headless check` compares hitboxes.** The first hero is shot at with rays through the server's own physics, at rest
   and during each action. A hitbox a mod's model adds, loses, resizes or moves fails the check; what the mod's own
   animations move is told and not judged. Scripts can cast rays too (`@ray`, `@scan`).

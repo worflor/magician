@@ -5,8 +5,7 @@
 //! in one job, so the server ends with it however it ends, and what it leaves on the disk is cleared by the next
 //! headless command. `up` is a `run` with no window that stays; `send`, `status` and `down` talk to it through files.
 //! `check` is two runs of one script, with a mod's paks and without, and what the mod changed (`headlesscheck`).
-// Where there is no server to run (Linux), only the refusals and the file side of this are reached.
-#![cfg_attr(not(windows), allow(dead_code))]
+//! What Windows and Linux do differently is in `headlessos`.
 
 use crate::cli::Stop;
 use crate::{flag, positional, R};
@@ -16,6 +15,8 @@ use std::process::ExitCode;
 
 /// How many runs' logs are kept.
 const KEEP_RUNS: usize = 10;
+/// How many of the game's own scenes are kept, one a hero and build (about 3 MB each).
+const KEEP_STOCK: usize = 24;
 
 pub fn cmd_headless(args: &[String]) -> R {
     let rest = args.get(1..).unwrap_or(&[]);
@@ -156,54 +157,32 @@ fn down(args: &[String], root: &Path) -> R {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(not(windows))]
-const NEEDS_WINDOWS: &str = "the headless server runs on Windows only: it starts the game's Windows server in a process of its own, and under Wine or Proton that is not done yet";
-#[cfg(not(windows))]
-fn run(_: &[String], _: &Path) -> R {
-    Err(Stop::Refused(NEEDS_WINDOWS.into()))
-}
-#[cfg(not(windows))]
-fn up(_: &[String], _: &Path) -> R {
-    Err(Stop::Refused(NEEDS_WINDOWS.into()))
-}
-#[cfg(not(windows))]
-fn check(_: &[String], _: &Path) -> R {
-    Err(Stop::Refused(NEEDS_WINDOWS.into()))
+/// The server's process on Windows: everything after this is `headless::host`.
+#[cfg(windows)]
+pub fn host(config: &str) -> ExitCode {
+    match headless::host::run(Path::new(config)) {
+        Ok(c) => ExitCode::from(c.clamp(0, 255) as u8),
+        Err(e) => {
+            errln!("magician-headless: {e}");
+            ExitCode::from(headless::launch::NOT_STARTED)
+        }
+    }
 }
 #[cfg(not(windows))]
 pub fn host(_: &str) -> ExitCode {
+    errln!("magician: a headless server is a Windows program; here `magician headless` starts it under Wine");
     ExitCode::from(crate::cli::REFUSED)
 }
 
-#[cfg(windows)]
-pub use here::host;
-#[cfg(windows)]
 use here::{check, run, up};
 
-#[cfg(windows)]
 mod here {
     use super::*;
+    use crate::headlessos as os;
     use headless::driver::Lines;
-    use headless::{host, win};
-    use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use headless::launch::{self, Config, Tail};
+    use std::process::{Child, Stdio};
     use std::time::{Duration, Instant};
-
-    /// The hidden first argument that makes this program the server (`HOST_EXE` in a seat's folder).
-    pub const HOST: &str = "--headless-host";
-    /// The host could not start the engine; its reason is the console file's last line.
-    const NOT_STARTED: i32 = 70;
-
-    /// The server's process: everything after this is `headless::host`.
-    pub fn host(config: &str) -> ExitCode {
-        match host::run(Path::new(config)) {
-            Ok(c) => ExitCode::from(c.clamp(0, 255) as u8),
-            Err(e) => {
-                errln!("magician-headless: {e}");
-                ExitCode::from(NOT_STARTED as u8)
-            }
-        }
-    }
 
     /// The options of a run, as given to `run` or `up`.
     struct Plan {
@@ -352,13 +331,13 @@ mod here {
         let stock = std::fs::read_to_string(p.game.join("citadel").join("gameinfo.gi")).map_err(|e| Stop::Usage(format!("gameinfo.gi: {e}")))?;
         let gi = seat::gameinfo(&stock).map_err(Stop::Broken)?;
         let gi = crate::install::add_addons_search_path(&gi).map_err(Stop::Broken)?.unwrap_or(gi);
-        let exe = std::env::current_exe().map_err(|e| Stop::Broken(e.to_string()))?;
-        // before the server exists: it is born into this process's job and ends with it
-        let _leash = win::Leash::on_this_process().map_err(|e| Stop::Broken(format!("could not tie the server to this process, so none is started: {e}")))?;
+        let exe = os::host()?;
+        // before the server exists: it ends with this process, however this one ends
+        let system = os::System::ready()?;
         s.build(&seat::Recipe { game: &p.game, exe: &exe, steam, paks: &p.paks, gameinfo: &gi }).map_err(Stop::Broken)?;
         let state = |t: &str| std::fs::write(p.out.join(STATE), format!("{t}\n"));
         let config = p.out.join("host.txt");
-        let c = host::Config { run: p.out.clone(), realtime: p.realtime, engine: host::engine_args(s.port(), &p.map, &p.extra) };
+        let c = Config { run: system.path(&p.out), realtime: p.realtime, engine: launch::engine_args(s.port(), &p.map, &p.extra) };
         let console = p.out.join(CONSOLE);
         let broken = |e: std::io::Error| Stop::Broken(e.to_string());
         std::fs::write(&config, c.text()).map_err(broken)?;
@@ -366,21 +345,19 @@ mod here {
         state("starting").map_err(broken)?;
         let log = std::fs::File::create(&console).map_err(broken)?;
         let begun = Instant::now();
-        let mut child = Command::new(s.host())
-            .arg(HOST)
-            .arg(&config)
+        let mut child = system
+            .server(&s.host(), &config)
             .current_dir(s.bin())
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(broken)?)
             .stderr(log)
-            .creation_flags(win::CREATE_NO_WINDOW | win::BELOW_NORMAL_PRIORITY)
             .spawn()
             .map_err(|e| Stop::Broken(format!("the server's process: {e}")))?;
         let end = |child: &mut Child| {
             let _ = child.kill();
             let _ = child.wait();
         };
-        let mut tail = host::Tail::new(console);
+        let mut tail = Tail::new(console);
         let mut startup = None;
         let mut asked = false;
         let mut last_look = Instant::now();
@@ -488,9 +465,16 @@ mod here {
         };
         let (own, with) = (plan(Vec::new(), "game")?, plan(paks.clone(), "mod")?);
         let t0 = Instant::now();
-        // both at once when there is room, which also gives them the same machine to run on
         sweep(root);
-        let (a, b) = if seat::taken(root).len() + 2 <= own.max {
+        // The game plays its own scene the same every time, so one of a hero does for every mod of that hero's. When a mod
+        // differs from it the game plays again (below), so an odd one kept here can't fail a mod.
+        let kept = root.join("stock").join(stock_key(&own));
+        let had_kept = !args.iter().any(|a| a == "--fresh") && take_stock(&kept, &own.out);
+        let (a, b) = if had_kept {
+            let a = Outcome { seat: 0, out: own.out.clone(), startup: None, wall: 0.0, made: (0, 0, 0), trouble: None };
+            (Ok(a), supervise(&with, root))
+        } else if seat::taken(root).len() + 2 <= own.max {
+            // both at once when there is room, which also gives them the same machine to run on
             std::thread::scope(|s| {
                 let other = s.spawn(|| supervise(&with, root));
                 (supervise(&own, root), other.join().unwrap_or_else(|_| Err(Stop::Broken("the mod's run stopped unexpectedly".into()))))
@@ -507,12 +491,19 @@ mod here {
         if hook != "ok" {
             return Err(Stop::Broken(format!("this build's update loop isn't hooked ({hook}), so what the heroes do can't be read; `magician headless run --pak ...` still says whether the server starts with the mod")));
         }
+        if !had_kept {
+            keep_stock(&own.out, &kept);
+        }
         let (ra, rb) = (hc::read(&text(&a, headless::TICKS))?, hc::read(&text(&b, headless::TICKS))?);
+        let mut files = Vec::new();
+        for p in &paks {
+            files.extend(vpk::Vpk::open(p).map_err(|e| Stop::Broken(format!("{}: {e}", p.display())))?.entries.into_iter().map(|e| e.path));
+        }
+        let ships = hc::ships(files.iter().map(String::as_str));
         let mut had = text(&a, CONSOLE);
-        let mut new = hc::new_complaints(&had, &text(&b, CONSOLE));
+        let mut new = hc::new_complaints(&had, &text(&b, CONSOLE), &ships);
         let mut beside = hc::compare(&ra, &rb);
         let mut shots = hit::moments(&ra.shots, &rb.shots);
-        // before anything is called the mod's, the game plays its own scene again: what it doesn't repeat is chance
         let strange = !new.is_empty() || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1) || shots.iter().any(|m| m.found.any());
         // A mod with animations of its own moves its boxes with them, under the same clip numbers as the game's. What
         // its model does by itself is seen with those clips left out: the game's own play on the mod's hero.
@@ -538,7 +529,7 @@ mod here {
         let mut again_shots = None;
         if let Some(c) = again.transpose()?.filter(|c| c.trouble.is_none()) {
             had += &text(&c, CONSOLE);
-            new = hc::new_complaints(&had, &text(&b, CONSOLE));
+            new = hc::new_complaints(&had, &text(&b, CONSOLE), &ships);
             let record = hc::read(&text(&c, headless::TICKS))?;
             hc::settle(&mut beside, &hc::compare(&ra, &record));
             hit::settle(&mut shots, &hit::moments(&ra.shots, &record.shots));
@@ -569,7 +560,7 @@ mod here {
         let moved = if separable && !animated { 0 } else { shots.iter().filter(|m| m.changed()).count() };
         let ok = b.trouble.is_none() && new.is_empty() && model.is_none() && graph.is_none() && changed == 0 && moved == 0;
 
-        say!("{name} on build {}: {} on {}, {} ticks with the mod and without, in {:.1} s", own.build, hero.label(), own.map, ra.ticks, t0.elapsed().as_secs_f64());
+        say!("{name} on build {}: {} on {}, {} ticks with the mod and without, in {:.1} s{}", own.build, hero.label(), own.map, ra.ticks, t0.elapsed().as_secs_f64(), if had_kept { " (the game's own scene is a kept one; --fresh plays it anew)" } else { "" });
         match &b.trouble {
             Some(t) => say!("  loads      NO: {t}"),
             None => say!("  loads      yes"),
@@ -623,9 +614,51 @@ mod here {
             let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
             let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).build());
             let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
-            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).str("run", &out.to_string_lossy()).build());
+            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
         }
         Ok(ExitCode::from(if ok { 0 } else { crate::cli::BROKEN }))
+    }
+
+    /// The files of a run that a later check reads.
+    pub(super) const RECORD: [&str; 3] = [CONSOLE, headless::TICKS, headless::HOOK];
+
+    /// What a scene of the game's own depends on: the build, its files, what is played, and this program, which plays it.
+    fn stock_key(p: &Plan) -> String {
+        let stamp = |f: PathBuf| {
+            let m = std::fs::metadata(&f).ok();
+            let when = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            format!("{} {} {when}\n", f.display(), m.map_or(0, |m| m.len()))
+        };
+        let mut h = grade::sha256::Sha256::new();
+        h.update(format!("{} {} {}\n", p.build, p.map, p.realtime).as_bytes());
+        let files = [p.game.join("citadel/pak01_dir.vpk"), p.game.join("citadel/gameinfo.gi"), p.game.join("citadel/bin/win64/server.dll"), p.game.join("bin/win64/engine2.dll")];
+        for f in files.into_iter().chain(std::env::current_exe().ok()).chain(os::host().ok()) {
+            h.update(stamp(f).as_bytes());
+        }
+        for l in p.extra.iter().chain(&p.commands) {
+            h.update(l.as_bytes());
+            h.update(b"\n");
+        }
+        h.hex()[..32].to_string()
+    }
+
+    /// Put a kept scene where this run's would be. `false` when there is none whole.
+    pub(super) fn take_stock(kept: &Path, to: &Path) -> bool {
+        std::fs::create_dir_all(to).is_ok() && RECORD.iter().all(|f| std::fs::copy(kept.join(f), to.join(f)).is_ok())
+    }
+
+    /// Keep a scene for the next check of this hero. Failing to is no fault of the mod's.
+    pub(super) fn keep_stock(from: &Path, kept: &Path) {
+        let Some(all) = kept.parent() else { return };
+        // made whole beside its place, so that a check at the same time never reads half of one
+        let made = all.join(format!(".making-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&made);
+        if std::fs::create_dir_all(&made).is_ok() && RECORD.iter().all(|f| std::fs::copy(from.join(f), made.join(f)).is_ok()) {
+            let _ = std::fs::remove_dir_all(kept);
+            let _ = std::fs::rename(&made, kept);
+        }
+        let _ = std::fs::remove_dir_all(&made);
+        seat::prune_oldest(all, KEEP_STOCK);
     }
 
     /// The paks with no animation clip the game ships itself, in a folder; `None` when they have none to leave out.
@@ -664,11 +697,7 @@ mod here {
         }
         std::fs::create_dir_all(&p.out).map_err(|e| Stop::Broken(format!("{}: {e}", p.out.display())))?;
         let _ = std::fs::remove_file(p.out.join(STATE));
-        win::keep_outputs();
-        let spawn = |flags: u32| Command::new(&exe).args(&a).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
-        // it must outlive the shell or agent that asked, whose own job may end what it started
-        let own = win::CREATE_NO_WINDOW | win::CREATE_NEW_PROCESS_GROUP;
-        let mut owner = spawn(own | win::CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(own)).map_err(|e| Stop::Broken(e.to_string()))?;
+        let mut owner = os::spawn_apart(&exe, &a).map_err(|e| Stop::Broken(e.to_string()))?;
         let t0 = Instant::now();
         loop {
             let gone = owner.try_wait().ok().flatten();
@@ -704,6 +733,25 @@ mod here {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_scene_is_whole_or_not_there() {
+        let d = std::env::temp_dir().join(format!("magician-stock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (run, kept, to) = (d.join("run"), d.join("stock/abc"), d.join("next/game"));
+        std::fs::create_dir_all(&run).unwrap();
+        for f in here::RECORD {
+            std::fs::write(run.join(f), f).unwrap();
+        }
+        assert!(!here::take_stock(&kept, &to), "none is kept yet");
+        here::keep_stock(&run, &kept);
+        assert!(here::take_stock(&kept, &to));
+        assert!(here::RECORD.iter().all(|f| std::fs::read_to_string(to.join(f)).unwrap() == *f));
+        std::fs::remove_file(kept.join(headless::HOOK)).unwrap();
+        assert!(!here::take_stock(&kept, &to), "half of one is none");
+        assert_eq!(std::fs::read_dir(d.join("stock")).unwrap().count(), 1, "nothing half made is left");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn a_seats_process_is_never_taken_for_the_game() {

@@ -31,6 +31,7 @@ import console  # noqa: E402
 import gamelock  # noqa: E402
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
+import launch  # noqa: E402
 
 GAME = gamepaths.try_game()
 CITADEL = os.path.join(GAME, "citadel")
@@ -83,7 +84,6 @@ class Session:
         self.say = say
         self.con = None
         self.launched_at = 0.0
-        self.log_start = 0
         self.installed = False
         self.held = False
         self.fps_max = user_fps_max()
@@ -127,7 +127,7 @@ class Session:
             extra += self.extra.split()
         if self.map:
             extra += ["+map", self.map]
-        self.log_start = console.log_size() if os.path.exists(console.LOG) else 0
+        before = launch.log_mark(console.LOG)   # the last game's log says GameInProgress too
         self.launched_at = time.time()
         self.say(f"session: launching ({' '.join(extra)})")
         r = tool("launch.py", "--holder", HOLDER, "--timeout", self.launch_timeout, "--size", f"{self.size[0]}x{self.size[1]}",
@@ -135,10 +135,8 @@ class Session:
         self.say("session: " + (r.stdout.strip().splitlines() or ["(no output)"])[-1])
         if r.returncode != 0:
             raise SessionError(f"launch failed (rc {r.returncode}): {r.stdout[-400:]}")
-        # the log is rewritten at launch (-condebug): offsets from here on
-        self.log_start = 0
         if self.map:
-            if not self.wait_log("ChangeGameState: GameInProgress", 300, offset=0):
+            if not console.wait_for_map(before):
                 raise SessionError("the map never reached GameInProgress")
             time.sleep(6)
         self.con = console.Console(KEY)

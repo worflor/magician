@@ -59,6 +59,11 @@ try {
     $ErrorActionPreference = "Continue"
     cargo build --release -p magician 2>&1 | ForEach-Object { Write-Host "$_" }
     $built = $LASTEXITCODE
+    # the headless server is a Windows program everywhere: on Linux this is the half that Wine runs
+    if (-not $windows -and $built -eq 0) {
+        cargo build --release -p magician-headless --bin magician-headless-host --target x86_64-pc-windows-gnu 2>&1 | ForEach-Object { Write-Host "$_" }
+        $built = $LASTEXITCODE
+    }
     $ErrorActionPreference = "Stop"
     if ($built -ne 0) { throw "cargo build --release failed" }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
@@ -80,6 +85,7 @@ try {
     $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("magician-release-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item $exe (Join-Path $stage $exeName)
+    if (-not $windows) { Copy-Item (Join-Path $target "x86_64-pc-windows-gnu/release/magician-headless-host.exe") $stage }
     $tracked = git ls-files -- ingame tools mcp skills docs cinema qa README.md CHANGELOG.md LICENSE
     foreach ($rel in $tracked) {
         if ($rel -match '(^|/)(briefs|__pycache__|logs)/') { continue }

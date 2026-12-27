@@ -55,6 +55,7 @@ mod gamefiles;
 mod gameinfo;
 mod headlesscheck;
 mod headlesshit;
+mod headlessos;
 mod headlesscmd;
 mod heroes;
 mod initcmd;
@@ -412,11 +413,11 @@ Every other command:
                                                 kept). At most --seats at once (3), each on its own port; --limit ends
                                                 one that hangs (600); --stay leaves it up, as `up` does. Exit 1 when the
                                                 server died or its script failed, 3 when no seat is free or Steam is
-                                                updating the game (one that is running then ends itself). Windows only.
+                                                updating the game (one that is running then ends itself). On Linux it needs Wine.
                                                 What a server can't show: materials, colours, particles, sound and
                                                 flicker; a run says nothing about how a mod looks
   magician headless check [<mod folder | mod.toml | pak>...] [--hero NAME] [--pak FILE]... [--map NAME] [--seats N]
-                          [--limit SECONDS] [--out DIR] [--json]
+                          [--limit SECONDS] [--out DIR] [--fresh] [--json]
                                                 what a mod changes for the game's own server: the same scene with the
                                                 mod and without, both at once, where the hero shoots, reloads, swings,
                                                 jumps and uses each ability. Does it load, do the hero's model and
@@ -751,7 +752,7 @@ const COMMANDS: &[&str] = &[
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`

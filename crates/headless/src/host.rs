@@ -19,6 +19,7 @@
 #![allow(unsafe_code)]
 
 use crate::driver::{Driver, Keys, Lines};
+use crate::launch::{Config, Tail};
 use crate::mem::Memory;
 use crate::schema::Schema;
 use crate::trace::{self, Tracer};
@@ -28,38 +29,6 @@ use crate::{COMMANDS, ERROR, HOOK, TICKS};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// What the supervisor tells the host, as `key value` lines in a file.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Config {
-    /// The run's folder: `commands.txt` is read from it.
-    pub run: PathBuf,
-    /// Run at the wall clock's pace.
-    pub realtime: bool,
-    /// The engine's command line.
-    pub engine: String,
-}
-
-impl Config {
-    pub fn text(&self) -> String {
-        format!("run {}\nrealtime {}\nengine {}\n", self.run.display(), self.realtime, self.engine)
-    }
-    pub fn parse(t: &str) -> Config {
-        let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')).unwrap_or("").to_string();
-        Config { run: PathBuf::from(get("run")), realtime: get("realtime") == "true", engine: get("engine") }
-    }
-}
-
-/// The engine's command line for a local, insecure, empty server.
-pub fn engine_args(port: u16, map: &str, extra: &[String]) -> String {
-    let mut a = format!(
-        "-dedicated -console -insecure -allow_no_lobby_connect -ip 127.0.0.1 +hostport {port} +sv_lan 1 +tv_enable 0 +spec_replay_enable 0 +sv_hibernate_when_empty 0 +sv_cheats 1"
-    );
-    for e in extra {
-        a += &format!(" +{e}");
-    }
-    a + &format!(" +map {map}")
-}
 
 /// Become the server. Returns the engine's exit code; an `Err` is something that stopped it from starting.
 pub fn run(config: &Path) -> Result<i32, String> {
@@ -113,8 +82,9 @@ thread_local! {
 }
 static TICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The top of the update loop: a tick has ended and the next has not begun. Returns the ticks since the map was up.
-fn on_tick() -> u64 {
+/// The top of the update loop: a tick has ended and the next has not begun. Returns whether the next must keep to the
+/// wall's clock.
+fn on_tick() -> bool {
     TICKED.store(true, std::sync::atomic::Ordering::Relaxed);
     let (mut d, errors) = match HOOK_AT.take() {
         Some(Hook::Running(d, e)) => (d, e),
@@ -122,14 +92,17 @@ fn on_tick() -> u64 {
             let (d, e) = make();
             (Box::new(d), e)
         }
-        None => return u64::MAX,
+        None => return false,
     };
     if let Err(why) = d.tick(&Own) {
         let _ = std::fs::write(&errors, why);
     }
-    let ticks = d.ticks();
+    // A map's heroes come when their files are read, which takes real time however fast the game's clock goes. Its first
+    // ticks therefore keep to the wall, so that they come on the same tick every time; and so does a wait for something
+    // that hasn't come, which on a busy disk is longer.
+    let slow = (1..=clock::SETTLE).contains(&d.ticks()) || d.awaits_arrival();
     HOOK_AT.set(Some(Hook::Running(d, errors)));
-    ticks
+    slow
 }
 
 /// The entities, through the engine's resource service and the server's own class tables.
@@ -263,39 +236,6 @@ fn start(engine: Module, args: &str, bin: &Path) -> Result<i32, String> {
     let (args, bin, game) = (text(args)?, text(&bin.to_string_lossy())?, text("citadel")?);
     // SAFETY: the exported entry point with the arguments the game's own program passes; the strings outlive the call.
     Ok(unsafe { std::mem::transmute::<usize, Main>(main)(0, 0, args.as_ptr().cast(), 0, bin.as_ptr().cast(), game.as_ptr().cast()) })
-}
-
-/// The new whole lines of a file another process appends to.
-pub struct Tail {
-    path: PathBuf,
-    at: u64,
-}
-
-impl Tail {
-    pub fn new(path: PathBuf) -> Tail {
-        Tail { path, at: 0 }
-    }
-}
-
-impl Lines for Tail {
-    fn pause(&mut self) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    fn new_lines(&mut self) -> Vec<String> {
-        use std::io::{Read, Seek, SeekFrom};
-        // asked every tick: a file that hasn't grown isn't opened
-        if std::fs::metadata(&self.path).map_or(true, |m| m.len() <= self.at) {
-            return Vec::new();
-        }
-        let mut b = Vec::new();
-        let read = std::fs::File::open(&self.path).and_then(|mut f| {
-            f.seek(SeekFrom::Start(self.at))?;
-            f.read_to_end(&mut b)
-        });
-        let Some(end) = read.ok().and_then(|_| b.iter().rposition(|c| *c == b'\n')) else { return Vec::new() };
-        self.at += end as u64 + 1;
-        String::from_utf8_lossy(&b[..end]).lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty()).collect()
-    }
 }
 
 /// Loopback and nothing else, through the import tables of the modules that open sockets. A connection or a datagram to
@@ -466,7 +406,7 @@ mod clock {
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
     /// Ticks of a map that go by in real time: two seconds.
-    const SETTLE: u64 = 128;
+    pub const SETTLE: u64 = 128;
 
     static MAIN: AtomicU32 = AtomicU32::new(0);
     static FAST: AtomicBool = AtomicBool::new(false);
@@ -508,11 +448,9 @@ mod clock {
     }
     extern "C" fn nano_sleep(n: u64) {
         let main = win::this_thread() == MAIN.load(Relaxed);
-        let ticks = if main { on_tick() } else { 0 };
+        let slow = main && on_tick();
         let fast = FAST.load(Relaxed);
-        // A map's heroes come when their files are read, which takes real time however fast the game's clock goes. Its
-        // first ticks therefore keep to the wall, so that they come on the same tick every time.
-        if !main || !fast || (1..=SETTLE).contains(&ticks) {
+        if !main || !fast || slow {
             unsafe { std::mem::transmute::<usize, extern "C" fn(u64)>(REAL[3].load(Relaxed))(n) };
         }
         if !main || !fast {
@@ -552,38 +490,5 @@ mod clock {
             unsafe { win::swap_pointer(slot, new) }.map_err(|e| format!("the clock: {e}"))?;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_config_survives_its_file() {
-        let c = Config { run: PathBuf::from("x y").join("run"), realtime: true, engine: engine_args(27200, "new_player_basics", &["citadel_hero_testing_dummy_target 31".into()]) };
-        assert_eq!(Config::parse(&c.text()), c);
-        assert_eq!(Config::parse(""), Config::default());
-    }
-
-    #[test]
-    fn every_server_is_insecure_local_and_loads_its_map_last() {
-        let a = engine_args(27201, "m", &["a 1".into()]);
-        for must in ["-insecure", "-dedicated", "+sv_lan 1", "-ip 127.0.0.1", "+hostport 27201"] {
-            assert!(a.contains(must), "{must}");
-        }
-        assert!(a.ends_with("+a 1 +map m"));
-    }
-
-    #[test]
-    fn a_tail_gives_whole_lines_once() {
-        let p = std::env::temp_dir().join(format!("magician-tail-{}", std::process::id()));
-        std::fs::write(&p, "one\r\ntw").unwrap();
-        let mut t = Tail::new(p.clone());
-        assert_eq!(t.new_lines(), ["one"]);
-        assert!(t.new_lines().is_empty());
-        std::fs::write(&p, "one\r\ntwo\n\nthree\n").unwrap();
-        assert_eq!(t.new_lines(), ["two", "three"]);
-        std::fs::remove_file(&p).unwrap();
     }
 }

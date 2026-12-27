@@ -9,7 +9,7 @@
 Lines are normalised before comparing: timestamps, pointers, entity indices, durations and long float tails go,
 so a warning Valve's own build also prints (a camera-pose "height overshoot", missing ui_hero_reveal clips,
 blocking particle loads) cancels out, and recompile float noise (6.420000 vs 6.419996) doesn't count as new.
-Only warning-shaped lines are kept (warning, error, failed, unable, invalid, missing, cannot, overshoot).
+Only warning-shaped lines are kept (warning, error, failed, unable, invalid, missing, cannot, couldn't, bad, overshoot).
 
 Baselines live in <reference>\\work\\ingame-baselines\\ as vanilla_<build>_<scene>.log. A scene is what was played:
 the hero and the map (`scene_name`), because another hero's vanilla log says nothing about this one's. With --build
@@ -33,7 +33,7 @@ import gamepaths  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
 BASES = gamepaths.work("ingame-baselines")
-WARN = re.compile(r"warn|error|fail|unable|invalid|missing|cannot|can't|overshoot|not found|not precached", re.I)
+WARN = re.compile(r"warn|error|fail|unable|invalid|missing|cannot|can't|couldn't|could not|\bbad |overshoot|not found|not precached", re.I)
 # Not the mod's and not the scene's: timing chatter, and the state of the network (Steam, the game coordinator). A
 # Steam hiccup during one of two passes would otherwise read as warnings the mod added.
 NOISE = re.compile(r"PredictionError|Avg Frame|Performant|Frame Time|Idle Time|VProf"

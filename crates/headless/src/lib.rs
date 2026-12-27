@@ -8,6 +8,7 @@
 //! - `win` (Windows): the few system calls the rest needs, each behind a safe function.
 //! - `host` (Windows): what runs inside the seat's process. It loads the engine, keeps it offline, owns its clock, and
 //!   starts it.
+//! - `unix`: a server's leash where Wine runs it. `launch`: what the starter and the server tell each other.
 //! - `driver`: what happens at the top of the server's update loop, once a tick: the record of what changed, and a
 //!   script's next step (`script`).
 //! - `trace`, `scan`, `rtti`: rays through the engine's own physics, at the server's hitboxes as they are posed.
@@ -17,6 +18,7 @@
 //! them; materials, colours, particles, sounds and flicker are the client's, and nothing here says anything of them.
 
 pub mod driver;
+pub mod launch;
 pub mod mem;
 pub mod rtti;
 pub mod scan;
@@ -28,6 +30,9 @@ pub mod world;
 
 /// The file of a run's folder a server takes its commands from, one a line, as they are appended.
 pub const COMMANDS: &str = "commands.txt";
+
+#[cfg(unix)]
+pub mod unix;
 
 #[cfg(windows)]
 pub mod host;

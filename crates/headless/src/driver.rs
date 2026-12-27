@@ -58,6 +58,8 @@ pub struct Driver<K, L, W> {
     world: Result<World, String>,
     queue: VecDeque<String>,
     waiting: Option<Waiting>,
+    /// The script waits for something that isn't in the world yet.
+    absent: bool,
     watches: Vec<(String, Vec<String>)>,
     last: HashMap<usize, (Entity, BTreeMap<String, String>)>,
     clock: Option<(Entity, f32)>,
@@ -75,7 +77,7 @@ const EARLY: u32 = 2000;
 
 impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
     pub fn new(keys: K, lines: L, out: W, world: Result<World, String>) -> Self {
-        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0, tracer: Err("no physics was looked for".into()) }
+        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, absent: false, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0, tracer: Err("no physics was looked for".into()) }
     }
 
     /// Give it the server's physics, for `@ray` and `@scan`.
@@ -87,6 +89,12 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
     /// Ticks since the map was up.
     pub fn ticks(&self) -> u64 {
         self.tick
+    }
+
+    /// Whether the script waits for something that hasn't come yet. What it is made from is read from the disk, which
+    /// takes real time however fast the game's clock goes.
+    pub fn awaits_arrival(&self) -> bool {
+        self.absent
     }
 
     /// A tick has ended. `Err` is a script that can't go on; its reason is in the record too.
@@ -112,6 +120,7 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
             _ => Vec::new(),
         };
         self.observe(mem, &now)?;
+        self.absent = false;
         self.go_on(mem, &now)?;
         let _ = self.out.flush();
         Ok(())
@@ -273,6 +282,7 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                     } else if self.tick - from >= limit {
                         return self.fail(format!("{line}: not so after {limit} ticks"));
                     } else {
+                        self.absent = !now.iter().any(|e| e.is(&who));
                         self.waiting = Some(Waiting::Until { who, path, test, value, from, limit, line });
                         return Ok(());
                     }
@@ -456,10 +466,24 @@ mod tests {
         assert!(r.typed.0.borrow().0.is_empty());
         r.d.tick(&m.mem).unwrap();
         assert_eq!(r.typed.0.borrow().0, ["next"]);
+        r.d.tick(&m.mem).unwrap();
+        r.d.tick(&m.mem).unwrap();
+        assert!(!r.d.awaits_arrival(), "the player is there and only has too much health");
         let e = (0..9).find_map(|_| r.d.tick(&m.mem).err()).unwrap();
         assert_eq!(e, "@until player m_iHealth < 5 3: not so after 3 ticks");
         assert!(r.record().last().unwrap().contains("\"error\""));
         assert!(r.d.tick(&m.mem).is_ok(), "the server goes on");
+    }
+
+    #[test]
+    fn only_a_wait_for_what_has_not_come_is_one_for_the_disk() {
+        let (m, w) = world();
+        let mut r = rig(&["@until nobody m_iHealth > 0 2"], Ok(w));
+        assert!(!r.d.awaits_arrival());
+        r.d.tick(&m.mem).unwrap();
+        r.d.tick(&m.mem).unwrap();
+        assert!(r.d.awaits_arrival());
+        assert!(r.d.tick(&m.mem).is_err() && !r.d.awaits_arrival(), "and it ends");
     }
 
     #[test]

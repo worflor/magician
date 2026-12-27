@@ -34,13 +34,15 @@ Exit codes: 0 it did as asked, 1 the server died, had to be ended or its script 
 
 ## Checking a mod
 
-`magician headless check <mod folder | pak>... [--hero NAME]` plays one scene twice at once, with the mod and without, and says what is different. From inside a mod's folder it needs nothing after the verb. The hero is the `mod.toml`'s, else the one the pak's files point at.
+`magician headless check <mod folder | pak>... [--hero NAME]` plays one scene twice at once, with the mod and without, and says what is different. From inside a mod's folder it needs nothing after the verb. The hero is the `mod.toml`'s, else the one the pak's files point at, whether or not that hero can be picked in the game yet.
+
+The game plays its own scene the same every time, so it is kept (`<headless>/stock`, about 3 MB a hero) and the next check of that hero plays only the mod's. It is played anew when the game's files, the script or Magician itself have changed, and with `--fresh`.
 
 The scene is the sandbox map with its four targets made that hero. They are told to shoot until they have reloaded, swing light and heavy, jump, and use each of the four abilities. The check reports:
 
 - **loads**: the server came up with the paks and played the scene to its end.
 - **model**, **graph**: what the hero's model and animation graph resolved to, and whether they are the ones it has without the mod.
-- **complaints**: warnings and errors in the console that the game's own run hasn't. A model, graph or clip that is missing or can't be read is one of these.
+- **complaints**: warnings and errors in the console that the game's own run hasn't, and any other line it hasn't that names a file of the mod's. A model, graph or clip that is missing or can't be read is one of these, whatever words the engine finds for it.
 - **each action**: shots, reload, swings, casts, channel and cooldown, on the same ticks as the game's own or not. The first difference is named, with both ticks.
 - **poses**: at how many ticks the animation graph plays the same clips, as far in and blended the same way. A mod may change this on purpose (a clip of another length), so it is told and not judged.
 - **hitboxes**: whether a shot at the mod's hero lands where one at the game's does ([below](#rays-and-hitboxes)).
@@ -122,7 +124,7 @@ Three servers run at once by default (`--seats N`). Each needs about 1 GB of mem
 
 ## How fast it runs
 
-The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time. `--realtime` turns this off. On a 12-thread desktop that was 75 to 80% busy with other work (build 6965), a sandbox server whose four heroes stood idle made 550 to 740 ticks a second, 9 to 11 times real time, with one, two or three servers up. With the heroes acting and every tick recorded, as in a check, it was about 300, and a whole check took 33 seconds. The hitbox scans add nothing that could be measured over the server's start, but a mod that differs brings up to two more runs, and on a busy machine checks have taken one and a half to five minutes. Starting up is the slow part and depends on the disk: 4 to 12 seconds when the files are in memory, more than a minute when they aren't and the disk is busy.
+The server normally sleeps until its next tick is due. Here the sleep moves the server's clock instead, so it runs as fast as the machine computes, and every frame is exactly one tick however long it took. The first two seconds of a map keep to the wall clock, because a hero arrives when its files are read, which takes real time; so does an `@until` for something that isn't in the world yet, so a hero may take as long to load as the wait's limit allows. `--realtime` turns this off. On a 12-thread desktop that was 75 to 80% busy with other work (build 6965), a sandbox server whose four heroes stood idle made 550 to 740 ticks a second, 9 to 11 times real time, with one, two or three servers up. With the heroes acting and every tick recorded, as in a check, it was about 300, and a whole check took 33 seconds. The hitbox scans add nothing that could be measured over the server's start, but a mod that differs brings up to two more runs, and on a busy machine checks have taken one and a half to five minutes. Starting up is the slow part and depends on the disk: 4 to 12 seconds when the files are in memory, more than a minute when they aren't and the disk is busy.
 
 ## After a game update
 
@@ -134,6 +136,13 @@ Nothing here holds an address or a byte pattern. The server is started, slowed, 
 - **The entities can't be found, or a field is gone:** the record's first line has `"world":false` and why, or the line that named the field fails with its name.
 - **The network can't be cut, or the engine's entry point is gone:** no server is started.
 
-## Windows only
+## On Linux
 
-It loads the game's Windows server into a process of its own. On Linux `run` and `up` say so and exit 3.
+The server is the game's Windows one, and Wine runs it: no display, no graphics card, no Steam and no Proton. Every command is the same. It needs:
+
+- **Wine 11.20 or newer**, on PATH or named by `MAGICIAN_WINE` or `wine =`. Older ones can't load Steam's library and are refused. Distributions are often behind; [WineHQ](https://gitlab.winehq.org/wine/wine/-/wikis/Download) has current packages.
+- **Deadlock's Windows files**, which Steam for Linux installs anyway, on the same drive as the headless folder (it is made of hard links). Inside a Flatpak or Steam's own container the two can count as separate drives even when they are one.
+- **Three Windows libraries of Steam's**: `steamclient64.dll`, `tier0_s64.dll` and `vstdlib_s64.dll`. Steam for Linux doesn't carry them. Valve's [SteamCMD for Windows](https://developer.valvesoftware.com/wiki/SteamCMD) does: unpack it, run `wine steamcmd.exe +quit` once so that it fetches the rest of itself (no login), and point `MAGICIAN_STEAM_LIBRARY` or `steam_library =` at its folder.
+- **`magician-headless-host.exe`**, the small Windows program that becomes the server. A Linux release has it beside `magician`. In a checkout: `cargo build --release -p magician-headless --target x86_64-pc-windows-gnu`, with MinGW installed.
+
+The first run has Wine set up a folder of Magician's own (`WINEPREFIX`, `wine_prefix =`, else `magician/wine` in the data folder). It copies its Windows files there, which can take a few minutes, once for each version of Wine. The player's own `~/.wine` is never used.

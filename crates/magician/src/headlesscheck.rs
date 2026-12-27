@@ -30,8 +30,10 @@ const SCANS: [u64; 2] = [16, 48];
 /// How far apart a scan's rays are, in units. A box that moves at all changes the distances along every ray that meets it, so
 /// the grid need only be finer than the boxes (the smallest is over 10 units across).
 const SPACING: &str = "3";
-/// When the first cue is, on the game's clock.
-const BEGIN: &str = "16s";
+/// When the heroes' idling is started over, and when the first cue is, on the game's clock. The heroes are there within a
+/// second or two, or, when the disk is busy, within the twenty that they are waited for.
+const LEVEL: &str = "24s";
+const BEGIN: &str = "30s";
 
 /// One thing the heroes are told to do.
 struct Cue {
@@ -72,7 +74,7 @@ pub fn script(hero: &Hero) -> Vec<String> {
     s.extend(["citadel_bot_give_all_abilities".into(), "citadel_bot_use_ability_rate 1".into()]);
     // The heroes come a tick sooner or later, and stand idling from then on. Something done at a set time of the game's
     // own clock starts their idling over, so that from the first cue on both runs are at the same point of it.
-    s.extend(["@at 10s", "citadel_bot_jump 1", "@wait 32", "citadel_bot_jump 0", "@wait 64", "citadel_bot_melee 2", "@wait 80", "citadel_bot_melee 0"].map(String::from));
+    s.extend([&format!("@at {LEVEL}"), "citadel_bot_jump 1", "@wait 32", "citadel_bot_jump 0", "@wait 64", "citadel_bot_melee 2", "@wait 80", "citadel_bot_melee 0"].map(String::from));
     s.push(format!("@at {BEGIN}"));
     let scan = format!("@scan {} {SPACING}", hero.key);
     s.extend(["@mark rest".into(), scan.clone()]);
@@ -320,19 +322,41 @@ pub fn compare(own: &Record, with: &Record) -> Vec<Beside> {
     out
 }
 
+/// The network, which is cut off on purpose, how fast the machine was, what a hero happened to say (its lines are
+/// drawn at random), and where the target that walks about happened to look
+const NOISE: [&str; 16] = ["CNavMesh::TestRayToMesh", "AuthStatus", "Cert request for", "SDR ", "sound event", "response for rule", "[GCClient]", "[SteamNetSockets]", "SteamNetworkingSockets", "OnSteamServerConnect", "gethostbyname", "Avg Frame", "Frame Time", "VProf", "ServerSteamAPI", "Unable to resolve"];
+
 /// A console's complaints, each once, with what differs from run to run (times, addresses, counts) taken out of the
 /// key. The rules of `ingame/logdiff.py`, without its patterns.
 pub fn complaints(console: &str) -> BTreeMap<String, String> {
-    const WORDS: [&str; 13] = ["warn", "error", "fail", "unable", "invalid", "missing", "cannot", "can't", "overshoot", "not found", "not precached", "corrupt", "assert"];
-    // the network, which is cut off on purpose, how fast the machine was, and what a hero happened to say: its lines
-    // are drawn at random
-    const NOISE: [&str; 13] = ["AuthStatus", "sound event", "response for rule", "[GCClient]", "[SteamNetSockets]", "SteamNetworkingSockets", "OnSteamServerConnect", "gethostbyname", "Avg Frame", "Frame Time", "VProf", "ServerSteamAPI", "Unable to resolve"];
+    const WORDS: [&str; 16] = ["warn", "error", "fail", "unable", "invalid", "missing", "cannot", "can't", "couldn't", "could not", "bad ", "overshoot", "not found", "not precached", "corrupt", "assert"];
     let mut out = BTreeMap::new();
     for l in console.lines() {
         let l = l.trim();
         let low = l.to_ascii_lowercase();
-        if WORDS.iter().any(|w| low.contains(w)) && !NOISE.iter().any(|n| l.contains(n)) {
+        if WORDS.iter().any(|w| low.contains(w)) && !noise(l) {
             out.entry(plain(l)).or_insert_with(|| l.to_string());
+        }
+    }
+    out
+}
+
+fn noise(line: &str) -> bool {
+    NOISE.iter().any(|n| line.contains(n))
+}
+
+/// The files a line names, as the game's paks spell them, without the `_c` a compiled file ends in. The engine doesn't
+/// always end its line before it begins the next, so a name ends where its extension does (`KNOWN`), not at a space.
+fn named(line: &str) -> Vec<String> {
+    const KNOWN: [&str; 14] = [".vmdl", ".vmesh", ".vphys", ".vseq", ".vagrp", ".vnmclip", ".vnmgraph", ".vnmskel", ".vmat", ".vtex", ".vpcf", ".vsnd", ".vsndevts", ".vdata"];
+    let low = line.to_ascii_lowercase().replace('\\', "/");
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '.' | '-' | '+');
+    let mut out = Vec::new();
+    for word in low.split(|c| !part(c)).filter(|w| w.contains('/')) {
+        // the longest extension that fits where one begins: `.vsndevts` before `.vsnd`
+        let end = KNOWN.iter().filter_map(|k| word.find(k).map(|i| (i, i + k.len()))).min_by_key(|&(i, end)| (i, std::cmp::Reverse(end)));
+        if let Some((_, end)) = end {
+            out.push(word[..end].to_string());
         }
     }
     out
@@ -370,10 +394,27 @@ pub fn settle(found: &mut [Beside], own: &[Beside]) {
     }
 }
 
-/// The complaints the mod's run has and the game's own has not.
-pub fn new_complaints(own: &str, with: &str) -> Vec<String> {
+/// The complaints the mod's run has and the game's own has not. `ships` is the mod's files.
+///
+/// The engine has no one word for a file it can't read, so a list of words always misses one. But it has nothing to say
+/// about a file of the mod's that it doesn't say of the game's own at the same path, whatever the words: such a line is a
+/// complaint too.
+pub fn new_complaints(own: &str, with: &str, ships: &BTreeSet<String>) -> Vec<String> {
     let had = complaints(own);
-    complaints(with).into_iter().filter(|(k, _)| !had.contains_key(k)).map(|(_, l)| l).collect()
+    let mut new: BTreeMap<String, String> = complaints(with).into_iter().filter(|(k, _)| !had.contains_key(k)).collect();
+    let all: BTreeSet<String> = own.lines().map(|l| plain(l.trim())).collect();
+    for l in with.lines().map(str::trim) {
+        let key = plain(l);
+        if !all.contains(&key) && !noise(l) && named(l).iter().any(|f| ships.contains(f)) {
+            new.entry(key).or_insert_with(|| l.to_string());
+        }
+    }
+    new.into_values().collect()
+}
+
+/// A mod's files as `new_complaints` wants them: a line names a file by its source's name.
+pub fn ships<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
+    paths.into_iter().map(|p| p.to_ascii_lowercase()).map(|p| p.strip_suffix("_c").map_or(p.clone(), str::to_string)).collect()
 }
 
 #[cfg(test)]
@@ -471,11 +512,32 @@ mod tests {
 
     #[test]
     fn a_complaint_is_new_when_its_words_are() {
+        let none = BTreeSet::new();
         let own = "12/26 05:46:01 Failed loading resource \"a/lash_01.vnmclip_c\" (ERROR_FILEOPEN: File not found)\nWarning: 12 things at 0x7fff1234\n[SteamNetSockets] Failed to connect\nall is well";
         let with = "12/26 05:47:59 Failed loading resource \"a/lash_01.vnmclip_c\" (ERROR_FILEOPEN: File not found)\nWarning: 14 things at 0x7fff9999\n12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)";
-        assert_eq!(new_complaints(own, with), ["12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)"]);
-        assert!(new_complaints(with, with).is_empty());
-        assert!(new_complaints("", "AuthStatus (invalid):  Failed  (No response from server)").is_empty(), "the network is cut off, with a mod or without");
+        assert_eq!(new_complaints(own, with, &none), ["12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)"]);
+        assert!(new_complaints(with, with, &none).is_empty());
+        assert!(new_complaints("", "AuthStatus (invalid):  Failed  (No response from server)", &none).is_empty(), "the network is cut off, with a mod or without");
+    }
+
+    #[test]
+    fn a_line_about_a_file_of_the_mods_is_a_complaint_in_any_words() {
+        let ships = ships(["models/heroes_staging/lash_v2/clips/lift.vnmclip_c", "models/heroes_wip/lash/lash.vmdl_c", "soundevents/hero/lash.vsndevts_c"]);
+        // as the engine wrote them on 6965: the first runs on into the next line
+        let clip = "12/26 05:47:59 Couldn't load KV3 for resource: models/heroes_staging/lash_v2/clips/lift.vnmclipLoaded hero 207/hero_lash";
+        let model = "Bad KV3 data in control block for 'models/heroes_wip/lash/lash.vmdl':";
+        for l in [clip, model] {
+            assert_eq!(new_complaints("Loaded hero 207/hero_lash", l, &BTreeSet::new()), [l], "by its words");
+        }
+        // words nobody listed, and a compiled name with the other slash
+        let odd = "Resource models\\heroes_wip\\lash\\lash.vmdl_c has 0 blocks";
+        assert_eq!(new_complaints("", odd, &ships), [odd]);
+        assert!(new_complaints("", odd, &BTreeSet::new()).is_empty());
+        assert!(new_complaints(odd, odd, &ships).is_empty(), "the game's own file gets the same line");
+        assert!(new_complaints("", "Resource models/heroes_wip/geist/geist.vmdl has 0 blocks", &ships).is_empty(), "not a file of the mod's");
+        assert_eq!(named("x soundevents/hero/lash.vsndevts_c y"), ["soundevents/hero/lash.vsndevts"]);
+        // the target that walks about looks where it likes
+        assert!(new_complaints("", "CNavMesh::TestRayToMesh error.  Ray did not exit nav area.", &ships).is_empty());
     }
 
     #[test]

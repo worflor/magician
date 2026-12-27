@@ -32,7 +32,8 @@ Magician finds Deadlock through Steam's own library list. Everything it derives 
 | Days a session's raw frames stay | | `MAGICIAN_KEEP_DAYS` | `keep_days` | `3` (`never` keeps them) |
 | Game lock | | `MAGICIAN_GAME_LOCK` | `game_lock` | `<reference>/work/ingame-game.lock` |
 | Headless servers' folders and logs, on the game's own drive | | `MAGICIAN_HEADLESS` | `headless` | `<reference>/work/headless` |
-| Steam's client library, for a headless server | | `MAGICIAN_STEAM_LIBRARY` | `steam_library` | Steam's own folder |
+| Steam's client library, for a headless server | | `MAGICIAN_STEAM_LIBRARY` | `steam_library` | Steam's own folder ([on Linux it needs naming](headless.md#on-linux)) |
+| The Windows half of a headless server, on Linux | | `MAGICIAN_HEADLESS_HOST` | `headless_host` | beside `magician` |
 | Steam, for the in-game harness to launch the game | | `MAGICIAN_STEAM` | `steam` | Windows: the `SteamExe` Steam records; Linux: `steam` on PATH, else the Flatpak's |
 | The toolkit folder | | `MAGICIAN_HOME` | `home` | the folder above the program that holds `ingame/mod_session.py`, else the checkout it was built from |
 | Python | | `MAGICIAN_PYTHON` | `python` | `python` or `python3` on PATH (or `py -3` on Windows) |

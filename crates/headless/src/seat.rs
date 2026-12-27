@@ -316,6 +316,16 @@ pub fn prune_runs(runs: &Path, keep: usize) {
     }
 }
 
+/// Remove all but the `keep` folders written to last.
+pub fn prune_oldest(all: &Path, keep: usize) {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(all).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_dir())?.modified().ok()?, e.path()))).collect();
+    found.sort();
+    let n = found.len().saturating_sub(keep);
+    for (_, old) in found.drain(..n) {
+        let _ = std::fs::remove_dir_all(old);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

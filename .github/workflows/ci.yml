@@ -58,7 +58,7 @@ jobs:
         run: |
           rustup component add clippy
           sudo apt-get update -q
-          sudo apt-get install -y -q xvfb libx11-6 libxtst6 ffmpeg
+          sudo apt-get install -y -q xvfb libx11-6 libxtst6 libxres1 ffmpeg
       - name: Build
         run: cargo build --release --workspace
       - name: Test

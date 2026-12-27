@@ -159,10 +159,14 @@ impl Heroes {
         })
     }
 
-    /// Which playable hero a mod's files belong to: each file under a hero's model folder is three votes for it, a
+    /// Which hero a mod's files belong to: each file under a hero's model folder is three votes for it, a
     /// file whose path carries one of its words one. `None` when no file points at a hero.
     pub fn infer<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Option<Inference> {
-        let heroes: Vec<(&Hero, String, Vec<String>)> = self.list.iter().filter(|h| h.playable).map(|h| (h, h.model_dir(), h.tokens())).collect();
+        let mut heroes: Vec<(&Hero, String, Vec<String>)> = self.list.iter().filter(|h| h.playable).map(|h| (h, h.model_dir(), h.tokens())).collect();
+        // A hero nobody can pick yet, or can't any more, is pointed at by its own model folder and by nothing weaker: its
+        // name in some other file is chance, and a folder it shares with a playable hero is that hero's.
+        let own: Vec<_> = self.list.iter().filter(|h| !h.playable).map(|h| (h, h.model_dir(), Vec::new())).filter(|(_, d, _)| !d.is_empty() && !heroes.iter().any(|(_, p, _)| !p.is_empty() && (p.starts_with(d.as_str()) || d.starts_with(p.as_str())))).collect();
+        heroes.extend(own);
         let mut votes: BTreeMap<&str, (usize, usize)> = BTreeMap::new(); // key -> (score, files)
         let mut files = 0usize;
         // each file and the heroes it points at, with how strongly, for the files that are another hero's
@@ -246,6 +250,7 @@ pub(crate) mod tests {
         hero_skyrunner = { m_bDisabled = true m_bInDevelopment = true m_strModelName = "models/heroes_wip/lash/lash.vmdl" }
         hero_ghost = { m_bDisabled = false m_strModelName = "models/heroes_wip/geist/geist.vmdl" }
         hero_magician = { m_strModelName = "models/heroes_staging/magician_v2/magician.vmdl" }
+        hero_baba = { m_bInDevelopment = true m_strModelName = "models/heroes_wip/baba/baba.vmdl" }
     }"#;
     pub const NAMES: &str = "\"lang\"\n{\n\t\"Tokens\"\n\t{\n\t\t\"hero_lash:n\"\t\"Lash\"\n\t\t\"hero_ghost:n\"\t\"Lady Geist\"\n\t\t\"hero_magician:n\"\t\"Sinclair\"\n\t}\n}\n";
 
@@ -256,7 +261,7 @@ pub(crate) mod tests {
     #[test]
     fn a_hero_is_named_the_way_a_person_names_it() {
         let h = table();
-        assert_eq!(h.list.len(), 4, "hero_base and generic_data_type are not heroes");
+        assert_eq!(h.list.len(), 5, "hero_base and generic_data_type are not heroes");
         assert_eq!(h.resolve("lash").map(|x| (x.id, x.abilities.clone())), Ok((31, vec!["slam".to_string(), "grapple".to_string()])));
         for arg in ["lash", "hero_lash", "Lash", "LASH", "models/heroes_wip/lash/lash.vmdl", "models\\heroes_wip\\lash\\lash.vmdl_c"] {
             assert_eq!(h.resolve(arg).map(|x| x.key.as_str()), Ok("hero_lash"), "{arg}");
@@ -293,8 +298,23 @@ pub(crate) mod tests {
         let i = h.infer(map.iter().map(String::as_str)).unwrap();
         assert!(i.hero.key == "hero_ghost" && i.minor(), "{i:?}");
         assert!(!h.infer(lash).unwrap().minor());
-        assert_eq!(h.list[3].tokens(), vec!["magician".to_string()], "magician_v2 is the magician folder");
+        assert_eq!(h.resolve("magician").unwrap().tokens(), vec!["magician".to_string()], "magician_v2 is the magician folder");
         assert!(i.others.is_empty());
+    }
+
+    #[test]
+    fn a_hero_nobody_can_pick_is_found_by_its_own_folder_only() {
+        let h = table();
+        let baba = ["models/heroes_wip/baba/baba.vmdl_c", "models/heroes_wip/baba/materials/baba_hat.vmat_c", "materials/default/default_mask.vtex_c"];
+        let i = h.infer(baba).unwrap();
+        assert_eq!((i.hero.key.as_str(), i.files, i.clear()), ("hero_baba", 2, true));
+        assert!(h.infer(["sounds/props/baba_yaga_bell.vsnd_c"]).is_none(), "its name alone is chance");
+        // the disabled hero that shares Lash's folder takes no votes from Lash
+        let i = h.infer(["models/heroes_wip/lash/lash.vmdl_c"]).unwrap();
+        assert_eq!((i.hero.key.as_str(), i.runner_up), ("hero_lash", None));
+        // and a skin of a playable hero that also changes it says so
+        let i = h.infer(["models/heroes_wip/lash/lash.vmdl_c", "models/heroes_wip/lash/a.vmat_c", "models/heroes_wip/baba/baba.vmdl_c"]).unwrap();
+        assert_eq!((i.hero.key.as_str(), i.others.len(), i.clear()), ("hero_lash", 1, true));
     }
 
     #[test]

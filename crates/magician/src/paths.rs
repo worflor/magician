@@ -378,7 +378,6 @@ pub fn headless() -> Found {
 
 /// Steam's client library and the two it loads, for a headless server's own folder: `MAGICIAN_STEAM_LIBRARY` or the
 /// config's `steam_library` (a folder holding them, such as the Steamworks SDK redistributable's), else Steam's own.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn steam_library() -> Result<Vec<PathBuf>, String> {
     const FILES: [&str; 3] = ["steamclient64.dll", "tier0_s64.dll", "vstdlib_s64.dll"];
     let whole = |d: PathBuf| {
@@ -388,7 +387,22 @@ pub fn steam_library() -> Result<Vec<PathBuf>, String> {
     if let Some(f) = explicit(None, "", "MAGICIAN_STEAM_LIBRARY", "steam_library") {
         return whole(f.path.clone()).ok_or_else(|| format!("{} {}: needs {}", f.source, f.path.display(), FILES.join(", ")));
     }
-    steam_roots().into_iter().find_map(whole).ok_or_else(|| format!("a headless server needs its own copy of {}, and no Steam folder here has them; set MAGICIAN_STEAM_LIBRARY or `steam_library =` to a folder that does", FILES.join(", ")))
+    steam_roots().into_iter().find_map(whole).ok_or_else(|| format!("a headless server needs its own copy of {}, and no Steam folder here has them; set MAGICIAN_STEAM_LIBRARY or `steam_library =` to a folder that does{}", FILES.join(", "), if cfg!(windows) { "" } else { ". Steam for Linux doesn't carry them; Valve's SteamCMD for Windows does (docs/reference/headless.md, \"On Linux\")" }))
+}
+
+/// The Windows program that becomes the headless server where this one is a Linux program: `MAGICIAN_HEADLESS_HOST`, the
+/// config's `headless_host`, else the one beside this executable (a release has it there), else the one a checkout built
+/// for Windows.
+#[cfg_attr(windows, allow(dead_code))]
+pub fn headless_host() -> Result<Found, String> {
+    const NAME: &str = "magician-headless-host.exe";
+    if let Some(f) = explicit(None, "", "MAGICIAN_HEADLESS_HOST", "headless_host") {
+        return if f.path.is_file() { Ok(f) } else { Err(format!("{} {}: no such file", f.source, f.path.display())) };
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let built = dir.join("..").join("x86_64-pc-windows-gnu").join("release").join(NAME);
+    [(dir.join(NAME), "beside this magician"), (built, "built from this checkout")].into_iter().find(|(p, _)| p.is_file()).map(|(path, s)| Found { path, source: s.into() }).ok_or_else(|| format!("{NAME}, the Windows half of the headless server, is not beside {}: a release has it; in a checkout, `cargo build --release -p magician-headless --target x86_64-pc-windows-gnu` (it needs MinGW)", exe.display()))
 }
 
 #[cfg(test)]
