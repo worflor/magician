@@ -114,7 +114,7 @@ class Films(unittest.TestCase):
         self.shots, self.take = (os.path.join(self.d, n) for n in ("shots.txt", "t.dem"))
         for p in (self.shots, self.take):
             open(p, "w").close()
-        self.st = {"out": self.d, "holder": "x", "mod": os.path.join(self.d, "mod.toml"), "hero": None, "pak": "C:/a/pak11_dir.vpk"}
+        self.st = {"out": self.d, "holder": "x", "mod": os.path.join(self.d, "mod.toml"), "hero": None, "paks": ["C:/a/pak11_dir.vpk"]}
         S.save(self.st)
 
     def film(self, rcs, **o):
@@ -241,7 +241,8 @@ class Status(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
     def test_the_command_line_refuses_what_it_does_not_know(self):
-        for argv in (["up"], ["bogus"], ["up", "--out"], ["up", "--out", "x", "--frobnicate"], ["up", "--out", "x", "--pak", "a", "--vanilla"]):
+        for argv in (["up"], ["bogus"], ["up", "--out"], ["up", "--out", "x", "--frobnicate"], ["up", "--out", "x", "--pak", "a", "--vanilla"],
+                     ["up", "--out", "x", "--as", "pak12_dir.vpk"], ["up", "--out", "x", "--size", "big"], ["up", "--out", "x", "--wait", "a minute"]):
             with self.assertRaises(S.Stop, msg=argv) as e:
                 S.parse(argv)
             self.assertEqual(e.exception.code, 2)
@@ -511,6 +512,25 @@ class InstallAndRestore(unittest.TestCase):
         self.assertNotIn("pak12_dir.vpk", st.get("added", []), "the slot was not free before the session")
         S.restore_installs(st, "drill")
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
+
+    def test_a_skin_and_its_voice_pak_go_in_together_each_over_its_own(self):
+        rows = S.status_rows(self.st["installed_before"])
+        own = ["example_skin", "example_voice"]
+        put = S.slots_for([self.paks["new"], self.paks["old"]], ["pak12_dir.vpk", "pak06_dir.vpk"], rows, "example_skin", own)
+        self.assertEqual([p[1:] for p in put], [("pak12_dir.vpk", "example_skin"), ("pak06_dir.vpk", "example_voice")])
+        for pak, slot, owner in put:
+            S.install_for(self.st, pak, slot, "drill", restore=True, owner=owner)
+        self.assertEqual({r[:3] for r in S.status_rows(S.install_status())}, {(s, S.crc_of(p), o) for p, s, o in put})
+        S.restore_installs(self.st, "drill")
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
+        # by name, when nothing says which: a release folder's paks are named for their slots
+        named = S.slots_for(["a/pak12_dir.vpk", "a/pak06_dir.vpk"], [], rows, "example_skin", own)
+        self.assertEqual([p[1:] for p in named], [("pak12_dir.vpk", "example_skin"), ("pak06_dir.vpk", "example_voice")])
+        self.assertEqual(S.slots_for(["a/pak50_dir.vpk"], [], rows, "example_skin", own)[0][1], "pak12_dir.vpk", "a lone pak goes over the mod's")
+        for paks, slots in ((["a/pak12_dir.vpk", "b/pak12_dir.vpk"], []), (["a/skin.vpk", "a/pak06_dir.vpk"], [])):
+            with self.assertRaises(S.Stop) as e:
+                S.slots_for(paks, slots, rows, "example_skin", own)
+            self.assertEqual(e.exception.code, 2)
 
     def test_a_vanilla_pass_uninstalls_every_pak_of_the_mod_and_restores_them(self):
         rows = S.status_rows(self.st["installed_before"])

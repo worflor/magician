@@ -2,7 +2,7 @@
 select the hero, run scenarios and timed takes, film a SourceTV take from free cameras, stop the game, give the seat
 back, cut contact sheets. Standard library only; no Git Bash.
 
-    python -I mod_session.py up     --out DIR [--mod DIR|mod.toml] [--pak FILE [--as pakNN_dir.vpk] [--force]] [--vanilla]
+    python -I mod_session.py up     --out DIR [--mod DIR|mod.toml] [--pak FILE [--as pakNN_dir.vpk]]... [--force] [--vanilla]
                                 [--restore] [--without OWNER[,OWNER...]] [--as-installed] [--holder NAME] [--map NAME | --menu] [--hero HERO | --no-hero] [--no-tv] [--wait SECS]
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
@@ -39,7 +39,8 @@ ingame/scenarios, scenarios), then in this toolkit's ingame/scenarios (the stock
 
 State between the verbs is <out>/session.json. Every verb after `up` first checks that the seat is still this
 session's and the running game the one its launch bound (gamelock.may_drive): if not, it does nothing and exits 9.
-`up --pak` installs the pak over the mod's slot (`magician install --as`), `--vanilla` uninstalls the mod's paks for a
+`up --pak` installs the pak over the mod's slot (`magician install --as`; a mod of several paks gives one --pak for each,
+and each goes into its own --as or the slot its file is named for), `--vanilla` uninstalls the mod's paks for a
 vanilla pass, and `--restore` puts back at `down` exactly the paks that were there (copies are kept in <out>/restore/;
 `down` compares `magician install --status` with the one taken before); a --pak put into a slot that was free is
 uninstalled again at `down`. `--force` (only with --pak and --restore) installs a pak that lint refuses, to look at
@@ -207,6 +208,26 @@ def slot_of(rows, owner):
     return None
 
 
+def slots_for(paks, slots, rows, owner, owners):
+    """[(pak, slot, owner)] for a session's `--pak`s: the slot its `--as` names; else a lone pak goes over the one the
+    mod has installed, and one of several into the slot its own file is named for. A slot another of the mod's owners
+    holds (a music pak in the ledger under its own name) stays that owner's."""
+    out = []
+    for k, pak in enumerate(paks):
+        name = os.path.basename(pak).lower()
+        own = name if len(paks) > 1 and re.fullmatch(r"pak\d\d_dir\.vpk", name) else None
+        slot = slots[k] if k < len(slots) else own or (slot_of(rows, owner) if len(paks) == 1 else None)
+        if not slot:
+            raise Stop(2, f"{owner} has no pak installed: say which slot with --as pakNN_dir.vpk" if len(paks) == 1
+                       else f"which slot {os.path.basename(pak)} goes in isn't known: give each --pak its --as pakNN_dir.vpk")
+        held = {n: o for n, _, o, _ in rows}.get(slot)
+        out.append((pak, slot, held if held in owners else owner))
+    twice = [s for _, s, _ in out if [x[1] for x in out].count(s) > 1]
+    if twice:
+        raise Stop(2, f"two of the paks would go in {twice[0]}: give each --pak its own --as")
+    return out
+
+
 def crc_of(path):
     c = 0
     with open(path, "rb") as f:
@@ -285,8 +306,8 @@ def addons_dir():
     return os.path.join(gamepaths.citadel(), "addons")
 
 
-def install_for(st, pak, slot, holder, restore, force=False):
-    """Install `pak` as `slot` for the mod's owner; with `restore`, keep a copy of what that slot held first, or, for
+def install_for(st, pak, slot, holder, restore, force=False, owner=None):
+    """Install `pak` as `slot` for `owner`, else the mod's own; with `restore`, keep a copy of what that slot held first, or, for
     a slot that was free, remember to take it out again at `down`. `force` installs past lint errors."""
     before = status_rows(st["installed_before"])
     if restore:
@@ -297,7 +318,7 @@ def install_for(st, pak, slot, holder, restore, force=False):
             st.setdefault("added", []).append(slot)
     want = crc_of(pak)
     st.setdefault("touched", []).append(slot)
-    rc, out = magician("install", pak, "--as", slot, "--mod", st["owner"], "--holder", holder, *(["--force"] if force else []))
+    rc, out = magician("install", pak, "--as", slot, "--mod", owner or st["owner"], "--holder", holder, *(["--force"] if force else []))
     say(out.strip().splitlines()[-1] if out.strip() else f"install rc {rc}")
     now = status_rows(install_status())
     if not any(r[0] == slot and r[1] == want for r in now):
@@ -451,6 +472,9 @@ def up(o):
     if not toml:
         raise Stop(2, "no mod.toml here or above (give --mod DIR)")
     mod = read_mod(toml)
+    gone = [p for p in o.get("pak") or [] if not os.path.isfile(p)]
+    if gone:   # before the seat is taken
+        raise Stop(2, "no such pak: " + ", ".join(gone))
     holder = o.get("holder") or os.environ.get("MAGICIAN_GAME_HOLDER") or mod["holder"] or mod["slug"]
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
     out = os.path.abspath(o["out"])
@@ -538,12 +562,10 @@ def _up(st, o, mod):
         uninstall_mod(st, holder, True, owners=taken)
         st["without"] = taken
         say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
-    st["pak"], st["vanilla"] = os.path.abspath(o["pak"]) if o.get("pak") else None, bool(o.get("vanilla"))
-    if o.get("pak"):
-        slot = o.get("as") or slot_of(rows, st["owner"])
-        if not slot:
-            raise Stop(2, f"{st['owner']} has no pak installed: say which slot with --as pakNN_dir.vpk")
-        install_for(st, os.path.abspath(o["pak"]), slot, holder, bool(o.get("restore")), bool(o.get("force")))
+    st["paks"], st["vanilla"] = [os.path.abspath(p) for p in o.get("pak") or []], bool(o.get("vanilla"))
+    if st["paks"]:
+        for pak, slot, owner in slots_for(st["paks"], o.get("as") or [], rows, st["owner"], st["owners"]):
+            install_for(st, pak, slot, holder, bool(o.get("restore")), bool(o.get("force")), owner)
     elif o.get("vanilla"):
         uninstall_mod(st, holder, bool(o.get("restore")))
         st["vanilla"] = True
@@ -979,7 +1001,7 @@ def film(o, shots):
 
 def look(st, verb, args, take, marks, actor, w0=None):
     """`magician camera` on this session's shots: (exit code, what it said), or None when it couldn't look."""
-    dressed = [] if st.get("vanilla") else ["--mod", st["mod"]] + (["--pak", st["pak"]] if st.get("pak") else [])
+    dressed = [] if st.get("vanilla") else ["--mod", st["mod"]] + [a for p in st.get("paks", []) for a in ("--pak", p)]
     cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "look.py"), verb, *args, "--take", take, "--w0", str(w0 or "auto"),
            *dressed] + (["--marks", marks] if os.path.isfile(marks) else []) + (["--actor", actor] if actor else [])
     try:
@@ -1437,7 +1459,10 @@ def parse(argv):
         if a in VALUED:
             if i + 1 >= len(argv):
                 raise Stop(2, f"{a} needs a value")
-            o[a[2:]] = argv[i + 1]
+            if a in ("--pak", "--as"):
+                o.setdefault(a[2:], []).append(argv[i + 1])
+            else:
+                o[a[2:]] = argv[i + 1]
             i += 2
         elif a in FLAGS:
             o[a[2:]] = True
@@ -1451,6 +1476,13 @@ def parse(argv):
         raise Stop(2, "--out DIR is required")
     if o.get("pak") and o.get("vanilla"):
         raise Stop(2, "--pak and --vanilla are two different passes: give one")
+    if len(o.get("as") or []) > len(o.get("pak") or []):
+        raise Stop(2, "--as says which slot the --pak beside it goes in: give one for each --pak, or none")
+    if o.get("size") and not re.fullmatch(r"[1-9]\d*x[1-9]\d*", o["size"].lower()):
+        raise Stop(2, f"--size is WIDTHxHEIGHT, as in 1920x1080, got {o['size']!r}")
+    for name in ("wait", "timeout"):
+        if name in o and not re.fullmatch(r"\d+(\.\d+)?", o[name]):
+            raise Stop(2, f"--{name} is a number of seconds, got {o[name]!r}")
     if o.get("force") and not (o.get("pak") and o.get("restore")):
         raise Stop(2, "--force installs a pak lint refuses only for a look: give it with --pak and --restore")
     if o.get("without") and not o.get("restore"):

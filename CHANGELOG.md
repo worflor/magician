@@ -35,6 +35,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - **A scenario with a slip in it is refused before the game starts,** with its file, its line and what was meant: `@shoto`, a key
   that isn't one, a missing number, and the same in a `.plan` or a `.stage`. It used to stop the pass halfway through the filming.
   A name that isn't found stops `session run` before the first scenario too.
+- **A session films a mod of several paks.** `--pak` can be given again, with an `--as` for each or a file named for its slot. The
+  second used to replace the first without a word. A pak that isn't there, a `--size` or a `--wait` that isn't a number, is refused
+  before the game's seat is taken.
 - `session film` stops the session's own recording first. It used to fail on a take that was still being written.
 
 **Materials**
