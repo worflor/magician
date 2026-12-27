@@ -2,9 +2,9 @@
 
 Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents.
 
-It treats a mod the way a compiler treats a program, and each game build as the target. Give it a mod's sources and it builds them, then checks every file against the Deadlock you have installed. It can play the mod in the real game and film it for you to look at. When Valve ships an update, one command tells you what changed under each of your mods. All of it runs from a script or an agent while you're away, or from your own terminal.
+It treats a mod the way a compiler treats a program, and each game build as the target. Give it a mod's sources and it builds them, then checks every file against the Deadlock you have installed. It plays the mod on the game's own server with no window, then in the real game, and films it for you to look at. When Valve ships an update, one command tells you what changed under each of your mods. All of it runs from a script or an agent while you're away, or from your own terminal.
 
-**[See it work, in pictures](https://woflo.dev/magician/)** · [How it compares](#how-it-compares) · [Getting started](#getting-started)
+**[See it work](https://woflo.dev/magician/)** · [How it compares](#how-it-compares) · [Getting started](#getting-started)
 
 ## Made with it
 
@@ -26,7 +26,7 @@ I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.
 </tr>
 </table>
 
-As of 26 December 2026 that comes to 28 releases in five weeks, with in-game proofs on 15 different builds of Deadlock between them. [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of the skins, warnings included.
+Between late November and Christmas 2026 that was 28 releases in five weeks, with in-game proofs on 15 different builds of Deadlock. [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of the skins, warnings included.
 
 The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
 
@@ -44,14 +44,14 @@ What it adds is the checking. A missing texture is normally something you find i
 
 ### Other toolkits
 
-Some of these will suit you better, depending on the job. As of December 2026:
+Some of these will suit you better, depending on the job:
 
 | You want to | Use |
 |---|---|
-| Put your own character model on a hero, step by step in a Windows app | [Deadlock Mod Builder](https://github.com/OverseerAlbedo/deadlock-mod-builder) |
+| Turn a character model into a hero skin, one guided step at a time, in a Windows app with live previews. It also does guns, materials, cloth, animation, sounds, icons and recoloured effects | [Deadlock Mod Builder](https://github.com/OverseerAlbedo/deadlock-mod-builder) |
+| Describe a mod to a coding agent on Windows and have it built, installed, packed for GameBanana and repaired after a patch. It also sets up the modding tools for you | [deadlock-ai-mod-kit](https://github.com/UnExploration/deadlock-ai-mod-kit) |
 | Move and restyle the HUD live while the game runs, on Linux | [DeadlockMCP](https://github.com/johnsusek/DeadlockMCP) |
-| Describe a mod in chat and have it built, on Windows | [deadlock-ai-mod-kit](https://github.com/UnExploration/deadlock-ai-mod-kit) |
-| Release a mod, test it in the game and look after it patch after patch | Magician |
+| Check a mod against the game itself, prove it, release it and look after it patch after patch | Magician |
 
 I'm biased about that last row. I'm also the one who has to fix it when a patch breaks one of my seven mods, so Magician has had to be good at it. You can read [how it handled real patches](docs/PATCH-DAY.md#drills) and [what it still gets wrong](docs/STATUS.md#loose-ends).
 
@@ -103,17 +103,20 @@ To start a new skin, `magician new lash` lays out the folder from the game's own
      <img src="site/img/sil-viscous.png" alt="Lööps Viscous's silhouette over stock Viscous, front and side: almost unchanged" height="200">
    </p>
 
-4. **Look at it in the game.** A clean check is not the end. Magician launches the real game, plays the mod's own scenarios, and cuts each take into a contact sheet for a person, or an agent that reads images, to look at. This is what the look caught under Maid Lash's petticoat, before and after the fix:
+4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from six sides, so a hitbox that a mod's model moved, resized or lost is found and named. The server runs on Windows, and it has no textures, effects or sound, which is what the next step is for.
+5. **Look at it in the game.** A clean check is not the end. Magician launches the real game, plays the mod's own scenarios, and cuts each take into a contact sheet for a person, or an agent that reads images, to look at. This is what the look caught under Maid Lash's petticoat, before and after the fix:
 
    <p>
      <img src="site/img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="49%">
      <img src="site/img/hem-after.jpg" alt="After: the stockings sit clean under the petticoat" width="49%">
    </p>
 
-5. **Record the proof.** Once someone has looked at the frames, Magician records the game build and the exact bytes they saw.
-6. **Survive the patch.** When Valve ships an update, one offline command says what changed under every installed mod: still fine, needs a look in game, or broken, and why.
+   Filming has a check of its own. Give `magician camera` a recorded match and your shots, and it works out what each one will show before the game is started: who stands in the way, when the camera ends up in a wall, and a better place to put it. Afterwards it reads the films and says which to take again.
 
-[Lint, grading and policy](docs/reference/judging.md) covers what the checks look for and which limits you can move.
+6. **Record the proof.** Once someone has looked at the frames, Magician records the game build and the exact bytes they saw.
+7. **Survive the patch.** When Valve ships an update, one offline command says what changed under every installed mod: still fine, needs a look in game, or broken, and why.
+
+[Lint, grading and policy](docs/reference/judging.md) covers what the checks look for and which limits you can move. [The headless server](docs/reference/headless.md) and [the camera](docs/reference/camera.md) have pages of their own.
 
 ## A proof belongs to bytes
 
@@ -170,11 +173,11 @@ Magician has its own readers for Deadlock's files: paks, textures, materials, an
 
 ## Where it's going
 
-I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The [headless server](docs/reference/headless.md) already runs Deadlock's own simulation with no window, and compares a hero with and without the mod tick by tick. It runs on Windows, and on Linux under Wine. It's in the source here but not in a release yet (the latest is 0.10.1).
+I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The headless server is how, and there's a lot more it can be asked. It should play everything a hero does: dashes, slides, ziplines, dying, and the abilities that need somebody to hit. It poses everyone in the match with their real bones, so the camera could stop guessing at poses. And cloth can be worked out from a model's own files, to catch a skirt that explodes before anybody has to see it. [The roadmap](docs/research/headless-roadmap.md) has the order and what each step would let Magician check.
 
-Next I want to try physics in there: raycasts and longer simulations while a hero moves and uses abilities, to catch problems that only show up in motion. I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU.
+I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU.
 
-These are experiments, so some may go nowhere. For now the in-game pass needs a desktop, and someone has to look at the pictures before a proof is recorded. [STATUS.md](docs/STATUS.md#between-here-and-fully-unattended) lists what's still in the way.
+The in-game pass needs a desktop, and someone has to look at the pictures before a proof is recorded. [STATUS.md](docs/STATUS.md#between-here-and-fully-unattended) lists what's still in the way of leaving all of it to a machine.
 
 ## Documentation
 
@@ -185,7 +188,7 @@ These are experiments, so some may go nowhere. For now the in-game pass needs a 
 - [Commands](docs/reference/commands.md): every command, exit code and JSON document
 - [Lint, grading and policy](docs/reference/judging.md) and [proofs](docs/reference/proofs.md)
 - [The patch-day runbook](docs/PATCH-DAY.md)
-- [The headless server](docs/reference/headless.md)
+- [The headless server](docs/reference/headless.md) and [the camera](docs/reference/camera.md)
 - [The showcase](docs/SHOWCASE.md): two released skins, and what Magician says about each
 
 **Publishing**
