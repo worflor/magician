@@ -275,7 +275,8 @@ Every other command:
                                                 release does); UI scene map VPKs count when carried beside a pak or
                                                 under a --scene-root; exit 0 whatever the grade, or 1 with --gate when
                                                 the release gate has a blocker
-  magician judge <folder | archive | pak>... [--allow FILE]... [--csv FILE] [--timeout SECS] [--json]
+  magician judge <folder | archive | pak>... [--policy FILE] [--allow FILE]... [--csv FILE]
+                [--timeout SECS] [--json]
                                                 other people's mods against an organiser's rules (--policy): every
                                                 download in a folder, as it came, is allowed, not allowed or undecided,
                                                 each with the rule, the file, the number and the limit; what a mod says
@@ -2420,7 +2421,13 @@ fn load_policy(args: &[String]) -> Result<grade::Policy, Stop> {
 /// `magician policy`: every judgement value in force, where each came from, and the fingerprint a grade records.
 fn cmd_policy(args: &[String]) -> R {
     if args.iter().any(|a| a == "--template") {
-        out!("{}", grade::policy::template());
+        // the template is a file to save: under `--json` it is a string in the one document
+        let text = grade::policy::template();
+        if json_mode() {
+            outln!("{}", jsonout::Obj::new().str("schema", "magician.policy/1").str("template", &text).build());
+        } else {
+            out!("{text}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let p = load_policy(args)?;

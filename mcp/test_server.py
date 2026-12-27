@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Starts the MCP server, lists the tools, calls `rules`, `doctor`, `policy`, `lint`, `grade`, `check`, `patchday`, `ls`,
 `install_status`, `csdk` and `material`, checks the JSON. A second server, on a small made-up game folder, calls `refs`,
-`diff`, `init`, `check` on a pak, `verify`, `dump`, `cloth`, `heroes` and `headless_check`.
+`diff`, `init`, `check` on a pak, `judge`, `verify`, `dump`, `cloth`, `heroes` and `headless_check`.
 
     python mcp/test_server.py [path\to\small\pakNN_dir.vpk]
 
@@ -17,7 +17,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
             "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "diff", "init", "heroes",
-            "headless_check"}
+            "headless_check", "judge"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
 failures = []
@@ -139,6 +139,15 @@ def fake_game_tools():
     check(os.listdir(os.path.dirname(one)) == ["pak10_dir.vpk"], "check: nothing written beside the pak")
     got = doc("check", {"mod": os.path.dirname(two), "light": True}, "magician.check/1")
     check(len(got.get("drafted", {}).get("paks", [])) == 1, "check: a folder of paks")
+    r = c.call("judge", {"paths": os.path.dirname(one), "policy_text": "[gate]\nproof = false\n"})["result"]
+    got = r["structuredContent"]
+    check(r["isError"] is False and got.get("schema") == "magician.judge/1", "judge: the document (%s)" % got.get("error", "ok"))
+    check(got.get("ok") == (got.get("run", {}).get("exit_code") == 0), "judge: ok is every entry allowed")
+    check(os.listdir(os.path.dirname(one)) == ["pak10_dir.vpk"], "judge: nothing written beside the pak")
+    r = c.call("judge", {"paths": one, "policy_text": "[accept]\nno_such_key = 1\n"})["result"]
+    check(r["isError"] is True and "no_such_key" in r["structuredContent"]["error"], "judge: bad rules stop it, naming the key")
+    r = c.call("judge", {"paths": one, "policy": one, "policy_text": ""})["result"]
+    check(r["isError"] is True and "rules once" in r["structuredContent"]["error"], "judge: a file and a text is refused")
     got = doc("verify", {"vpk": one, "key": "test"}, "magician.verify/1")
     check(got.get("textures") == 0 and "results" not in got, "verify: the summary")
     for name, args in [("refs", {"vpk": one, "path": "materials/none.vmat_c"}), ("dump", {"vpk": one, "path": "no/such"}),
@@ -243,7 +252,7 @@ def main():
 
     r = c.call("policy", {})["result"]
     d = r["structuredContent"]
-    check(r["isError"] is False and len(d["fingerprint"] or "") == 64 and len(d["entries"]) > 50, "policy: %d values and a fingerprint" % len(d["entries"]))
+    check(r["isError"] is False and len(d["policy"]["fingerprint"] or "") == 64 and len(d["entries"]) > 50, "policy: %d values and a fingerprint" % len(d["entries"]))
     check(any(e["key"] == "fair_play.hitbox_egregious_units" and e["value"] == "18" for e in d["entries"]), "policy: the M129 line")
     bad = os.path.join(tempfile.mkdtemp(prefix="magician-mcp-policy-"), "bad.toml")
     with open(bad, "w") as f:

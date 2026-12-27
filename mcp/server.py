@@ -30,7 +30,7 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 # Never install, uninstall, launch or write into the game from here.
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
-    "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths",
+    "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths", "judge",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
@@ -41,7 +41,7 @@ DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "releas
                    "ls": 60, "refs": 60, "dump": 60, "verify": 600, "rules": 30, "install_status": 30,
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
                    "doctor": 60, "csdk": 60, "material": 300, "diff": 300, "init": 300, "heroes": 60,
-                   "headless_check": 900, "paths": 60}
+                   "headless_check": 900, "paths": 60, "judge": 3600}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
 EXIT_MEANING = {0: "clean", 1: "broken", 2: "usage error", 3: "refused", 4: "re-prove", 5: "update available"}
@@ -424,6 +424,42 @@ def t_check(a):
     return data
 
 
+def t_judge(a):
+    """`judge --json`: other people's mods against an organiser's rules. It reads what it is given and writes nothing
+    beside it; rules given as text go into a temporary file for the run."""
+    paths = [os.path.abspath(p) for p in strings(a, "paths")]
+    if not paths:
+        raise ToolError("missing required argument: paths")
+    for p in paths:
+        if not os.path.exists(p):
+            raise ToolError("paths: no such file or folder: %s" % p)
+    text = a.get("policy_text")
+    if text is not None and (not isinstance(text, str) or a.get("policy")):
+        raise ToolError("give the rules once: policy (a file) or policy_text (a string)")
+    argv = ["judge"] + paths
+    for f in existing_files(a, "allow"):
+        argv += ["--allow", f]
+    each = check_timeout(a.get("submission_timeout"))
+    if each:
+        argv += ["--timeout", str(int(each))]
+    tmp = None
+    try:
+        if text is not None:
+            tmp = tempfile.mkdtemp(prefix="magician-mcp-rules-")
+            rules = os.path.join(tmp, "rules.toml")
+            with open(rules, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            argv += ["--policy", rules]
+        else:
+            argv += policy_args(a)
+        data = json_result(run_magician("judge", argv + ["--json"], a.get("timeout"), json_out=True), "judge")
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
 def t_doctor(a):
     argv = ["doctor", "--json"]
     if a.get("mod"):
@@ -710,6 +746,16 @@ TOOLS = [
      schema({"mod": {"type": "string", "description": "The mod's folder or its mod.toml, or a pak or a folder of paks."},
              "hero": {"type": "string", "description": "For a pak with no mod.toml: the hero, when the files do not say."},
              "light": {"type": "boolean"}, "policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, ["mod"]), t_check),
+    ("judge", "Read-only. Other people's mods against an organiser's rules (schema magician.judge/1): each download, pak "
+              "or folder of them is allowed, not_allowed or undecided, every reason with its rule, file, number and "
+              "limit. What a mod says about itself is not read; only the allow files given here count. ok when every "
+              "one is allowed. Undecided is never a pass: a person has to look.",
+     schema({"paths": dict(STRINGS_PROP, description="Folders of downloads, archives or paks."),
+             "policy": {"type": "string", "description": "The organiser's policy file."},
+             "policy_text": {"type": "string", "description": "The policy as text, instead of a file."},
+             "allow": dict(STRINGS_PROP, description="The organiser's own magician.allow files."),
+             "submission_timeout": {"type": "integer", "description": "Seconds one submission may take (default 900)."},
+             "timeout": TIMEOUT_PROP}, ["paths"]), t_judge),
     ("doctor", "Read-only: is this machine ready (schema magician.doctor/1)? One check per part (config, game, build, "
                "addons mount, baseline, viewer, CSDK, policy, and the mod given), each ok, todo, skip or fail with "
                "the command or config line that fixes it.",
