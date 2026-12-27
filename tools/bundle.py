@@ -48,8 +48,10 @@ the spec's date, so the same inputs give the same zip. With a `divine` block it 
 Checks before it writes anything: the spec has every key it needs, each name is one plain file or folder name,
 and every source exists; no path lives in two paks unless listed in `allowed_overlap`; no compiled file is
 byte-identical to Valve's file at the same path (crc against pak01_dir.vpk), so a Valve file can never ride along;
-no two paks share a name; nothing goes in that a release zip does not take. The bundle is built beside `out` and
-swapped in when it is complete, and an existing `out` is replaced only when it is empty or a bundle.
+no two paks share a name; nothing goes in that a release zip does not take. The bundle is built in a new folder
+beside `out` and swapped in when it is complete. What it put there is recorded beside it (<out>.made.json), and an
+existing `out` is replaced only when it is empty, or all it holds is in that record, unchanged: anything else is named
+and nothing is touched.
 
 --target divine writes the Divine Skins page kit (docs/reference/divine-skins.md) from the spec's `divine` block: the
 listing for the upload form, the thumbnail and gallery. The file to upload is the release zip itself, so build it
@@ -68,7 +70,7 @@ changelog [{tag: added|fixed|changed|removed|improved, text}], ai {art, models, 
 none|helped|partly|mostly; tools [Divine's ids, e.g. "claude"]; tools_other; notes [..]}. The picture order is the
 spec's, as given.
 """
-import datetime, hashlib, json, os, re, shutil, subprocess, sys, time, zipfile, zlib
+import contextlib, datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile, zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
@@ -137,19 +139,108 @@ def build_scenes(spec, base, out):
     return scenes
 
 
-def swap_in(built, final):
-    """Put a finished folder where the last good one was. On Windows a folder written a moment ago can refuse to move
-    or go while the indexer or a virus scanner still holds a handle in it, so both steps wait a little and try again."""
+def retry(step, *args):
+    """A file step that waits out another program: on Windows a folder written a moment ago can refuse to move or go
+    while the indexer or a virus scanner still holds a handle in it."""
     for attempt in range(20):
         try:
-            if os.path.isdir(final):
-                shutil.rmtree(final)
-            os.replace(built, final)
-            return
+            return step(*args)
         except PermissionError:
             if attempt == 19:
                 raise
             time.sleep(0.25)
+
+
+MADE = "magician-bundle-made"
+
+
+def marker(folder):
+    """The record of what bundle.py put in `folder`, kept beside it so the folder holds only the release."""
+    return os.path.normpath(folder) + ".made.json"
+
+
+def not_ours(folder, record):
+    """Why `folder` may not be replaced, or None: it is missing or empty, or all it holds is listed in `record` as
+    bundle.py wrote it. The first file or folder that is not is named."""
+    if not os.path.lexists(folder):
+        return None
+    if not os.path.isdir(folder) or os.path.islink(folder):
+        return f"{folder} is not a folder"
+    if not os.listdir(folder):
+        return None
+    try:
+        with open(record, encoding="utf-8") as f:
+            made = json.load(f)
+        files = dict(made["files"]) if made.get("format") == MADE else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        files = None
+    if files is None:
+        return (f"there is no record of what bundle.py put in it ({record}), so nothing in it can be told from your own "
+                "files. If it is an earlier bundle and holds nothing you want, move it away or delete it yourself; or give --out another folder")
+    folders = {"/".join(r.split("/")[:n]) for r in files for n in range(1, r.count("/") + 1)}
+    for dp, ds, fs in os.walk(folder):
+        ds.sort()
+        for name in ds + sorted(fs):
+            path = os.path.join(dp, name)
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            if name in ds:
+                if rel in folders and not os.path.islink(path):
+                    continue
+            elif rel in files and not os.path.islink(path) and sha256(path) == files[rel]:
+                continue
+            what = "has changed since bundle.py wrote it" if rel in files else "was not made by bundle.py"
+            return f"{rel} {what}. Move it out, or give --out another folder"
+    return None
+
+
+def refuse_unless_ours(folder):
+    why = not_ours(folder, marker(folder))
+    if why:
+        sys.exit(f"refusing to replace {folder}: {why}")
+
+
+def swap_in(built, final):
+    """Put a finished folder where the last good one was, and record what it holds. The last one is moved aside and
+    only the files its record lists are removed from it, so nothing bundle.py did not write is ever deleted."""
+    refuse_unless_ours(final)
+    record = marker(final)
+    files = {rel: sha256(os.path.join(built, rel)) for rel in walk(built)}
+    aside = None
+    if os.path.isdir(final):
+        old = []
+        if os.listdir(final):
+            with open(record, encoding="utf-8") as f:
+                old = list(json.load(f)["files"])
+        aside = tempfile.mkdtemp(prefix=os.path.basename(final) + ".old-", dir=os.path.dirname(final))
+        os.rmdir(aside)
+        retry(os.replace, final, aside)
+    retry(os.replace, built, final)
+    with open(record + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"format": MADE, "version": 1, "files": files}, f, indent=2, ensure_ascii=False)
+    retry(os.replace, record + ".tmp", record)
+    if aside:
+        for rel in old:
+            if os.path.isfile(os.path.join(aside, rel)):
+                retry(os.remove, os.path.join(aside, rel))
+        for dp, _, _ in os.walk(aside, topdown=False):
+            try:
+                retry(os.rmdir, dp)
+            except OSError:
+                print(f"left {dp}: it holds something bundle.py did not make")
+
+
+@contextlib.contextmanager
+def building(final):
+    """A new folder beside `final` to build in, removed if the build does not finish. It is made new every time, so
+    no folder of that name that was there before (an earlier `.partial`, or yours) is ever written into or removed."""
+    os.makedirs(os.path.dirname(final), exist_ok=True)
+    out = tempfile.mkdtemp(prefix=os.path.basename(final) + ".partial-", dir=os.path.dirname(final))
+    try:
+        yield out
+    finally:
+        # still there only when the build stopped: everything in it is this run's
+        if os.path.isdir(out):
+            shutil.rmtree(out, ignore_errors=True)
 
 
 def zip_name(spec):
@@ -170,13 +261,6 @@ def allowed_member(rel):
         return rel in TOP_FILES or rel.lower().endswith(".vpk")
     d, f = rel.split("/", 1)
     return d == "previews" and "/" not in f and f.lower().endswith(IMAGE_EXT)
-
-
-def is_bundle(folder):
-    """A folder bundle.py may replace: empty, an earlier bundle (only what a release zip holds), or one written before
-    the zip went plain (it holds mod-interchange.json)."""
-    files = walk(folder)
-    return not files or os.path.isfile(os.path.join(folder, "mod-interchange.json")) or all(allowed_member(r) for r in files)
 
 
 def listing(exe, vpk):
@@ -423,9 +507,16 @@ def build_divine(spec, base, out, lists):
         sys.exit(f"{z['name']} holds other paks than the spec names: rebuild it with --zip")
     if z["size"] > DIVINE_MAX_ZIP:
         sys.exit(f"{z['name']} is {z['size'] / 1e6:.1f} MB; Divine takes 300 MB at most")
-    final, out = out, out + ".partial"
-    if os.path.isdir(out):
-        shutil.rmtree(out)
+    final = out
+    with building(final) as out:
+        kit_into(spec, base, out, z, zpath)
+        swap_in(out, final)
+    print("divine kit ->", final)
+
+
+def kit_into(spec, base, out, z, zpath):
+    """The kit's files, written into `out`."""
+    d = spec["divine"]
     os.makedirs(os.path.join(out, "gallery"))
     sums = []
     t = d["thumbnail"]
@@ -447,10 +538,8 @@ def build_divine(spec, base, out, lists):
     sums.append(f"{sha256(os.path.join(out, 'listing.txt'))}  listing.txt")
     with open(os.path.join(out, "SHA256SUMS.txt"), "w", newline="\n") as f:
         f.write("\n".join(sorted(sums, key=lambda s: s.split("  ", 1)[1])) + "\n")
-    swap_in(out, final)
     print(f"upload  {zpath} ({z['size'] / 1e6:.1f} MB): the release zip")
     print(f"thumbnail {thumb[0]}x{thumb[1]}, gallery {len(gallery)} ({sum(g['kind'] == 'game' for _, _, g in gallery)} in game)")
-    print("divine kit ->", final)
 
 
 def main():
@@ -483,13 +572,11 @@ def main():
         check_divine(spec, base)
     exe = flag("--magician") or gamepaths.magician()
     out = os.path.abspath(resolve(base, flag("--out") or (spec["divine"]["out"] if target == "divine" else spec["out"])))
-    # `out` is replaced at the end: never a folder that is not a bundle, and never one that holds the spec
-    if target == "dmm" and os.path.isdir(out) and not is_bundle(out):
-        sys.exit(f"refusing to replace {out}: it is not empty and not a bundle (it holds more than paks, readme, changelog and previews)")
+    # `out` is replaced at the end: never one that holds the spec, and never one that holds anything bundle.py did not
+    # write there, which is said before anything is touched
     if os.path.normcase(base + os.sep).startswith(os.path.normcase(out + os.sep)):
         sys.exit(f"refusing to build into {out}: it holds the spec")
-    if target == "divine" and os.path.isdir(out) and os.listdir(out) and not os.path.isfile(os.path.join(out, "listing.txt")):
-        sys.exit(f"refusing to replace {out}: it is not empty and not a Divine kit (no listing.txt)")
+    refuse_unless_ours(out)
 
     lists = {}
     for m in spec["mods"]:
@@ -538,50 +625,48 @@ def main():
     name = zip_name(spec)
 
     # Built beside `out` and swapped in when complete, so a failure leaves the last good bundle where it was.
-    final, out = out, out + ".partial"
-    if os.path.isdir(out):
-        shutil.rmtree(out)
-    os.makedirs(out)
+    final = out
     components = []
-    for m, f in paks:
-        dst = os.path.join(out, f["name"])
-        shutil.copyfile(f["_src"], dst)
-        crc = zlib.crc32(open(dst, "rb").read()) & 0xFFFFFFFF
-        components.append({"id": m["slug"], "name": m["name"], "description": m["description"], "order": m["order"],
-                           "optional": bool(m.get("optional", False)), "pak": f["name"], "sha256": sha256(dst),
-                           "size": os.path.getsize(dst)})
-        for k in ("category", "hero", "gamebanana_id"):
-            if m.get(k) is not None:
-                components[-1][k] = m[k]
-        print(f"  {f['name']}  {os.path.getsize(dst) / 1e6:.1f} MB  crc32 {crc:08x}  {len(lists[(m['slug'], f['name'])])} files")
-    if spec.get("previews"):
-        from PIL import Image
-        os.makedirs(os.path.join(out, "previews"))
-        for p in spec["previews"]:
-            im = Image.open(resolve(base, p["src"])).convert("RGB")
-            if p.get("crop"):
-                im = im.crop(tuple(p["crop"]))
-            jpg = p["out"].lower().endswith((".jpg", ".jpeg"))
-            im.save(os.path.join(out, "previews", p["out"]), optimize=True, **({"quality": 90} if jpg else {}))
-            print("  preview", p["out"], im.size)
-    scenes = build_scenes(spec, base, out)
-    if spec.get("readme"):
-        md = open(resolve(base, spec["readme"]), encoding="utf-8").read()
-        if scenes:
-            import scene_block
-            about = " ".join(sc["about"].strip() for sc in spec["scenes"])
-            md = md.rstrip("\n") + "\n\n" + scene_block.readme_section(scenes, about)
-        with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(md)
-        # Windows opens .txt on a double-click; .md asks which app to use.
-        with open(os.path.join(out, "README.txt"), "w", encoding="utf-8", newline="") as f:
-            f.write(plain_text(md))
-    if spec.get("changelog"):
-        shutil.copyfile(resolve(base, spec["changelog"]), os.path.join(out, "CHANGELOG.md"))
-    bad = [r for r in walk(out) if not allowed_member(r)]
-    if bad:
-        sys.exit(f"the release would carry {bad[0]}, which a release zip does not take")
-    swap_in(out, final)
+    with building(final) as out:
+        for m, f in paks:
+            dst = os.path.join(out, f["name"])
+            shutil.copyfile(f["_src"], dst)
+            crc = zlib.crc32(open(dst, "rb").read()) & 0xFFFFFFFF
+            components.append({"id": m["slug"], "name": m["name"], "description": m["description"], "order": m["order"],
+                               "optional": bool(m.get("optional", False)), "pak": f["name"], "sha256": sha256(dst),
+                               "size": os.path.getsize(dst)})
+            for k in ("category", "hero", "gamebanana_id"):
+                if m.get(k) is not None:
+                    components[-1][k] = m[k]
+            print(f"  {f['name']}  {os.path.getsize(dst) / 1e6:.1f} MB  crc32 {crc:08x}  {len(lists[(m['slug'], f['name'])])} files")
+        if spec.get("previews"):
+            from PIL import Image
+            os.makedirs(os.path.join(out, "previews"))
+            for p in spec["previews"]:
+                im = Image.open(resolve(base, p["src"])).convert("RGB")
+                if p.get("crop"):
+                    im = im.crop(tuple(p["crop"]))
+                jpg = p["out"].lower().endswith((".jpg", ".jpeg"))
+                im.save(os.path.join(out, "previews", p["out"]), optimize=True, **({"quality": 90} if jpg else {}))
+                print("  preview", p["out"], im.size)
+        scenes = build_scenes(spec, base, out)
+        if spec.get("readme"):
+            md = open(resolve(base, spec["readme"]), encoding="utf-8").read()
+            if scenes:
+                import scene_block
+                about = " ".join(sc["about"].strip() for sc in spec["scenes"])
+                md = md.rstrip("\n") + "\n\n" + scene_block.readme_section(scenes, about)
+            with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(md)
+            # Windows opens .txt on a double-click; .md asks which app to use.
+            with open(os.path.join(out, "README.txt"), "w", encoding="utf-8", newline="") as f:
+                f.write(plain_text(md))
+        if spec.get("changelog"):
+            shutil.copyfile(resolve(base, spec["changelog"]), os.path.join(out, "CHANGELOG.md"))
+        bad = [r for r in walk(out) if not allowed_member(r)]
+        if bad:
+            sys.exit(f"the release would carry {bad[0]}, which a release zip does not take")
+        swap_in(out, final)
     out = final
     print("bundle ->", out)
 

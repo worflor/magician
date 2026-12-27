@@ -23,6 +23,15 @@ a `pakNN_dir.vpk` the release does not carry, or says it is built for a Deadlock
 `game_build`. For a mod manager, the readme says: in Mods Library, open **Add mods** and drop the zip on it. That
 dialog runs the same steps as Divine's Install with DMM button (extract the zip, install every `.vpk`).
 
+## What a rebuild replaces
+
+`bundle.py` records what it put in `out` in `<out>.made.json`, beside the folder. A rebuild replaces the folder only
+when everything in it is in that record and unchanged. Anything else (your own pak, a readme you edited there, a
+preview's source) is named and nothing is touched. A folder with no record, such as one built by an earlier Magician, is
+refused too: if you want nothing in it, move it away or delete it, or give `--out` another folder. The build happens in a
+new `<out>.partial-*` folder, so no folder that was already there is cleared. The Divine kit (`--target divine`) is held
+to the same.
+
 ## Why it holds so little
 
 Divine Skins takes "the .vpk files and readme text or images" and refuses programs, scripts, installers, archives

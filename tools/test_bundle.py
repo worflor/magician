@@ -194,16 +194,48 @@ class Bundle(unittest.TestCase):
             f.write("mine")
         r = self.run_bundle(self.spec())
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("not a bundle", r.stderr)
+        self.assertIn("no record", r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(self.out, "notes.txt")))
-        # a bundle from before the zip went plain is still one, and is replaced
-        os.remove(os.path.join(self.out, "notes.txt"))
-        for name in ("mod-interchange.json", "SHA256SUMS.txt"):
-            with open(os.path.join(self.out, name), "w") as f:
-                f.write("{}")
+
+    def test_only_what_the_bundler_made_is_ever_replaced(self):
+        def put(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(text)
+
+        self.assertEqual(self.run_bundle(self.spec()).returncode, 0)
+        record = self.out + ".made.json"
+        self.assertTrue(os.path.isfile(record))
+        # names a release zip takes are no proof that the bundler wrote them
+        mine = ["pak77_dir.vpk", "README.old.md", "previews/mine.png", "previews/mine.psd", "work/scene.blend"]
+        for rel in ["pak77_dir.vpk", "previews/mine.png", "mine.psd", "work/scene.blend"]:
+            put(os.path.join(self.out, rel), "mine")
+            r = self.run_bundle(self.spec())
+            self.assertNotEqual(r.returncode, 0, rel)
+            self.assertIn(rel.split("/")[0], r.stderr)
+            self.assertEqual(self.text(self.out, rel), "mine", rel)
+            shutil.rmtree(os.path.join(self.out, "work")) if rel.startswith("work") else os.remove(os.path.join(self.out, rel))
+        # a file it made and you changed is yours now
+        put(os.path.join(self.out, "README.md"), "edited by hand")
         r = self.run_bundle(self.spec())
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.out, "mod-interchange.json")))
+        self.assertIn("README.md has changed", r.stderr)
+        self.assertEqual(self.text(self.out, "README.md"), "edited by hand")
+        os.remove(os.path.join(self.out, "README.md"))
+        # a file it made and you removed is no harm
+        self.assertEqual(self.run_bundle(self.spec()).returncode, 0)
+        # without the record nothing can be told apart: it says so and what to do
+        os.remove(record)
+        r = self.run_bundle(self.spec())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no record", r.stderr)
+        self.assertIn("move it away", r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "pak10_dir.vpk")))
+        # a folder called .partial is not the bundler's to clear
+        shutil.rmtree(self.out)
+        put(os.path.join(self.out + ".partial", "keep.txt"), "mine")
+        self.assertEqual(self.run_bundle(self.spec()).returncode, 0)
+        self.assertEqual(self.text(self.out + ".partial", "keep.txt"), "mine")
+        self.assertEqual([n for n in os.listdir(self.d) if ".partial-" in n or ".old-" in n], [])
 
     def test_a_spec_that_would_fail_halfway_is_refused_before_the_last_bundle_goes(self):
         self.assertEqual(self.run_bundle(self.spec()).returncode, 0)
@@ -312,7 +344,8 @@ class Bundle(unittest.TestCase):
         with open(os.path.join(self.d, "divine", "notes.txt"), "w") as f:
             f.write("mine")
         r = self.run_bundle(self.divine_spec(), "--target", "divine")
-        self.assertIn("not a Divine kit", r.stderr)
+        self.assertIn("no record", r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "divine", "notes.txt")))
         r = self.run_bundle(self.spec(), "--target", "gamebanana")
         self.assertIn("--target gamebanana", r.stderr)
 

@@ -40,6 +40,11 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **`bundle` deletes only what it made.** A rebuild cleared any `--out` that looked like a bundle, taking your own paks,
+  readmes and preview sources with it, and cleared `<out>.partial` unasked. It now records what it writes
+  (`<out>.made.json`) and refuses, naming the file, when the folder holds anything else. A bundle folder made before
+  this has no record: move it away or delete it once.
+
 - **A wrong checksum is an error again (M020).** `lint` passed, and `install` took, a pak whose files were not the bytes
   it was packed with, while `check` called the same pak out. The game loads such a file (6916), so this is about damage
   nothing else would report: `install` refuses it, and `--force` still overrides.
