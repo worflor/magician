@@ -184,13 +184,19 @@ impl World {
         mem.ptr(mem.ptr(self.chunks_at + 8 * (i / CHUNK))? + (i % CHUNK) * self.identity)
     }
 
-    /// A text field of an object that is no entity: what a hitbox is called.
-    pub fn text_of(&self, mem: &dyn Memory, class: &str, object: usize, field: &str) -> Option<String> {
+    /// A field of an object that is no entity, such as a hitbox.
+    fn field_of(&self, mem: &dyn Memory, class: &str, object: usize, field: &str) -> Option<Value> {
         let f = self.schema.field(class, field)?;
-        match decode(mem, object.checked_add(f.offset)?, &f.kind)? {
+        decode(mem, object.checked_add(f.offset)?, &f.kind)
+    }
+    pub fn text_of(&self, mem: &dyn Memory, class: &str, object: usize, field: &str) -> Option<String> {
+        match self.field_of(mem, class, object, field)? {
             Value::Text(t) => Some(t),
             _ => None,
         }
+    }
+    pub fn number_of(&self, mem: &dyn Memory, class: &str, object: usize, field: &str) -> Option<f64> {
+        self.field_of(mem, class, object, field)?.number()
     }
 
     /// What an entity's animation graph is playing: the recipe the server would send to a client, which holds the shape

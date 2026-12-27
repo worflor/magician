@@ -603,6 +603,9 @@ mod here {
         if let Some(m) = shots.iter().filter(|m| !m.games_own && m.found.any() && !m.chance).max_by_key(|m| m.found.lost + m.found.gained) {
             say!("             own animation, most at {}", hit::say(m));
         }
+        if let Some(m) = shots.iter().filter(|m| m.found.rim > 0).max_by_key(|m| m.found.rim).filter(|_| unscanned.is_none()) {
+            say!("             the hero reaches the end of the scan at {} moments, most at {} +{} ({} hits there): what is past it isn't compared", shots.iter().filter(|m| m.found.rim > 0).count(), m.cue, m.after, m.found.rim);
+        }
         if unscanned.is_none() && bounds > 0.5 {
             say!("             the box round the hero that rays must cross differs from the game's own by up to {bounds:.1} units (its model's bounds)");
         }
@@ -612,7 +615,7 @@ mod here {
             use crate::jsonout::{arr, Obj};
             let q = |s: &str| headless::world::quote(s);
             let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
-            let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).build());
+            let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).int("rim", m.found.rim as i64).build());
             let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
             outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
         }

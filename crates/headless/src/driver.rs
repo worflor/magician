@@ -234,7 +234,9 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
         }
         let mut name = |hitbox: usize, bone: i16| {
             let text = |f: &str| world.text_of(mem, "CHitBox", hitbox, f).filter(|n| !n.is_empty());
-            text("m_name").or_else(|| text("m_sBoneName")).unwrap_or_else(|| format!("bone {bone}"))
+            let follows = text("m_sBoneName").unwrap_or_else(|| format!("bone {bone}"));
+            let group = world.number_of(mem, "CHitBox", hitbox, "m_nGroupId").map_or(String::new(), |g| format!(" group {g}"));
+            (text("m_name").unwrap_or_else(|| follows.clone()), format!("{follows}{group}"))
         };
         let s = scan::scan(tracer.as_ref(), e.object, origin, step, &mut name)?;
         let v = |v: [f32; 3]| Value::Vector(v).json();

@@ -405,17 +405,18 @@ Every other command:
                                                 takes neither the game nor its seat. Once the map is up (default
                                                 new_player_basics; --set sets a cvar before it) it is given the
                                                 commands of --script, then the ones named here, and ends. A line may
-                                                also be `@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`
-                                                or `@fields` (docs/reference/headless.md): it is carried out between two
-                                                ticks, and what is watched is recorded tick by tick. It runs as fast as
-                                                it can compute; --realtime keeps the wall clock's pace. Its console and
-                                                ticks go to --out (default <headless>/runs/<time>, the last 10
-                                                kept). At most --seats at once (3), each on its own port; --limit ends
-                                                one that hangs (600); --stay leaves it up, as `up` does. Exit 1 when the
-                                                server died or its script failed, 3 when no seat is free or Steam is
-                                                updating the game (one that is running then ends itself). On Linux it needs Wine.
-                                                What a server can't show: materials, colours, particles, sound and
-                                                flicker; a run says nothing about how a mod looks
+                                                also be `@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@ray`,
+                                                `@scan`, `@entities` or `@fields` (docs/reference/headless.md): it is
+                                                carried out between two ticks, and what is watched is recorded tick by
+                                                tick. It runs as fast as it can compute; --realtime keeps the wall
+                                                clock's pace. Its console and ticks go to --out (default
+                                                <headless>/runs/<time>, the last 10 kept). At most --seats at once (3),
+                                                each on its own port; --limit ends one that hangs (600); --stay leaves
+                                                it up, as `up` does. Exit 1 when the server died or its script failed, 3
+                                                when no seat is free or Steam is updating the game (one that is running
+                                                then ends itself). On Linux it needs Wine. What a server can't show:
+                                                materials, colours, particles, sound and flicker; a run says nothing
+                                                about how a mod looks
   magician headless check [<mod folder | mod.toml | pak>...] [--hero NAME] [--pak FILE]... [--map NAME] [--seats N]
                           [--limit SECONDS] [--out DIR] [--fresh] [--json]
                                                 what a mod changes for the game's own server: the same scene with the

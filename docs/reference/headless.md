@@ -59,7 +59,11 @@ Exit 0 when nothing but poses and the mod's own animation differ, 1 when somethi
 
 The server can be asked what lies along a line: `check` uses it to compare the two heroes' hitboxes, and a script can use it on the map.
 
-At 17 moments (at rest, and 16 and 48 ticks into each action) the first hero is shot at with a grid of rays 3 units apart, from six directions, looking only at its own hitboxes. Each ray records the box it hits, by the model's own name for it (`head_capsule`), and how far along. The two runs' grids are compared ray for ray. The server answers the same on every run: two runs of 4,908 rays agreed to a hundredth of a unit on every one, so there is no tolerance to tune, and anything over a tenth of a unit is a difference.
+At 17 moments (at rest, and 16 and 48 ticks into each action) the first hero is shot at with grids of rays 3 units apart, from eighteen directions, looking only at its own hitboxes: 115,200 rays a moment. Each ray records the box it hits, by the model's own name for it (`head_capsule`), the bone it follows and its hit group, and how far along. Two boxes are the same one when the bone and the group are, whatever a compiler named them. The two runs' grids are compared ray for ray. The server answers the same on every run: two runs of 108,269 rays that met the hero agreed to a hundredth of a unit on every one, so there is no tolerance to tune, and anything over a tenth of a unit is a difference.
+
+The directions are the six faces of a cube and its twelve edges, and the slanting ones are there for a reason. The engine keeps a box round each hero, the size of the model's own bounds, and looks at the hitboxes only along a line that crosses it. The box doesn't follow the pose: Lash's ends 112 units up, and in Flog his head is at 140 and his arms reach 70 in front of him. A level ray at that height meets nothing. One that comes down through the head and into the box does, so whatever a pose throws past the box is still seen, from its sides and from above.
+
+Each grid is 240 units square round a point 60 above the hero's feet, more than twice what a hero fills. If one reaches the end of it all the same, the check says at which moment, and that what is past it wasn't compared.
 
 A mod's animations move its hitboxes, under the same clip names as the game's. So when something differs, the mod is run once more without the clips the game ships itself, and the two causes are told apart:
 
@@ -83,7 +87,7 @@ Between two ticks nothing of the game is running. The server hands that moment o
 | `@mark <words>` | A note in the record at this tick |
 | `@step 8` | Let 8 ticks pass, then stand still until there is another line |
 | `@ray <x y z> <x y z>` | Record what is first along a line through the world: the point, the surface's normal, the entity, the hitbox and bone if it is one |
-| `@scan <who> [step]` | Record the grid of rays at one entity's hitboxes, `step` units apart (2) |
+| `@scan <who> [step]` | Record eighteen grids of rays at one entity's hitboxes, `step` units apart (2). `rim` counts hits where a grid ends: more than 0 says there may be more of it than was seen |
 | `@entities` | List every entity in the record |
 | `@fields <class>` | List the fields of a class, and their types |
 

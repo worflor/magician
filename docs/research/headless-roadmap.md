@@ -9,9 +9,9 @@ Research for `magician headless`, December 2026, against Deadlock build 6965. Wh
 | The engine's trace can be called with no byte signature | The class is found by its C++ type name in `server.dll`; `TraceShape` is slot 3 of its table |
 | Hitboxes come back by name | `head_capsule`, `spine_0_capsule`, `spool_back` and so on, the model's own |
 | A hero's movement hull hides its hitboxes | It is a keyframed body around them; leaving keyframed bodies out reaches the boxes |
-| The server repeats itself | Two runs, 4,908 hitbox rays: none differed by a hundredth of a unit |
+| The server repeats itself | Two runs, 108,269 rays that met a hitbox: none differed by a hundredth of a unit |
 | World rays see the map | A ray down met the floor at height 0, normal up; a level one met a wall, normal back along the ray |
-| A broken hitbox is caught | Head box 1.5 times: `MOVED` at 17 of 17 moments, up to 10.6 units. Right hand's box removed: 17 of 17 |
+| A broken hitbox is caught | Head box 1.5 times: `MOVED` at 17 of 17 moments, up to 12.6 units. Right hand's box removed: 17 of 17 |
 | Released skins stay silent | Four skins and a pak that changes nothing: no `MOVED` at any of 17 moments |
 | Jumping is exact arithmetic | 107 of the 109 tick-to-tick changes of vertical speed in a recorded jump scene are -12.5 units a second (800 / 64); the other two are the jumps |
 

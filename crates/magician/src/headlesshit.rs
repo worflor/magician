@@ -15,13 +15,12 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use headless::scan;
 use mesh::glb::Json;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A difference in distance that is the arithmetic's: a tenth of a unit, a fortieth of a finger's width.
 const SAME: f64 = 0.1;
-/// The distance from a ray's start to the middle of its grid, as `headless::scan` casts them.
-const REACH: f64 = 160.0;
 
 /// One scan of the first hero.
 #[derive(Debug, Clone, Default)]
@@ -35,14 +34,20 @@ pub struct Shot {
     /// The box round the hero, from its origin: the engine looks for hitboxes only along rays that cross it.
     pub bounds: [[f64; 3]; 2],
     pub step: f64,
-    /// For each ray that hit: its view and place in it, the box, and how far along.
+    /// Hits where the scan's own reach ends: there may be more of the hero than it saw.
+    pub rim: usize,
+    /// For each ray that hit: its view and place in it, the box (the bone it follows and its hit group), and how far
+    /// along.
     pub hits: BTreeMap<(String, u32), (String, f64)>,
+    /// What the model calls each box.
+    pub called: BTreeMap<String, String>,
 }
 
 /// Read a `scan` line of the record. `None` when it isn't one.
 pub fn read(j: &Json) -> Option<Shot> {
     j.get("scan")?;
     let names: Vec<&str> = j.get("names")?.arr().iter().filter_map(Json::str).collect();
+    let boxes: Vec<&str> = j.get("boxes")?.arr().iter().filter_map(Json::str).collect();
     let mut origin = [0.0; 3];
     for (o, v) in origin.iter_mut().zip(j.get("origin")?.arr()) {
         *o = v.num()?;
@@ -54,32 +59,39 @@ pub fn read(j: &Json) -> Option<Shot> {
             *o = v.num()?;
         }
     }
-    let mut shot = Shot { origin, bounds, step: j.get("step")?.num()?, ..Shot::default() };
+    let mut shot = Shot { origin, bounds, step: j.get("step")?.num()?, rim: j.get("rim").and_then(Json::num).unwrap_or(0.0) as usize, ..Shot::default() };
+    for (b, n) in boxes.iter().zip(&names) {
+        shot.called.entry(b.to_string()).or_insert_with(|| n.to_string());
+    }
     for (view, text) in views {
         for hit in text.str()?.split_whitespace() {
             let mut n = hit.split(':').map(str::parse::<u32>);
             let (Some(Ok(ray)), Some(Ok(name)), Some(Ok(distance))) = (n.next(), n.next(), n.next()) else { return None };
-            shot.hits.insert((view.clone(), ray), ((*names.get(name as usize)?).to_string(), f64::from(distance) / 100.0));
+            shot.hits.insert((view.clone(), ray), ((*boxes.get(name as usize)?).to_string(), f64::from(distance) / 100.0));
         }
     }
     Some(shot)
 }
 
-/// The grid of `headless::scan`, as far as a ray's place in it: half its width, and the lowest a side view reaches.
-const HALF: f64 = 48.0;
-const LOW: f64 = -8.0;
-
-/// Does a ray of a view cross a box? A ray that doesn't is never looked along, whatever the hitboxes are.
-fn crosses(s: &Shot, view: &str, ray: u32) -> bool {
-    let (a, b) = match view.chars().nth(1) {
-        Some('x') => (1, 2),
-        Some('y') => (0, 2),
-        _ => (0, 1),
-    };
-    let columns = (2.0 * HALF / s.step).round().max(1.0) as u32;
-    let at = |i: u32, axis: usize| (f64::from(i) + 0.5) * s.step + if axis == 2 { LOW } else { -HALF };
-    let inside = |v: f64, axis: usize| v >= s.bounds[0][axis] && v <= s.bounds[1][axis];
-    inside(at(ray % columns, a), a) && inside(at(ray / columns, b), b)
+/// Does a ray of a view cross the box round the hero? A ray that doesn't is never looked along, whatever the hitboxes
+/// are.
+fn crosses(s: &Shot, view: &str, place: u32) -> bool {
+    let Some(v) = scan::VIEWS.iter().find(|v| v.name == view) else { return false };
+    let (from, to) = scan::ray([0.0; 3], v, place as usize, s.step as f32);
+    let (mut near, mut far) = (0f64, 1f64);
+    for a in 0..3 {
+        let (from, along) = (f64::from(from[a]), f64::from(to[a]) - f64::from(from[a]));
+        if along == 0.0 {
+            if from < s.bounds[0][a] || from > s.bounds[1][a] {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((s.bounds[0][a] - from) / along, (s.bounds[1][a] - from) / along);
+        near = near.max(t0.min(t1));
+        far = far.min(t0.max(t1));
+    }
+    near <= far
 }
 
 /// How one scan differs from the game's own.
@@ -102,6 +114,8 @@ pub struct Difference {
     pub bounds: f64,
     /// How far apart the two heroes stood. The rays go where the hero is, so this is told apart from its shape.
     pub shifted: f64,
+    /// Hits at the end of the scan's reach, in either.
+    pub rim: usize,
     /// The lowest any hitbox is, as a height from the hero's feet, in the game's own and with the mod.
     pub low: (f64, f64),
 }
@@ -115,14 +129,14 @@ impl Difference {
 /// The lowest point of any box that the rays both runs can see reach, from the feet up: what a ray from below meets
 /// first.
 fn low(s: &Shot, seen: impl Fn(&(String, u32)) -> bool) -> f64 {
-    s.hits.iter().filter(|(k, _)| k.0 == "+z" && seen(k)).map(|(_, (_, d))| d - REACH).fold(f64::MAX, f64::min)
+    s.hits.iter().filter(|(k, _)| k.0 == "+z" && seen(k)).map(|(_, (_, d))| d - f64::from(scan::REACH - scan::MIDDLE)).fold(f64::MAX, f64::min)
 }
 
 pub fn compare(own: &Shot, with: &Shot) -> Difference {
     // only rays both heroes' boxes let through can be compared; the boxes are told of by themselves
     let both = |k: &(String, u32)| crosses(own, &k.0, k.1) && crosses(with, &k.0, k.1);
     let shifted = own.origin.iter().zip(&with.origin).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
-    let mut d = Difference { bounds: own.bounds.iter().flatten().zip(with.bounds.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max), rays: own.hits.keys().filter(|k| both(k)).count(), low: (low(own, both), low(with, both)), shifted, ..Difference::default() };
+    let mut d = Difference { bounds: own.bounds.iter().flatten().zip(with.bounds.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max), rays: own.hits.keys().filter(|k| both(k)).count(), low: (low(own, both), low(with, both)), shifted, rim: own.rim.max(with.rim), ..Difference::default() };
     let mut changed: BTreeMap<String, usize> = BTreeMap::new();
     let mut note = |n: &str| *changed.entry(n.to_string()).or_default() += 1;
     for (ray, (name, at)) in own.hits.iter().filter(|(k, _)| both(k)) {
@@ -151,8 +165,15 @@ pub fn compare(own: &Shot, with: &Shot) -> Difference {
     }
     let boxes = |s: &Shot| s.hits.values().map(|h| h.0.clone()).collect::<BTreeSet<String>>();
     let (a, b) = (boxes(own), boxes(with));
-    (d.missing, d.extra) = (a.difference(&b).cloned().collect(), b.difference(&a).cloned().collect());
-    let mut most: Vec<(String, usize)> = changed.into_iter().collect();
+    // a box by the model's own name, and by what it is as well where two that differ share one
+    let all: BTreeMap<&String, &String> = with.called.iter().chain(&own.called).collect();
+    let called = |b: &String| match all.get(b) {
+        Some(n) if all.values().filter(|x| x == &n).count() > 1 => format!("{n} ({b})"),
+        Some(n) => n.to_string(),
+        None => b.clone(),
+    };
+    (d.missing, d.extra) = (a.difference(&b).map(called).collect(), b.difference(&a).map(called).collect());
+    let mut most: Vec<(String, usize)> = changed.iter().map(|(b, n)| (called(b), *n)).collect();
     most.sort_by(|x, y| y.1.cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
     d.where_ = most;
     d
@@ -231,7 +252,7 @@ mod tests {
     use mesh::glb::parse_json;
 
     fn shot(cue: &str, pose: &str, hits: &str) -> Shot {
-        let j = parse_json(&format!("{{\"scan\":\"h\",\"origin\":[1,2,3],\"step\":2,\"names\":[\"head\",\"foot\"],\"views\":{{\"+x\":\"{hits}\",\"+z\":\"5:1:15800\"}}}}")).unwrap();
+        let j = parse_json(&format!("{{\"scan\":\"h\",\"origin\":[1,2,3],\"step\":2,\"names\":[\"head\",\"foot\"],\"boxes\":[\"skull group 1\",\"toe group 7\"],\"views\":{{\"+x\":\"{hits}\",\"+z\":\"5:1:19400\"}}}}")).unwrap();
         Shot { cue: cue.into(), pose: pose.into(), ..read(&j).unwrap() }
     }
 
@@ -246,6 +267,20 @@ mod tests {
         assert!(!compare(&a, &a).any() && compare(&a, &a).rays == 5);
         let m = &moments(&[a], &[b])[0];
         assert!(m.changed() && say(m).starts_with("shoot +0: 1 shots that hit the game's hero miss, 1 hit where"), "{}", say(m));
+    }
+
+    #[test]
+    fn a_box_is_its_bone_and_hit_group_whatever_it_is_called() {
+        let made = |names: &str, boxes: &str, hits: &str| read(&parse_json(&format!("{{\"scan\":\"h\",\"origin\":[0,0,0],\"step\":2,\"names\":[{names}],\"boxes\":[{boxes}],\"views\":{{\"+x\":\"{hits}\"}}}}")).unwrap()).unwrap();
+        // two boxes of one name, which a compiler numbered
+        let own = made("\"bench\",\"bench\"", "\"seat group 3\",\"seat group 3\"", "1:0:100 2:1:200");
+        let numbered = made("\"bench\",\"bench1\"", "\"seat group 3\",\"seat group 3\"", "1:0:100 2:1:200");
+        assert!(!compare(&own, &numbered).any());
+        // the same box under the same name, that no longer counts as the head
+        let head = made("\"head\"", "\"skull group 1\"", "1:0:100");
+        let chest = made("\"head\"", "\"skull group 2\"", "1:0:100");
+        let m = &moments(&[head], &[chest])[0];
+        assert!(m.changed() && say(m).contains("no head (skull group 1), an extra head (skull group 2)"), "{}", say(m));
     }
 
     #[test]
@@ -266,13 +301,14 @@ mod tests {
     #[test]
     fn a_line_that_is_no_scan_is_none_and_a_broken_one_is_too() {
         assert!(read(&parse_json("{\"tick\":1}").unwrap()).is_none());
-        let mut wide = shot("shoot", "p", "0:0:10000");
+        // level, 59 up and 41 to the side
+        let mut wide = shot("shoot", "p", "7119:0:10000");
         wide.bounds = [[-60.0, -60.0, -20.0], [60.0, 60.0, 130.0]];
         let mut narrow = shot("shoot", "p", "");
         narrow.bounds = [[-20.0, -20.0, 0.0], [20.0, 20.0, 100.0]];
         let d = compare(&wide, &narrow);
         assert!(d.lost == 0 && d.rays == 0 && d.bounds == 40.0, "a ray that only one box lets through says nothing of the hitboxes: {d:?}");
-        for bad in ["{\"scan\":\"h\"}", "{\"scan\":\"h\",\"origin\":[1,2,3],\"names\":[],\"views\":{\"+x\":\"1:0:5\"}}"] {
+        for bad in ["{\"scan\":\"h\"}", "{\"scan\":\"h\",\"origin\":[1,2,3],\"names\":[],\"boxes\":[],\"views\":{\"+x\":\"1:0:5\"}}"] {
             assert!(read(&parse_json(bad).unwrap()).is_none(), "{bad}");
         }
     }

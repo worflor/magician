@@ -19,7 +19,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   whether any action moved by so much as a tick. From half a minute to a few minutes, with no game running. The game's
   own scene is kept, so the next mod of that hero needs only its own.
 - **`headless check` compares hitboxes.** The first hero is shot at with rays through the server's own physics, at rest
-  and during each action. A hitbox a mod's model adds, loses, resizes or moves fails the check; what the mod's own
+  and during each action, from eighteen directions, which reach a head or an arm that a pose throws outside the box the
+  engine keeps round a hero. A hitbox a mod's model adds, loses, resizes or moves fails the check; what the mod's own
   animations move is told and not judged. Scripts can cast rays too (`@ray`, `@scan`).
   [docs/research/headless-roadmap.md](docs/research/headless-roadmap.md) says where this goes next.
 - **New: `magician camera`, which knows what a shot will show before the game is started.** Give it a take and your shot
