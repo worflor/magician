@@ -1,0 +1,66 @@
+# Magician
+
+> A command-line toolchain for Deadlock mods. It builds them, checks them against the game installed on this machine, and says what changed under each one after a Valve update. No window and no prompts. It carries none of Valve's files. MIT licensed.
+
+A Deadlock mod is a .vpk file (a pak) that takes the place of some of the game's files. Only the machine it is installed on shows it.
+
+## Install
+
+Needs Deadlock from Steam, on Windows 10 or 11 or 64-bit Linux. Building a mod also needs Valve's CSDK 13, grading one needs the Source 2 Viewer CLI, and the in-game passes need Python 3.11 or newer and a desktop.
+
+Download the latest release, unpack it anywhere and put the folder on PATH:
+https://github.com/worflor/magician/releases/latest
+
+Or build from source with a stable Rust toolchain (no external crates):
+
+    git clone https://github.com/worflor/magician
+    cd magician
+    cargo build --release        # target/release/magician (magician.exe on Windows)
+
+## First four commands
+
+    magician doctor --json       # this machine's setup, each part with its fix
+    magician init --json         # run beside a pak: writes mod.toml (hero, what the mod replaces)
+    magician check --json        # one verdict on the mod, then the evidence
+    magician new lash            # a folder for a new skin from the game's own data (no --json)
+
+`magician help --json` lists every command, its options and whether it takes --json.
+
+## After a game update
+
+    magician patchday --capture --json
+
+Offline. Says for each mod whether it is fine, needs a look in the game, or is broken, and why. Every mod not proven on the new build is listed.
+
+## Judging other people's mods (events)
+
+    magician policy --template > cup.toml
+    magician judge entries --policy cup.toml --csv answers.csv --json
+
+Each download is allowed, not allowed or undecided, with the rule, file, number and limit. Undecided means a person has to look; it is never a pass. It needs Deadlock installed and runs no match. Fair play is enforced by `judge`; elsewhere its findings are warnings until a policy enforces them.
+
+## Exit codes
+
+    0  clean, nothing to do
+    1  broken: a contract or rule failed and someone must act
+    2  usage error: bad arguments, a missing file, a tool that is not there
+    3  refused on purpose, nothing changed
+    4  it loads, but somebody has to see it in the game on this build (judge: undecided)
+    5  an update is available
+
+## What writes to the game, and what doesn't
+
+Writes to the game install: `install`, `uninstall`, `scene install`, and the in-game sessions (`session`, `reprove`), which also launch the game. Run these only when the person you work for asked for that.
+
+Doesn't write to the game: `doctor`, `init`, `check`, `lint`, `grade`, `drift`, `patchday`, `judge`, `policy`, `new`, `pack`, `build`, `headless` (it runs the game's server from a private folder).
+
+## Proofs
+
+A mod is proven only when somebody has looked at it working in the real game. The proof names the game build and the hash of every file seen; change one byte and it no longer applies. A clean `check` or `headless check` is not a proof. Never record one (`prove`, `reprove accept`) for something nobody has looked at. A headless server draws nothing: it says nothing about textures, effects or sound.
+
+## More
+
+- Every command: https://raw.githubusercontent.com/worflor/magician/main/docs/reference/commands.md
+- Skill for driving Magician: https://raw.githubusercontent.com/worflor/magician/main/skills/using-magician/SKILL.md
+- MCP server (cannot install a mod or launch the game): https://raw.githubusercontent.com/worflor/magician/main/mcp/README.md
+- Every lint rule in full: https://woflo.dev/magician/rules.md
