@@ -47,12 +47,16 @@ strong{font-weight:650;color:var(--ink)}
 code,pre{font-family:var(--mono);font-size:.875em}
 pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);line-height:1.55}
 .game{color:var(--game)}.mod{color:var(--mod)}
-.jumps{display:flex;flex-wrap:wrap;gap:0 1.3rem;margin:-.6rem 0 1rem;max-width:none}
-.jumps a{padding:.5rem 0;color:var(--ink)}
+.jumps{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:-.4rem 0 1.2rem}
+.jumps span{color:var(--soft);margin-right:.35rem}
+.jumps a{padding:.5rem .8rem;color:var(--ink);text-decoration:none;font-size:.95rem;border:1px solid rgb(255 255 255/.22);border-radius:6px;background:rgb(0 0 0/.45)}
+.jumps a:hover{border-color:var(--ink)}
+@media(max-width:36rem){.jumps{gap:.4rem;margin:-.6rem 0 .9rem}.jumps span,.jumps a{font-size:.86rem}.jumps span{margin-right:.1rem}.jumps a{display:flex;align-items:center;min-height:2.5rem;padding:0 .6rem}}
 
 /* the way back to woflo.dev */
 .crumb{position:absolute;z-index:3;top:0;left:50%;translate:-50% 0;width:var(--page);padding:max(1.1rem,env(safe-area-inset-top)) 0 0;font-size:.95rem}
-.crumb a{text-decoration:none;color:var(--soft);padding:.4rem 0;display:inline-block}
+.crumb{pointer-events:none}  /* it lies across the city's own buttons */
+.crumb a{pointer-events:auto;text-decoration:none;color:var(--soft);padding:.4rem 0;display:inline-block}
 .crumb a:hover{color:var(--ink)}
 
 /* the city */
@@ -76,6 +80,11 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);line-
 .hero::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.78) 24%,transparent 62%),linear-gradient(to right,rgb(10 10 10/.62),transparent 58%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}
 @media(max-width:44rem){.hero::after{background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.86) 38%,rgb(10 10 10/.62) 56%,transparent 76%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}}
 .hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;transition:opacity .8s;background:radial-gradient(75rem 44rem at 0 82%,rgb(10 10 10/.8),rgb(10 10 10/.55) 45%,transparent 75%)}
+/* upright there is no room beside the words: down in the streets they step aside, and the whole screen is the city's */
+.hero .w{transition:opacity .35s}
+.hero.clear .w:not(:focus-within){opacity:0}
+.hero.clear .w:not(:focus-within) *{pointer-events:none}
+.hero::after{transition:opacity .8s}.hero.clear::after{opacity:.3}.hero.clear::before{opacity:0!important}
 @media(min-width:44rem){.hero.in::before{opacity:1}}
 .hero .w{padding-block:7rem clamp(1.6rem,5vh,3.2rem);pointer-events:none}
 .hero .w>*{pointer-events:auto;width:fit-content}
@@ -325,7 +334,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
     <h1>Magician</h1>
     <p class="lede">Magician builds Deadlock mods, checks them against the game you have installed, and <strong>tells you what broke</strong> when Valve ships an update. You can run it yourself, or leave it to a script or a coding agent.</p>
     <p class="get"><a class="btn" id="get" href="https://github.com/worflor/magician/releases/latest">Download Magician</a> <a href="https://github.com/worflor/magician">Source on GitHub</a> <span class="note" id="fresh">Free and MIT licensed, for Windows and Linux</span></p>
-    <p class="jumps"><a href="#event">I run an event</a> <a href="#start">I make mods</a> <a href="#start" data-agent>I'm sending an agent</a> <a href="#why">I'm just looking</a></p>
+    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#start" data-agent>I'm sending an agent</a> <a href="#why">I'm curious</a></nav>
     <p class="note">294,912 rays from Deadlock's server drew this city. That took 40 seconds and no window ever opened. <span id="yours" style="visibility:hidden">Click or tap to fire one more.</span></p>
   </div>
 </header>
@@ -803,7 +812,8 @@ const onscreen = (el, frame) => {
 // ---- hands on a drawing. A finger may mean to play with it or to scroll past it, and one judge tells the two apart. It
 // listens to touch events because only a touchmove that is cancelled keeps the page still, and iOS listens to none after
 // the scroll has begun: the choice falls on the first move past the slop. A pen plays at once. Mice are left alone.
-// `on` hears start(p), move(p), end(p, tap, heldFor) and drop(id); deep() says any slow stroke is play; pinch(d) takes
+// `on` hears start(p), move(p), end(p, tap, heldFor) and drop(id); deep(down) says a slow stroke is play, or 'all' that any
+// stroke that way is; pinch(d) takes
 // two fingers, spread(mid) or close().
 const HANDS = { slop: 8, rest: 140, coyote: 1000, gliding: 250, wobble: 12, flick: .5 /* px a ms */, palm: 500, spread: 1.35, close: .74, twice: 350, apart: 32 };
 let scrolled = -1e9;
@@ -876,7 +886,8 @@ const judge = (el, on) => {
       h.pts.push(p);
       if (d < HANDS.slop) { if (Math.hypot(p.x - h.p.x, p.y - h.p.y) < 3) h.still = now; return; }
       const sideways = Math.abs(p.x - h.p.x) > Math.abs(p.y - h.p.y);
-      const ours = e.cancelable && (h.coyote || on.deep?.() ? !flick(h, p) : h.still - h.p.t >= HANDS.rest || sideways);
+      const deep = on.deep?.(p.y - h.p.y);
+      const ours = e.cancelable && (deep === 'all' || (h.coyote || deep ? !flick(h, p) : h.still - h.p.t >= HANDS.rest || sideways));
       if (!ours) { h.scroll = true; clearTimeout(h.timer); return; }
       take(h, false); return stop();
     }
@@ -909,7 +920,7 @@ const judge = (el, on) => {
     h.pts.push(p);
     if (h.far < HANDS.slop) return;
     h.decided = true;
-    if (!h.coyote && flick(h, p)) return drop(h);
+    if (!h.coyote && on.deep?.(p.y - h.p.y) !== 'all' && flick(h, p)) return drop(h);
     for (const q of h.pts.slice(1)) on.move(q);
   });
   const up = e => {
@@ -1164,8 +1175,8 @@ const city = async () => {
     let yaw = 0;
     for (let a = 0; a < 6.28; a += .1) { const d = open(best.x, best.y, best.z + EYE, a) + (Math.cos(a) * -best.x + Math.sin(a) * -best.y) * .12; if (d > far) { far = d; yaw = a; } }
     const hop = down && low > .5;
-    feet = { x: best.x, y: best.y, z: 0, vz: 0, yaw, pitch: wide ? -.13 : -.22, spin: 0, pace: 0, push: 0, bank: 0, way: 0, ahead: 44, owed: 0, was: null };
-    feet.z = need(best.x, best.y, yaw); feet.was = [feet.x, feet.y, feet.z, feet.yaw, feet.bank];
+    feet = { x: best.x, y: best.y, z: 0, vz: 0, yaw, pitch: wide ? -.13 : -.22, spin: 0, pace: 0, push: 0, bank: 0, way: 0, ahead: 44, owed: 0, was: null, home: wide ? -.13 : -.22, free: 0, ticks: 0 };
+    feet.z = need(best.x, best.y, yaw); feet.top = feet.over = highest(feet); feet.was = [feet.x, feet.y, feet.z, feet.yaw, feet.bank];
     down = 1; played = true; card.hidden = true; up.hidden = false; touched = performance.now();
     depart(hop ? 1.5 : 2.3, hop);
     if (document.activeElement === away) cv.focus({ preventScroll: true });
@@ -1173,7 +1184,7 @@ const city = async () => {
   };
   // The eye flies over a smoothed copy of the heights: the highest of what's near, then blurred, so that no edge of a
   // cell or a roof is felt as a step. The highest reaches further than the blur, so it is never under what's drawn.
-  const EYE = 13;
+  const EYE = 13, LOW = -.5;
   let air = null;
   const smoothed = () => {
     if (air) return air;
@@ -1207,6 +1218,13 @@ const city = async () => {
   };
   // never under this, and it is felt before it is reached
   const floored = p => { const f = sample(smoothed().roof, p[0], p[1]) + 1.5; return [p[0], p[1], (p[2] + f + Math.hypot(p[2] - f, 2)) / 2]; };
+  // How far up it may look from here: until the tops of what's ahead are low on the screen, so there is always city to
+  // look at and to hold. Between walls that is nearly straight up, on the highest roof a little over the horizon.
+  const highest = f => {
+    let e = -.3;
+    for (const a of [-.2, 0, .2]) for (let s = 6; s < 220; s += 4) { const h = height(f.x + Math.cos(f.yaw + a) * s, f.y + Math.sin(f.yaw + a) * s); if (h !== HOLE) e = Math.max(e, Math.atan2(h - f.z, s)); }
+    return clamp(e + .3, 0, .7);
+  };
   const open = (x, y, z, a) => { let s = 1; for (; s < 170; s += 1) { const h = height(x + Math.cos(a) * s, y + Math.sin(a) * s); if (h === HOLE || h > z - .8) break; } return s; };
   // a change of place starts from where the eye is and how it is moving, whatever it was doing
   const depart = (dur, hop) => { trip = calmly() || !cam.p ? null : { t: 0, dur, hop, p: cam.p, v: cam.v, q: cam.aimed, spin: cam.spin, low, lv: cam.lv, off: null, lift: 0 }; if (!trip) { low = down; cam.p = null; } };
@@ -1239,6 +1257,12 @@ const city = async () => {
     f.vz = spring(f.z, f.vz, high, high > f.z ? 3.6 : 1.5); f.z += f.vz * TICK;
     f.x = clamp(f.x + Math.cos(f.yaw) * f.pace * TICK, -225, 220); f.y = clamp(f.y + Math.sin(f.yaw) * f.pace * TICK, -270, 270);
     f.bank += (clamp(f.spin * -.035, -.05, .05) - f.bank) * ease(4);
+    // looking up stops short of nothing but sky, and left alone it looks ahead again
+    if (f.ticks++ % 12 === 0) f.over = highest(f);
+    f.top += (f.over - f.top) * ease(3);
+    f.free = held || keys.size ? 0 : f.free + TICK;
+    if (f.free > 3) f.pitch += (f.home - f.pitch) * ease(.9 * clamp((f.free - 3) / 1.5, 0, 1));
+    f.pitch = Math.min(f.pitch, f.top);
   };
   // the same path at any frame rate: whole steps, and the eye drawn between the last two
   const walk = dt => {
@@ -1247,7 +1271,7 @@ const city = async () => {
     const now = [f.x, f.y, f.z, f.yaw, f.bank];
     return f.was.map((x, i) => mix(x, now[i], f.owed / TICK));
   };
-  const turnBy = (yaw, pitch) => { feet.yaw += yaw; feet.was[3] += yaw; feet.pitch = clamp(feet.pitch + pitch, -.5, .7); };
+  const turnBy = (yaw, pitch) => { feet.yaw += yaw; feet.was[3] += yaw; feet.free = 0; if (calmly()) feet.top = highest(feet); feet.pitch = clamp(feet.pitch + pitch, LOW, feet.top); };
 
   const frame = (t, dt) => {
     if (gl.isContextLost()) return false;
@@ -1269,7 +1293,7 @@ const city = async () => {
     if (gap) h1.style.setProperty('--apart', gap.toFixed(4)); else h1.style.removeProperty('--apart');
 
     fit(cv, sharp); const a = cv.width / cv.height; wide = a > 1;
-    top.classList.toggle('in', low > .4);
+    top.classList.toggle('in', low > .4); top.classList.toggle('clear', low > .4 && !wide);
     if (calm) { trip = null; low = down; }
     if (scrollY > cv.clientHeight * .7 && down) back();
     // stand south of the city and look north across it, a little to one side; further back the narrower the screen
@@ -1323,7 +1347,7 @@ const city = async () => {
     }
     cam.p = pos; cam.q = q; cam.aimed = aimed; cam.low = v;
     const s = smooth(low);
-    eye = lens(pos, q, mix(high, wide ? .98 : 1.15, s), a, mix(sx, wide ? .2 : 0, s), mix(sy, wide ? .16 : .56, s));
+    eye = lens(pos, q, mix(high, wide ? .98 : 1.15, s), a, mix(sx, wide ? .2 : 0, s), mix(sy, wide ? .16 : .1, s));
 
     hands.forEach((h, id) => {
       if (h.at && (h.down || !h.touch)) {
@@ -1419,7 +1443,7 @@ const city = async () => {
     for (let i = 1; i <= n; i++) if (pokes.length < N - 2) poke(was[0] + dx * i / n, was[1] + dy * i / n, mix(12, 5, low), h.down ? -.0035 * weight * Math.min(d, 20) / n : 0, dx * k, dy * k, 0, .22 * weight);
     stir = performance.now();
   };
-  const mine = e => !e.target.closest?.('a,button,p,h1');
+  const mine = e => !e.target.closest?.('a,button,p,h1,nav');
   const weigh = e => e.pen || e.pointerType === 'pen' ? e.buttons === 0 ? .35 : .4 + 1.5 * e.pressure : e.pointerType ? e.buttons ? 1 : .55 : .75 + .5 * (e.pressure || .5);
   const slant = e => e.pen || e.pointerType === 'pen' ? [(e.tiltX || 0) / 60, (e.tiltY || 0) / 60] : [0, 0];
   const nudged = () => { touched = performance.now(); keyed = false; aim.hidden = true; hands.delete('keys'); };
@@ -1467,7 +1491,8 @@ const city = async () => {
       touched = performance.now(); wake();
     },
     drop: id => { hands.delete(id); if (feet) feet.spin = 0; wake(); },
-    deep: () => low > .5,
+    // down there every stroke looks round, until it looks as far down as it goes: the next one up is the page's
+    deep: dy => low > .5 && (dy < 0 && feet.pitch < LOW + .02 ? true : 'all'),
     pinch: {
       spread: m => { const h = eye && look(ndc(m.x, m.y)); if (h) { nudged(); go(h); } },
       close: () => { nudged(); back(); },
