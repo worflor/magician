@@ -58,6 +58,7 @@ mod headlesshit;
 mod headlesskept;
 mod headlessos;
 mod headlesscmd;
+mod help;
 mod heroes;
 mod initcmd;
 mod install;
@@ -491,6 +492,8 @@ not there); 3 refused on purpose, nothing changed (lint errors at install, a gam
 holds, a slot another mod owns, an update that could not be fetched or verified, a publish the release gate blocks);
 4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday); 5 an update is available
 (`update --check`, and nothing else).
+`magician help --json` (or `help <command> --json`) is every command as data: its usage, purpose, options and exit
+codes.
 The reason for 1, 2 and 3 follows `magician:` on stderr; with --json, a command that stops on one prints it as the one
 document on stdout too (schema magician.error/1). `--help` (or -h) after any command prints its usage and
 exits 0 without doing anything; `--version` prints the toolchain version.
@@ -561,7 +564,17 @@ fn main() -> ExitCode {
     // `--help` and `--version` answer and stop: nothing else runs, whatever the rest of the line says.
     if cli::wants_help(&args) {
         let cmd = args.iter().find(|a| !a.starts_with('-') && *a != "help").map(String::as_str);
-        out!("{}", spec().help(cmd));
+        if args.iter().any(|a| a == "--json") {
+            TEXT.store(false, Ordering::Relaxed);
+            return match help::document(&spec(), cmd, SWITCHES) {
+                Ok(doc) => {
+                    outln!("{doc}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => stop(&Stop::Usage(e), "help", true),
+            };
+        }
+        out!("{}{}", spec().help(cmd), cmd.map(help::in_short).unwrap_or_default());
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--version") {
