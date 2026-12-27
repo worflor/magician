@@ -773,7 +773,7 @@ mod tests {
         c.findings = (0..8).map(|i| finding("M124", &format!("front view: our in-game silhouette is 9{i}.0% of Valve's"))).collect();
         c.run(|r| {
             let t = r.text(&|m| m.to_string());
-            assert!(t.contains("  past the limit M124 models/heroes_wip/lash/lash.vmdl_c: front view: our in-game silhouette is 90.0% of Valve's (never allowable)\n"), "{t}");
+            assert!(t.contains("  past the limit M124 models/heroes_wip/lash/lash.vmdl_c: front view: our in-game silhouette is 90.0% of Valve's (silhouette_share_of_valves 0.9, limit 0.97; never allowable)\n"), "{t}");
             assert_eq!(t.matches("  past the limit M124").count(), VIOLATIONS_SHOWN, "{t}");
             assert!(t.contains("  and 3 more M124 past the limit: `magician lint` lists every one, the --json record too\n"), "{t}");
             assert_eq!(r.json().matches("\"rule\":\"M124\"").count(), 8, "the record keeps every one: {}", r.json());

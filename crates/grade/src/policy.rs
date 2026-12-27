@@ -257,15 +257,20 @@ pub fn keys() -> Vec<Key> {
 /// commented out. How a grade is worded (weights, groups, identity, coverage) is left to `magician policy`.
 pub fn template() -> String {
     let d = Policy::default();
-    let mut out = String::from("# Your own rules, for `magician judge --policy <this file>`. Every line shows the built-in value:\n# take the # off a line and change it. What stays commented keeps its default.\n");
+    let mut out = String::from("# Your own rules, for `magician judge --policy <this file>`. Every line shows the built-in value:\n# take the # off a line and change it. What stays commented keeps its default.\n# `judge` enforces fair play unless this file says `enforce = false`, and never reads what a mod says about itself.\n");
     for section in ["accept", "fair_play", "compliance", "rights", "gate"] {
         out.push_str(&format!("\n[{section}]\n"));
         for k in keys().iter().filter(|k| k.name.split_once('.').is_some_and(|(s, _)| s == section)) {
             let short = &k.name[section.len() + 1..];
             out.push_str(&format!("# {}\n", k.what));
             if k.name == "accept.files" {
-                for kind in KINDS {
-                    out.push_str(&format!("#   {:<10} {}{}\n", kind.id(), kind.what(), if kind.reads() == crate::files::Reads::Unread { " (no fair-play rule reads these: undecided until accept.unchecked names them)" } else { "" }));
+                let unread = |k: &&crate::files::Kind| k.reads() == crate::files::Reads::Unread;
+                for kind in KINDS.iter().filter(|k| !unread(k)) {
+                    out.push_str(&format!("#   {:<10} {}\n", kind.id(), kind.what()));
+                }
+                out.push_str("# no fair-play rule reads these, so a mod that ships one is undecided until `unchecked` names it:\n");
+                for kind in KINDS.iter().filter(|k| unread(k)) {
+                    out.push_str(&format!("#   {:<10} {}\n", kind.id(), kind.what()));
                 }
             }
             out.push_str(&format!("# {short} = {}\n", d.get(&k.name)));
