@@ -187,6 +187,10 @@ animation and text.
   accepts quoted text.
 - **`launch.py --update` brings in an update Steam has put off.** A waiting update refuses every launch until Steam gets
   round to it. This has Steam do it now, and closes the game Steam starts when it's through.
+- **A session no longer types a scenario into the wrong map.** A hero who walked into the hideout booth changed map, the
+  rest of the scenario was typed there, and it came back ok. Now the run stops at once, that scenario fails and says why,
+  and the session loads its map again for the next one. Walks that would reach a teleporter, launch pad or kill volume
+  are refused before anything is launched (`ingame/walk.py`). A game that closes ends the pass at once.
 - **Two sessions of one mod keep apart.** A second `session up` under the same name used to walk into the first one's
   game and could close it. It now waits its turn, and a session's `run`, `film` and `down` leave another's game alone.
 - **First come, first served.** Sessions waiting for the game stand in line. The seat used to go to whichever asked

@@ -149,6 +149,7 @@ python ingame/test_gameos.py     # the harness's seam to the system: processes e
                                  # its own (under Xvfb: xvfb-run -a python ingame/test_gameos.py)
 python ingame/test_takes.py      # the timed-take plans and the frozen-hero check, offline
 python ingame/test_mod_session.py    # the session driver; its install and restore against a scratch game (release binary)
+python ingame/test_walk.py       # a scenario's walk against the map's teleporters and kill volumes, offline
 python ingame/test_logdiff.py    # baselines by build and scene, and what is and is not compared
 python ingame/test_reprove.py    # patch day in game: the plan, the states and accept, on a fake session
 python ingame/test_overlay.py    # the pause, a menu and a frozen burst seen in frames, and the guard before any input, offline

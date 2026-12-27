@@ -1,5 +1,7 @@
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -140,6 +142,20 @@ class Focus(unittest.TestCase):
         finally:
             C.time.time = saved
 
+    def test_a_game_that_closes_ends_the_wait_at_once(self):
+        saved = (C.gameos.process_started, dict(C._DRIVEN), self.d.find_window)
+        self.d.find_window = lambda: 0
+        C.gameos.process_started = lambda pid: None
+        C._DRIVEN["pid"] = 4242
+        try:
+            with self.assertRaises(C.GameGone) as e:
+                C.wait_for_front(patience=600)
+        finally:
+            C.gameos.process_started, self.d.find_window = saved[0], saved[2]
+            C._DRIVEN.update(saved[1])
+        self.assertIn("the game has closed", str(e.exception))
+        self.assertEqual(self.d.sent, [])
+
     def test_a_command_cut_off_by_a_browser_is_wiped_and_typed_again_never_into_the_browser(self):
         con = C.Console.__new__(C.Console)
         con.key, con.blind = "grave", None
@@ -235,6 +251,93 @@ class Clean(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.script(["@clean", "noclip", "god"], broken)
         self.assertEqual(broken.ran, ["citadel_hud_visible 0;r_drawpanorama 0", "r_drawpanorama 1"])
+
+
+class Maps(unittest.TestCase):
+    """A map the game loads that nothing asked for stops the script."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        saved = (C.LOG, C.Console, C.release_stuck, C.focus_game, C.release_held, C.time.sleep, C.game_paused)
+        self.addCleanup(lambda: [setattr(C, n, v) for n, v in zip(
+            ("LOG", "Console", "release_stuck", "focus_game", "release_held", "time.sleep", "game_paused"), saved)
+            if "." not in n] + [setattr(C.time, "sleep", saved[5])])
+        C.LOG = os.path.join(d, "console.log")
+        self.log('SV:  Spawn Server: new_player_basics\n')
+        self.ran, self.released, self.loads = [], [], {}
+        C.release_stuck = C.focus_game = lambda: None
+        C.release_held = lambda: self.released.append(1)
+        C.time.sleep = lambda s: None
+        C.game_paused = lambda since=0: False
+        test = self
+
+        class Con:
+            def run(self, cmd):
+                if self.watch:
+                    self.watch.check()
+                    self.watch.typed(cmd)
+                test.ran.append(cmd)
+                if cmd in test.loads:
+                    test.log("[Server] SV:  Spawn Server: <empty>\n"
+                             f'Loading map "{test.loads[cmd]}"\n'
+                             f"[Server] SV:  Spawn Server: {test.loads[cmd]}\n")
+        C.Console = lambda key: Con()
+
+    def log(self, text):
+        with open(C.LOG, "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def script(self, *lines):
+        C.run_script(list(lines), "grave", ".", probe=False)
+
+    def test_a_map_nothing_asked_for_releases_the_keys_and_types_nothing_more(self):
+        self.loads["+back"] = "dl_hideout"
+        with self.assertRaises(C.MapChanged) as e:
+            self.script("+forward", "+back", "-back", "god")
+        self.assertEqual(self.ran, ["+forward", "+back"])
+        self.assertEqual(self.released, [1])
+        for part in ("dl_hideout", "new_player_basics", "last command: +back"):
+            self.assertIn(part, str(e.exception))
+
+    def test_a_clean_screen_is_not_restored_in_a_map_that_changed(self):
+        self.loads["god"] = "dl_hideout"
+        with self.assertRaises(C.MapChanged):
+            self.script("@clean", "god")
+        self.assertEqual(self.ran, ["citadel_hud_visible 0;r_drawpanorama 0", "god"])
+
+    def test_a_load_during_a_wait_ends_it(self):
+        clock = [0.0]
+        saved = C.time.time
+        self.addCleanup(setattr, C.time, "time", saved)
+        C.time.time = lambda: clock[0]
+
+        def sleep(s):
+            clock[0] += s
+            if clock[0] > 2 and clock[0] - s <= 2:
+                self.log('SV:  Spawn Server: dl_hideout\n')
+        C.time.sleep = sleep
+        with self.assertRaises(C.MapChanged):
+            self.script("@wait 600", "god")
+        self.assertLess(clock[0], 4)
+        self.assertEqual(self.ran, [])
+
+    def test_a_change_the_script_asks_for_goes_through(self):
+        for command, lines in (("map dl_hideout", ["map dl_hideout"]), ("disconnect", ["disconnect"]),
+                               ("playdemo replays/a", ["playdemo replays/a"]), ("god", ["@newmap dl_hideout", "god"]),
+                               ("god", ["@newmap", "god"])):
+            self.ran.clear()
+            self.log('SV:  Spawn Server: new_player_basics\n')
+            self.loads = {command: "dl_hideout"}
+            self.script(*lines, "god 2")
+            self.assertEqual(self.ran[-1], "god 2", lines)
+
+    def test_what_a_run_leaves_is_read_by_the_next(self):
+        path = os.path.join(os.path.dirname(C.LOG), "watch.json")
+        C.MapWatch("new_player_basics").write(path)
+        self.log('Loading map "dl_hideout"\n')
+        with self.assertRaises(C.MapChanged):
+            C.MapWatch.read(path).check()
 
 
 class Turntable(unittest.TestCase):

@@ -288,6 +288,80 @@ class SharedGame(unittest.TestCase):
         self.assertEqual(e.exception.code, 2)
 
 
+class Running(unittest.TestCase):
+    """`run` with a fake console.py and game: what a changed map and a closed game do to the rest of the pass."""
+
+    def setUp(self):
+        import capture
+        import console as C
+        self.C = C
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.items = [os.path.join(self.d, n + ".txt") for n in ("first", "second")]
+        for p in self.items:
+            write(p, "god\n")
+        self.log = os.path.join(self.d, "console.log")
+        write(self.log, "")
+        self.st = {"out": self.d, "holder": "x", "hero": "hero_haze", "mod_dir": None, "map": "new_player_basics", "runs": []}
+        S.save(self.st)
+        self.did, self.typed, self.running, self.behaviour = [], [], True, {}
+
+        class Con:
+            def __init__(_, key=None):
+                pass
+
+            def run(_, cmd):
+                self.typed.append(cmd)
+
+        def script(cmd, stdout=None, **_):
+            name = os.path.basename(cmd[cmd.index("--script") + 1])
+            self.did.append(name)
+            return SimpleNamespace(returncode=self.behaviour.get(name, lambda out: 0)(stdout))
+        for target, name, new in ((S, "ours", lambda st: None), (S.subprocess, "run", script), (C, "LOG", self.log),
+                                  (C, "Console", Con), (C, "clear_ui", lambda con: None), (C, "game_paused", lambda *a: False),
+                                  (capture, "wait_encoded", lambda d: (True, [])), (S.overlay, "check_dir", lambda d, m: []),
+                                  (S.gamelock, "game_running", lambda: self.running),
+                                  (S, "load_map", lambda st, con: self.did.append("load_map")),
+                                  (S, "enter_hero", lambda st, con, reset=False: self.did.append("enter_hero"))):
+            p = patch.object(target, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        S.watch_map(self.st)
+
+    def load(self, name="dl_hideout"):
+        with open(self.log, "a") as f:
+            f.write(f'Loading map "{name}"\n')
+
+    def test_a_changed_map_fails_that_scenario_and_the_next_runs_in_the_map_again(self):
+        def walked_off(out):
+            self.load()
+            return self.C.MAP_EXIT
+        self.behaviour["first.txt"] = walked_off
+        self.assertEqual(S.run({"out": self.d}, self.items), 1)
+        self.assertEqual(self.did, ["first.txt", "load_map", "enter_hero", "second.txt"])
+        self.assertEqual(self.typed, [S.RELEASE_TYPED])
+        self.assertEqual([r["rc"] for r in S.load(self.d)["runs"]], [self.C.MAP_EXIT, 0])
+
+    def test_a_map_that_loads_after_a_scenario_ended_is_that_scenarios_failure(self):
+        def charging(out):
+            self.load()
+            return 0
+        self.behaviour["first.txt"] = charging
+        self.assertEqual(S.run({"out": self.d}, self.items), 1)
+        self.assertEqual(self.did, ["first.txt", "load_map", "enter_hero", "second.txt"])
+        self.assertEqual([r["rc"] for r in S.load(self.d)["runs"]], [1, 0])
+
+    def test_a_closed_game_ends_the_pass_at_once(self):
+        def closed(out):
+            out.write("the game has closed: there is no window left to wait for\n")
+            return 1
+        self.behaviour["first.txt"] = closed
+        with self.assertRaises(S.Stop) as e:
+            S.run({"out": self.d}, self.items)
+        self.assertIn("the game has closed", str(e.exception))
+        self.assertEqual(self.did, ["first.txt"])
+
+
 EXE = S.magician_exe()
 
 

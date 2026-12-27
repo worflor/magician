@@ -63,6 +63,7 @@ import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
 import mod_session as S  # noqa: E402
+import walk  # noqa: E402
 
 MARK = "ACCEPTED"
 
@@ -312,6 +313,9 @@ def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None, d
         missing = [i for i, p in paths if not p]
         why = ("its mod.toml has no [ingame] pass list: nothing to run" if not mod["items"]
                else "not found: " + ", ".join(missing) if missing else None)
+        if not why:
+            walks = walk.problems([p for _, p in paths], mod["map"] or "new_player_basics", mod["hero"])
+            why = "; ".join(walks) or None
         if why:
             failed.append((mod, why))
             continue

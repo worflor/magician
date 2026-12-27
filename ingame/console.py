@@ -23,6 +23,8 @@ Scenario lines: a console command, or a directive:
                                trigger for a screen recording
     @up <key[+key]>
     @hold, @mouse, @wheel, @entity, @turntable, @orbit: see ingame/README.md
+    @newmap [name]             the next map the game loads is meant (a command like `map` says so by itself)
+    @walkunchecked             mod_session.py's walk check (walk.py) lets this scenario be
     # comment
 
 One user of the game at a time: before typing, the game lock (gamelock.py) is taken for --holder NAME (else
@@ -31,8 +33,12 @@ Nothing is typed into a game the holder did not launch: the window's process mus
 the seat (exit 3 otherwise, with the reason). --release-lock hands the seat back after the run with the game still up
 (the next holder cannot drive it; otherwise the holder keeps the seat until stop_game.py).
 Shots and failure evidence go to --out DIR, else <reference>/work/console.
+A map the game loads that the script did not ask for (a hero walking into a teleporter) stops it: held keys are
+released, nothing more is typed and the run exits 11. --watch FILE keeps which map is meant from one run to the next.
 """
+import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -87,6 +93,10 @@ def console_key():
         if key:
             return key
     return "grave"
+
+
+class GameGone(SystemExit):
+    """The game this process was driving has exited (exit 1, with the reason)."""
 
 
 class FocusLost(RuntimeError):
@@ -304,6 +314,8 @@ def wait_for_front(patience=None, poll=1.0, retake=15.0):
             if said:
                 print(f"console: the game is in front again after {time.time() - start:.0f} s; carrying on")
             return hwnd
+        if not hwnd and _DRIVEN["pid"] and gameos.process_started(_DRIVEN["pid"]) is None:
+            raise GameGone("the game has closed: there is no window left to wait for")
         if not said:
             print(f"console: waiting for the game window: {_describe(D().foreground())} is in front (someone using "
                   f"the computer?); nothing is typed until the game is back in front (up to {patience:.0f} s)")
@@ -352,9 +364,11 @@ def log_since(offset):
         return ""
 
 
-def wait_log(text, timeout, offset):
+def wait_log(text, timeout, offset, watch=None):
     end = time.time() + timeout
     while time.time() < end:
+        if watch:
+            watch.check()
         if text in log_since(offset):
             return True
         time.sleep(0.5)
@@ -482,8 +496,13 @@ class Console:
         if console_open() != want:
             raise RuntimeError(f"console would not {'open' if want else 'close'}")
 
+    watch = None   # a MapWatch while a script runs: nothing is typed once the map has changed by itself
+
     def run(self, cmd):
         for attempt in range(3):
+            if self.watch:
+                self.watch.check()
+                self.watch.typed(cmd)
             try:
                 if attempt:
                     self._wipe(len(cmd) + 4)
@@ -597,17 +616,111 @@ def clear_ui(con, attempts=3):
         raise UIBlocked(f"{'; '.join(found)} still covers the game after {attempts} Escapes: no input goes in")
 
 
-def run_script(lines, key, out_dir, probe=True):
+# ---- the map the script is in ----------------------------------------------------------------------------------------
+
+# Every change of map, asked for or not, starts with the old one's server going: "Spawn Server: <empty>". That is no map.
+MAP_LOADED = re.compile(r'Loading map "([^"<]+)"|Spawn Server: ([^<\s]\S*)')
+MAP_COMMANDS = ("map", "changelevel", "map_workshop")           # they say where they go
+LEAVING = ("disconnect", "connect", "playdemo", "tv_playdemo")  # they go somewhere the line does not name
+MAP_EXIT = 11
+
+
+class MapChanged(Exception):
+    """The game loaded a map nothing asked for (a hero walked into a teleporter): nothing more may be typed."""
+
+
+def map_name(path):
+    return os.path.splitext(os.path.basename(path.replace("\\", "/")))[0].lower()
+
+
+def current_map():
+    """The last map console.log says was loaded, or None."""
+    found = MAP_LOADED.findall(log_since(0))
+    return map_name(found[-1][0] or found[-1][1]) if found else None
+
+
+class MapWatch:
+    """Which map the script is meant to be in, held against every load console.log reports after `offset`. A load
+    is meant when a typed command or `@newmap` asked for it; any other one raises MapChanged."""
+
+    def __init__(self, game_map=None, offset=None):
+        self.offset = log_size() if offset is None else offset
+        self.map = game_map or current_map()
+        self.asked, self.anywhere, self.once = set(), False, False
+        self.last, self.tripped = None, False
+
+    @classmethod
+    def read(cls, path):
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        w = cls(d.get("map"), d.get("offset"))
+        w.asked, w.anywhere, w.once = set(d.get("asked", [])), d.get("anywhere", False), d.get("once", False)
+        return w
+
+    def write(self, path):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"map": self.map, "offset": self.offset, "asked": sorted(self.asked),
+                       "anywhere": self.anywhere, "once": self.once}, f)
+
+    def typed(self, line):
+        """A console line about to be typed: what it asks of the map."""
+        self.last = line
+        for cmd in line.split(";"):
+            w = cmd.split()
+            if len(w) > 1 and w[0].lower() in MAP_COMMANDS:
+                self.asked.add(map_name(w[1].strip('"')))
+                self.anywhere = False
+            elif w and w[0].lower() in LEAVING:
+                self.anywhere = True
+
+    def meant(self, name=None):
+        """`@newmap [name]`: the next map (or `name`) is loaded on purpose."""
+        if name:
+            self.asked.add(map_name(name))
+        else:
+            self.once = True
+
+    def check(self):
+        if log_size() < self.offset:      # a new game started a new log
+            self.offset = 0
+        text = log_since(self.offset)
+        text = text[:text.rfind("\n") + 1]   # whole lines only
+        self.offset += len(text.encode("utf-8"))
+        for found in MAP_LOADED.finditer(text):
+            name = map_name(found[1] or found[2])
+            if name == self.map:
+                continue
+            if self.anywhere or self.once or name in self.asked or self.map is None:
+                self.map, self.once = name, False
+                self.asked.discard(name)
+                continue
+            self.tripped = True
+            raise MapChanged(f"MAP CHANGED: the game loaded {name} while this scenario is in {self.map}; nothing "
+                             f"more is typed (last command: {self.last or 'none'})")
+
+    def pause(self, seconds):
+        """Sleep, looking at the log as the time goes."""
+        end = time.time() + seconds
+        while True:
+            self.check()
+            left = end - time.time()
+            if left <= 0:
+                return
+            time.sleep(min(0.25, left))
+
+
+def run_script(lines, key, out_dir, probe=True, watch=None):
     release_stuck()
     focus_game()
     try:
-        _run_script(lines, key, out_dir, probe)
+        _run_script(lines, key, out_dir, probe, watch or MapWatch())
     finally:
         release_held()   # never leave a key down for the next run, or for the person at the keyboard
 
 
-def _run_script(lines, key, out_dir, probe):
+def _run_script(lines, key, out_dir, probe, watch):
     con = Console(key)
+    con.watch = watch
     state = {"probed": not probe}
 
     def proven():
@@ -630,9 +743,9 @@ def _run_script(lines, key, out_dir, probe):
                 print(f"console: could not save the failure shots ({e})")
             raise
     try:
-        _directives(lines, con, state, proven, out_dir)
+        _directives(lines, con, state, proven, out_dir, watch)
     finally:
-        if state.get("clean"):
+        if state.get("clean") and not watch.tripped:
             try:
                 con.run(UNCLEAN)
                 print("console: the HUD is drawn again (the script ended under @clean)")
@@ -675,7 +788,7 @@ CLEAN, UNCLEAN = "r_drawpanorama 0", "r_drawpanorama 1"
 MENU_SHOTS = "menu_shots.txt"   # the shots a scenario took with a menu meant to be in them (`@shot <name> menu`)
 
 
-def _directives(lines, con, state, proven, out_dir):
+def _directives(lines, con, state, proven, out_dir, watch):
     variables = {}
     where = {}
     script_start = log_size()
@@ -683,20 +796,27 @@ def _directives(lines, con, state, proven, out_dir):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        watch.check()
         start = log_size()
         if line.startswith("@"):
+            if not line.startswith(("@wait", "@log", "@shot", "@burst")):
+                watch.last = line
             parts = line[1:].split()
             op = parts[0]
             if op in ("turntable", "orbit"):
                 proven()
             if op == "wait":
-                time.sleep(float(parts[1]))
+                watch.pause(float(parts[1]))
+            elif op == "newmap":
+                watch.meant(parts[1] if len(parts) > 1 else None)
+            elif op == "walkunchecked":
+                pass   # read by walk.py before the game opens
             elif op == "log":
                 timeout = float(parts[-1]) if parts[-1].replace(".", "").isdigit() and len(parts) > 2 else 60
                 text = " ".join(parts[1:-1] if len(parts) > 2 and parts[-1].replace(".", "").isdigit() else parts[1:])
                 if len(text) > 1 and text[0] == text[-1] == '"':   # @log "Playing Demo" 120: the quotes are not in the log
                     text = text[1:-1]
-                print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start) else 'TIMEOUT'}")
+                print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start, watch) else 'TIMEOUT'}")
             elif op == "shot":   # @shot <name> [full] [menu]: `menu` when a menu is meant to be in it (the shop's card)
                 path = os.path.join(out_dir, parts[1] + ".png")
                 subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot", path], check=True)
@@ -810,6 +930,7 @@ def _directives(lines, con, state, proven, out_dir):
             time.sleep(0.3)
             new = log_since(start).strip()
             print(f"> {line}" + (f"\n  {new[-400:]}" if new else ""))
+        watch.check()
         # a step that paused the game (a key, or a typed letter that reached the game instead of the console): stop
         # before anything more is sent or filmed; the session fails the scenario
         if game_paused(start):
@@ -825,6 +946,9 @@ if __name__ == "__main__":
     key = None   # console_key(): MAGICIAN_CONSOLE_KEY, else the player's own bind, else grave
     if "--key" in a:
         i = a.index("--key"); key = a[i + 1]; del a[i:i + 2]
+    watch, watch_file = None, None
+    if "--watch" in a:
+        i = a.index("--watch"); watch_file = a[i + 1]; del a[i:i + 2]
     # shots and the probe's failure evidence go to --out, else <reference>\work\console (never the caller's folder:
     # a failed probe once left harness_fail_*.png in the repository root)
     out = gamepaths.work("console")
@@ -860,7 +984,16 @@ if __name__ == "__main__":
         n = int(a[1]) if len(a) > 1 else 30
         print("\n".join(log_since(max(0, log_size() - 200000)).splitlines()[-n:]))
     elif a[0] == "--script":
-        run_script(open(a[1], encoding="utf-8-sig").read().splitlines(), key, out, PROBE)
+        watch = MapWatch.read(watch_file) if watch_file and os.path.exists(watch_file) else MapWatch()
+        try:
+            run_script(open(a[1], encoding="utf-8-sig").read().splitlines(), key, out, PROBE, watch)
+        except MapChanged as e:
+            release_stuck()
+            print(f"console: {e}")
+            sys.exit(MAP_EXIT)
+        finally:
+            if watch_file:
+                watch.write(watch_file)
     elif a[0] == "--wait-log":
         text, timeout, cmds = a[1], float(a[2]), a[3:]
         start = log_size()

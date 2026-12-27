@@ -1,8 +1,11 @@
 """Timed takes: keys go down and up on a clock, filmed live (a `.plan`) or staged for a SourceTV take filmed later in
 playback (a `.stage`).
 
-    python -I takes.py live  <plan.plan>  <out dir> [--key KEY]
-    python -I takes.py stage <plan.stage> <out dir> [--key KEY]
+    python -I takes.py live  <plan.plan>  <out dir> [--key KEY] [--watch FILE]
+    python -I takes.py stage <plan.stage> <out dir> [--key KEY] [--watch FILE]
+
+A map the game loads that the plan did not ask for (a hero walking into a teleporter) stops it as it stops a console.py
+script: every key is released, nothing more is typed and the run exits 11.
 
 Why not console.py: its `@burst` grabs its frames and then encodes them, and a key held with `@down` stays down for
 the whole encode (a run meant to last a second lasted four, left the sandbox street and ended in the hideout,
@@ -151,11 +154,12 @@ def same_picture(a, b, tolerance=0.5):
 # ---- driving the game ----------------------------------------------------------------------------------------------
 
 class Driver:
-    def __init__(self, out, key=None):
+    def __init__(self, out, key=None, watch=None):
         import console as C
         self.C = C
         self.out = out
         self.con = C.Console(key)
+        self.watch = self.con.watch = watch or C.MapWatch()
         self.down = set()
         self.home = None
         self.frozen = []
@@ -209,13 +213,20 @@ class Driver:
         """Fire `events` on the clock from t0 (perf_counter) for `length` s, watching for a frozen hero."""
         watch = FrozenWatch(self.C, probe_times(held_spans(events, length), 1.0, 1.0), t0)
         watch.start()
+        self.watch.last = f"{name}'s keys"
+        looked = [0.0]
+
+        def until(t, step):
+            while time.perf_counter() < t0 + t:
+                if time.perf_counter() - looked[0] > 0.5:   # the log is not read on every turn of the clock
+                    looked[0] = time.perf_counter()
+                    self.watch.check()
+                time.sleep(step)
         try:
             for t, a in events:
-                while time.perf_counter() < t0 + t:
-                    time.sleep(0.002)
+                until(t, 0.002)
                 self.act(a)
-            while time.perf_counter() < t0 + length:
-                time.sleep(0.005)
+            until(length, 0.005)
         finally:
             self.release_all()
             watch.join()
@@ -255,11 +266,12 @@ class Driver:
             marks.flush()
         try:
             for op, arg in steps:
+                self.watch.check()
                 if op == "cmd":
                     self.con.run(arg)
                     time.sleep(0.25)
                 elif op == "wait":
-                    time.sleep(arg)
+                    self.watch.pause(arg)
                 elif op == "shot":
                     C.ensure_focus()
                     subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
@@ -291,6 +303,7 @@ class Driver:
                 elif op == "beat":
                     self.beat(arg, mark)
                     print("beat", arg["name"], flush=True)
+            self.watch.check()
         finally:
             self.release_all()
             C.release_held()
@@ -341,8 +354,19 @@ def main(a):
         print(f"takes: {plan}: {e}")
         return 2
     os.makedirs(out, exist_ok=True)
-    d = Driver(out, key)
-    d.run(steps, kind)
+    import console as C
+    watch_file = a[a.index("--watch") + 1] if "--watch" in a else None
+    watch = C.MapWatch.read(watch_file) if watch_file and os.path.exists(watch_file) else C.MapWatch()
+    d = Driver(out, key, watch)
+    try:
+        d.run(steps, kind)
+    except C.MapChanged as e:
+        C.release_stuck()
+        print(f"takes: {e}")
+        return C.MAP_EXIT
+    finally:
+        if watch_file:
+            watch.write(watch_file)
     print(("STAGE_DONE " if kind == "stage" else "TAKES_DONE ") + out)
     return 8 if d.frozen else 0
 

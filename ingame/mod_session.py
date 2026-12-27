@@ -68,6 +68,10 @@ shows and what is wrong in it, film/retakes.txt has the shots worth filming agai
 As a session ends it clears the raw frames of earlier sessions over three days old whose contact sheets are cut, and
 the paks they kept to put back (sweep.py says what goes and what stays). `up --keep-frames` keeps this session's.
 
+A walk that would take the hero into a teleporter, launch pad or kill volume of the map is refused before anything is
+launched or typed (walk.py: exit 2, the scenario, line and volume named). A map the game loads that no scenario asked
+for stops that scenario at once; the session loads its map again, selects the hero and goes on with the next.
+
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
 this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
 (takes.py), 9 the seat or game is no longer this session's.
@@ -90,6 +94,7 @@ import gamelock  # noqa: E402
 import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
 import overlay  # noqa: E402
+import walk  # noqa: E402
 
 TV = ["+tv_enable", "1", "+tv_delay", "0", "+tv_transmitall", "1", "+tv_snapshotrate", "64"]
 SCENARIO_DIRS = ("source/ingame/scenarios", "source/ingame/plans", "source/ingame/takes", "ingame/scenarios", "scenarios")
@@ -627,6 +632,7 @@ def _up(st, o, mod):
         enter_hero(st, con)
     else:
         clear(st, con)
+    watch_map(st)
     st["take"] = newest_take(st["launched_at"]) if not (o.get("no-tv") or o.get("menu")) else None
     st["up"] = True
     save(st)
@@ -647,6 +653,62 @@ def load_map(st, con):
         shot(os.path.join(st["out"], "harness_fail_map.png"))
         raise Stop(7, f"{st['map']} never reached GameInProgress again")
     time.sleep(3)
+
+
+def watch_file(st):
+    return os.path.join(st["out"], "map_watch.json")
+
+
+def watch_map(st):
+    """From here on the game is meant to be in the session's map: any other one it loads by itself is noticed. A session
+    started at the menu has no map of its own, so its scenarios may go where they like."""
+    import console as C
+    watch = C.MapWatch(st.get("map"))
+    watch.anywhere = not st.get("map")
+    watch.write(watch_file(st))
+
+
+# the moves a scenario types: the game holds them until their release is typed, a new map or not
+RELEASE_TYPED = ";".join("-" + x for x in ("forward", "back", "moveleft", "moveright", "jump", "duck", "attack", "attack2",
+                                            "in_innate1", "in_ability1", "in_ability2", "in_ability3", "in_ability4"))
+
+
+def back_to_map(st, con):
+    """The session's map again, with its hero, after the game left it."""
+    say(f"loading {st['map']} again")
+    load_map(st, con)
+    con.run(RELEASE_TYPED)
+    if st.get("hero"):
+        enter_hero(st, con, reset=True)
+    else:
+        clear(st, con)
+    watch_map(st)
+
+
+def moved_between(st):
+    """The reason when the game changed map since the last scenario ended (a teleporter still charging), else None."""
+    import console as C
+    path = watch_file(st)
+    if not os.path.exists(path):
+        return None
+    watch = C.MapWatch.read(path)
+    try:
+        watch.check()
+    except C.MapChanged as e:
+        return str(e)
+    watch.write(path)
+    return None
+
+
+def game_closed(log_path):
+    """The game this session drives is gone: its scenario said so (console.GameGone), or no game process is left."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            if "the game has closed" in f.read():
+                return True
+    except OSError:
+        pass
+    return not gamelock.game_running()
 
 
 def enter_hero(st, con, reset=False):
@@ -715,11 +777,16 @@ def run(o, items):
     os.environ["MAGICIAN_GAME_HOLDER"] = st["holder"]
     import console as C
     worst = 0
-    for it in items:
+    found = [resolve_item(it, st["mod_dir"]) for it in items]
+    refuse_walks([p for p in found if p], st.get("map"), st.get("hero"))
+    for it, path in zip(items, found):
         ours(st)
-        path = resolve_item(it, st["mod_dir"])
         if not path:
             raise Stop(2, f"no scenario, plan or stage {it!r} (looked in the mod's own folders and {os.path.join(HERE, 'scenarios')})")
+        try:
+            worst = max(worst, left_map(st, C))
+        except C.GameGone as e:
+            raise Stop(1, str(e))
         n = item_name(path)
         d = os.path.join(st["out"], n)
         os.makedirs(d, exist_ok=True)
@@ -731,12 +798,16 @@ def run(o, items):
             path = with_hero(path, st.get("hero"), d)
             cmd = ([sys.executable, "-I", os.path.join(HERE, "console.py"), "--holder", st["holder"], "--script", path, "--out", d]
                    + key + (["--no-probe"] if o.get("no-probe") else []))
+        if os.path.exists(watch_file(st)):
+            cmd += ["--watch", watch_file(st)]
         log_path = os.path.join(st["out"], f"run_{n}.log")
         # no input goes into a pause or a menu: clear it first, or fail the scenario without running it
         blocked = None
         if not o.get("menu"):
             try:
                 C.clear_ui(C.Console(st.get("key")))
+            except C.GameGone as e:
+                raise Stop(1, str(e))
             except (C.UIBlocked, RuntimeError) as e:
                 blocked = str(e)
                 shot(os.path.join(d, "harness_fail_ui.png"))
@@ -780,7 +851,46 @@ def run(o, items):
         if rc == 3:
             raise Stop(9, f"{n}: the game refused this holder (see run_{n}.log)")
         worst = max(worst, 8 if rc == 8 else (1 if rc else 0))
+        # nothing to wait for and nothing to type into: the hand-back comes now
+        if rc and game_closed(log_path):
+            raise Stop(1, f"the game has closed (during {n}; see run_{n}.log): the rest is not run")
+        if rc == C.MAP_EXIT:
+            ours(st)
+            try:
+                back_to_map(st, C.Console(st.get("key")))
+            except C.GameGone as e:
+                raise Stop(1, str(e))
+    try:
+        ours(st)
+        worst = max(worst, left_map(st, C))
+    except C.GameGone as e:
+        raise Stop(1, str(e))
     return worst
+
+
+def left_map(st, C):
+    """A map that loaded after the last scenario ended is that scenario's failure: say so and go back. 1 then, else 0."""
+    why = moved_between(st)
+    if not why:
+        return 0
+    st.update(load(st["out"]))
+    last = st["runs"][-1] if st.get("runs") else None
+    name = last["name"] if last else "the session's start"
+    say(f"== {name}: rc 1: after it ended, {why}")
+    if last:
+        last["rc"] = last["rc"] or 1
+        save(st)
+        with open(os.path.join(st["out"], f"run_{name}.log"), "a", encoding="utf-8") as f:
+            f.write(f"after the scenario ended: {why}\n")
+    back_to_map(st, C.Console(st.get("key")))
+    return 1
+
+
+def refuse_walks(paths, game_map, hero):
+    """Stop before anything is launched or typed when a scenario walks into something (walk.py)."""
+    found = walk.problems(paths, game_map, hero)
+    if found:
+        raise Stop(2, "not run, the walk would leave its spot: " + "; ".join(found))
 
 
 def film(o, shots):
@@ -797,6 +907,8 @@ def film(o, shots):
         look(st, "check", [shots, "--no-find"], take, marks, actor, o.get("w0"))
     # a game that isn't playing this take films its map: the first film of a take loads it
     loaded = os.path.normcase(os.path.abspath(take))
+    if os.path.exists(watch_file(st)):
+        os.remove(watch_file(st))   # a demo loads its own map: what comes after starts its own watch
     cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "replay.py"), "film", take, marks, str(o.get("w0", "auto")),
            shots, os.path.join(st["out"], "film")] + (["--actor", actor] if actor else []) + (["--load"] if o.get("load") or st.get("loaded") != loaded else [])
     cmd += ["--fps", str(o.get("fps", 30))] + (["--key", st["key"]] if st.get("key") else [])
@@ -1197,6 +1309,7 @@ def join(o):
     save(st)
     enter_hero(st, con, reset=True)
     save(st)
+    watch_map(st)
     prim = load(prim["out"])
     prim.setdefault("members", []).append(out)
     save(prim)
@@ -1328,6 +1441,9 @@ def main(argv):
             missing = [f"{i['slug']}: {x}" for i, li in zip(infos, lists) for x in li if not resolve_item(x, i["dir"])]
             if missing or not all(lists):
                 raise Stop(2, "not found before launching: " + (", ".join(missing) or "a mod with no [ingame] pass"))
+            if not o.get("menu"):
+                for i, li in zip(infos, lists):
+                    refuse_walks([resolve_item(x, i["dir"]) for x in li], o.get("map") or i["map"] or "new_player_basics", i["hero"])
             if o.get("vanilla"):
                 o["restore"] = True
                 o["without"] = ",".join(sorted({w for i in infos[1:] for w in i["owners"]}))
@@ -1371,6 +1487,13 @@ def main(argv):
             missing = [i for i in items if not resolve_item(i, read_mod(toml)["dir"] if toml else None)]
             if missing:
                 raise Stop(2, "not found before launching: " + ", ".join(missing))
+            if not o.get("menu"):
+                info = read_mod(toml) if toml else {}
+                hero = o.get("hero") or info.get("hero")
+                if hero and not hero.startswith("hero_"):
+                    hero = "hero_" + hero.lower()
+                refuse_walks([resolve_item(i, info.get("dir")) for i in items],
+                             o.get("map") or info.get("map") or "new_player_basics", None if o.get("no-hero") else hero)
             return all_(o, items, qa=verb == "qa", quick_of=quick_of)
     except Stop as e:
         print(str(e) if str(e) == __doc__ else f"session: {e}", flush=True)

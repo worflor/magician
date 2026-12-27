@@ -72,5 +72,33 @@ class Frozen(unittest.TestCase):
         self.assertFalse(T.same_picture(None, still))
 
 
+class Maps(unittest.TestCase):
+    def test_a_map_nothing_asked_for_stops_a_plan(self):
+        import os
+        import shutil
+        import tempfile
+        from unittest.mock import patch
+        import console as C
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        log, ran = os.path.join(d, "console.log"), []
+        open(log, "w").close()
+
+        class Con:
+            watch = None
+
+            def run(self, cmd):
+                ran.append(cmd)
+                with open(log, "a") as f:
+                    f.write('Loading map "dl_hideout"\n')
+        nothing = lambda *a: None
+        with patch.object(C, "LOG", log), patch.object(C, "Console", lambda key: Con()), patch.object(C, "release_stuck", nothing), \
+                patch.object(C, "focus_game", nothing), patch.object(C, "release_held", nothing):
+            driver = T.Driver(d, None, C.MapWatch("new_player_basics"))
+            with self.assertRaises(C.MapChanged):
+                driver.run([("cmd", "+forward"), ("cmd", "-forward")], "live")
+        self.assertEqual(ran, ["+forward"])
+
+
 if __name__ == "__main__":
     unittest.main()
