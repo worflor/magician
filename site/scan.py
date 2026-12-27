@@ -14,7 +14,9 @@ body  The first Lash of the sandbox, scanned every fourth tick with the check's 
       eighteen directions) while he swings and uses his abilities. It is played four times: twice as the game ships it, once
       for each broken copy. data/body.bin.gz holds the first run's hits whole and, for the others, the rays that
       answered something else. The broken copies are a released skin with its own clips left out, one with the head's
-      capsule half as big again and one with the right hand's taken out.
+      capsule half as big again and one with the right hand's taken out. `headless check` makes the paks without the
+      clips itself: they are in the `no-clips` folder of its --out. With the clips in, the copies stand another way and
+      nearly every ray differs.
 
 Each also writes its numbers (rays, hits, build) to data/scan.json, which the page's words are checked against.
 """
@@ -69,11 +71,11 @@ def city_script():
 
 
 def body_script():
-    # as `headless check` warms up: the hero has landed, swung once and stands still by 16 seconds
+    # as `headless check` warms up: the hero has landed, swung once and stands still by 30 seconds
     yield from """@until citadel_weapon_lash_set m_iClip > 0 1280
 citadel_bot_give_all_abilities
 citadel_bot_use_ability_rate 1
-@at 10s
+@at 24s
 citadel_bot_jump 1
 @wait 32
 citadel_bot_jump 0
@@ -81,7 +83,7 @@ citadel_bot_jump 0
 citadel_bot_melee 2
 @wait 80
 citadel_bot_melee 0
-@at 16s""".splitlines()
+@at 30s""".splitlines()
     for name, on, off, scans in ACTS:
         yield f"@mark {name}"
         if on:
@@ -163,7 +165,7 @@ def scans(ticks):
             hits = {}
             for v, (name, *_) in enumerate(VIEWS):
                 for h in s["views"][name].split():
-                    r, b, d = map(int, h.split(":"))
+                    r, b, d = map(int, h.split(":")[:3])
                     hits[v, r] = (s["names"][b], d)
             if s["rim"] or list(s["views"]) != [n for n, *_ in VIEWS]:
                 sys.exit(f"{cue}: {s['rim']} hits where the scan ends, or not the views of this file")

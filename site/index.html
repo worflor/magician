@@ -239,7 +239,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
       <p>For hitboxes it surrounds the hero and fires 115,200 rays from eighteen directions, then asks the game what each one struck. Every tile here is a ray that hit Lash.</p>
       <p class="needs">I broke two copies of him on purpose. Pick one, press play, and drag to walk round him. Click him to fire one of your own.</p>
       <div class="said" id="said" aria-live="polite"><p>The copy with the oversized head, in the words of <code>magician headless check</code>:</p><pre>hitboxes MOVED at 17 of 17 moments, with the mod's own animations left out:
-rest +0: 169 hit where the game's hero isn't, 209 hit another box, 346 hit nearer or further, furthest by 10.6 units of 6662 rays</pre></div>
+rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit nearer or further, furthest by 10.7 units of 6668 rays</pre></div>
     </div>
     <figure>
       <div class="bar needs" id="which" style="margin-bottom:.8rem" role="group" aria-label="Which Lash to compare with Valve's">
@@ -1052,9 +1052,9 @@ const place = (D, key, d) => {
 };
 
 const SAID = {
-  again: ['Two runs of Valve’s own Lash, to see how steady the game is. In all 100 moments, every one of the 626,842 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
-  head: ['The copy with the oversized head, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 169 hit where the game\'s hero isn\'t, 209 hit another box, 346 hit nearer or further, furthest by 10.6 units of 6662 rays'],
-  hand: ['The copy with no right hand, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 224 shots that hit the game\'s hero miss, 1 hit where the game\'s hero isn\'t, 140 hit another box, no hand_capsule_R of 6662 rays'],
+  again: ['Two runs of Valve’s own Lash, to see how steady the game is. In all 100 moments, every one of the 642,874 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
+  head: ['The copy with the oversized head, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 160 hit where the game\'s hero isn\'t, 209 hit another box, 357 hit nearer or further, furthest by 10.7 units of 6668 rays'],
+  hand: ['The copy with no right hand, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nhitboxes CHANGED: the game\'s hero has and this one hasn\'t: hand_capsule_R\nrest +0: 190 shots that hit the game\'s hero miss, 138 hit another box, no hand_capsule_R of 6668 rays'],
 };
 
 const body = async () => {
