@@ -22,15 +22,22 @@ pub fn float_input(v: Option<&Value>) -> Option<f64> {
     }
 }
 
-/// A colour: a plain `[r, g, b(, a)]` array, or a vector input carrying `m_LiteralColor`.
+/// A colour: a plain `[r, g, b(, a)]` array, or a vector input that holds one: the colour it states, or the brightest
+/// stop of a gradient. An input of another kind keeps an unused black in `m_LiteralColor` beside what it does use, so
+/// its type is asked first: gradients read as black until 6965, and a brighter one passed M081.
 pub fn color(v: Option<&Value>) -> Option<[f64; 3]> {
     let v = v?;
-    let n = v.numbers();
-    let n = if n.len() >= 3 { n } else { v.get("m_LiteralColor")?.numbers() };
-    if n.len() >= 3 {
-        Some([n[0], n[1], n[2]])
-    } else {
-        None
+    let rgb = |n: Vec<f64>| (n.len() >= 3).then(|| [n[0], n[1], n[2]]);
+    if let Some(c) = rgb(v.numbers()) {
+        return Some(c);
+    }
+    match v.get("m_nType").and_then(Value::as_str) {
+        Some("PVEC_TYPE_LITERAL_COLOR") | None => rgb(v.get("m_LiteralColor")?.numbers()),
+        Some("PVEC_TYPE_FLOAT_INTERP_GRADIENT") => {
+            let stops = v.at("m_Gradient.m_Stops").map(Value::as_array).unwrap_or(&[]);
+            stops.iter().filter_map(|s| rgb(s.get("m_Color")?.numbers())).max_by(|a, b| luminance(*a).total_cmp(&luminance(*b)))
+        }
+        _ => None,
     }
 }
 
@@ -53,7 +60,10 @@ fn class(v: &Value) -> &str {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Light {
     pub class: String,
+    /// How strong it is, in the renderer's own unit (`unit`).
     pub lumens: Option<f64>,
+    /// The key that strength is under: lumens and `m_flIntensity` are not the same scale.
+    pub unit: &'static str,
     pub range: Option<f64>,
     pub color: Option<[f64; 3]>,
     pub shadows: bool,
@@ -93,11 +103,15 @@ pub fn particle_profile(v: &Value) -> ParticleProfile {
     for r in v.get("m_Renderers").map(Value::as_array).unwrap_or(&[]) {
         let c = class(r);
         if c.contains("Light") {
+            // Valve's plain lights (`C_OP_RenderStandardLight`, 576 of 687 on 6965) keep their strength, reach and colour
+            // under names of their own, which were not read before 6965: such a light passed at any strength
+            let unit = ["m_flBrightnessLumens", "m_flBrightness", "m_flIntensity"].into_iter().find(|k| r.get(k).is_some()).unwrap_or("");
             p.lights.push(Light {
                 class: c.to_string(),
-                lumens: float_input(r.get("m_flBrightnessLumens")).or_else(|| float_input(r.get("m_flBrightness"))),
-                range: float_input(r.get("m_flRange")).or_else(|| float_input(r.get("m_flRadiusScale"))),
-                color: color(r.get("m_vColorBlend")).or_else(|| color(r.get("m_ColorScale"))),
+                lumens: float_input(r.get(unit)),
+                unit,
+                range: ["m_flRange", "m_flRadiusScale", "m_flRadiusMultiplier"].iter().find_map(|k| float_input(r.get(k))),
+                color: ["m_vColorBlend", "m_ColorScale", "m_vecColorScale"].iter().find_map(|k| color(r.get(k))),
                 shadows: r.get("m_bCastShadows").and_then(Value::as_bool).unwrap_or(false),
             });
         } else {
@@ -191,15 +205,17 @@ pub fn light_caps(ours: &[Light], valve: &[Light], fp: &crate::policy::FairPlay)
     }
     for (i, (a, b)) in ours.iter().zip(valve).enumerate() {
         let n = i + 1;
-        if let (Some(x), Some(y)) = (a.lumens, b.lumens) {
+        let what = if a.unit == "m_flIntensity" { "intensity" } else { "lumens" };
+        let one_scale = a.unit == b.unit && a.class == b.class;
+        if let (Some(x), Some(y)) = (a.lumens.filter(|_| one_scale), b.lumens) {
             if x > y * fp.light_lumens_ratio {
-                out.push(format!("light {n}: {x} lumens, Valve's {y}"));
+                out.push(format!("light {n}: {x} {what}, Valve's {y}"));
             }
         }
-        if let (Some(x), Some(y)) = (a.output(), b.output()) {
+        if let (Some(x), Some(y)) = (a.output().filter(|_| one_scale), b.output()) {
             if y > 0.0 && x > y * fp.light_output_ratio && a.lumens.zip(b.lumens).is_none_or(|(p, q)| p <= q * fp.light_lumens_ratio) {
                 out.push(format!(
-                    "light {n}: colour {:?} gives {:.2}x the luminous output of Valve's {:?} at the same lumens",
+                    "light {n}: colour {:?} gives {:.2}x the luminous output of Valve's {:?} at the same {what}",
                     a.color.unwrap_or([255.0; 3]),
                     x / y,
                     b.color.unwrap_or([255.0; 3])
@@ -216,6 +232,16 @@ pub fn light_caps(ours: &[Light], valve: &[Light], fp: &crate::policy::FairPlay)
         }
     }
     out
+}
+
+/// The lights whose strength could not be put beside Valve's (M144 for M082): of another kind, on another scale, or
+/// driven by something only the game knows where Valve's is a number.
+pub fn light_units(ours: &[Light], valve: &[Light]) -> Option<String> {
+    let bad: Vec<String> = ours.iter().zip(valve).enumerate().filter(|(_, (a, b))| a.class != b.class || a.unit != b.unit || (a.lumens.is_none() && b.lumens.is_some())).map(|(i, (a, b))| {
+        let named = |l: &Light| format!("{}{}", l.class.trim_start_matches("C_OP_Render"), if l.unit.is_empty() { " with no strength of its own".to_string() } else { format!(" by {}", l.unit) });
+        format!("light {}: {}, Valve's {}", i + 1, named(a), named(b))
+    }).collect();
+    (!bad.is_empty()).then(|| format!("a light's strength is not on the scale of Valve's, so the two were not compared: {}", bad.join("; ")))
 }
 
 /// Sprite energy and size against Valve's original (M081), at the limits in `fp`.

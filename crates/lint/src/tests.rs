@@ -60,10 +60,14 @@ const PROVEN: &[&str] = &[
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
+    // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180",
 ];
 
 #[path = "mesh_fixtures.rs"]
 mod mesh_fixtures;
+#[path = "effect_fixtures.rs"]
+mod effect_fixtures;
 
 #[test]
 fn every_rule_has_a_fixture() {
@@ -498,14 +502,14 @@ fn m070_ships_protected_file() {
         let f = lint(&Input { vpk_name: "pak03_dir.vpk".into(), files, base: Some(base), built_against: None, original_refs: no_originals(), game: game.map(|x| x as &dyn Game), deep: false, fair_play: &policy::DEFAULT });
         f.into_iter().find(|x| x.code == "M070").unwrap_or_else(|| panic!("{p}: no M070"))
     };
-    // a copy that holds all Valve's current file has plays today: a warning that names patch day
+    // a copy that lacks nothing of Valve's current file: a warning that names patch day, and says how it differs
     for (p, d) in [
         (skel, data(r#"{ m_boneIDs = [ "root", "pelvis", "head" ] }"#)),
         (graph, data(r#"{ m_controlParameterIDs = [ "Forward_Speed", "crouch_fraction", "mine" ] }"#)),
         (vdata, data(r#"{ hero_lash = { m_bDisabled = true } hero_haze = { m_bDisabled = false } }"#)),
     ] {
         let x = one(p, d, &g, Some(&fake));
-        assert!(x.severity == Severity::Warn && x.message.contains("plays today") && x.message.contains("patchday"), "{p}: {x:?}");
+        assert!(x.severity == Severity::Warn && !x.message.contains("everything") && x.message.contains("patchday"), "{p}: {x:?}");
     }
     // one that already lacks part of it is out of date now: an error that names what
     let x = one(skel, data(r#"{ m_boneIDs = [ "root", "head" ] }"#), &g, Some(&fake));

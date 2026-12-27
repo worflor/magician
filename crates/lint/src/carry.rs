@@ -581,6 +581,47 @@ pub fn clip_pose(clip: &[u8], seconds: f64) -> Option<ClipPose> {
     })
 }
 
+/// The most poses (bones times frames) `clip_moves` holds: Valve's longest clips are far under it, and a file's own
+/// counts must not decide it.
+const MOST_POSES: usize = 4_000_000;
+
+/// What a clip moves that Valve's at the same path does not: for each bone the largest turn in degrees and the largest
+/// shift in units between the two against its parent, by its place in the skeleton, largest turn first. A clip of
+/// another number of frames is held to Valve's at the same share of its length. Bones under `turn` and `shift` are left
+/// out. `Err` when the two cannot be laid side by side.
+pub fn clip_moves(ours: &Value, valve: &Value, turn: f64, shift: f64) -> Result<Vec<(usize, f64, f64)>, String> {
+    let text = |d: &Value| d.get("m_skeleton").and_then(Value::as_str).unwrap_or("").to_string();
+    if text(ours) != text(valve) {
+        return Err("the two are for different skeletons".into());
+    }
+    let size = |d: &Value| (d.get("m_trackCompressionSettings").map(|t| t.as_array().len()).unwrap_or(0), d.get("m_compressedPoseOffsets").map(|t| t.numbers().len()).unwrap_or(0).max(1));
+    let ((bones, frames), (theirs, last)) = (size(ours), size(valve));
+    if bones != theirs {
+        return Err(format!("it moves {bones} bones, Valve's {theirs}"));
+    }
+    if bones.saturating_mul(frames.max(last)) > MOST_POSES {
+        return Err("it has more poses than this compares".into());
+    }
+    let mut stock: Vec<Pose> = Vec::new();
+    visit_clip_poses(valve, |_, _, p| stock.push(p))?;
+    let mut out = vec![(0.0f64, 0.0f64); bones];
+    visit_clip_poses(ours, |frame, i, p| {
+        let at = if frames > 1 { (frame as f64 / (frames - 1) as f64 * (last - 1) as f64).round() as usize } else { 0 };
+        if let (Some(v), Some(o)) = (stock.get(at * bones + i), out.get_mut(i)) {
+            let x = p.from(v);
+            *o = (o.0.max(x.degrees), o.1.max(x.units));
+        }
+    })?;
+    let mut out: Vec<(usize, f64, f64)> = out.into_iter().enumerate().map(|(i, (d, u))| (i, d, u)).filter(|x| x.1 >= turn || x.2 >= shift).collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    Ok(out)
+}
+
+/// The names of a skeleton file's bones, in the order a clip's tracks have.
+pub fn bone_names(skeleton: &[u8]) -> Vec<String> {
+    resource::kv3_block(skeleton, b"DATA").and_then(Result::ok).and_then(|d| d.get("m_boneIDs").map(|b| b.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect())).unwrap_or_default()
+}
+
 /// Walk the primary tracks in skeleton order and report the stored frame number and local transform.
 fn visit_clip_poses(d: &Value, mut visit: impl FnMut(usize, usize, Pose)) -> Result<(), String> {
     let range = |t: &Value, k: &str| {

@@ -11,8 +11,10 @@ pub mod attach;
 pub mod baseline;
 pub mod cache;
 pub mod carry;
+pub mod changes;
 pub mod cloth;
 pub mod corpus;
+pub mod cue;
 pub mod deep;
 pub mod distfield;
 pub mod gamedata;
@@ -24,8 +26,11 @@ pub mod physdrop;
 pub mod policy;
 pub mod reach;
 pub mod report;
+pub mod settings;
 pub mod sources;
+pub mod stacks;
 pub mod svg;
+pub mod throughwalls;
 pub mod mesh;
 pub mod par;
 pub use baseline::{Baseline, FileInfo};
@@ -67,7 +72,8 @@ pub struct Rule {
 /// M137 and M139 say a warning where the game still loads and plays (6880). 8: what the 6877 round left unverified,
 /// seen in game (6880): M042 also says a layout's panel types the game no longer registers, and M065 is a note.
 /// 9: M062 judges a lost attachment by who the game runs for the model and who names the attachment (6880).
-pub const JUDGEMENT: u32 = 9;
+/// 10: M081 reads a colour by gradient, M082 the lights that state an intensity (6965).
+pub const JUDGEMENT: u32 = 10;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -271,6 +277,20 @@ pub const RULES: &[Rule] = &[
         in_game: "A wrist, elbow or knee in a replacement animation clip goes past what a body does, further than the stock clip at the same path: an elbow or knee turned off its hinge (twisted or bent sideways), or a wrist flexed, bent back, bent toward either edge of the hand or turned by the forearm past a relaxed body's reach. A hand placed by IK takes whatever turn is left at the wrist, and nothing in the compiler stops it. Absolute primary tracks on the stock skeleton only; runtime IK and constraints need a look in game. This is a pose-review warning." },
     Rule { code: "M173", name: "attachment-not-on-model", severity: Severity::Error,
         in_game: "The mod places something on a named point its own model does not have: an effect in the model's game data (the ambient effect's control points), or an animation event in a clip the mod ships. The game logs 'Unable to lookup attachment' and the effect goes to the model's origin, so it plays at the hero's feet (seen on 6962). The compiler says nothing. On 6880 none of Valve's 42 playable heroes names one its model lacks in its own game data or in a clip its graphs play. A name Valve's own file at the same path names too is left to M062." },
+    Rule { code: "M174", name: "effect-cue-reduced", severity: Severity::Error,
+        in_game: "A replaced effect shows a player far less than Valve's at the same path: it draws nothing, or reaches much less far, puts up a small part of the picture (area covered x how solid or bright), lasts much shorter, is drawn from much nearer or for fewer players, or no longer follows the size the game gives it on a control point (the ring that shows how far an ability reaches). A replaced effect texture or decal that shows almost nothing is the same. Measured on the compiled system with every child under it, against Valve's measured the same way; colours do not count, so a recolour is silent. What can't be measured is M144. The rule cannot tell a cue from a decoration: Valve's idle smoke taken off a hero is a finding too, and an allowance with a reason accepts it." },
+    Rule { code: "M175", name: "material-through-walls", severity: Severity::Error,
+        in_game: "A material that is drawn over what is in front of it, so a player sees it through walls: a feature of its shader turns the depth test off (F_DISABLE_DEPTHTEST or F_REVERSE_DEPTH on spritecard.vfx, F_DISABLE_DEPTH_TEST on tools_generic.vfx, F_IGNOREZ on solidcolor.vfx), where Valve's material at the same path is hidden, or on a material of the mod's own; or a model or effect of the mod names one of Valve's materials that is, where Valve's file does not. The features were read from the game's compiled shaders (6965). A material only Panorama draws is not judged, and a shader whose depth test is not known is M144." },
+    Rule { code: "M176", name: "effect-through-walls", severity: Severity::Error,
+        in_game: "An effect that is drawn over what is in front of it, so a player sees it through walls: a renderer with m_bDisableZBuffering or m_bReverseZBuffering, or a system laid over the picture (m_bScreenSpaceEffect), where Valve's effect at the same path has none, or in an effect of the mod's own that no effect of Valve's that does the same leads to. Valve does it in 311 of 18,445 effects (pings, indicators, screen effects)." },
+    Rule { code: "M177", name: "game-data-changed", severity: Severity::Warn,
+        in_game: "A replaced file of the game's rules (.vdata_c, .vrr_c, .vsurf_c) with values that are not Valve's: each by its path, with both. Either the mod changed them or Valve did after the copy was made. A skin needs no number or rule of the game's changed; which of them the player's own game acts on, and which only the server's, is not established. `magician changes` lists them all." },
+    Rule { code: "M178", name: "other-data-changed", severity: Severity::Info,
+        in_game: "What a replaced data file changes besides the game's rules: which models, materials, effects, pictures or sounds it names (how a skin points the game at its own files), or the settings of a screen filter, a sound mix, an animation variable or a map part. Listed, not judged: no fair-play rule says what such a change is worth." },
+    Rule { code: "M179", name: "ships-settings-or-code", severity: Severity::Warn,
+        in_game: "A cfg, script, key bind list, settings file or compiled shader in the pak, with what it holds. A skin needs none. A .cfg in a pak is read: on 6965 the game's own server ran an addon's cfg/server.cfg by itself as it started, and ran any other when told to exec it; whether the client runs one by itself has not been seen. For scripts, shaders and other settings it is not known. A compiled Panorama script runs when a layout names it, and is a note." },
+    Rule { code: "M180", name: "sound-stack-changed", severity: Severity::Error,
+        in_game: "A sound stack of Valve's that the mod changes, drops or takes the name of. Every sound event runs through a stack, which sets how loud it is, how far it carries and who hears it, so one changed stack changes every sound that uses it, an enemy's included, and the sound events themselves say nothing of it (M063). Compared stack by stack with every stack Valve ships. A stack of the mod's own under a new name is nothing to say." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -288,11 +308,11 @@ pub const SEEN: &[&str] = &["on the hero", "effects, sound", "other heroes", "fr
 pub fn seen(code: &str) -> &'static str {
     let n: u32 = code.strip_prefix('M').and_then(|x| x.parse().ok()).unwrap_or(0);
     match n {
-        33 | 61..=65 | 72 | 81..=84 | 134 | 156 | 173 => "effects, sound",
+        33 | 61..=65 | 72 | 81..=84 | 134 | 156 | 173 | 174 | 176 => "effects, sound",
         90..=92 => "other heroes",
         120 | 122 | 123 | 127 | 128 | 146 => "frame cost",
         1 | 2 | 10 | 20 | 21 | 30 | 32 | 40..=42 | 50..=52 | 70 | 71 | 155 | 170 => "loading",
-        11..=13 | 31 | 60 | 100 | 144 => "the pak",
+        11..=13 | 31 | 60 | 100 | 144 | 177..=179 => "the pak",
         _ => "on the hero",
     }
 }
@@ -457,6 +477,10 @@ fn ext_of(path: &str) -> &str {
     file.rsplit_once('.').map(|(_, e)| e).unwrap_or("")
 }
 
+/// Compiled files that hold only data (KV3), which M177 and M178 compare with Valve's value by value: game data, picture
+/// grading, response rules, sound stacks and mixes, surfaces, animation variations, smart props, map logic.
+pub const DATA_EXTS: &[&str] = &["vdata_c", "vpost_c", "vrr_c", "vmix_c", "vsurf_c", "vnmvar_c", "vsmart_c", "vpulse_c", "vdsp_c", "vcdlist_c"];
+
 /// Raw text the engine does read directly (localization, keyvalue configs).
 fn is_raw_text_the_engine_reads(path: &str) -> bool {
     (path.starts_with("resource/") && path.ends_with(".txt")) || path.starts_with("cfg/")
@@ -514,7 +538,14 @@ fn protected_file(ext: &str, ours: &[u8], at_game_path: Option<bool>, valve: Opt
         };
         return (Severity::Error, format!("replaces the hero's {what} with a copy of an older build: it lacks {} {kind} that Valve's file on this build has ({}), so {effect}; remove it, or rebuild it from Valve's current file", lacking.len(), shown(&lacking)));
     }
-    (Severity::Warn, format!("replaces the hero's {what} with a copy that holds everything Valve's file on this build has, so it plays today; the next patch that changes Valve's file leaves this copy behind and breaks the hero, which patchday and drift report (M040) when it happens; remove it and ship the model only to be safe from that"))
+    // what the copy has is not what it says: a bone list or a list of entries that is whole can hold other values
+    let holds = match (ext, changes::between(&o, &v, &|k| k.starts_with('_')).len()) {
+        (_, 0) => "is Valve's file on this build, value for value".to_string(),
+        ("vdata_c", n) => format!("has every entry Valve's file on this build has, and {n} value(s) that are not Valve's (M177, M178), so it loads and says something else"),
+        ("vnmskel_c", n) => format!("has the bones Valve's file on this build has, in its order, and {n} other value(s) that are not Valve's"),
+        (_, n) => format!("has the control parameters the game sets, and {n} other value(s) that are not Valve's"),
+    };
+    (Severity::Warn, format!("replaces the hero's {what} with a copy that {holds}; the next patch that changes Valve's file leaves this copy behind and breaks the hero, which patchday and drift report (M040) when it happens; remove it and ship the model only to be safe from that"))
 }
 
 /// What a kit is known to do to files of one kind when an older compiler made them, as the community's pages say it.
@@ -673,6 +704,21 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
         }
         if vpk::crc32(&f.data) != f.stored_crc {
             out.push(finding("M020", Some(p), format!("stored {:08x}, actual {:08x}", f.stored_crc, vpk::crc32(&f.data))));
+        }
+
+        if let Some(kind) = settings::kind(p) {
+            let compiled_ui = matches!(ext.as_str(), "vjs_c" | "vts_c");
+            let at = match input.base.map(|b| b.contains(p)) {
+                Some(true) => ", in place of Valve's at that path",
+                Some(false) => ", at a path Valve does not ship",
+                None => "",
+            };
+            let holds = settings::holds(&f.data).map(|h| format!("; it holds {h}")).unwrap_or_default();
+            let calls = settings::console_calls(&f.data);
+            let calls = if calls.is_empty() { String::new() } else { format!("; it calls {}, which reach the console and the player's settings", calls.join(", ")) };
+            let read = settings::read_by_the_game(p);
+            let severity = if !compiled_ui || !calls.is_empty() { Severity::Warn } else { Severity::Info };
+            out.push(Finding { severity, ..finding("M179", Some(p), format!("{kind}{at}{holds}{calls}; {read}")) });
         }
 
         if p.starts_with("materials/default/") {
@@ -1079,6 +1125,113 @@ fn stale_leftovers(input: &Input, out: &mut Vec<Finding>) {
     }
 }
 
+/// M175: materials drawn over what is in front of them.
+fn materials_through_walls(input: &Input, by_path: &HashMap<&str, &ModFile>, referenced: &HashSet<String>, out: &mut Vec<Finding>) {
+    use throughwalls::Depth;
+    let game_read = |p: &str| input.game.and_then(|g| g.read(p));
+    let replaces = |p: &str| input.base.is_some_and(|b| b.contains(p));
+    let state = |d: &[u8]| -> Depth {
+        let Ok(m) = resource::material::from_compiled(d) else { return Depth::Unknown("its data did not decode, so whether it is drawn over what is in front of it is not known".into()) };
+        match throughwalls::material(&m) {
+            Depth::Hidden => match resource::kv3_block(d, b"DATA").and_then(Result::ok).as_ref().and_then(throughwalls::asks) {
+                Some(n) => Depth::Unknown(format!("it sets the attribute {n}, which the shaders' depth test reads and no Valve material sets, so whether it is drawn over what is in front of it is not known")),
+                None => Depth::Hidden,
+            },
+            x => x,
+        }
+    };
+    // what a model, an effect or anything else that is not Panorama draws with
+    let mut world: HashSet<String> = HashSet::new();
+    let mut valves: HashMap<String, Depth> = HashMap::new();
+    for f in &input.files {
+        let ext = ext_of(&f.path).to_ascii_lowercase();
+        if !ext.ends_with("_c") || matches!(ext.as_str(), "vcss_c" | "vxml_c" | "vjs_c" | "vts_c") {
+            continue;
+        }
+        let targets: Vec<String> = resource::parse(&f.data).map(|r| ref_targets(&r)).unwrap_or_default().into_iter().filter(|t| t.ends_with(".vmat_c")).collect();
+        let mut valve_does = None;
+        for t in &targets {
+            if by_path.contains_key(t.as_str()) {
+                continue; // judged itself, below
+            }
+            let depth = valves.entry(t.clone()).or_insert_with(|| game_read(t).map_or(Depth::Hidden, |d| state(&d))).clone();
+            if depth == Depth::Hidden {
+                continue;
+            }
+            let same = input.original_refs.get(&f.path).is_some_and(|o| o.contains(t));
+            let already = same || *valve_does.get_or_insert_with(|| input.original_refs.get(&f.path).is_some_and(|o| o.iter().any(|q| q.ends_with(".vmat_c") && game_read(q).is_some_and(|d| matches!(state(&d), Depth::Through(_))))));
+            match depth {
+                Depth::Through(by) if !already => out.push(finding("M175", Some(&f.path), format!("draws with Valve's '{t}', which is drawn over whatever is in front of it ({by}); {}", if replaces(&f.path) { "Valve's file at this path does not" } else { "it is a file of the mod's own" }))),
+                Depth::Unknown(why) if !same && input.game.is_some() => out.push(finding("M144", Some(&f.path), format!("it draws with Valve's '{t}': {why} (M175)"))),
+                _ => {}
+            }
+        }
+        world.extend(targets);
+    }
+    for f in input.files.iter().filter(|f| f.path.ends_with(".vmat_c")) {
+        let p = f.path.as_str();
+        let ours = state(&f.data);
+        if ours == Depth::Hidden || (referenced.contains(p) && !world.contains(p) && !replaces(p)) {
+            continue;
+        }
+        let valve = replaces(p).then(|| game_read(p)).flatten().map(|d| state(&d));
+        match (ours, valve) {
+            (Depth::Through(_), Some(Depth::Through(_))) => {}
+            (Depth::Through(by), v) => {
+                let whose = match v {
+                    Some(_) => "Valve's material at this path is not",
+                    None if replaces(p) => "Valve's could not be read",
+                    None => "a material of the mod's own",
+                };
+                out.push(finding("M175", Some(p), format!("{by} is on: it is drawn over whatever is in front of it, so it is seen through walls; {whose}")));
+            }
+            (Depth::Unknown(a), Some(Depth::Unknown(b))) if a == b => {}
+            // as the other comparisons: with no game there is none to have skipped
+            (Depth::Unknown(why), _) if input.game.is_some() => out.push(finding("M144", Some(p), format!("{why} (M175)"))),
+            (Depth::Unknown(_) | Depth::Hidden, _) => {}
+        }
+    }
+}
+
+/// The effects that Valve's own doing has drawn over what is in front of them: everything under an effect the mod
+/// replaces whose tree, as Valve ships it, already does that.
+fn through_by_valve(input: &Input, ours_kv: &dyn Fn(&str) -> Option<resource::kv3::Value>, valve_kv: &dyn Fn(&str) -> Option<resource::kv3::Value>) -> HashSet<String> {
+    let replaced = input.files.iter().filter(|f| f.path.ends_with(".vpcf_c") && input.base.is_some_and(|b| b.contains(&f.path)));
+    replaced.filter(|f| throughwalls::tree(&f.path, valve_kv).iter().any(|(_, on)| *on)).flat_map(|f| throughwalls::tree(&f.path, ours_kv)).map(|(p, _)| p).collect()
+}
+
+/// M176: an effect drawn over what is in front of it, against Valve's at the same path, or, for one of the mod's own,
+/// against Valve's effects that lead to it (`excused`: `through_by_valve`). `shipped` is whether the mod has a file.
+fn effect_through_walls(p: &str, kv: &resource::kv3::Value, valve: Option<&resource::kv3::Value>, shipped: &dyn Fn(&str) -> bool, excused: &dyn Fn() -> bool, valve_kv: &dyn Fn(&str) -> Option<resource::kv3::Value>, fp: &policy::FairPlay) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mine = throughwalls::system(kv);
+    let theirs = valve.map(throughwalls::system).unwrap_or_default();
+    let excused = || valve.is_none() && excused();
+    if mine.len() > theirs.len() && !excused() {
+        let whose = if valve.is_none() { "an effect of the mod's own".to_string() } else if theirs.is_empty() { "Valve's at this path has none".into() } else { format!("Valve's at this path has {}", theirs.len()) };
+        out.push(finding("M176", Some(p), format!("{}: seen through walls; {whose}", mine.join("; "))));
+    }
+    // a child that is Valve's own file, which nothing else here reads
+    for c in kv.get("m_Children").map(resource::kv3::Value::as_array).unwrap_or(&[]).iter().filter_map(|c| c.get("m_ChildRef").and_then(resource::kv3::Value::as_str)).map(deep::compiled).collect::<std::collections::BTreeSet<_>>() {
+        if shipped(&c) {
+            continue;
+        }
+        let Some((which, _)) = throughwalls::tree(&c, valve_kv).into_iter().find(|(_, on)| *on) else { continue };
+        let valve_has = valve.is_some() && throughwalls::tree(p, valve_kv).iter().any(|(_, on)| *on);
+        if !valve_has && !excused() {
+            out.push(finding("M176", Some(p), format!("plays Valve's '{which}', which is drawn over whatever is in front of it; {}", if valve.is_some() { "Valve's effect at this path plays none that is" } else { "it is an effect of the mod's own" })));
+        }
+    }
+    let (a, b) = (throughwalls::bias(kv), valve.map_or(0.0, throughwalls::bias));
+    if a > fp.effect_depth_bias && a > b {
+        out.push(finding("M144", Some(p), format!("a renderer has a depth bias of {a}, Valve's here {b}: whether that brings it in front of a wall is not known (M176)")));
+    }
+    if throughwalls::weapon_layer(kv) && !valve.is_some_and(throughwalls::weapon_layer) {
+        out.push(finding("M144", Some(p), "it is drawn in the first-person weapon's layer (m_nViewModelEffect) and Valve's is not: whether that puts it over the world is not known (M176)".into()));
+    }
+    out
+}
+
 /// Rules that read inside compiled files and compare replacements with Valve's originals.
 fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding>) {
     let t_all = std::time::Instant::now();
@@ -1096,7 +1249,10 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         }
     };
     let valve_kv = |p: &str| -> Option<Value> { game_read(p).and_then(|d| data_of(&d)) };
+    let ours_bytes = |p: &str| by_path.get(p).map(|f| f.data.clone()).or_else(|| game_read(p));
+    let (our_pictures, valve_pictures) = (std::cell::RefCell::default(), std::cell::RefCell::default());
     let mut cookie_seen: HashSet<String> = HashSet::new();
+    materials_through_walls(input, &by_path, referenced, out);
     // every event the game's sound-event files define, read once and only when a replaced event changed its base
     let game_events: std::cell::OnceCell<HashMap<String, Value>> = std::cell::OnceCell::new();
     let all_events = || {
@@ -1131,6 +1287,8 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
     })
     .into_iter()
     .collect();
+    let valves_stacks: std::cell::OnceCell<(std::collections::BTreeMap<String, std::collections::BTreeSet<String>>, usize)> = std::cell::OnceCell::new();
+    let valves_doing: std::cell::OnceCell<HashSet<String>> = std::cell::OnceCell::new();
 
     for f in &input.files {
         let p = f.path.as_str();
@@ -1151,7 +1309,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             "vpcf_c" => {
                 let Some(kv) = data_of(&f.data) else {
                     if replaces(p) && input.game.is_some() {
-                        out.push(finding("M144", Some(p), "the particle's data did not decode, so its energy and lights were not compared with Valve's (M081, M082)".into()));
+                        out.push(finding("M144", Some(p), "the particle's data did not decode, so its energy, its lights, what it shows and whether it draws through walls were not compared with Valve's (M081, M082, M174, M176)".into()));
                     }
                     continue;
                 };
@@ -1184,6 +1342,12 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                         }
                     }
                 }
+                // M176: with Valve's own at the path unreadable there is nothing to hold it to, and that is said below
+                let valve_here = if replaces(p) { valve_kv(p) } else { None };
+                if !replaces(p) || valve_here.is_some() {
+                    let excused = || valves_doing.get_or_init(|| through_by_valve(input, &ours_kv, &valve_kv)).contains(p);
+                    out.extend(effect_through_walls(p, &kv, valve_here.as_ref(), &|c| by_path.contains_key(c), &excused, &valve_kv, fp));
+                }
                 if !replaces(p) {
                     continue;
                 }
@@ -1193,7 +1357,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 }
                 let Some(vk) = valve_kv(p) else {
                     if input.game.is_some() {
-                        out.push(finding("M144", Some(p), "Valve's original at this path did not decode, so the particle's energy and lights were not compared (M081, M082)".into()));
+                        out.push(finding("M144", Some(p), "Valve's original at this path did not decode, so the particle's energy, its lights, what it shows and whether it draws through walls were not compared (M081, M082, M174, M176)".into()));
                     }
                     continue;
                 };
@@ -1208,8 +1372,19 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                         out.push(finding("M082", Some(p), format!("{ot} light renderer(s) in the system and its children, Valve's tree has {vt}")));
                     }
                 }
+                if let Some(m) = deep::light_units(&prof.lights, &vprof.lights) {
+                    out.push(finding("M144", Some(p), format!("{m} (M082)")));
+                }
                 for m in deep::particle_energy(&prof, &vprof, fp) {
                     out.push(finding("M081", Some(p), m));
+                }
+                let mine = cue::measure(p, &kv, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures });
+                let theirs = cue::measure(p, &vk, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures });
+                let judged = cue::compare(&mine, &theirs, fp);
+                if !judged.lost.is_empty() {
+                    out.push(finding("M174", Some(p), judged.lost.join("; ")));
+                } else if !judged.unjudged.is_empty() {
+                    out.push(finding("M144", Some(p), format!("whether it shows as much as Valve's is not known: {} (M174)", judged.unjudged.join("; "))));
                 }
             }
             "vsndevts_c" if replaces(p) => {
@@ -1224,6 +1399,23 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 let (less, more) = deep::sound_events(&kv, &vk, fp, &events);
                 less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
                 more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));
+            }
+            "vsndstck_c" if stacks::is_stack_file(p) && input.game.is_some() => {
+                let valve = if replaces(p) { valve_kv(p) } else { None };
+                let Some(kv) = data_of(&f.data).filter(|_| valve.is_some() || !replaces(p)) else {
+                    let whose = if data_of(&f.data).is_none() { "its data" } else { "Valve's original at this path" };
+                    out.push(finding("M144", Some(p), format!("{whose} did not decode, so its sound stacks were not compared with Valve's (M180)")));
+                    continue;
+                };
+                let (owners, unread) = valves_stacks.get_or_init(|| {
+                    let paths: Vec<&String> = input.base.map(|b| b.files.keys().filter(|q| stacks::is_stack_file(q)).collect()).unwrap_or_default();
+                    let read: Vec<(&str, Value)> = paths.iter().filter_map(|q| Some((q.as_str(), valve_kv(q)?))).collect();
+                    (stacks::owners(read.iter().map(|(q, v)| (*q, v))), paths.len() - read.len())
+                });
+                if *unread > 0 {
+                    out.push(finding("M144", Some(p), format!("{unread} of Valve's sound stack files did not decode, so whether this one takes the name of a stack in them is not known (M180)")));
+                }
+                out.extend(stacks::compare(p, &kv, valve.as_ref(), owners).into_iter().map(|m| finding("M180", Some(p), m)));
             }
             "vsnd_c" if replaces(p) => {
                 let ctrl = |d: &[u8]| resource::kv3_block(d, b"CTRL").and_then(Result::ok);
@@ -1301,6 +1493,18 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                         out.push(finding("M154", Some(p), format!("{input} is {at:.4} in {axis}, which leaves a window one cell of {n} wide across two of them: the shader scales a sheet about its middle, so {to:.4} is on a cell{driven}")));
                     }
                 }
+                // M174: a decal of Valve's effects whose picture shows almost nothing
+                if replaces(p) && p.starts_with("materials/particle") {
+                    let decal = |d: Option<Vec<u8>>| d.is_some_and(|d| resource::material::from_compiled(&d).is_ok_and(|m| m.shader.eq_ignore_ascii_case("projected_decals.vfx")));
+                    if decal(game_read(p)) {
+                        let (a, b) = (cue::material_picture(p, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures }), cue::material_picture(p, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures }));
+                        match (a, b) {
+                            (Some(a), Some(b)) => out.extend(cue::fainter(&a, &b, fp).map(|m| finding("M174", Some(p), m))),
+                            (None, Some(_)) => out.push(finding("M144", Some(p), "the picture of this decal could not be read, so whether it shows as much as Valve's is not known (M174)".into())),
+                            _ => {}
+                        }
+                    }
+                }
                 // M151: another shader than Valve's at this path
                 if let (Ok(ours), Some(Ok(valve))) = (resource::material::from_compiled(&f.data), replaces(p).then(|| game_read(p)).flatten().map(|d| resource::material::from_compiled(&d))) {
                     if !ours.shader.eq_ignore_ascii_case(&valve.shader) {
@@ -1365,12 +1569,45 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 // picture Valve draws at Valve's size (9 on a third skin, 6871). Without its model, Valve's model
                 // reads it, and it is judged.
                 let own_morphs = p.strip_suffix(".vtex_c").is_some_and(|q| q.ends_with("_vmorf")) && p.rsplit_once('/').is_some_and(|(dir, _)| by_path.contains_key(format!("{dir}.vmdl_c").as_str()));
+                // M174: a picture Valve's effects draw, replaced by one that shows almost nothing
+                if replaces(p) && p.starts_with("materials/particle") {
+                    match (cue::picture(&f.data), game_read(p).as_deref().and_then(cue::picture)) {
+                        (Some(a), Some(b)) => {
+                            if let Some(m) = cue::fainter(&a, &b, fp) {
+                                out.push(finding("M174", Some(p), m));
+                            }
+                        }
+                        (None, Some(_)) => out.push(finding("M144", Some(p), "the texture did not decode, so whether Valve's effects still show with it is not known (M174)".into())),
+                        _ => {}
+                    }
+                }
                 if replaces(p) && !own_morphs {
                     if let (Some(t), Some(v)) = (t, game_read(p).as_deref().and_then(deep::tex_info)) {
                         if let Some((code, m)) = mesh::rules::texture_parity(p, &t, &v) {
                             out.push(finding(code, Some(p), m));
                         }
                     }
+                }
+            }
+            // M177, M178: files that hold only data, value by value
+            e if DATA_EXTS.contains(&e) && replaces(p) && input.game.is_some() => {
+                let (Some(ours), Some(valve)) = (data_of(&f.data), valve_kv(p)) else {
+                    let whose = if data_of(&f.data).is_none() { "its data" } else { "Valve's original at this path" };
+                    out.push(finding("M144", Some(p), format!("{whose} did not decode, so its values were not compared with Valve's (M177)")));
+                    continue;
+                };
+                // entries of Valve's that are not there at all are M070's
+                let lacks: HashSet<&str> = valve.members().iter().map(|(k, _)| k.as_str()).filter(|k| ours.get(k).is_none()).collect();
+                let all = changes::between(&ours, &valve, &|k| k.starts_with('_') || (ext == "vdata_c" && lacks.contains(k)));
+                let rule_file = matches!(ext.as_str(), "vdata_c" | "vrr_c" | "vsurf_c");
+                let (art, rules): (Vec<&changes::Change>, Vec<&changes::Change>) = all.list.iter().partition(|c| c.art || !rule_file);
+                let more = |n: usize, shown: usize| if n > shown { format!("; and {} more (`magician changes <pak>:{p} --against valve` lists them)", n - shown) } else { String::new() };
+                if !rules.is_empty() {
+                    let n = rules.len() + all.more;
+                    out.push(finding("M177", Some(p), format!("{n} value(s) are not Valve's: {}{}", changes::few(&rules, 4), more(n, 4))));
+                }
+                if !art.is_empty() {
+                    out.push(finding("M178", Some(p), format!("{} {} not Valve's: {}{}", art.len(), if rule_file { "name(s) of files are" } else { "setting(s) are" }, changes::few(&art, 3), more(art.len(), 3))));
                 }
             }
             _ => {}

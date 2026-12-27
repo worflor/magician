@@ -19,6 +19,8 @@ pub enum Kind {
     Scripts,
     Data,
     Config,
+    /// Sound stacks (`soundstacks/*.vsndstck_c`): the one part of the mix a rule reads.
+    Stacks,
     Mix,
     Post,
     Maps,
@@ -48,6 +50,7 @@ pub const KINDS: &[Kind] = &[
     Kind::Scripts,
     Kind::Data,
     Kind::Config,
+    Kind::Stacks,
     Kind::Mix,
     Kind::Post,
     Kind::Maps,
@@ -68,6 +71,7 @@ impl Kind {
             Kind::Scripts => "scripts",
             Kind::Data => "data",
             Kind::Config => "config",
+            Kind::Stacks => "stacks",
             Kind::Mix => "mix",
             Kind::Post => "post",
             Kind::Maps => "maps",
@@ -89,6 +93,7 @@ impl Kind {
             Kind::Scripts => "a script",
             Kind::Data => "game data",
             Kind::Config => "a config file",
+            Kind::Stacks => "sound stacks",
             Kind::Mix => "the sound mix",
             Kind::Post => "a screen filter",
             Kind::Maps => "a map",
@@ -102,8 +107,10 @@ impl Kind {
 
     pub fn reads(self) -> Reads {
         match self {
-            Kind::Models | Kind::Particles | Kind::Sounds => Reads::Judged,
-            Kind::Materials | Kind::Textures | Kind::Animation | Kind::Text => Reads::Cosmetic,
+            Kind::Models | Kind::Materials | Kind::Particles | Kind::Sounds | Kind::Stacks => Reads::Judged,
+            Kind::Textures | Kind::Animation | Kind::Text => Reads::Cosmetic,
+            // Data: M177 fails a replaced file whose numbers are not Valve's. A file that passes it is still unread: it can
+            // name another model, effect or sound (M178), and one at a path of its own is held to nothing.
             Kind::Ui | Kind::Scripts | Kind::Data | Kind::Config | Kind::Mix | Kind::Post | Kind::Maps | Kind::Other => Reads::Unread,
         }
     }
@@ -125,6 +132,7 @@ impl Kind {
             "vjs_c" | "vts_c" | "js" | "ts" | "lua" | "vpulse_c" | "nut" => Kind::Scripts,
             "vdata_c" | "vdata" | "vsmart_c" | "vrr_c" | "vrman_c" | "gameevents" | "vsurf_c" | "vpdi_c" => Kind::Data,
             "cfg" | "gi" | "ini" | "lst" | "rc" => Kind::Config,
+            "vsndstck_c" if under("soundstacks/") => Kind::Stacks,
             "vsndstck_c" | "vmix_c" | "vdsp_c" | "sofa" => Kind::Mix,
             "vpost_c" => Kind::Post,
             "vmap_c" | "vwrld_c" | "vwnod_c" | "vents_c" | "vvis_c" | "vpk" => Kind::Maps,
@@ -181,6 +189,8 @@ mod tests {
             ("panorama/scripts/hud.js", Kind::Scripts),
             ("scripts/heroes.vdata_c", Kind::Data),
             ("cfg/autoexec.cfg", Kind::Config),
+            ("soundstacks/soundstacks_core.vsndstck_c", Kind::Stacks),
+            ("soundstacks/base.vmix_c", Kind::Mix),
             ("CFG/Video_Defaults_0.txt", Kind::Config),
             ("scripts/items.txt", Kind::Data),
             ("resource/localization/citadel_gc_english.txt", Kind::Text),

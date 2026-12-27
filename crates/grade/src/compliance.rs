@@ -78,13 +78,18 @@ impl State {
     }
 }
 
-/// What the mod ships: whether it replaces models, particles and sounds, which fair play has rules for, and every
-/// kind of file in it, so a verdict can name the ones no rule reads.
+/// What the mod ships that fair play has rules for, and every kind of file in it, so a verdict can name the ones no
+/// rule reads. Models, particles, sounds, sound stacks and game data count where they replace Valve's; `materials` and
+/// `effects` are any at all, since one of the mod's own can be seen through walls as well as one of Valve's.
 #[derive(Debug, Clone, Default)]
 pub struct Applicable {
     pub models: bool,
     pub particles: bool,
     pub sounds: bool,
+    pub materials: bool,
+    pub effects: bool,
+    pub stacks: bool,
+    pub data: bool,
     pub ships: Vec<Shipped>,
 }
 
@@ -92,7 +97,19 @@ impl Applicable {
     /// From the paths a mod ships (less the ones byte-identical to Valve's) and whether Valve has a file at a path.
     pub fn of<'a>(paths: impl IntoIterator<Item = &'a str> + Clone, valves: impl Fn(&str) -> bool) -> Applicable {
         let replaced = |ext: &str| paths.clone().into_iter().any(|p| p.ends_with(ext) && valves(p));
-        Applicable { models: replaced(".vmdl_c"), particles: replaced(".vpcf_c"), sounds: replaced(".vsndevts_c") || replaced(".vsnd_c"), ships: files::shipped(paths.clone()) }
+        let ships = files::shipped(paths.clone());
+        let any = |kind: Kind| ships.iter().any(|s| s.kind == kind);
+        let effects = paths.clone().into_iter().any(|p| p.ends_with(".vpcf_c"));
+        Applicable {
+            models: replaced(".vmdl_c"),
+            particles: replaced(".vpcf_c"),
+            sounds: replaced(".vsndevts_c") || replaced(".vsnd_c"),
+            materials: any(Kind::Materials),
+            effects,
+            stacks: any(Kind::Stacks),
+            data: lint::DATA_EXTS.iter().any(|e| replaced(&format!(".{e}"))),
+            ships,
+        }
     }
 
     /// The fair-play rules these files call for, and which of them only a deep lint runs.
@@ -102,10 +119,22 @@ impl Applicable {
             out.extend([("M062", false), ("M124", true), ("M129", true), ("M130", true), ("M131", false), ("M140", true), ("M152", false)]);
         }
         if self.particles {
-            out.extend([("M081", false), ("M082", false)]);
+            out.extend([("M081", false), ("M082", false), ("M174", false)]);
+        }
+        if self.effects {
+            out.push(("M176", false));
+        }
+        if self.stacks {
+            out.push(("M180", false));
         }
         if self.sounds {
             out.push(("M063", false));
+        }
+        if self.materials {
+            out.push(("M175", false));
+        }
+        if self.data {
+            out.push(("M177", false));
         }
         out.sort();
         out
@@ -204,6 +233,26 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
     let one = |name, value: Option<f64>, limit, key| value.map(|value| Measure { name, value: (value * 1e4).round() / 1e4, limit, key }).into_iter().collect::<Vec<_>>();
     let times = |a: Option<f64>, b: Option<f64>| a.zip(b).filter(|(_, b)| *b != 0.0).map(|(a, b)| a / b);
     let valves = after(message, "Valve's ");
+    let cue_measures = |clause: &str| {
+        let valves = after(clause, "Valve's ");
+        let left = ["% of Valve's picture is left", "% of the picture Valve's does", "% of Valve's"].iter().find_map(|m| clause.contains(m).then(|| before(clause, m)).flatten());
+        let short = |name, mark: &str, limit, key| one(name, times(after(clause, mark), valves), limit, key);
+        if left.is_some() {
+            one("picture_share_of_valves", left.map(|x| x / 100.0), f.cue_picture_ratio, "fair_play.cue_picture_ratio")
+        } else if clause.starts_with("the picture is ") {
+            one("picture_share_of_valves", times(after(clause, "the picture is "), valves), f.cue_picture_ratio, "fair_play.cue_picture_ratio")
+        } else if clause.starts_with("it reaches ") {
+            short("reach_share_of_valves", "it reaches ", f.cue_size_ratio, "fair_play.cue_size_ratio")
+        } else if clause.starts_with("its renderers hold it to ") {
+            short("screen_share_of_valves", "hold it to ", f.cue_size_ratio, "fair_play.cue_size_ratio")
+        } else if clause.starts_with("it is gone after ") {
+            short("time_share_of_valves", "it is gone after ", f.cue_time_ratio, "fair_play.cue_time_ratio")
+        } else if clause.starts_with("it is not drawn past ") {
+            short("distance_share_of_valves", "it is not drawn past ", f.cue_distance_ratio, "fair_play.cue_distance_ratio")
+        } else {
+            Vec::new()
+        }
+    };
     match code {
         "M124" => one("silhouette_share_of_valves", before(message, "% of Valve's").map(|x| x / 100.0), f.silhouette_min, "fair_play.silhouette_min"),
         "M129" => {
@@ -219,8 +268,11 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M081" if message.starts_with("colour x alpha") => one("times_valves_glow", times(after(message, "overbright "), valves), f.particle_energy_ratio, "fair_play.particle_energy_ratio"),
         "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
         "M082" if message.contains(" lumens, ") => one("times_valves_lumens", times(before(message, " lumens, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
+        "M082" if message.contains(" intensity, ") => one("times_valves_intensity", times(before(message, " intensity, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
         "M082" if message.contains("x the luminous output") => one("times_valves_light", before(message, "x the luminous output"), f.light_output_ratio, "fair_play.light_output_ratio"),
         "M082" if message.contains(": range ") => one("times_valves_range", times(after(message, ": range "), valves), f.light_range_ratio, "fair_play.light_range_ratio"),
+        // an effect can fall short in several ways at once, one clause for each
+        "M174" => message.split("; ").flat_map(cue_measures).collect(),
         "M130" => one("wide_share", lint::mesh::rules::wide_measure(message), f.hitbox_warn_share, "fair_play.hitbox_warn_share"),
         "M140" => one("worst_units", lint::mesh::rules::envelope_measures(message).map(|(worst, _)| worst), f.hitbox_taste_units, "fair_play.hitbox_taste_units"),
         _ => Vec::new(),
@@ -351,13 +403,13 @@ mod tests {
         lint::allow::parse(text).unwrap()
     }
 
-    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false, ships: Vec::new() };
+    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false, materials: false, effects: false, stacks: false, data: false, ships: Vec::new() };
 
     #[test]
     fn nothing_found_on_a_deep_run_is_a_pass_naming_the_checks_that_ran() {
-        let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true, ..Default::default() }, &Policy::default());
+        let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true, materials: true, effects: true, stacks: true, data: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Pass);
-        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152"]);
+        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180"]);
         assert_eq!(r.state.mark(), Some("ranked-safe"));
     }
 
@@ -458,11 +510,22 @@ mod tests {
             ("M082", "light 1: 900 lumens, Valve's 300", "times_valves_lumens", 3.0),
             ("M082", "light 2: colour [255.0, 0.0, 0.0] gives 2.50x the luminous output of Valve's [0.0, 0.0, 255.0] at the same lumens", "times_valves_light", 2.5),
             ("M082", "light 1: range 500, Valve's 250", "times_valves_range", 2.0),
+            ("M082", "light 1: 30 intensity, Valve's 3", "times_valves_intensity", 10.0),
+            ("M174", "it reaches 50.0 units, Valve's 310", "reach_share_of_valves", 0.1613),
+            ("M174", "0.70% of Valve's picture is left 124 units out, and Valve's reaches 310", "picture_share_of_valves", 0.007),
+            ("M174", "it puts up 4% of the picture Valve's does (area covered x how solid or bright): 1 layer(s) out to 9.0 units; Valve's 2 layer(s) out to 9.0 units", "picture_share_of_valves", 0.04),
+            ("M174", "it is gone after 0.100 s, Valve's 1.0", "time_share_of_valves", 0.1),
+            ("M174", "it is not drawn past 500 units from the camera, Valve's 2000", "distance_share_of_valves", 0.25),
+            ("M174", "the picture is 0.50% solid on average, Valve's 25.0%: what Valve's effects draw with it hardly shows", "picture_share_of_valves", 0.02),
+            ("M174", "its light is 3% of Valve's", "picture_share_of_valves", 0.03),
         ] {
             let m = measured(code, message, &Policy::default());
             assert_eq!(m.iter().map(|x| (x.name, x.value)).collect::<Vec<_>>(), vec![(name, value)], "{message}");
             assert!(Policy::default().entries().iter().any(|(k, _, _)| k == m[0].key), "{:?}", m[0]);
         }
+        let two = measured("M174", "it reaches 50.0 units, Valve's 310; it is gone after 0.100 s, Valve's 1.0", &Policy::default());
+        assert_eq!(two.iter().map(|x| x.name).collect::<Vec<_>>(), ["reach_share_of_valves", "time_share_of_valves"]);
+        assert!(measured("M174", "the game gives this effect its size on control point 1, and the replacement never reads it: it no longer shows how large the game makes it", &Policy::default()).is_empty());
         assert!(measured("M063", "Lash.Flog: event removed", &Policy::default()).is_empty() && measured("M062", "hitbox 'x' is gone", &Policy::default()).is_empty());
         // past the taste line with nobody's reason for it: the line it crossed, and not the one an allowance would have
         let r = judge(&[m140(11.27, 1.2)], &[], Depth::Deep, MODELS, &Policy::default());
@@ -482,9 +545,9 @@ mod tests {
         let r = judge(&[], &[], Depth::Deep, ships(&["materials/a.vmat_c", "scripts/heroes.vdata_c", "panorama/scripts/hud.js"]), &Policy::default());
         assert_eq!(r.state, State::Unknown);
         assert_eq!(r.not_examined.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![Kind::Scripts, Kind::Data]);
-        assert_eq!(r.cosmetic.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![Kind::Materials]);
+        assert!(r.cosmetic.is_empty() && r.checks_run == ["M175"], "materials are read for walls: {:?}", r.checks_run);
         // looks alone are fair, and named as what no rule has a say on
-        assert_eq!(judge(&[], &[], Depth::Deep, ships(&["materials/a.vmat_c"]), &Policy::default()).state, State::Pass);
+        assert_eq!(judge(&[], &[], Depth::Deep, ships(&["materials/a.vtex_c"]), &Policy::default()).state, State::Pass);
         // an organiser who takes game data as it comes says so, and the record keeps it
         let p = crate::policy::parse("[accept]\nunchecked = [\"data\"]\n", "p").unwrap();
         let r = judge(&[], &[], Depth::Deep, ships(&["scripts/heroes.vdata_c"]), &p);

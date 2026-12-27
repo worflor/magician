@@ -85,6 +85,13 @@ pub const HITBOX_NOISE_AREA: f64 = 0.1;
 /// M081: a replaced particle may be this many times Valve's energy (colour x alpha x overbright), or sprite radius.
 pub const PARTICLE_ENERGY_RATIO: f64 = 1.25;
 pub const PARTICLE_RADIUS_RATIO: f64 = 1.25;
+/// M174: the least of Valve's effect a replacement may keep, measured on both trees (`crate::cue`).
+pub const CUE_SIZE_RATIO: f64 = 0.4;
+pub const CUE_PICTURE_RATIO: f64 = 0.08;
+pub const CUE_TIME_RATIO: f64 = 0.4;
+pub const CUE_DISTANCE_RATIO: f64 = 0.5;
+/// M176: Valve's effects set depth biases of -150 to 150, and one of 450 (6965). One past that is not judged.
+pub const EFFECT_DEPTH_BIAS: f64 = 150.0;
 /// M082: a particle light may exceed Valve's lumens and range by 5%, its colour's luminous output by 10%.
 pub const LIGHT_LUMENS_RATIO: f64 = 1.05;
 pub const LIGHT_OUTPUT_RATIO: f64 = 1.10;

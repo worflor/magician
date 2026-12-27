@@ -19,6 +19,11 @@ pub struct FairPlay {
     pub hitbox_noise_area: f64,
     pub particle_energy_ratio: f64,
     pub particle_radius_ratio: f64,
+    pub cue_size_ratio: f64,
+    pub cue_picture_ratio: f64,
+    pub cue_time_ratio: f64,
+    pub cue_distance_ratio: f64,
+    pub effect_depth_bias: f64,
     pub light_lumens_ratio: f64,
     pub light_output_ratio: f64,
     pub light_range_ratio: f64,
@@ -38,6 +43,11 @@ pub const DEFAULT: FairPlay = FairPlay {
     hitbox_noise_area: r::HITBOX_NOISE_AREA,
     particle_energy_ratio: r::PARTICLE_ENERGY_RATIO,
     particle_radius_ratio: r::PARTICLE_RADIUS_RATIO,
+    cue_size_ratio: r::CUE_SIZE_RATIO,
+    cue_picture_ratio: r::CUE_PICTURE_RATIO,
+    cue_time_ratio: r::CUE_TIME_RATIO,
+    cue_distance_ratio: r::CUE_DISTANCE_RATIO,
+    effect_depth_bias: r::EFFECT_DEPTH_BIAS,
     light_lumens_ratio: r::LIGHT_LUMENS_RATIO,
     light_output_ratio: r::LIGHT_OUTPUT_RATIO,
     light_range_ratio: r::LIGHT_RANGE_RATIO,
@@ -72,6 +82,11 @@ pub const KEYS: &[Key] = &[
     Key { name: "hitbox_noise_area", rules: "M129 M140", min: 0.0, max: 100.0, what: "visible area (u2) past hitbox_taste_units below which nothing is said" },
     Key { name: "particle_energy_ratio", rules: "M081", min: 1.0, max: 100.0, what: "a replaced particle may be this many times brighter than Valve's (colour x alpha x overbright)" },
     Key { name: "particle_radius_ratio", rules: "M081", min: 1.0, max: 100.0, what: "a replaced particle's largest sprite may be this many times Valve's radius" },
+    Key { name: "cue_size_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect and its children must reach at least this share of the distance Valve's do" },
+    Key { name: "cue_picture_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must put up at least this share of the picture Valve's does (area covered x how solid or bright)" },
+    Key { name: "cue_time_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must last at least this share of the time Valve's does" },
+    Key { name: "cue_distance_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must be drawn from at least this share of the distance Valve's is" },
+    Key { name: "effect_depth_bias", rules: "M176", min: 0.0, max: 10000.0, what: "a renderer with a depth bias past this, and past Valve's at that path, is not judged (M144)" },
     Key { name: "light_lumens_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light may be this many times Valve's lumens" },
     Key { name: "light_output_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light's colour may give this many times Valve's luminous output" },
     Key { name: "light_range_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light may reach this many times Valve's range" },
@@ -92,6 +107,11 @@ impl FairPlay {
             "hitbox_noise_area" => self.hitbox_noise_area,
             "particle_energy_ratio" => self.particle_energy_ratio,
             "particle_radius_ratio" => self.particle_radius_ratio,
+            "cue_size_ratio" => self.cue_size_ratio,
+            "cue_picture_ratio" => self.cue_picture_ratio,
+            "cue_time_ratio" => self.cue_time_ratio,
+            "cue_distance_ratio" => self.cue_distance_ratio,
+            "effect_depth_bias" => self.effect_depth_bias,
             "light_lumens_ratio" => self.light_lumens_ratio,
             "light_output_ratio" => self.light_output_ratio,
             "light_range_ratio" => self.light_range_ratio,
@@ -118,6 +138,11 @@ impl FairPlay {
             "hitbox_noise_area" => &mut self.hitbox_noise_area,
             "particle_energy_ratio" => &mut self.particle_energy_ratio,
             "particle_radius_ratio" => &mut self.particle_radius_ratio,
+            "cue_size_ratio" => &mut self.cue_size_ratio,
+            "cue_picture_ratio" => &mut self.cue_picture_ratio,
+            "cue_time_ratio" => &mut self.cue_time_ratio,
+            "cue_distance_ratio" => &mut self.cue_distance_ratio,
+            "effect_depth_bias" => &mut self.effect_depth_bias,
             "light_lumens_ratio" => &mut self.light_lumens_ratio,
             "light_output_ratio" => &mut self.light_output_ratio,
             "light_range_ratio" => &mut self.light_range_ratio,
@@ -154,7 +179,7 @@ mod tests {
     fn every_key_reads_and_writes_its_own_field() {
         for (i, k) in KEYS.iter().enumerate() {
             let mut p = DEFAULT;
-            let v = if k.max > k.min + 1.0 { k.min + 1.0 } else { (k.min + k.max) / 2.0 };
+            let v = if k.max > k.min + 1.0 { k.min + 1.0 } else { k.min + (k.max - k.min) * 0.55 };
             assert_ne!(Some(v), DEFAULT.get(k.name), "{}: pick a value that differs from the default", k.name);
             p.set(k.name, v).unwrap();
             assert_eq!(p.get(k.name), Some(v), "{}", k.name);

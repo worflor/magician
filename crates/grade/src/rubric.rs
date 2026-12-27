@@ -157,10 +157,11 @@ pub const VALVE_MESH_SHARE: f64 = 0.98;
 /// The fair-play rules: what they find sets compliance, never the description. M062 counts only for hitboxes, the
 /// model's camera settings (what a player can see around the hero) and its tagged sounds (footsteps enemies listen
 /// for); a lost bone or attachment is the mod not working: a lint error, so `broken`.
-pub const FAIR_PLAY_RULES: &[&str] = &["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152"];
+pub const FAIR_PLAY_RULES: &[&str] = &["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180"];
 /// Never allowable: anything that makes an enemy harder to read, or removes or weakens a gameplay cue. A finding of
-/// one of these fails fair play whatever an allowance says.
-pub const NEVER_ALLOWABLE: &[&str] = &["M062", "M063", "M082", "M124", "M129", "M131", "M152"];
+/// one of these fails fair play whatever an allowance says. An effect that shows less than Valve's (M174) is not one: the
+/// rule cannot tell a cue from a decoration, so an allowance with a reason accepts it; nor is changed game data (M177).
+pub const NEVER_ALLOWABLE: &[&str] = &["M062", "M063", "M082", "M124", "M129", "M131", "M152", "M175", "M176", "M180"];
 /// Advisory: reported in the record, never a violation (a brighter cue is not a hidden one; the wide envelope is the
 /// notice below the taste tier).
 pub const ADVISORY: &[&str] = &["M081", "M130"];

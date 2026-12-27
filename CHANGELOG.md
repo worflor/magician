@@ -1,14 +1,42 @@
 # Changelog
 
-Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md).
+Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
+[docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
 ## Unreleased
 
-**Judgement changed in the lint rules (M173 is new, M030 reads a model's game data) and in the grade: a mod that ships a
-kind of file no fair-play rule reads is `fair play not checked`, where it used to read as ranked-safe. The grading rubric is
-unchanged, and the built-in policy has new keys whose defaults change nothing.** Re-run `lint --deep` on mods that ship a
-model with effects or animation of their own, and `grade` on mods that ship anything but models, materials, textures,
-particles, sounds, animation and text.
+**Judgement changed in the lint rules (M173 to M180 are new, M030 reads a model's game data, M081 and M082 read more), in the
+grading rubric (five more fair-play rules) and in the grade: a mod that ships a kind of file no fair-play rule reads is
+`fair play not checked`, where it used to read as ranked-safe. The built-in policy has five new limits, and other new keys
+whose defaults change nothing.** Re-run `lint --deep` and `grade` on mods that ship effects, materials, sound stacks or game
+data, a model with effects or animation of their own, or anything but models, materials, textures, particles, sounds,
+animation and text.
+
+- **An effect that hides its cue is found: M174 effect-cue-reduced (error).** Swapping a warning ring for a tiny
+  puff used to pass, because the check only asked whether an effect was brighter or bigger. Now it also asks whether a
+  player still gets what Valve's effect says: how far it reaches, how much of it there is, how long it lasts, who sees it,
+  and whether it follows the size the game gives it. It reads the effect with everything under it, and the pictures it
+  draws with. Recolours and restyles pass. What can't be measured is called not checked, never fine.
+  - Five new policy limits: `cue_size_ratio`, `cue_picture_ratio`, `cue_time_ratio`, `cue_distance_ratio` and
+    `effect_depth_bias`.
+- **Seeing through walls is a fair-play finding: M175 for materials, M176 for effects (errors).** A mod's material or effect
+  that is drawn over whatever is in front of it, where Valve's at the same path isn't. No allowance waives these two. It
+  is the first fair-play check materials have.
+- **Changed game data is listed value by value: M177 (warning) and M178 (note).** A replaced `heroes.vdata_c` with
+  other numbers in it was called a copy that plays today. Now each value that isn't Valve's is named by its path, with
+  both numbers. M178 holds what else a data file changes: the models, pictures, effects and sounds it names,
+  or the settings of a screen filter or a mix.
+- **Sound stacks are read: M180 (error).** A stack is what sets how loud and how far a whole group of sounds plays. A mod that
+  only adds one of its own is fine, and says so now. One that changes, drops or takes the name of one of Valve's is a
+  fair-play finding, with the field and both values.
+- **Settings and scripts in a pak are named: M179 (warning).** Every cfg, script, shader and settings file, with the binds
+  and console commands in it. The game does read a `.cfg` out of a pak: its `exec` finds it there, and its
+  server runs `cfg/server.cfg` by itself. For scripts and shaders that isn't known, and it says so.
+- **New: `magician changes`**, which says what a mod changed in a file against Valve's: effects, sounds, sound events,
+  animation clips and game data. For an effect it says what a player sees on both sides. Give it a pak and it goes
+  through every such file the mod replaces. `--json` has all of it.
+- **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
+  strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
 - **New: `magician judge`, for people who run events.** Point it at a folder of downloads and every one is allowed, not
   allowed or undecided, with the rule, the file, the number and the limit behind it, on screen, as a sheet (`--csv`) or as

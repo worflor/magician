@@ -20,7 +20,8 @@ const MAT: &str = "models/heroes_wip/lash/materials/lash_body.vmat_c";
 const TEX: &str = "models/heroes_wip/lash/materials/lash_body_color_png_f6ecf355.vtex_c";
 const VDATA: &str = "scripts/heroes.vdata_c";
 const SND: &str = "sounds/abilities/lash/lash_strike.vsnd_c";
-const PATHS: &[&str] = &[MODEL, PCF, EVTS, MAT, TEX, VDATA, SND];
+const CFG: &str = "cfg/autoexec.cfg";
+const PATHS: &[&str] = &[MODEL, PCF, EVTS, MAT, TEX, VDATA, SND, CFG];
 
 fn cases_dir(target: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fuzz-cases").join(target)
@@ -65,6 +66,18 @@ fn particle(radius: f64) -> Vec<u8> {
     res_kv(&[], b"DATA", &format!(r#"{{ _class = "CParticleSystemDefinition" m_flConstantRadius = {radius} m_ConstantColor = [ 255, 200, 100, 255 ] m_Renderers = [ {{ _class = "C_OP_RenderSprites" }}, {{ _class = "C_OP_RenderDeferredLight" m_flRadiusScale = 2.0 m_flAlphaScale = 1.0 m_flStartFalloff = 0.1 }} ] m_Children = [ {{ m_ChildRef = resource:"particles/x.vpcf" }} ] }}"#))
 }
 
+/// An effect with everything the cue measure reads: emitters, inputs by curve, gradient and control point, a child that
+/// is the effect itself, and a renderer drawn through walls.
+fn effect(count: f64) -> Vec<u8> {
+    res_kv(&[], b"DATA", &format!(r#"{{ _class = "CParticleSystemDefinition" m_nMaxParticles = 64 m_flConstantRadius = 5.0
+        m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = {{ m_nType = "PF_TYPE_LITERAL" m_flLiteralValue = {count} }} }}, {{ _class = "C_OP_ContinuousEmitter" m_flEmitRate = {count} m_flEmissionDuration = 1.0 }} ]
+        m_Initializers = [ {{ _class = "C_INIT_InitFloat" m_InputValue = 1.0 m_nOutputField = 1 }}, {{ _class = "C_INIT_InitVec" m_nOutputField = 6 m_InputValue = {{ m_nType = "PVEC_TYPE_FLOAT_INTERP_GRADIENT" m_Gradient = {{ m_Stops = [ {{ m_flPosition = 0.0 m_Color = [ 255, 100, 0 ] }} ] }} }} }},
+            {{ _class = "C_INIT_RingWave" m_flInitialRadius = {{ m_nType = "PF_TYPE_CONTROL_POINT_COMPONENT" m_nMapType = "PF_MAP_TYPE_MULT" m_nControlPoint = 1 m_flMultFactor = 1.0 }} }} ]
+        m_Operators = [ {{ _class = "C_OP_Decay" }}, {{ _class = "C_OP_SetFloat" m_nOutputField = 7 m_nSetMethod = "PARTICLE_SET_SCALE_INITIAL_VALUE" m_InputValue = {{ m_nType = "PF_TYPE_PARTICLE_AGE_NORMALIZED" m_nMapType = "PF_MAP_TYPE_CURVE" m_Curve = {{ m_spline = [ {{ x = 0.0 y = 1.0 }}, {{ x = 1.0 y = 0.0 }} ] }} }} }} ]
+        m_Renderers = [ {{ _class = "C_OP_RenderSprites" m_nOutputBlendMode = "PARTICLE_OUTPUT_BLEND_MODE_ADD" m_vecTexturesInput = [ {{ m_hTexture = "{}" }} ] }} ]
+        m_Children = [ {{ m_ChildRef = "{}" }} ] }}"#, TEX.trim_end_matches("_c"), PCF.trim_end_matches("_c")))
+}
+
 fn events(volume: f64) -> Vec<u8> {
     res_kv(&[], b"DATA", &format!(r#"{{ Lash.A1.Strike = {{ base = "Base.Ability" volume = {volume} vsnd_files = [ "sounds/abilities/lash/lash_strike.vsnd" ] vsnd_duration = 2.0 }} }}"#))
 }
@@ -94,7 +107,7 @@ impl Game for Valve {
 fn valve() -> Valve {
     Valve(HashMap::from([
         (MODEL.to_string(), hero(false)),
-        (PCF.to_string(), particle(4.0)),
+        (PCF.to_string(), effect(20.0)),
         (EVTS.to_string(), events(3.0)),
         (MAT.to_string(), material()),
         (TEX.to_string(), texture()),
@@ -115,21 +128,25 @@ fn baseline() -> Baseline {
 fn a_whole_lint_over_one_hostile_file() {
     // a case is the path's index, then the file's bytes
     let mut seeds = Vec::new();
-    for (i, data) in [hero(true), particle(40.0), events(-6.0), material(), texture(), res_kv(&[], b"DATA", "{ hero_lash = { m_strModelName = \"models/x.vmdl\" } }"), sound(0.5)].into_iter().enumerate() {
+    for (i, data) in [hero(true), particle(40.0), events(-6.0), material(), texture(), res_kv(&[], b"DATA", "{ hero_lash = { m_strModelName = \"models/x.vmdl\" } }"), sound(0.5), b"bind x \"say hi\"\nr_shadows 0\n".to_vec()].into_iter().enumerate() {
         seeds.push([vec![i as u8], data].concat());
     }
+    seeds.push([vec![1u8], effect(20.0)].concat());
+    seeds.push([vec![1u8], effect(0.0)].concat());
+    seeds.push([vec![3u8], res_kv(&[], b"DATA", r#"{ m_shaderName = "spritecard.vfx" m_intParams = [ { m_name = "F_DISABLE_DEPTHTEST" m_nValue = 1 } ] }"#)].concat());
     seeds.extend(fuzz::corpus(cases_dir("lint")));
     let (game, base) = (valve(), baseline());
     // the seeds reach the rules they are meant to: the skirt past the hitboxes, the louder particle, the quiet event
     let seen: std::collections::BTreeSet<&str> = seeds[..3]
         .iter()
+        .chain(&seeds[7..11])
         .flat_map(|s| {
             let files = vec![ModFile { path: PATHS[s[0] as usize].into(), stored_crc: 0, inline: true, data: s[1..].to_vec() }];
             lint::lint(&Input { vpk_name: "pak10_dir.vpk".into(), files, base: Some(&base), built_against: None, original_refs: lint::no_originals(), game: Some(&game), deep: true, fair_play: &lint::policy::DEFAULT })
         })
         .map(|f| f.code)
         .collect();
-    for code in ["M062", "M063", "M081"] {
+    for code in ["M062", "M063", "M081", "M174", "M175", "M179"] {
         assert!(seen.contains(code), "{code} not reached: {seen:?}");
     }
     assert!(seen.iter().any(|c| c.starts_with("M1")), "the mesh family not reached: {seen:?}");
