@@ -40,6 +40,9 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **The mesh rules hold to a memory budget.** A model with its parts stacked in one place could give the z-fighting and
+  intersection search gigabytes of pairs to hold at once. They are now judged a batch at a time, with the same results.
+
 - **A ledger that doesn't read stops everything.** An install ledger saved as UTF-16 or damaged read as empty:
   `patchday` said all clear, and the next install rewrote it without the other paks. Now nothing acts on it or rewrites
   it, and the message says what to do.

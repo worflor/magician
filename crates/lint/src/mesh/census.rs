@@ -20,6 +20,9 @@ pub const CONTACT_TOL: f64 = 0.1;
 pub const PROBE_UNIT: f64 = 0.25;
 /// Pair traversal cap (triangle-box pairs); past it the pair rules report unchecked.
 pub const PAIR_CAP: usize = 40_000_000;
+/// Candidate pairs judged at a time: what is held of them and their verdicts stays near 100 MB, however many there are.
+/// (A model whose parts are stacked in one place reaches [`PAIR_CAP`], and all of them at once are gigabytes.)
+const PAIR_BATCH: usize = 1 << 20;
 /// Unwelded vertices this close across shells are a crack on a seam.
 pub const SEAM_TOL: f64 = 0.01;
 
@@ -1120,11 +1123,9 @@ impl Census {
         let mut zf: BTreeMap<(usize, usize), ZFight> = BTreeMap::new();
         let mut cr: BTreeMap<(usize, usize), Cross> = BTreeMap::new();
         let visible = &self.tri_visible;
-        // The traversal collects the candidate pairs (cheap box tests, in a fixed order); the exact tests on
-        // them are independent, so they run in chunks across threads; the results are folded back in the
-        // traversal's order, which keeps every sum and "last pair" field exactly what a single pass gives.
-        let mut cand: Vec<(u32, u32)> = Vec::new();
-        let ok = bvh.pairs(bvh, PLANE_TOL, true, PAIR_CAP, &mut |a, b| cand.push((a, b)));
+        // The traversal gives the candidate pairs (cheap box tests, in a fixed order); the exact tests on
+        // them are independent, so they run in chunks across threads, a batch at a time; the results are folded back in
+        // the traversal's order, which keeps every sum and "last pair" field exactly what a single pass gives.
         enum Hit {
             None,
             Z { key: (usize, usize), area: f64, at: V3 },
@@ -1151,10 +1152,11 @@ impl Census {
             }
             Hit::X { key, visible: visible[a as usize] || visible[b as usize], seg: intersect::crossing_segment(ta, tb) }
         };
-        let chunks: Vec<&[(u32, u32)]> = cand.chunks(4096).collect();
-        let hits: Vec<Vec<Hit>> = crate::par::map(&chunks, |ch| ch.iter().map(&judge).collect());
-        for hit in hits.into_iter().flatten() {
-            match hit {
+        let ok = batched(
+            PAIR_BATCH,
+            |give| bvh.pairs(bvh, PLANE_TOL, true, PAIR_CAP, &mut |a, b| give((a, b))),
+            judge,
+            |hit| match hit {
                 Hit::None => {}
                 Hit::Z { key, area, at } => {
                     let z = zf.entry(key).or_insert_with(|| ZFight { a: key.0, b: key.1, ..Default::default() });
@@ -1174,8 +1176,8 @@ impl Census {
                         c.bounds.grow(q);
                     }
                 }
-            }
-        }
+            },
+        );
         let capped = !ok;
         // Penetration depths for shell-shell crossings.
         let mut by_shell: Vec<Vec<u32>> = vec![Vec::new(); self.topo.shells.len()];
@@ -2083,4 +2085,51 @@ pub fn tex_bytes(t: &resource::texture::TexInfo) -> u64 {
         h = (h / 2).max(1);
     }
     total
+}
+
+/// Judge everything `each` gives, `size` at a time and across threads, and fold the verdicts in the order given.
+/// Returns what `each` returned.
+fn batched<T: Sync, H: Send>(size: usize, each: impl FnOnce(&mut dyn FnMut(T)) -> bool, judge: impl Fn(&T) -> H + Sync, mut fold: impl FnMut(H)) -> bool {
+    let mut held: Vec<T> = Vec::new();
+    let mut flush = |held: &mut Vec<T>| {
+        let chunks: Vec<&[T]> = held.chunks(4096).collect();
+        let verdicts: Vec<Vec<H>> = crate::par::map(&chunks, |ch| ch.iter().map(&judge).collect());
+        verdicts.into_iter().flatten().for_each(&mut fold);
+        held.clear();
+    };
+    let ended = each(&mut |item| {
+        held.push(item);
+        if held.len() >= size {
+            flush(&mut held);
+        }
+    });
+    flush(&mut held);
+    ended
+}
+
+#[cfg(test)]
+mod batch_tests {
+    #[test]
+    fn verdicts_keep_their_order_and_no_batch_grows_past_its_size() {
+        let held = std::sync::atomic::AtomicUsize::new(0);
+        let mut got = Vec::new();
+        let ended = super::batched(
+            1000,
+            |give| {
+                (0..10_500u32).for_each(give);
+                false
+            },
+            |&n| {
+                held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                n * 2
+            },
+            |v| {
+                // never more judged and not yet folded than one batch
+                assert!(held.load(std::sync::atomic::Ordering::SeqCst) - got.len() <= 1000);
+                got.push(v);
+            },
+        );
+        assert!(!ended);
+        assert_eq!(got, (0..10_500).map(|n| n * 2).collect::<Vec<u32>>());
+    }
 }
