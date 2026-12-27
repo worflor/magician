@@ -3,6 +3,17 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## Unreleased
+
+**Judgement changed in the lint rules (M181 is new).** Re-run `lint --deep` on mods that ship animation clips.
+
+- **A clip that sinks its hero is found: M181 clip-climb-lost (error).** Mantles, jumps, ropes and ziplines keep their climb
+  apart from the pose. A decompiled clip has lost it, and a build that puts it back wrong drops the body by the whole
+  climb: 7 feet on a zipline. Now the hips are held to the game's own clip wherever that one rises.
+
+- **A pass puts back what was there, whatever today's rules think of it.** `session --restore` refused to start when a pak
+  already in the game had a lint error, so one new rule could stop every pass. Now it says so and puts the pak back.
+
 ## 0.11.0 (2026-12-27)
 
 **Judgement changed in the lint rules (M173 to M180 are new, M030 reads a model's game data, M081 and M082 read more), in the

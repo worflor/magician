@@ -356,6 +356,15 @@ pub fn nm_quaternion(q: [f32; 4]) -> [u16; 3] {
 /// A compiled clip of `skeleton`: `frames[f][b]` is bone `b`'s rotation (x, y, z, w) and position relative to its
 /// parent in frame `f`. A track that is the same in every frame is written static, as the compiler does.
 pub fn nm_clip(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: bool) -> Vec<u8> {
+    nm_clip_data(skeleton, frames, additive, &[])
+}
+
+/// The same, travelling: `rise` is the root motion's height in each frame (one value for a root that is still).
+pub fn nm_clip_rising(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], rise: &[f32]) -> Vec<u8> {
+    nm_clip_data(skeleton, frames, false, rise)
+}
+
+fn nm_clip_data(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: bool, rise: &[f32]) -> Vec<u8> {
     let bones = frames.first().map_or(0, Vec::len);
     let mut settings = Vec::new();
     let mut moving = Vec::new();
@@ -398,8 +407,10 @@ pub fn nm_clip(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: b
             }
         }
     }
+    let root = rise.iter().map(|&z| V::Array([0.0, 0.0, z as f64, 1.0, 0.0, 0.0, 0.0, 1.0].iter().map(|&x| f(x)).collect())).collect();
     let data = obj(vec![
         ("m_skeleton", s(skeleton)),
+        ("m_rootMotion", obj(vec![("m_transforms", V::Array(root))])),
         ("m_nNumFrames", i(frames.len() as i64)),
         ("m_flDuration", f(1.0)),
         ("m_compressedPoseData", V::Blob(words.iter().flat_map(|w| w.to_le_bytes()).collect())),

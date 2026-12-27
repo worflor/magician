@@ -305,7 +305,8 @@ def install_for(st, pak, slot, holder, restore, force=False):
 
 
 def keep_copies(st, rows):
-    """Keep exact copies and check that the normal installer will accept them at hand-back."""
+    """Keep exact copies for `down`. One that lint has errors on goes back all the same: it is what was there, and a
+    rule newer than the pak is no reason to leave a player's mod out or to refuse the pass. Said, so it isn't missed."""
     d = os.path.join(st["out"], "restore")
     os.makedirs(d, exist_ok=True)
     kept = []
@@ -320,8 +321,8 @@ def keep_copies(st, rows):
             lines = output.strip().splitlines()
             errors = [line for line in lines if line.startswith("error ")]
             reason = "\n".join((errors or lines)[-4:])
-            raise Stop(4, f"--restore cannot reinstall {name} ({owner}). Left the installed pak in place.\n{reason}")
-        kept.append({"name": name, "crc": crc, "owner": owner, "copy": dst})
+            say(f"{name} ({owner}), installed before this session, has lint errors; it goes back as it was at `down`\n{reason}")
+        kept.append({"name": name, "crc": crc, "owner": owner, "copy": dst, **({"force": True} if rc else {})})
     st.setdefault("restore", []).extend(kept)
 
 
@@ -376,7 +377,7 @@ def restore_installs(st, holder):
         if any(x[0] == r["name"] and (x[1], x[2]) != (r["crc"], r["owner"]) for x in status_rows(install_status())):
             rc, out = magician_when_free("uninstall", r["name"], "--holder", holder)
             say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"uninstall rc {rc}"))
-        rc, out = magician_when_free("install", r["copy"], "--as", r["name"], "--mod", r["owner"], "--holder", holder)
+        rc, out = magician_when_free("install", r["copy"], "--as", r["name"], "--mod", r["owner"], "--holder", holder, *(["--force"] if r.get("force") else []))
         say("restore: " + (out.strip().splitlines()[-1] if out.strip() else f"rc {rc}"))
     want = {(n, c, o) for n, c, o, _ in status_rows(st["installed_before"])}
     have = {(n, c, o) for n, c, o, _ in status_rows(install_status())}

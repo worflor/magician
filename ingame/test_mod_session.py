@@ -422,15 +422,22 @@ class InstallAndRestore(unittest.TestCase):
         with patch.object(S, "install_status", return_value=other):
             S.same_as_filmed(self.st)      # another mod in a slot of its own is said, not refused
 
-    def test_refuses_to_remove_a_pak_the_installer_would_not_restore(self):
-        before = S.install_status()
-        with patch.object(S, "magician", return_value=(1, "synthetic lint failure")) as preflight:
-            with self.assertRaisesRegex(S.Stop, r"cannot reinstall pak12_dir\.vpk"):
-                S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
-            preflight.assert_called_once_with("lint", os.path.join(self.st["out"], "restore", "pak12_dir.vpk"))
-        self.assertEqual(S.install_status(), before)
-        self.assertFalse(self.st.get("restore"))
-        self.assertFalse(self.st.get("touched"))
+    def test_a_pak_lint_now_refuses_still_goes_back(self):
+        # a rule newer than the installed pak: the pass runs, and what was there is there again after it
+        rows, real = S.status_rows(self.st["installed_before"]), S.magician
+        asked = []
+
+        def newer_rule(*args, **kw):
+            asked.append(args)
+            if args[0] == "lint" or (args[0] == "install" and "restore" in args[1] and "--force" not in args):
+                return 1, "error M999 synthetic lint failure"
+            return real(*args, **kw)
+        with patch.object(S, "magician", side_effect=newer_rule):
+            S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+            self.assertTrue(self.st["restore"][0]["force"])
+            S.restore_installs(self.st, "drill")
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows))
+        self.assertIn(("lint", os.path.join(self.st["out"], "restore", "pak12_dir.vpk")), asked)
 
     def test_index_reports_a_failed_hand_back(self):
         st = dict(self.st, slug="example", holder="drill", hero="hero_lash",

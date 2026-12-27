@@ -951,6 +951,87 @@ pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> 
     analyze().unwrap_or_default()
 }
 
+/// M181: a replacement clip that rises or sinks other than the stock clip at the same path does.
+///
+/// A clip that climbs (a mantle, a jump, a rope, the wait on a zipline's tether) keeps the climb in its root motion,
+/// one model-space transform a frame, and the body against the root. A decompiled clip has the body right and the root
+/// at rest, and the compiler takes only the horizontal travel back from it. So the climb is lost, or a tool that puts
+/// it back takes it off the body as well and the hero sinks by all of it. Read as how much of the stock clip's rise
+/// the hips are off by, over the whole clip: a pose that is merely different does not follow the rise.
+pub(super) fn lost_climb(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<String> {
+    // units: less than this is a pose, not travel; and how closely the hips must follow the rise to be called it
+    const RISE: f64 = 3.0;
+    const FOLLOWS: f64 = 0.5;
+    const LEFT_OVER: f64 = 0.2;
+
+    let skeleton = ours.get("m_skeleton")?.as_str()?;
+    if stock.get("m_skeleton")?.as_str()? != skeleton
+        || [ours, stock].iter().any(|clip| clip.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false))
+    {
+        return None;
+    }
+    let climb = |clip: &Value| -> Vec<f64> {
+        clip.get("m_rootMotion").and_then(|r| r.get("m_transforms")).map(Value::as_array).unwrap_or(&[]).iter().map(|t| t.numbers().get(2).copied().unwrap_or(0.0)).collect()
+    };
+    let rise = climb(stock);
+    let (at, &most) = rise.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+    if most.abs() < RISE {
+        return None;
+    }
+    // how much of the rise `off` is: 1 all of it, -1 all of it the other way; None when it does not follow the rise
+    let share = |off: &[f64]| -> Option<f64> {
+        let pairs = || off.iter().zip(&rise);
+        let k = pairs().map(|(o, r)| o * r).sum::<f64>() / pairs().map(|(_, r)| r * r).sum::<f64>().max(1e-12);
+        let left: f64 = pairs().map(|(o, r)| (o - k * r).powi(2)).sum();
+        (k.abs() > FOLLOWS && left < LEFT_OVER * pairs().map(|(_, r)| (k * r).powi(2)).sum::<f64>()).then_some(k)
+    };
+    // a clip with other frames than the stock one is another clip's timing: nothing to hold it to frame by frame
+    let frames = |clip: &Value| clip.get("m_nNumFrames").and_then(Value::as_f64).unwrap_or(0.0) as usize;
+    if frames(ours) != frames(stock) || rise.len() != frames(stock) {
+        return None;
+    }
+    let mut mine = climb(ours);
+    if mine.len() <= 1 {
+        mine = vec![mine.first().copied().unwrap_or(0.0); rise.len()];       // a still root is stored once
+    }
+    let missing: Vec<f64> = mine.iter().zip(&rise).map(|(m, r)| m - r).collect();
+    if share(&missing).is_some() {
+        return Some(format!("its root travels {:.0} units up or down by frame {at} (zero-based) where the stock clip's travels {:.0}: the hero does not go where the game takes the clip", mine.get(at)?, most));
+    }
+
+    let data = resource::kv3_block(&read(&super::deep::compiled(skeleton))?, b"DATA")?.ok()?;
+    let names: Vec<String> = data.get("m_boneIDs")?.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+    let parents: Vec<i64> = data.get("m_parentIndices")?.numbers().iter().map(|&x| x as i64).collect();
+    if [ours, stock].iter().any(|clip| clip.get("m_trackCompressionSettings").map(Value::as_array).unwrap_or(&[]).len() != names.len()) {
+        return None;
+    }
+    let hips = names.iter().position(|n| n.eq_ignore_ascii_case("pelvis"))?;
+    let root = usize::try_from(*parents.get(hips)?).ok()?;
+    if *parents.get(root)? >= 0 {
+        return None;
+    }
+    let height = |clip: &Value| -> Option<Vec<f64>> {
+        let (mut roots, mut out) = (Vec::new(), Vec::new());
+        visit_clip_poses(clip, |_, i, pose| {
+            if i == root {
+                roots.push(pose);
+            }
+            if i == hips {
+                out.push(pose.pos);
+            }
+        }).ok()?;
+        let mut out: Vec<f64> = out.into_iter().zip(&roots).map(|(p, r)| add(r.pos, rotate(r.rot, p))[2]).collect();
+        if out.len() == 1 {
+            out = vec![out[0]; rise.len()];                                    // a still clip stores one pose
+        }
+        (out.len() == rise.len()).then_some(out)
+    };
+    let off: Vec<f64> = height(ours)?.iter().zip(height(stock)?).map(|(o, s)| o - s).collect();
+    let k = share(&off)?;
+    Some(format!("the hips are {:.0} units {} the stock clip's at frame {at} (zero-based), and follow its rise of {:.0} all through: the climb is {} the body as well as in the root motion, so the hero {} by it",
+        off[at].abs(), if off[at] < 0.0 { "below" } else { "above" }, most.abs(), if k < 0.0 { "taken off" } else { "added to" }, if off[at] < 0.0 { "sinks" } else { "floats up" }))
+}
+
 /// Split a rotation into its turn about `axis` (degrees) and the swing left over (a rotation vector, degrees).
 fn swing_twist(q: [f64; 4], axis: V) -> (f64, V) {
     let q = if q[3] < 0.0 { q.map(|x| -x) } else { q };

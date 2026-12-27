@@ -80,7 +80,8 @@ pub struct Rule {
 /// 9: M062 judges a lost attachment by who the game runs for the model and who names the attachment (6880).
 /// 10: M081 reads a colour by gradient, M082 the lights that state an intensity; M063 and M174 answer for every
 /// difference from Valve's, and a sound is judged by its samples (6965).
-pub const JUDGEMENT: u32 = 10;
+/// 11: M181 holds a replaced clip's climb to the stock clip's.
+pub const JUDGEMENT: u32 = 11;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -304,6 +305,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A cfg, script, key bind list, settings file or compiled shader in the pak, with what it holds. A skin needs none. A .cfg in a pak is read: on 6965 the game's own server ran an addon's cfg/server.cfg by itself as it started, and ran any other when told to exec it; whether the client runs one by itself has not been seen. For scripts, shaders and other settings it is not known. A compiled Panorama script runs when a layout names it, and is a note." },
     Rule { code: "M180", name: "sound-stack-changed", severity: Severity::Error,
         in_game: "A sound stack of Valve's that the mod changes, drops or takes the name of. Every sound event runs through a stack, which sets how loud it is, how far it carries and who hears it, so one changed stack changes every sound that uses it, an enemy's included, and the sound events themselves say nothing of it (M063). Compared stack by stack with every stack Valve ships. A stack of the mod's own under a new name is nothing to say." },
+    Rule { code: "M181", name: "clip-climb-lost", severity: Severity::Error,
+        in_game: "A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -1485,6 +1488,9 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     }
                     for message in carry::joint_strains(&ours, &stock, &unchanged_skeleton) {
                         out.push(finding("M172", Some(p), message));
+                    }
+                    if let Some(message) = carry::lost_climb(&ours, &stock, &unchanged_skeleton) {
+                        out.push(finding("M181", Some(p), message));
                     }
                 }
             }

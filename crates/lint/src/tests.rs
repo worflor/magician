@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -230,6 +230,39 @@ fn m172_finds_a_wrist_past_its_range_and_an_elbow_off_its_hinge() {
     assert!(found.iter().any(|m| m.contains("'hand_R'") && m.contains("turned")), "{found:?}");
     // an additive clip is not judged
     assert!(m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([1.0, 0.0, 0.0], 150.0))], true)).is_empty());
+}
+
+#[test]
+fn m181_a_clip_that_loses_its_climb_or_sinks_by_it() {
+    use ::mesh::synth::{nm_clip_rising, nm_skeleton};
+    const CLIP: &str = "models/test/clips/mantle.vnmclip_c";
+    const SKEL: &str = "test/hero.vnmskel";
+    let id = [0.0f32, 0.0, 0.0, 1.0];
+    // the root turned a quarter about X, as Valve's is: up is the hips' own Y
+    let up = [std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+    let rig = nm_skeleton(SKEL, &[("root_motion", -1, [0.0; 3], up), ("pelvis", 0, [0.0, 40.0, 0.0], id)]);
+    let rise = [0.0f32, 30.0, 60.0, 80.0, 80.0];
+    let clip = |hips: [f32; 5], root: &[f32]| nm_clip_rising(SKEL, &hips.map(|h| vec![(up, [0.0; 3]), (id, [0.0, h, 0.0])]), root);
+    let stock = clip([40.0, 45.0, 30.0, 38.0, 40.0], &rise);
+    let g = base("6861", &[(CLIP, 1), ("test/hero.vnmskel_c", 2)]);
+    let fake = Fake { files: HashMap::from([(CLIP.into(), stock.clone()), ("test/hero.vnmskel_c".into(), rig)]), ..Default::default() };
+    let m181 = |data| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, data)], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT })
+        .into_iter().filter(|f| f.code == "M181").map(|f| f.message).collect::<Vec<_>>();
+    assert!(m181(stock.clone()).is_empty());
+    // another performance on the same climb: the hips lower and higher by turns, or crouched the whole way
+    assert!(m181(clip([42.0, 36.0, 41.0, 30.0, 44.0], &rise)).is_empty());
+    assert!(m181(clip([30.0, 35.0, 20.0, 28.0, 30.0], &rise)).is_empty());
+    // the climb taken off the hips as well, under a pose of its own
+    let sunk = m181(clip([41.0, 14.0, -31.0, -40.0, -41.0], &rise));
+    assert!(sunk.len() == 1 && sunk[0].contains("below the stock clip's") && sunk[0].contains("sinks"), "{sunk:?}");
+    // the climb gone from the root: still, or stored once
+    for root in [&[0.0f32; 5][..], &[0.0f32][..]] {
+        let lost = m181(clip([40.0, 45.0, 30.0, 38.0, 40.0], root));
+        assert!(lost.len() == 1 && lost[0].contains("travels 0 units") && lost[0].contains("travels 80"), "{lost:?}");
+    }
+    // a stock clip that stays where it is says nothing of ours
+    let flat = Fake { files: HashMap::from([(CLIP.into(), clip([40.0; 5], &[0.0; 5])), ("test/hero.vnmskel_c".into(), fake.files["test/hero.vnmskel_c"].clone())]), ..Default::default() };
+    assert!(lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, clip([40.0, 10.0, -20.0, -40.0, -40.0], &[0.0; 5]))], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&flat), deep: true, fair_play: &policy::DEFAULT }).iter().all(|f| f.code != "M181"));
 }
 
 fn qmul_f(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
