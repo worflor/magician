@@ -19,6 +19,7 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   - Two new policy limits: `sound_louder_db` (6) and `sound_reach_ratio` (1.1).
 - **Nothing in a download hides from `judge`.** A pak named like a Mac's note or like a numbered part of another pak was dropped
   without a word, and so was one that a zip's own list left out. The first two are judged now, and such a zip is undecided.
+- `diff` names two paks of one name by the folders that tell them apart.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
   "the same". `judge` lists the SHA-256 of a split pak's numbered parts as well as its `_dir` file's.
 - **A policy's fingerprint says whether fair play was asked,** and an entry let by because it wasn't says what it would have been.

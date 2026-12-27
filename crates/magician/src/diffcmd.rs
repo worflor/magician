@@ -106,6 +106,19 @@ fn diff_json(state: &str, paks: [(&Path, &str, usize); 2], same: usize, changes:
     Obj::new().str("schema", "magician.diff/1").str("state", state).raw("a", pak(a)).raw("b", pak(b)).raw("counts", counts).raw("changes", items).build()
 }
 
+/// Two paks' names, each with as many of its folders as it takes to tell them apart: most paks are called the same.
+fn apart(a: &Path, b: &Path) -> (String, String) {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let (a, b) = (parts(a), parts(b));
+    let last = |p: &[String], n: usize| p[p.len().saturating_sub(n)..].join("/");
+    let n = (1..=a.len().max(b.len())).find(|&n| last(&a, n) != last(&b, n)).unwrap_or(1);
+    (last(&a, n), last(&b, n))
+}
+
+fn files(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
+}
+
 pub fn cmd_diff(args: &[String]) -> R {
     let p = positional(args);
     let (Some(pa), Some(pb)) = (p.first(), p.get(1)) else {
@@ -115,10 +128,9 @@ pub fn cmd_diff(args: &[String]) -> R {
     let (a, b) = (open(pa)?, open(pb)?);
     let (all_a, all_b) = (hashes(&a)?, hashes(&b)?);
     let (sa, sb) = (all_a[0].clone(), all_b[0].clone());
-    let label = |x: &Path| x.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (na, nb) = (label(pa), label(pb));
+    let (na, nb) = apart(pa, pb);
     if all_a == all_b {
-        say!("the same file: {} files, sha256 {sa}", a.entries.len());
+        say!("the same file: {}, sha256 {sa}", files(a.entries.len()));
         if json_mode() {
             outln!("{}", diff_json("the same file", [(pa, &sa, a.entries.len()), (pb, &sb, b.entries.len())], a.entries.len(), &[]));
         }
@@ -135,10 +147,10 @@ pub fn cmd_diff(args: &[String]) -> R {
     let same = paths.len() - only_a - recompiled - changed;
     let differs = only_a + only_b + changed > 0;
     say!(
-        "{}: {na} has {} files, {nb} {}; {same} the same bytes, {recompiled} the same contents in different bytes, {changed} different, {only_a} only in {na}, {only_b} only in {nb}",
+        "{}: {na} has {}, {nb} {}; {same} the same bytes, {recompiled} the same contents in different bytes, {changed} different, {only_a} only in {na}, {only_b} only in {nb}",
         if differs { "different" } else { "the same files" },
-        a.entries.len(),
-        b.entries.len()
+        files(a.entries.len()),
+        files(b.entries.len())
     );
     for (what, pick) in [
         (format!("only in {na}"), &(|c: &Change| *c == Change::OnlyFirst) as &dyn Fn(&Change) -> bool),

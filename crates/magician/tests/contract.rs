@@ -1872,6 +1872,19 @@ fn a_path_listed_twice_is_one_file_to_diff() {
 }
 
 #[test]
+fn two_paks_of_one_name_are_told_apart_by_their_folders() {
+    let d = scratch("diff_names");
+    let (a, b) = (d.join("before").join("pak10_dir.vpk"), d.join("after").join("pak10_dir.vpk"));
+    for (p, body) in [(&a, "1"), (&b, "2")] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        vpk::write(p, &[("x.txt".to_string(), body.as_bytes().to_vec())]).unwrap();
+    }
+    let o = magician(&d, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert!(text(&o).contains("before/pak10_dir.vpk has 1 file, after/pak10_dir.vpk 1 file; "), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_damaged_pak_is_never_written_out_as_a_whole_one() {
     let d = scratch("damaged");
     let pak = d.join("pak10_dir.vpk");
