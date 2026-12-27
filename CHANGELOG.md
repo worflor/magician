@@ -3,10 +3,10 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
-## Unreleased
+## 0.11.0 (2026-12-27)
 
 **Judgement changed in the lint rules (M173 to M180 are new, M030 reads a model's game data, M081 and M082 read more), in the
-grading rubric (five more fair-play rules) and in the grade: a mod that ships a kind of file no fair-play rule reads is
+grading rubric (3.4.0, five more fair-play rules) and in the grade: a mod that ships a kind of file no fair-play rule reads is
 `fair play not checked`, where it used to read as ranked-safe. The built-in policy has nine new limits, and other new keys
 whose defaults change nothing.** Re-run `lint --deep` and `grade` on mods that ship effects, materials, sound stacks or game
 data, a model with effects or animation of their own, or anything but models, materials, textures, particles, sounds,

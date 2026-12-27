@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the grading rules a record was judged by. Raise it when a rule's meaning changes, so an old record
 /// is never read as if today's rules made it.
-pub const RULES_VERSION: &str = "3.3.0";
+pub const RULES_VERSION: &str = "3.4.0";
 
 // ---------------------------------------------------------------------------------------------------- groups
 
