@@ -316,7 +316,11 @@ pub fn cmd_check(args: &[String]) -> R {
     let drift_from = proven_before(&artifact_history, &build).or_else(|| if reprove { binding.last() } else { None });
     match drift_from {
         // nothing is wrong here, there is only nothing yet to compare: the proof line above carries the warning
-        None if reprove => items.push(Item { what: "drift", state: "skip", text: "nothing to compare yet: drift starts from the first build these bytes are proven on".into(), json: jsonout::Obj::new().str("state", "unproven").str("text", "nothing to compare yet: drift starts from the first build these bytes are proven on").build() }),
+        None if reprove => {
+            let (msg, older, command) = compare_by_hand(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), &crate::patchday::builds_on_record(&crate::reference_root()), &build);
+            let json = jsonout::Obj::new().str("state", "unproven").str("text", &msg).strs("builds", &older).opt_str("command", command.as_deref()).build();
+            items.push(Item { what: "drift", state: "skip", text: msg, json });
+        }
         None => {
             let msg = format!("proven on {build}, the installed build");
             items.push(Item { what: "drift", state: "ok", text: msg.clone(), json: jsonout::Obj::new().str("state", "current").str("from", &build).str("to", &build).str("text", &msg).build() });
@@ -486,9 +490,35 @@ pub fn cmd_check(args: &[String]) -> R {
     Ok(ExitCode::from(if broken { cli::BROKEN } else if reprove { cli::REPROVE } else { cli::CLEAN }))
 }
 
+/// What drift can be told to compare when no proof says from where: a downloaded mod on patch day. Returns the line,
+/// the builds older than `installed` that have a baseline on record, and the command for the newest of them.
+fn compare_by_hand(paks: &[PathBuf], on_record: &[String], installed: &str) -> (String, Vec<String>, Option<String>) {
+    let none = "nothing to compare yet: drift starts from the first build these bytes are proven on";
+    let number = |b: &String| b.parse::<u64>().unwrap_or(0);
+    let older: Vec<String> = on_record.iter().filter(|b| number(b) < installed.parse().unwrap_or(0)).cloned().collect();
+    let Some(last) = older.last() else {
+        return (format!("{none}; no baseline of a build before {installed} is on record to compare by hand (`magician baseline` records the installed one, for the next update)"), older, None);
+    };
+    let paks: Vec<String> = paks.iter().map(|p| quoted_arg(&p.display().to_string())).collect();
+    let command = format!("magician drift {} --from {last}", paks.join(" "));
+    let text = format!("{none}. Builds on record before {installed}: {}. To see what changed under it, name the one it was made on: {command}", older.join(", "));
+    (text, older, Some(command))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_no_proof_the_builds_on_record_and_the_command_are_named() {
+        let builds: Vec<String> = ["6861", "6864", "6942"].iter().map(|s| s.to_string()).collect();
+        let (text, older, command) = compare_by_hand(&[PathBuf::from("a b/pak10_dir.vpk"), PathBuf::from("pak11_dir.vpk")], &builds, "6942");
+        assert_eq!(older, ["6861", "6864"]);
+        assert_eq!(command.as_deref(), Some("magician drift \"a b/pak10_dir.vpk\" pak11_dir.vpk --from 6864"));
+        assert!(text.contains("6861, 6864") && text.contains(command.as_deref().unwrap_or("?")), "{text}");
+        let (text, older, command) = compare_by_hand(&[PathBuf::from("pak10_dir.vpk")], &builds[..1], "6861");
+        assert!(older.is_empty() && command.is_none() && text.contains("no baseline of a build before 6861"), "{text}");
+    }
 
     fn f(code: &'static str, severity: Severity, message: &str) -> lint::Finding {
         lint::Finding { code, name: lint::rule(code).name, severity, path: Some("models/heroes/x/x.vmdl_c".into()), message: message.into() }

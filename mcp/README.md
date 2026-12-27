@@ -23,43 +23,46 @@ The server runs `target/release/magician` (`magician.exe` on Windows), or the on
 
 ## Tools
 
-Nineteen tools:
-
 | Tool | Arguments | Returns |
 |---|---|---|
-| `check` | `mod` (its folder or `mod.toml`), `light`, `policy` | the mod's one verdict on the installed build (`magician.check/1`): `verdict` (ok, re-prove, broken), `label`, `steps[]` (lint, grade, drift, scene, each with its state), the grade record, `next[]`; `ok` when the verdict is ok. The first call on a new build may capture its baseline into the reference folder |
+| `check` | `mod` (its folder or `mod.toml`, or a pak or a folder of paks), `hero`, `light`, `policy` | the mod's one verdict on the installed build (`magician.check/1`): `verdict` (ok, re-prove, broken), `label`, `steps[]` (lint, grade, drift, scene, each with its state), the grade record, `next[]`; `ok` when the verdict is ok. For paks with no `mod.toml`, `init` writes one in a temporary folder that is removed after, and `drafted` says what it took them for. The first call on a new build may capture its baseline into the reference folder |
+| `judge` | `paths`, `policy` or `policy_text`, `allow`, `submission_timeout` | read-only: other people's mods against an organiser's rules (`magician.judge/1`): each entry allowed, not_allowed or undecided with its reasons; `ok` when every one is allowed ([judging.md](../docs/reference/judging.md#judging-other-peoples-mods)) |
 | `doctor` | `mod` | read-only: is this machine ready (`magician.doctor/1`): `checks[]` (name, state ok, todo, skip or fail, detail, fix), `failing`, `todo`; `ok` when nothing fails |
 | `rules` | | every lint rule: code, name, severity, fair_play, in_game (`magician.rules/1`) |
-| `lint` | `vpk`, `deep`, `allow`, `policy` | the lint run (`magician.lint/1`): `findings[]` (code, name, severity, path, message, allowed, reason), `counts`, `stale_allowances`, `depth`, `build`; `ok` when no error |
+| `lint` | `vpk`, `deep`, `allow` (one or a list), `policy` | the lint run (`magician.lint/1`): `findings[]` (code, name, severity, path, message, allowed, reason), `counts`, `stale_allowances`, `depth`, `build`; `ok` when no error |
 | `mesh` | `vpk`, `model`, `against`, `with[]` | `verdict` (PASS / ATTENTION / FAIL), `silhouettes[]` (each view against Valve's: `percent_of_valve`, IoU, pixels added and lost), `findings[]` with in_game, `report_head` (LODs and the rest of the text report). No PNG is written |
-| `cloth` | `vpk`, `model`, `against`, `shapes` | `summary[]` (field, ours, valve) and the full per-chain `report` |
+| `cloth` | `vpk`, `model`, `against`, `shapes` | `magician.cloth/1`: `summary[]` (name, ours, valve), every chain's figures, the shapes with `shapes` |
 | `grade` | `vpk` or `vpks[]`, `hero` (lash, Lash, hero_lash or a model path) or `mod`, `light`, `target`, `allow[]`, `policy` | the grade record (`magician.grade/3`): `label`, `broken`, `description` (kind, rubric, `groups[]` with state and what was counted, `criteria[]` with their measured coverage, `notes[]`), `identity`, `fair_play` (state, checks run and not run, violations, allowances with value and limit, advisories), `freshness`, `rights`, `release_gate` (blockers, warnings), `next_steps`, `policy` fingerprint; `ok` when the gate passes |
-| `release` | `addon`, `hero`, `with[]`, `out`, `mod`, `no_compile` | long-running: the release (`magician.release/1`): departments, the lint run and the grade record inside, the report path; `ok` when lint passed |
+| `release` | `addon`, `hero`, `with[]`, `out`, `mod`, `no_compile`, `policy` | long-running: the release (`magician.release/1`): departments, the lint run and the grade record inside, the report path; `ok` when lint passed |
 | `drift` | `vpks[]`, `from`, `to` | per pak (`magician.drift/1`): state (clean, re-prove, broken), changed and removed originals, broken references, lost bones and graph parameters, contract breaches |
 | `patchday` | `capture`, `from`, `mods[]` | the patch-day check (`magician.patchday/1`): baseline, install state, each mod's drift from its last proven build, manifests, `verdict` (clear, re-prove, broken). `capture` writes only to the reference folder |
-| `policy` | `policy` | every judgement value in force (`entries[]`: key, value, source), the `fingerprint` a grade records |
-| `build` | `addon`, `out`, `no_compile` | long-running: `ok`, `summary`, `lint`, `run.log` |
+| `policy` | `policy` | every judgement value in force (`magician.policy/1`): `entries[]` (key, value, source), and under `policy` the `fingerprint` a grade records |
+| `build` | `addon`, `out`, `no_compile`, `policy` | long-running: `ok`, `summary`, `lint`, `run.log` |
 | `install_status` | | read-only: the ledger (`magician.install-status/1`): `build`, `addons_search_path`, `backup`, `paks[]` (name, crc, owner, state, renamed_from), `shared_paths`, `unread_paks` |
 | `csdk` | | read-only: which CSDK this is (`magician.csdk/1`): its version and the evidence, every binary set and which hold a compiler, the build its own files came from, each known gap and whether `build` works round it |
 | `material` | `action` (inspect, diff, verify), `material`, `other`, `against_valve`, `addon`, `pak` | read-only: a material as data (`magician.material/1`), two side by side or one against Valve's (`magician.material-diff/1`, `ok` when nothing differs), or an addon's compiled materials held to their sources (`ok` when all hold). `export` and `apply` write files and are not here |
-| `refs` | `vpk`, `path` | `blocks`, `references[]` (path, resolves), `unresolved` |
-| `ls` | `vpk`, `prefix`, `limit` | `files[]` (path, crc, size), `total`, `truncated` |
-| `dump` | `vpk`, `path`, `block`, `max_chars` | KV3 block text (or a texture header), `truncated` |
-| `verify` | `vpk`, `summary` | `decoded`, `carry_mark`, `pooled` (z, p_below), `report` |
+| `refs` | `vpk`, `path`, `with` | `magician.refs/1`: `blocks`, `references[]` (path, resolves, found: pak, game, missing or unknown), `unresolved`, as lint resolves |
+| `diff` | `a`, `b`, `limit` | `magician.diff/1`: whether two paks are the same mod, `counts`, `changes[]`; `ok` when no file differs in what it holds |
+| `init` | `sources` (paks, archives or one addon folder), `out`, `hero`, `slug`, `name`, `force` | writes a `mod.toml` (`magician.init/1`); with `out` the paks are copied there. Refuses to write into the game's folder |
+| `heroes` | `heroes` | the installed build's hero table (`magician.heroes/1`) |
+| `headless_check` | `targets` (mod folder, `mod.toml` or paks), `paks`, `hero`, `map`, `seats`, `limit`, `fresh` | long-running: what a mod changes for the game's own server, run with no window (`magician.headless-check/1`); `ok` when nothing differs |
+| `ls` | `vpk`, `prefix`, `limit` | `magician.ls/1`: `files[]` (vpk, path, crc, size), `total`, `truncated` |
+| `dump` | `vpk`, `path`, `block`, `max_chars` | `magician.dump/1`: a KV3 block's text or a texture's header, `truncated` |
+| `verify` | `vpk`, `key`, `summary`, `limit` | `magician.verify/1`: `decoded`, `marked`, `pooled` (z, log10_p, payload); each texture without `summary` |
 
 Every tool takes an optional `timeout` (seconds). Results carry `run` (`exit_code`, `meaning`: clean, broken, usage error, refused, re-prove or update available, `timed_out`, `seconds`, `log`). Failures come back as `isError: true` with `{"ok": false, "error": ...}`; a lint with errors is a normal result with `ok: false`.
 
 ## Long-running commands
 
-Every tool runs with a timeout (defaults: `release` and `build` 1800 s, `check` 900 s, `grade` and `patchday` 600 s, `lint` 300 s). On timeout the whole process tree is killed and the call returns an error naming the log. `release` and `build` never wait on another build's lock (`--no-wait`): they fail at once and say who holds it. The full output is always in the log file; the result carries the summary and the path.
+Every tool runs with a timeout (defaults: `release` and `build` 1800 s, `check` and `headless_check` 900 s, `grade` and `patchday` 600 s, `lint` 300 s). On timeout the whole process tree is killed and the call returns an error naming the log. `release` and `build` never wait on another build's lock (`--no-wait`): they fail at once and say who holds it. The full output is always in the log file; the result carries the summary and the path.
 
 ## Safety
 
-No tool installs, uninstalls or launches the game, and the server refuses any sub-command outside its allow-list (`install` is reachable only as the read-only `--status`, and `material` only as `inspect`, `diff` and `verify`). Those steps stay CLI calls that a person or a pipeline makes on purpose: `magician install`, `magician uninstall`, `magician session`, `magician reprove`. An argument that starts with `-` is refused, so a path cannot smuggle in a flag.
+No tool installs, uninstalls or starts the game's client, and the server refuses any sub-command outside its allow-list (`install` is reachable only as the read-only `--status`, `material` only as `inspect`, `diff` and `verify`, and `headless` only as `check`, which runs the game's server in a private folder of its own and ends it). `init` will not write into the game's folder. Installing stays a CLI call that a person or a pipeline makes on purpose: `magician install`, `magician uninstall`, `magician session`, `magician reprove`. An argument that starts with `-` is refused, so a path cannot smuggle in a flag.
 
 ## JSON from the CLI
 
-`check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `release`, `rules`, `install --status`, `csdk` and `material` run with `--json`, which prints one JSON document with a `schema` string on stdout and nothing else; the server reads that document and keeps stderr in the log. `mesh` writes its verdict with `--json-out FILE`. The rest have no JSON form and the server reads their text (`cloth`, `refs`, `ls`, `dump`, `verify`, and `policy`, which is tab-separated), so a change to those layouts needs a change here.
+Every tool but `build` runs its command with `--json` and reads that one document from stdout; stderr goes to the log. Nothing reads the human text, so the text can change without breaking a tool. `mesh` reads the file `--json-out` writes. `build` has no JSON form.
 
 ## Test
 
@@ -67,4 +70,4 @@ No tool installs, uninstalls or launches the game, and the server refuses any su
 python mcp/test_server.py [path/to/small/pakNN_dir.vpk]
 ```
 
-Starts the server, lists the tools, calls `rules`, `doctor`, `policy` (a good one and a bad file), `lint` (light and deep), `grade` (a pak with nothing of the hero: not graded, the gate blocked), `check`, `patchday`, `ls`, `install_status`, `csdk` and `material`, and checks the JSON shape, the error paths and that no install tool exists. Without an argument (or `MAGICIAN_TEST_PAK`) it packs a one-file pak of its own; the lint, grade, check and patchday calls need the game (grade the Source 2 Viewer CLI too) and are skipped, with a line saying so, when it isn't found.
+Starts the server, lists the tools, calls `rules`, `doctor`, `policy` (a good one and a bad file), `lint` (light and deep), `grade` (a pak with nothing of the hero: not graded, the gate blocked), `check`, `patchday`, `ls`, `install_status`, `csdk` and `material`, then on a small made-up game folder `diff`, `init`, `check` on a pak, `verify` and the errors of the rest, and checks the JSON shape, the error paths and that no install tool exists. Without an argument (or `MAGICIAN_TEST_PAK`) it packs a one-file pak of its own; the lint, grade, check and patchday calls need the game (grade the Source 2 Viewer CLI too) and are skipped, with a line saying so, when it isn't found.

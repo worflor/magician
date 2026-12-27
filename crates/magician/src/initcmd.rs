@@ -480,9 +480,11 @@ pub fn cmd_init(args: &[String]) -> R {
         say!("  from   {f}");
     }
     // Each pak with its fingerprint: the bytes `check` judges and a proof will hold, and the proof of a copy.
+    let mut pak_json = Vec::new();
     for (p, shown) in paks.iter().zip(&draft.paks) {
         let sha = grade::sha256::file(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let files = open(p).map(|v| v.entries.len()).unwrap_or(0);
+        pak_json.push(crate::jsonout::Obj::new().str("name", shown).str("sha256", &sha).int("files", files as i64).opt_str("origin", origin.get(p).map(|o| o.as_str())).build());
         say!("  pak    {shown}  {files} file{}, sha256 {sha}{}", if files == 1 { "" } else { "s" }, origin.get(p).map(|o| format!(" ({o})")).unwrap_or_default());
     }
     for l in &left_lines {
@@ -498,6 +500,24 @@ pub fn cmd_init(args: &[String]) -> R {
     say!("\nnext, from {}:", out_dir.display());
     say!("  magician check     lint, grade and drift-check this mod: one verdict");
     say!("  magician install   put it in the game (lints first, refuses while the game runs)");
+    if crate::json_mode() {
+        use crate::jsonout::{arr, Obj};
+        let doc = Obj::new()
+            .str("schema", "magician.init/1")
+            .str("toml", &out.display().to_string())
+            .str("slug", &draft.slug)
+            .str("name", &draft.name)
+            .opt_str("hero", draft.hero.as_deref())
+            .str("hero_note", &hero_note)
+            .opt_str("model", draft.model.as_deref())
+            .opt_str("addon", draft.addon.as_deref())
+            .raw("paks", arr(pak_json))
+            .strs("also", &also)
+            .strs("from", &from_lines)
+            .strs("left_out", &left_lines)
+            .strs("notes", &pak_notes);
+        outln!("{}", doc.build());
+    }
     Ok(ExitCode::SUCCESS)
 }
 

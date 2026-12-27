@@ -58,6 +58,7 @@ mod headlesshit;
 mod headlesskept;
 mod headlessos;
 mod headlesscmd;
+mod help;
 mod heroes;
 mod initcmd;
 mod install;
@@ -76,6 +77,7 @@ mod paths;
 mod progress;
 mod proofs;
 mod rehearse;
+mod resolve;
 mod resources;
 mod scene;
 mod matte;
@@ -105,7 +107,7 @@ Start here:
                                                 in-game scenarios and a README with the next commands. Into a folder
                                                 that is there (sketches before a manifest) it writes only the files it
                                                 lacks and names the rest; never over a mod, never copies a Valve file
-  magician init [<pak>... | <archive>... | <addon dir>] [--out DIR] [--hero HERO] [--slug SLUG] [--name NAME] [--force]
+  magician init [<pak>... | <archive>... | <addon dir>] [--out DIR] [--hero HERO] [--slug SLUG] [--name NAME] [--force] [--json]
                                                 write a mod.toml for paks (or the paks here) or an addon's sources: the
                                                 hero from the files it replaces, slug and name from the folder. A pak
                                                 is described where it lies, its mod.toml beside it; with --out it is
@@ -164,15 +166,18 @@ Every other command:
                                                 rig.tsv (every skeleton's bones, every anim graph's control parameters)
                                                 and engine.tsv (size and sha256 of every executable, library and shader
                                                 archive the build ships, and gameinfo.gi as shipped)
-  magician ls <vpk> [prefix]                    list files: path, crc, size
-  magician diff <a.vpk> <b.vpk>                 whether two paks are the same mod: the same file, or each path only in
+  magician ls <vpk> [prefix] [--json]           list files: path, crc, size
+  magician diff <a.vpk> <b.vpk> [--json]        whether two paks are the same mod: the same file, or each path only in
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
                                                 different, with the blocks that differ; exit 0 when no file differs in
                                                 what it holds, 1 when one does
-  magician refs <vpk> <path>                    what a compiled resource depends on, and whether each resolves (a path
-                                                in a pak, here and for dump, mesh and cloth, can be given as its source:
-                                                models/x.vmdl for models/x.vmdl_c)
-  magician dump <vpk> <path> [--block TAG | --hitboxes]
+  magician refs <vpk> <path> [--with <vpk>]... [--baseline FILE] [--json]
+                                                what a compiled resource depends on, and where each is found: in the
+                                                pak(s) given, then in the game (the installed one, or the one
+                                                --baseline holds), as lint resolves; with no game it is said to be
+                                                unknown, never missing (a path in a pak, here and for dump, mesh and
+                                                cloth, can be given as its source: models/x.vmdl for models/x.vmdl_c)
+  magician dump <vpk> <path> [--block TAG | --hitboxes] [--json]
                                                 a compiled resource block, texture header or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
   magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
@@ -194,20 +199,21 @@ Every other command:
                                                 game (case, the pak's SHA-256, build, what was seen; tabs). Exit 1:
                                                 lint missed a fault it has a rule for, or --verify found a difference
   magician kv <vpk> <prefix> <key> [--block TAG]  every scalar under a key containing <key>, across files (evidence)
-  magician textures <vpk> [prefix] [--list]     texture formats and non-power-of-two sizes, per top folder
-  magician scan <vpk> [prefix] [--baseline FILE]
+  magician textures <vpk> [prefix] [--list] [--json]
+                                                texture formats and non-power-of-two sizes, per top folder
+  magician scan <vpk> [prefix] [--with <vpk>]... [--baseline FILE] [--json]
                                                 parse every compiled resource under a prefix: parse failures and
-                                                references that don't resolve in the build (the installed one, or the
-                                                one --baseline holds)
+                                                references found neither in the pak(s) given nor in the game (the
+                                                installed build, or the one --baseline holds)
   magician mesh <vpk> <model path> [--against valve|none] [--with <vpk>]... [--out DIR] [--glb FILE] [--no-png]
-                [--fairplay VIEW] [--fairplay-unit U] [--json-out FILE]
+                [--fairplay VIEW] [--fairplay-unit U] [--json-out FILE] [--json]
                                                 a compiled model's mesh verdict against Valve's (mesh rules M100-M148),
                                                 silhouettes, x-ray sheet; --glb proves the native decode against an
                                                 export; --json-out writes the verdict to a file as JSON; --fairplay
                                                 draws one view twice from the same camera, the model shaded and what
                                                 fair play tests (the hitboxes, both outlines, the surface past the
                                                 lines), at U units a pixel (0.1)
-  magician cloth <vpk> <model path> [--against valve|none] [--shapes]
+  magician cloth <vpk> <model path> [--against valve|none] [--shapes] [--json]
                                                 what the compiler made of a model's cloth, read from the compiled
                                                 FeModel (PHYS): per chain static/free counts, goal and vertex attraction,
                                                 gravity, collision and stray radii, rods, shapes and their layers, beside
@@ -247,7 +253,7 @@ Every other command:
                                                 on the installed build: Valve's own content it fires on (`corpus`) and
                                                 what the game confirmed or contradicted (`witness`); a code or name
                                                 (`rules M062`, `rules floating-shell`) shows only that rule
-  magician footprint <hero> [--list]            everything a hero is made of, from the game's own data (needs the
+  magician footprint <hero> [--list] [--json]   everything a hero is made of, from the game's own data (needs the
                                                 Source 2 Viewer CLI; the first run on a build decompiles, about 30 s)
   magician heroes [<hero>...] [--json]           the installed build's hero table and resolved model paths
   magician project [--mod mod.toml] [--json]     the project's declared identity, owners and local archives
@@ -269,7 +275,8 @@ Every other command:
                                                 release does); UI scene map VPKs count when carried beside a pak or
                                                 under a --scene-root; exit 0 whatever the grade, or 1 with --gate when
                                                 the release gate has a blocker
-  magician judge <folder | archive | pak>... [--allow FILE]... [--csv FILE] [--timeout SECS] [--json]
+  magician judge <folder | archive | pak>... [--policy FILE] [--allow FILE]... [--csv FILE]
+                [--timeout SECS] [--json]
                                                 other people's mods against an organiser's rules (--policy): every
                                                 download in a folder, as it came, is allowed, not allowed or undecided,
                                                 each with the rule, the file, the number and the limit; what a mod says
@@ -278,9 +285,10 @@ Every other command:
                                                 reads is undecided, never a pass; --csv writes the list as a
                                                 spreadsheet; one that takes over --timeout (900) is undecided and the
                                                 rest go on; exit 0 all allowed, 1 some not, 4 some undecided
-  magician rubric                               the grading criteria, their groups, weights per archetype, the lines that
+  magician rubric [--json]                      the grading criteria, their groups, weights per archetype, the lines that
                                                 name a group, and the fair-play classes of the policy in force
-  magician policy [--policy FILE] [--template]  every judgement value in force (fair-play limits, allowance limits,
+  magician policy [--policy FILE] [--template] [--json]
+                                                every judgement value in force (fair-play limits, allowance limits,
                                                 gate, weights, group lines, identity, coverage), where each came from, and
                                                 the fingerprint a grade records; --template prints a policy file to
                                                 start from, every rule an organiser can set with its meaning
@@ -338,7 +346,7 @@ Every other command:
                                                 key (--key, else the mod.toml's [mark] key, else its [mod] author, else
                                                 the key the addon was signed with before; no key, no mark); idempotent;
                                                 writes the magician.signed manifest beside them
-  magician verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]...
+  magician verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]... [--json]
                                                 detect the mark in every compiled texture: z, p, payload, pooled p (the
                                                 key as for sign, from the mod.toml beside the pak or of this folder)
   magician drift <mod.vpk>... --from <build> [--to <build>] [--json]
@@ -366,7 +374,7 @@ Every other command:
                                                 holds the bytes judged: a rebuilt pak is unproven, and a build [proven]
                                                 lists without one counts for nothing (said as \"claimed for other bytes or
                                                 never recorded\")
-  magician paths [--mod mod.toml]               where the game, reference folder, CSDK, Source 2 Viewer CLI, game lock,
+  magician paths [--mod mod.toml] [--json]      where the game, reference folder, CSDK, Source 2 Viewer CLI, game lock,
                                                 cache and config file resolved to, and why (tab-separated); for the mod
                                                 (--mod, or the one of this folder) its hero, paks, addon, allowance files
                                                 and scene patches, each with where it was found
@@ -385,16 +393,22 @@ Every other command:
   magician material diff <a> [<b> | --against valve] [--mode authored|layout|pixels] [--verbose] [--json]
                                                 compare source values, compiled slots, or decoded texture mips;
                                                 exit 0 when nothing differs, 1 when something does
-  magician material export <material> [--out FILE]
+  magician material export <material> [--out FILE] [--images DIR]
                                                 a portable preset of the setup (shader, features, parameters, inputs
                                                 with the slot and channel each fills, dynamic expressions, a .vtex input
                                                 and an image's settings .txt), its paths written against the material's
                                                 own ({base}_color.png); from a compiled file the inputs are guessed from
-                                                the images it was compiled from, and say so
-  magician material apply <preset> --to <.../materials/.../new.vmat> [--force]
+                                                the images it was compiled from, and say so. --images also writes each
+                                                input image as a .png into DIR, cut back out of the compiled textures
+                                                (mip 0; a source's own images are copied), under the game path the preset
+                                                asks for; DIR is a mod's source/reference (git-ignored) or a new or
+                                                empty folder outside a mod, and nothing there is written over (exit 3)
+  magician material apply <preset> --to <.../materials/.../new.vmat> [--images DIR] [--force]
                                                 write the preset's setup as a new .vmat, its paths rewritten for the new
-                                                material, and name each image it still needs; never over a file without
-                                                --force (exit 3)
+                                                material, and name each image it still needs; --images puts the ones
+                                                `export --images` wrote into DIR at their new names, listed in a
+                                                .gitignore beside them since they may be Valve's; never over a file
+                                                without --force (exit 3)
   magician material verify <addon | content folder> [--pak FILE] [--verbose] [--json]
                                                 hold every compiled material of an addon (its CSDK game folder, or
                                                 --pak) to its source: shader, features, parameters, dynamic expressions,
@@ -485,6 +499,8 @@ not there); 3 refused on purpose, nothing changed (lint errors at install, a gam
 holds, a slot another mod owns, an update that could not be fetched or verified, a publish the release gate blocks);
 4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday); 5 an update is available
 (`update --check`, and nothing else).
+`magician help --json` (or `help <command> --json`) is every command as data: its usage, purpose, options and exit
+codes.
 The reason for 1, 2 and 3 follows `magician:` on stderr; with --json, a command that stops on one prints it as the one
 document on stdout too (schema magician.error/1). `--help` (or -h) after any command prints its usage and
 exits 0 without doing anything; `--version` prints the toolchain version.
@@ -502,7 +518,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -555,7 +571,17 @@ fn main() -> ExitCode {
     // `--help` and `--version` answer and stop: nothing else runs, whatever the rest of the line says.
     if cli::wants_help(&args) {
         let cmd = args.iter().find(|a| !a.starts_with('-') && *a != "help").map(String::as_str);
-        out!("{}", spec().help(cmd));
+        if args.iter().any(|a| a == "--json") {
+            TEXT.store(false, Ordering::Relaxed);
+            return match help::document(&spec(), cmd, SWITCHES) {
+                Ok(doc) => {
+                    outln!("{doc}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => stop(&Stop::Usage(e), "help", true),
+            };
+        }
+        out!("{}{}", spec().help(cmd), cmd.map(help::in_short).unwrap_or_default());
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--version") {
@@ -584,6 +610,9 @@ fn main() -> ExitCode {
     if args.is_empty() {
         // No command: a screen that says where things stand and what to run next; the reference is `magician help`.
         // Still exit 2, so a script whose command came out empty does not read as one that ran.
+        if wants_json {
+            return stop(&Stop::Usage("no command (`magician help --json` lists them)".into()), "", true);
+        }
         errln!("{}", orientation());
         return ExitCode::from(cli::USAGE);
     }
@@ -592,6 +621,15 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => return stop(&e, &command, wants_json),
     };
+    // A mod with several paks makes `ls` several runs, and `--json` promises one document.
+    if wants_json && command == "ls" && runs.len() > 1 {
+        let paks: Vec<String> = runs.iter().filter_map(|r| r.get(1).cloned()).collect();
+        let prefix = positional(&args[1..]).first().map(|s| s.to_string()).unwrap_or_default();
+        return match ls_json(&paks, &prefix) {
+            Ok(c) => c,
+            Err(e) => stop(&e, &command, true),
+        };
+    }
     let mut code = ExitCode::SUCCESS;
     for run in &runs {
         match dispatch(run) {
@@ -832,84 +870,128 @@ fn compare_game(args: &[String]) -> Result<PathBuf, String> {
 }
 
 /// `magician paths`: where every outside location resolved to, and why (flag, environment, config file, discovery).
-fn cmd_paths(args: &[String]) -> R {
-    let row = |name: &str, f: Result<paths::Found, String>| match f {
-        Ok(f) => say!("{name}	{}	{}", f.path.display(), f.source),
-        Err(e) => say!("{name}	-	not found: {e}"),
-    };
-    row("game", paths::game(flag(args, "--game")));
-    row("reference", Ok(paths::reference()));
-    row("csdk", paths::csdk(flag(args, "--csdk")));
-    match paths::wine() {
-        Ok(Some((w, p))) => {
-            row("wine", Ok(w));
-            row("wine_prefix", Ok(p));
+/// One line of `magician paths`: a name, the path when there is one, and where it came from (or why there is none).
+struct Location {
+    name: &'static str,
+    path: Option<String>,
+    source: String,
+}
+
+impl Location {
+    fn found(name: &'static str, path: &Path, source: impl Into<String>) -> Location {
+        Location { name, path: Some(path.display().to_string()), source: source.into() }
+    }
+    fn none(name: &'static str, why: impl Into<String>) -> Location {
+        Location { name, path: None, source: why.into() }
+    }
+    fn of(name: &'static str, f: Result<paths::Found, String>) -> Location {
+        match f {
+            Ok(f) => Location::found(name, &f.path, f.source),
+            Err(e) => Location::none(name, format!("not found: {e}")),
         }
+    }
+    fn line(&self) -> String {
+        format!("{}\t{}\t{}", self.name, self.path.as_deref().unwrap_or("-"), self.source)
+    }
+    fn json(&self) -> String {
+        jsonout::Obj::new().str("name", self.name).opt_str("path", self.path.as_deref()).str("source", &self.source).build()
+    }
+}
+
+/// Every location Magician would use, and the mod of this folder.
+fn locations(args: &[String]) -> Vec<Location> {
+    let mut v = vec![Location::of("game", paths::game(flag(args, "--game"))), Location::of("reference", Ok(paths::reference())), Location::of("csdk", paths::csdk(flag(args, "--csdk")))];
+    match paths::wine() {
+        Ok(Some((w, p))) => v.extend([Location::of("wine", Ok(w)), Location::of("wine_prefix", Ok(p))]),
         Ok(None) => {}
-        Err(e) => row("wine", Err(e)),
+        Err(e) => v.push(Location::of("wine", Err(e))),
     }
     // the viewer's default is a name to look up on PATH: say where it is, or that it is not there, as doctor does
     let vrf = paths::vrf(flag(args, "--vrf"));
-    row(
+    v.push(Location::of(
         "vrf",
         if vrf.source == "PATH" {
             paths::on_path(&vrf.path.to_string_lossy()).map(|path| paths::Found { path, source: "PATH".into() }).ok_or_else(|| "no Source2Viewer-CLI on PATH; pass --vrf FILE, set MAGICIAN_VRF, or add `vrf = ...` to the config file (only grade, footprint and index need it)".to_string())
         } else {
             Ok(vrf)
         },
-    );
-    row("game_lock", Ok(paths::game_lock()));
-    row("headless", Ok(paths::headless()));
-    match paths::mods() {
-        Some(f) => say!("mods	{}	{}", f.path.display(), f.source),
-        None => say!("mods	-	not set: patchday looks below the working folder and the folders above it"),
-    }
-    row("update_source", Ok(paths::update_source(flag(args, "--source"))));
-    row("toolkit", paths::toolkit());
-    row("python", paths::python().map(|(f, _)| f));
-    match paths::policy(flag(args, "--policy")) {
-        Some(f) => say!("policy	{}	{}", f.path.display(), f.source),
-        None => say!("policy	-	built-in"),
-    }
-    let cache = cache_dir().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into());
-    say!("cache	{cache}	{}", if std::env::var_os("MAGICIAN_CACHE").is_some() { "MAGICIAN_CACHE" } else { "default" });
-    match paths::config_file() {
-        Some(c) => say!("config	{}	{}", c.display(), if c.is_file() { "present" } else { "absent" }),
-        None => say!("config	-	no location (set MAGICIAN_CONFIG)"),
+    ));
+    v.push(Location::of("game_lock", Ok(paths::game_lock())));
+    v.push(Location::of("headless", Ok(paths::headless())));
+    v.push(match paths::mods() {
+        Some(f) => Location::found("mods", &f.path, f.source),
+        None => Location::none("mods", "not set: patchday looks below the working folder and the folders above it"),
+    });
+    v.push(Location::of("update_source", Ok(paths::update_source(flag(args, "--source")))));
+    v.push(Location::of("toolkit", paths::toolkit()));
+    v.push(Location::of("python", paths::python().map(|(f, _)| f)));
+    v.push(match paths::policy(flag(args, "--policy")) {
+        Some(f) => Location::found("policy", &f.path, f.source),
+        None => Location::none("policy", "built-in"),
+    });
+    let from = if std::env::var_os("MAGICIAN_CACHE").is_some() { "MAGICIAN_CACHE" } else { "default" };
+    v.push(match cache_dir() {
+        Some(d) => Location::found("cache", &d, from),
+        None => Location::none("cache", from),
+    });
+    v.push(match paths::config_file() {
+        Some(c) => Location::found("config", &c, if c.is_file() { "present" } else { "absent" }),
+        None => Location::none("config", "no location (set MAGICIAN_CONFIG)"),
+    });
+    v
+}
+
+fn cmd_paths(args: &[String]) -> R {
+    let rows = locations(args);
+    for r in &rows {
+        say!("{}", r.line());
     }
     // The mod: --mod, else the one of this folder. Every answer a bare verb would take from it, with its source.
     let ctx = match flag(args, "--mod") {
         Some(m) => Some(modctx::ModCtx::load(Path::new(&m), "--mod")?),
         None => modctx::ModCtx::discover_checked()?,
     };
+    let mut mod_json = "null".to_string();
     if let Some(m) = ctx {
-        say!("mod\t{}\t{}", m.toml.display(), m.found);
-        match m.hero() {
-            Some(h) => say!("hero\t{h}\t[mod] hero"),
-            None => say!("hero\t-\tnone named ([mod] hero)"),
-        }
+        let mut lines = vec![Location::found("mod", &m.toml, m.found.clone())];
+        let hero = m.hero();
+        lines.push(match &hero {
+            Some(h) => Location { name: "hero", path: Some(h.clone()), source: "[mod] hero".into() },
+            None => Location::none("hero", "none named ([mod] hero)"),
+        });
         let game = paths::game(flag(args, "--game")).ok().map(|f| f.path);
-        let paks = m.paks(game.as_deref());
-        for p in &paks {
-            say!("pak\t{}\t{}", p.path.display(), p.source);
-        }
-        if paks.is_empty() {
-            say!("pak\t-\tnone ([mod] paks, beside the mod.toml, or installed for {})", m.owners().join(", "));
-        }
+        let paks: Vec<Location> = m.paks(game.as_deref()).iter().map(|p| Location::found("pak", &p.path, p.source.clone())).collect();
         let csdk = paths::csdk(flag(args, "--csdk")).ok().map(|f| f.path);
-        if let Some(a) = m.addon(csdk.as_deref()) {
-            say!("addon\t{}\t{}", a.path.display(), a.source);
-        }
+        let addon = m.addon(csdk.as_deref()).map(|a| Location::found("addon", &a.path, a.source));
         let (found, looked) = paths::mod_allowances(&m.toml, &m.text, csdk.as_deref());
-        for f in &found {
-            say!("allow\t{}\t{}", f.path.display(), f.source);
+        let allow: Vec<Location> = found.iter().map(|f| Location::found("allow", &f.path, f.source.clone())).collect();
+        let scenes: Vec<Location> = m.scenes().iter().map(|s| Location::found("scene", &s.path, s.source.clone())).collect();
+        let list = |v: &[Location]| jsonout::arr(v.iter().map(Location::json));
+        mod_json = jsonout::Obj::new()
+            .str("toml", &m.toml.display().to_string())
+            .str("source", &m.found)
+            .opt_str("hero", hero.as_deref())
+            .raw("paks", list(&paks))
+            .raw("addon", addon.as_ref().map_or("null".into(), Location::json))
+            .raw("allow", list(&allow))
+            .raw("scenes", list(&scenes))
+            .build();
+        lines.extend(paks);
+        if !lines.iter().any(|l| l.name == "pak") {
+            lines.push(Location::none("pak", format!("none ([mod] paks, beside the mod.toml, or installed for {})", m.owners().join(", "))));
         }
-        if found.is_empty() {
-            say!("allow\t-\tnone found (looked in {})", looked.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join("; "));
+        lines.extend(addon);
+        if allow.is_empty() {
+            lines.push(Location::none("allow", format!("none found (looked in {})", looked.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join("; "))));
         }
-        for sc in m.scenes() {
-            say!("scene\t{}\t{}", sc.path.display(), sc.source);
+        lines.extend(allow);
+        lines.extend(scenes);
+        for l in &lines {
+            say!("{}", l.line());
         }
+    }
+    if json_mode() {
+        outln!("{}", jsonout::Obj::new().str("schema", "magician.paths/1").raw("locations", jsonout::arr(rows.iter().map(Location::json))).raw("mod", mod_json).build());
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1029,12 +1111,29 @@ fn cmd_ls(args: &[String]) -> R {
     let p = positional(args);
     let v = open(Path::new(p.first().ok_or("ls <vpk> [prefix]")?))?;
     let prefix = p.get(1).map(|s| s.as_str()).unwrap_or("");
+    if json_mode() {
+        return ls_json(&[p[0].clone()], prefix);
+    }
     let mut n = 0;
     for e in v.entries.iter().filter(|e| e.path.starts_with(prefix)) {
         say!("{}\t{:08x}\t{}", e.path, e.crc, e.size());
         n += 1;
     }
     errln!("{n} files");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `ls --json`: the files of one pak, or of each of a mod's paks, in one document.
+fn ls_json(paks: &[String], prefix: &str) -> R {
+    let mut files = Vec::new();
+    for pak in paks {
+        let v = open(Path::new(pak))?;
+        for e in v.entries.iter().filter(|e| e.path.starts_with(prefix)) {
+            files.push(jsonout::Obj::new().str("vpk", pak).str("path", &e.path).str("crc", &format!("{:08x}", e.crc)).int("size", e.size() as i64).build());
+        }
+    }
+    let total = files.len() as i64;
+    outln!("{}", jsonout::Obj::new().str("schema", "magician.ls/1").str("prefix", prefix).strs("paks", paks).int("total", total).raw("files", jsonout::arr(files)).build());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1060,20 +1159,63 @@ pub(crate) fn quoted_arg(a: &str) -> String {
     if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() }
 }
 
+/// The pak a command was given and the ones `--with` names, in that order: where a reference may be found.
+fn given_paks(first: &Path, args: &[String]) -> Result<Vec<(PathBuf, vpk::Vpk)>, String> {
+    let mut all = vec![(first.to_path_buf(), open(first)?)];
+    for w in flags(args, "--with") {
+        let w = PathBuf::from(w);
+        let v = open(&w)?;
+        all.push((w, v));
+    }
+    Ok(all)
+}
+
+fn resolver(paks: &[(PathBuf, vpk::Vpk)], game: Option<Baseline>) -> resolve::Resolver {
+    resolve::Resolver::new(&paks.iter().map(|(p, v)| (p.as_path(), v)).collect::<Vec<_>>(), game)
+}
+
+/// One reference and where it is found, as `refs --json` and `scan --json` both write it.
+fn reference_json(path: &str, at: resolve::Where) -> jsonout::Obj {
+    let (found, pak) = match at {
+        resolve::Where::Pak(name) => ("pak", Some(name)),
+        w => (w.label(), None),
+    };
+    jsonout::Obj::new().str("path", path).bool("resolves", at.found()).str("found", found).opt_str("vpk", pak)
+}
+
 fn cmd_refs(args: &[String]) -> R {
+    let usage = "refs <vpk> <path> [--with <vpk>]...";
     let p = positional(args);
-    let vp = Path::new(p.first().ok_or("refs <vpk> <path>")?);
-    let v = open(vp)?;
-    let path = &pak_path(&|x| v.find(x).is_some(), p.get(1).ok_or("refs <vpk> <path>")?);
+    let vp = Path::new(p.first().ok_or(usage)?);
+    let paks = given_paks(vp, args)?;
+    let held = |x: &str| paks.iter().find(|(_, v)| v.find(x).is_some());
+    let path = &pak_path(&|x| held(x).is_some(), p.get(1).ok_or(usage)?);
+    let (_, v) = held(path).ok_or_else(|| not_in(path, vp))?;
     let e = v.find(path).ok_or_else(|| not_in(path, vp))?;
     let data = v.read(e).map_err(|e| e.to_string())?;
     let r = resource::parse(&data).map_err(|e| e.to_string())?;
     let blocks: Vec<_> = r.blocks.iter().map(|b| b.tag_str()).collect();
-    say!("{path}\n  blocks: {}\n  references ({}):", blocks.join(" "), r.ext_refs.len());
-    for x in &r.ext_refs {
-        let t = x.compiled_path();
-        let mark = if v.find(&t).is_some() { "ok " } else { "-- " };
-        say!("  {mark}{t}");
+    let found = resolver(&paks, resolve::Resolver::game_table(args)?);
+    // as lint reads them: a name that is the engine's own (`_...`) is not a file
+    let targets = lint::ref_targets(&r);
+    if json_mode() {
+        let items = jsonout::arr(targets.iter().map(|t| reference_json(t, found.find(t)).build()));
+        let unresolved = targets.iter().filter(|t| !found.find(t).found()).count();
+        outln!("{}", jsonout::Obj::new().str("schema", "magician.refs/1").str("vpk", &vp.display().to_string()).str("path", path).strs("blocks", &blocks).bool("game_searched", found.has_game()).int("unresolved", unresolved as i64).raw("references", items).build());
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("{path}\n  blocks: {}\n  references ({}):", blocks.join(" "), targets.len());
+    for t in &targets {
+        let at = found.find(t);
+        let mark = match at {
+            resolve::Where::Unknown => "??",
+            w if w.found() => "ok",
+            _ => "--",
+        };
+        say!("  {mark} {:<14} {t}", at.label());
+    }
+    if !found.has_game() {
+        say!("  (no game found, so only the pak(s) given were looked in: `magician doctor`)");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1083,7 +1225,12 @@ fn cmd_dump(args: &[String]) -> R {
     if let Some(t) = flag(args, "--text") {
         // Re-print a KV3 text file (e.g. Source 2 Viewer's decompile) in magician's form, to diff against a decode.
         let src = std::fs::read_to_string(&t).map_err(|e| format!("{t}: {e}"))?;
-        out!("{}", resource::kv3::parse_text(&src)?.to_text());
+        let text = resource::kv3::parse_text(&src)?.to_text();
+        if json_mode() {
+            outln!("{}", jsonout::Obj::new().str("schema", "magician.dump/1").str("file", &t).str("text", &text).build());
+        } else {
+            out!("{text}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let p = positional(args);
@@ -1108,16 +1255,30 @@ fn cmd_dump(args: &[String]) -> R {
         outln!("{}", jsonout::Obj::new().str("schema", "magician.hitboxes/1").str("model", path).str("set", set).raw("hitboxes", jsonout::arr(boxes)).build());
         return Ok(ExitCode::SUCCESS);
     }
+    let doc = || jsonout::Obj::new().str("schema", "magician.dump/1").str("vpk", &vp.display().to_string()).str("path", path);
     if path.ends_with(".vtex_c") {
         if let Some(t) = resource::texture::info(&data) {
+            if json_mode() {
+                let texture = jsonout::Obj::new().int("width", t.width.into()).int("height", t.height.into()).int("depth", t.depth.into()).str("format", t.format_name()).int("mips", t.mips.into()).int("flags", t.flags.into()).int("bytes", data.len() as i64).build();
+                outln!("{}", doc().raw("texture", texture).build());
+                return Ok(ExitCode::SUCCESS);
+            }
             say!("{path}: {}x{}x{} {} (format {}, {} mips, flags {:#x}, {} bytes)", t.width, t.height, t.depth, t.format_name(), t.format, t.mips, t.flags, data.len());
             return Ok(ExitCode::SUCCESS);
         }
     }
     let tag = flag(args, "--block").unwrap_or("DATA".into());
     let tag: [u8; 4] = tag.as_bytes().try_into().map_err(|_| "--block takes a 4-letter tag")?;
+    let block = String::from_utf8_lossy(&tag).into_owned();
+    let print = |text: &str| {
+        if json_mode() {
+            outln!("{}", doc().str("block", &block).str("text", text).build());
+        } else {
+            out!("{text}");
+        }
+    };
     match resource::kv3_block(&data, &tag) {
-        Some(Ok(kv)) => out!("{}", kv.to_text()),
+        Some(Ok(kv)) => print(&kv.to_text()),
         Some(Err(e)) => return Err(e.into()),
         None => {
             let bytes = if path.ends_with(".vsvg_c") && &tag == b"DATA" {
@@ -1129,7 +1290,7 @@ fn cmd_dump(args: &[String]) -> R {
             let Some(text) = text.filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control() || matches!(c, '\t' | '\r' | '\n'))) else {
                 return Err(format!("{path} has no KV3 or text {} block", String::from_utf8_lossy(&tag)).into());
             };
-            out!("{text}");
+            print(text);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -1191,6 +1352,7 @@ fn cmd_textures(args: &[String]) -> R {
     let prefix = p.get(1).map(|s| s.as_str()).unwrap_or("");
     let list = args.iter().any(|a| a == "--list");
     let mut by: std::collections::BTreeMap<(String, &'static str), (usize, usize)> = Default::default();
+    let mut odd: Vec<String> = Vec::new();
     for e in physical(&v, prefix, ".vtex_c") {
         // the header sits in the DATA block near the start; 4 KB covers the header and block table
         let data = v.read_range(e, 0, 1 << 16).map_err(|e| e.to_string())?;
@@ -1200,10 +1362,16 @@ fn cmd_textures(args: &[String]) -> R {
         slot.0 += 1;
         if !t.pow2() {
             slot.1 += 1;
+            odd.push(jsonout::Obj::new().str("path", &e.path).int("width", t.width.into()).int("height", t.height.into()).str("format", t.format_name()).build());
             if list {
                 say!("{}	{}x{}	{}", e.path, t.width, t.height, t.format_name());
             }
         }
+    }
+    if json_mode() {
+        let folders = jsonout::arr(by.iter().map(|((top, f), (n, np))| jsonout::Obj::new().str("folder", top).str("format", f).int("textures", *n as i64).int("non_pow2", *np as i64).build()));
+        outln!("{}", jsonout::Obj::new().str("schema", "magician.textures/1").str("vpk", p[0]).str("prefix", prefix).raw("folders", folders).raw("non_pow2", jsonout::arr(odd)).build());
+        return Ok(ExitCode::SUCCESS);
     }
     say!("folder	format	textures	non-pow2");
     for ((top, f), (n, np)) in by {
@@ -2030,10 +2198,12 @@ fn cmd_scan(args: &[String]) -> R {
     let p = positional(args);
     let vp = Path::new(p.first().ok_or("scan <vpk> [prefix]")?);
     let prefix = p.get(1).map(|s| s.as_str()).unwrap_or("");
-    let v = open(vp)?;
-    let base = load_base(args)?;
+    let paks = given_paks(vp, args)?;
+    let found = resolver(&paks, Some(load_base(args)?));
+    let v = &paks[0].1;
     let (mut ok, mut bad, mut refs) = (0usize, 0usize, 0usize);
-    let mut unresolved: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // every distinct target, with the files that name it
+    let mut targets: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut parse_errors: std::collections::BTreeMap<String, usize> = Default::default();
     // Read in physical order (archive, offset). The game lives on a spinning disk here; path order
     // turns every read into a random seek across 26 GB of chunks (~14 ms each).
@@ -2048,17 +2218,34 @@ fn cmd_scan(args: &[String]) -> R {
             }
             Ok(r) => {
                 ok += 1;
-                for x in &r.ext_refs {
+                for t in lint::ref_targets(&r) {
                     refs += 1;
-                    let t = x.compiled_path();
-                    if !x.name.is_empty() && !x.name.starts_with('_') && !base.contains(&t) {
-                        unresolved.entry(t).or_default().push(e.path.clone());
-                    }
+                    targets.entry(t).or_default().push(e.path.clone());
                 }
             }
         }
     }
+    let mut at: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut unresolved: Vec<(&String, &Vec<String>)> = Vec::new();
+    for (t, from) in &targets {
+        let w = found.find(t);
+        if w.found() {
+            *at.entry(w.label()).or_default() += 1;
+        } else {
+            unresolved.push((t, from));
+        }
+    }
+    if json_mode() {
+        let errors = jsonout::arr(parse_errors.iter().map(|(e, n)| jsonout::Obj::new().str("error", e).int("count", *n as i64).build()));
+        let items = jsonout::arr(targets.iter().map(|(t, from)| reference_json(t, found.find(t)).int("files", from.len() as i64).str("named_by", &from[0]).build()));
+        let doc = jsonout::Obj::new().str("schema", "magician.scan/1").str("vpk", &vp.display().to_string()).str("prefix", prefix).int("parsed", ok as i64).int("failed", bad as i64).raw("parse_errors", errors);
+        outln!("{}", doc.int("references", refs as i64).int("unresolved", unresolved.len() as i64).raw("targets", items).build());
+        return Ok(ExitCode::SUCCESS);
+    }
     say!("{ok} parsed, {bad} failed, {refs} references, {} unresolved targets", unresolved.len());
+    if !at.is_empty() {
+        say!("  found: {}", at.iter().map(|(w, n)| format!("{n} in {}", if *w == "game" { "the game" } else { w })).collect::<Vec<_>>().join(", "));
+    }
     for (k, n) in &parse_errors {
         say!("  parse error x{n}: {k}");
     }
@@ -2109,7 +2296,20 @@ fn cmd_heroes(args: &[String]) -> R {
 fn cmd_footprint(args: &[String]) -> R {
     let p = positional(args);
     let hero = hero_key(p.first().ok_or("footprint <hero>")?, args)?;
-    let fp = grade::footprint::build(&grade_sources(args)?, &hero)?;
+    let sources = grade_sources(args)?;
+    let fp = grade::footprint::build(&sources, &hero)?;
+    let list = flag(args, "--list").is_some() || args.iter().any(|a| a == "--list");
+    if json_mode() {
+        let abilities = jsonout::arr(fp.abilities.iter().map(|(slot, key)| jsonout::Obj::new().str("slot", slot).str("key", key).build()));
+        let groups = jsonout::arr(grade::footprint::summary(&fp).into_iter().map(|((cat, group), n)| jsonout::Obj::new().str("category", cat.label()).str("group", &group).int("files", n as i64).bool("protected", cat.protected()).build()));
+        let hero = jsonout::Obj::new().str("key", &fp.hero_key).str("name", &fp.display).int("footprint_files", fp.items.len() as i64).build();
+        let mut doc = jsonout::Obj::new().str("schema", "magician.footprint/1").raw("hero", hero).strs("tokens", &fp.tokens).raw("abilities", abilities).raw("groups", groups);
+        if list {
+            doc = doc.raw("files", jsonout::arr(fp.items.iter().map(|i| jsonout::Obj::new().str("category", i.cat.label()).str("group", &i.group).str("path", &i.path).opt_str("via", fp.attribution.get(&i.path).map(|s| s.as_str())).build())));
+        }
+        outln!("{}", doc.build());
+        return Ok(ExitCode::SUCCESS);
+    }
     say!("{} ({}), the words its files carry: {}", fp.display, fp.hero_key, fp.tokens.join(", "));
     for (slot, ab) in &fp.abilities {
         say!("  slot {slot:<22} {ab}");
@@ -2122,7 +2322,7 @@ fn cmd_footprint(args: &[String]) -> R {
         }
         say!("    {group:<36} {n}");
     }
-    if flag(args, "--list").is_some() || args.iter().any(|a| a == "--list") {
+    if list {
         for i in &fp.items {
             let via = fp.attribution.get(&i.path).map(|p| format!("\tvia {p}")).unwrap_or_default();
             say!("{}	{}	{}{via}", i.cat.label(), i.group, i.path);
@@ -2143,6 +2343,10 @@ fn cmd_mesh(args: &[String]) -> R {
 /// policy in force).
 fn cmd_rubric(args: &[String]) -> R {
     let p = load_policy(args)?;
+    if json_mode() {
+        outln!("{}", rubric_json(&p));
+        return Ok(ExitCode::SUCCESS);
+    }
     say!("Grading rubric {} (policy {}, fingerprint {})", grade::rubric::RULES_VERSION, p.file.as_deref().unwrap_or("built-in"), &p.fingerprint()[..12]);
     say!("A grade names the kind of mod and which of the hero's look, effects and sound it makes its own.");
     say!("Kinds: new character -> Echo; same character, new model -> Costume; Valve's mesh kept -> Variant; no model -> Kit; not a hero mod -> not graded");
@@ -2177,6 +2381,34 @@ fn cmd_rubric(args: &[String]) -> R {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The `policy` object of a grade (`magician.grade/1`), which `policy` and `rubric` repeat under the same names.
+fn policy_head(p: &grade::Policy) -> jsonout::Obj {
+    jsonout::Obj::new().str("fingerprint", &p.fingerprint()).opt_str("file", p.file.as_deref()).strs("overrides", &p.overrides())
+}
+
+/// `rubric --json`: what the text says, one field each.
+fn rubric_json(p: &grade::Policy) -> String {
+    use jsonout::{arr, num, Obj};
+    let criteria = arr(grade::Group::all().into_iter().flat_map(|g| grade::CRITERIA.iter().filter(move |c| c.group == g).map(move |c| Obj::new().str("group", g.id()).str("id", c.id).str("name", c.name).str("why", c.why).build())));
+    let kinds = arr(grade::Archetype::all().into_iter().map(|a| {
+        let (_, app) = a.surfaces();
+        let weights = arr(p.weights(a).iter().map(|(id, w)| Obj::new().str("criterion", id).num("weight", *w).bool("once_touched", app.contains(&id.as_str())).build()));
+        Obj::new().str("kind", a.id()).raw("weights", weights).build()
+    }));
+    let (worst, share) = p.m140_limits();
+    let fair_play = Obj::new().bool("enforced", p.enforce).strs("never_allowable", &p.compliance.never).strs("advisory", &p.compliance.advisory).num("m140_max_worst_units", worst).num("m140_max_visible_share", share).build();
+    Obj::new()
+        .str("schema", "magician.rubric/1")
+        .str("rules_version", grade::rubric::RULES_VERSION)
+        .raw("policy", policy_head(p).build())
+        .raw("groups", Obj::new().raw("covered", num(p.groups.covered)).raw("touched", num(p.groups.touched)).build())
+        .raw("criteria", criteria)
+        .raw("kinds", kinds)
+        .raw("fair_play", fair_play)
+        .bool("rights_enforced", p.rights_enforce)
+        .build()
+}
+
 /// The policy in force: `--policy FILE`, `MAGICIAN_POLICY`, `policy =` in the config file, else the built-in
 /// defaults. A policy that names a missing file or does not read is a usage error, never ignored.
 fn load_policy(args: &[String]) -> Result<grade::Policy, Stop> {
@@ -2189,10 +2421,24 @@ fn load_policy(args: &[String]) -> Result<grade::Policy, Stop> {
 /// `magician policy`: every judgement value in force, where each came from, and the fingerprint a grade records.
 fn cmd_policy(args: &[String]) -> R {
     if args.iter().any(|a| a == "--template") {
-        out!("{}", grade::policy::template());
+        // the template is a file to save: under `--json` it is a string in the one document
+        let text = grade::policy::template();
+        if json_mode() {
+            outln!("{}", jsonout::Obj::new().str("schema", "magician.policy/1").str("template", &text).build());
+        } else {
+            out!("{text}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let p = load_policy(args)?;
+    if json_mode() {
+        let found = paths::policy(flag(args, "--policy"));
+        let entries = jsonout::arr(p.entries().into_iter().map(|(k, v, src)| jsonout::Obj::new().str("key", &k).str("value", &v).str("source", &src).build()));
+        let doc = jsonout::Obj::new().str("schema", "magician.policy/1").raw("policy", policy_head(&p).build());
+        let source = found.as_ref().map_or("built-in", |f| f.source.as_str());
+        outln!("{}", doc.str("source", source).opt_str("path", found.as_ref().map(|f| f.path.display().to_string()).as_deref()).raw("entries", entries).build());
+        return Ok(ExitCode::SUCCESS);
+    }
     match paths::policy(flag(args, "--policy")) {
         Some(f) => say!("policy\t{}\t{}", f.path.display(), f.source),
         None => say!("policy\t-\tbuilt-in (no --policy, MAGICIAN_POLICY or `policy =` in the config file)"),

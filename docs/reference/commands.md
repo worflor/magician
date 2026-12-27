@@ -37,7 +37,7 @@ Commands are written once for both systems: `magician` is the program, paths use
 | `magician sign <addon>` / `verify <vpk>` | Put an invisible authorship mark in a mod's colour textures, and detect it in a compiled pak. The key is the author's: `--key`, else `[mark] key` or `[mod] author` in the mod's `mod.toml` |
 | `magician update --check` / `update [--dry-run]` / `update --describe` | Whether a newer Magician exists (exit 5 if so), installing it on request, and this build's own `VERSION` ([Staying current](setup.md#staying-current)) |
 | `magician headless check [<mod folder>]` | What a mod changes for the game's own server, with no window and no game running: does it load, do its model and animation graph resolve, which errors are new, and do the hero's shots, reload, melee and abilities fall on the ticks they did without it. Never how it looks ([docs/reference/headless.md](headless.md)) |
-| `magician headless run` / `up` / `send` / `status` / `down` | Deadlock's own server with no window, from a private folder with the mods you name, offline and apart from your Steam: several at once, beside a running game ([docs/reference/headless.md](headless.md)). It shows that a mod loads and the game runs with it, never how it looks. Windows only |
+| `magician headless run` / `up` / `send` / `status` / `down` | Deadlock's own server with no window, from a private folder with the mods you name, offline and apart from your Steam: several at once, beside a running game ([docs/reference/headless.md](headless.md)). It shows that a mod loads and the game runs with it, never how it looks. Windows, and Linux under Wine |
 | `magician paths` | Where every outside location resolved to, and why |
 | `magician ls`, `diff`, `refs`, `scan`, `dump`, `kv`, `textures`, `index`, `expr`, `pack`, `unpack`, `cache` | Inspection (`diff`: whether two paks are the same mod, exit 1 when not), evidence queries, material expression proofs, raw packing (`pack` merges folders and paks into one, refusing a path two of them hold with different bytes; `unpack` takes a pak apart into a folder), the findings cache |
 
@@ -71,9 +71,44 @@ Every exit code has one meaning:
 
 The reason for 1, 2 and 3 follows `magician:` on stderr. `--help` (or `-h`) after any command prints its usage and does nothing else, and `--version` names the toolchain and commit. An option the command does not take is a usage error before anything runs, whether it is a typo or another command's option: `install --dry-run` is refused, naming `sign` and `update`, which take it. So is an option without its value, and a single-valued option given twice.
 
-`--json` on `check`, `doctor`, `lint`, `grade`, `judge`, `drift`, `patchday`, `prove`, `release`, `rules`, `update`, `install --status`, `csdk` and `material` prints one JSON document on stdout and no human text. Each starts with a `schema` string (`magician.check/1`, `magician.grade/3`, `magician.patchday/1`, ...) so a reader can tell what it holds. A command that stops (exit 1, 2 or 3 with a reason) prints the reason as that one document, `{"schema":"magician.error/1","command":...,"exit":2,"kind":"usage","error":...}`, so stdout always parses. Also machine-readable: `lint --json-out FILE`, `mesh --json-out FILE`, `grade --record-out FILE`, `paths` and `policy` (tab-separated), and `lint --findings-out FILE` (a lint run that `grade --findings` judges without linting again). Results are deterministic: `pack` writes byte-identical VPKs from identical input, lint findings come out in a fixed order, a grade record is byte-for-byte the same for the same paks, build, policy and toolchain, and the findings cache only ever returns what a fresh run would compute.
+With `--json` a command prints one JSON document on stdout and no human text. Each starts with a `schema` string, so a reader can tell what it holds. A command that stops (exit 1, 2 or 3 with a reason) prints the reason as that one document (`magician.error/1`: `command`, `exit`, `kind`, `error`), so stdout always parses.
 
-For agents there is an MCP server, [mcp/](../../mcp/README.md): nineteen tools that return JSON, the commands' own documents where they have one. Installing, uninstalling and launching the game are deliberately not among them; those stay CLI calls that something has to choose to make.
+| Command | Schema | What it holds |
+|---|---|---|
+| `help`, `help <command>` | `magician.help/1` | `exit_codes[]`, and per command its `usage`, `purpose`, `options[]`, `exit_codes`, `help` text |
+| `check` | `magician.check/1` | `verdict`, `label`, `steps[]`, the grade record, `next[]` |
+| `doctor` | `magician.doctor/1` | `checks[]`, `failing`, `todo` |
+| `lint` | `magician.lint/1` | `vpk`, `build`, `depth`, `counts`, `findings[]`, `stale_allowances[]` |
+| `grade` | `magician.grade/3` | the grade record |
+| `judge` | `magician.judge/1` | every entry's verdict with its rule, file, number and limit |
+| `release` | `magician.release/1` | departments, the lint run, the grade record |
+| `drift`, `patchday` | `magician.drift/1`, `magician.patchday/1` | each pak's or mod's state and why |
+| `prove` | `magician.prove/1` | what was recorded |
+| `rules` | `magician.rules/1` | every lint rule |
+| `update` | `magician.update/1` | `state`, what changed in judgement |
+| `install --status` | `magician.install-status/1` | the install ledger |
+| `csdk` | `magician.csdk/1` | which CSDK, its compilers and gaps |
+| `material` | `magician.material/1`, `magician.material-diff/1` and the others of its sub-commands | a material, or two side by side |
+| `headless` | `magician.headless-check/1` and the others of its sub-commands | what differed, what runs |
+| `project`, `inspect`, `heroes` | `magician.project/1`, `magician.part/1`, `magician.heroes/1` | a project, its archives, the hero table |
+| `ls` | `magician.ls/1` | `prefix`, `paks[]`, `total`, `files[]` (`vpk`, `path`, `crc`, `size`) |
+| `diff` | `magician.diff/1` | `state`, `a` and `b` (`vpk`, `sha256`, `files`), `counts`, `changes[]` (`path`, `change`, `why`) |
+| `refs` | `magician.refs/1` | `vpk`, `path`, `blocks[]`, `references[]` (`path`, `resolves`, `found`: pak, game, missing or unknown; `vpk`), `unresolved` |
+| `scan` | `magician.scan/1` | `parsed`, `failed`, `parse_errors[]`, `references`, `unresolved`, `targets[]` |
+| `dump` | `magician.dump/1` | `vpk`, `path`, `block` and `text`, or `texture`. `--hitboxes` is `magician.hitboxes/1` |
+| `textures` | `magician.textures/1` | `vpk`, `prefix`, `folders[]` (`folder`, `format`, `textures`, `non_pow2`), `non_pow2[]` |
+| `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `silhouettes[]`, `findings[]`; `--json-out FILE` writes the same |
+| `cloth` | `magician.cloth/1` | `vpk`, `model`, `cloth`, `valve`, `summary[]`, `chains`, `shapes` with `--shapes` |
+| `footprint` | `magician.footprint/1` | `hero`, `tokens[]`, `abilities[]`, `groups[]`, `files[]` with `--list` |
+| `rubric` | `magician.rubric/1` | `rules_version`, `policy`, `groups`, `criteria[]`, `kinds[]`, `fair_play` |
+| `policy` | `magician.policy/1` | `policy` (`fingerprint`, `file`, `overrides`), `source`, `entries[]` |
+| `paths` | `magician.paths/1` | `locations[]` (`name`, `path`, `source`), `mod` |
+| `verify` | `magician.verify/1` | `vpk`, `key`, `textures`, `decoded`, `marked`, `pooled`, `results[]` without `--summary` |
+| `init` | `magician.init/1` | `toml`, `slug`, `name`, `hero`, `hero_note`, `paks[]`, `left_out[]`, `notes[]` |
+
+Also written as files: `lint --json-out FILE`, `grade --record-out FILE` and `lint --findings-out FILE` (a lint run that `grade --findings` judges without linting again). Results are deterministic: `pack` writes byte-identical VPKs from identical input, lint findings come out in a fixed order, a grade record is byte-for-byte the same for the same paks, build, policy and toolchain, and the findings cache only ever returns what a fresh run would compute.
+
+For agents there is an MCP server, [mcp/](../../mcp/README.md): tools that return the commands' own JSON documents. Installing, uninstalling and launching the game are deliberately not among them; those stay CLI calls that something has to choose to make.
 
 An agent that drives the CLI itself can load a skill, in the Agent Skills format. [using-magician](../../skills/using-magician/SKILL.md) has the loops, the safety rules and how to report. [moving-to-magician](../../skills/moving-to-magician/SKILL.md) is for mods made without Magician: point an agent at a pak, a folder of mods or the game's addons folder and it brings each one under Magician as the same bytes, gets its verdict, and says what still needs a person.
 

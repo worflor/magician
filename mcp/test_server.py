@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Starts the MCP server, lists the tools, calls `rules`, `doctor`, `policy`, `lint`, `grade`, `check`, `patchday`, `ls`,
-`install_status`, `csdk` and `material`, checks the JSON.
+`install_status`, `csdk` and `material`, checks the JSON. A second server, on a small made-up game folder, calls `refs`,
+`diff`, `init`, `check` on a pak, `judge`, `verify`, `dump`, `cloth`, `heroes` and `headless_check`.
 
     python mcp/test_server.py [path\to\small\pakNN_dir.vpk]
 
@@ -15,7 +16,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
-            "drift", "patchday", "policy", "check", "doctor", "csdk", "material"}
+            "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "diff", "init", "heroes",
+            "headless_check", "judge"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
 failures = []
@@ -28,9 +30,10 @@ def check(cond, what):
 
 
 class Client:
-    def __init__(self):
+    def __init__(self, env=None):
         self.p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "server.py")], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                  env=dict(os.environ, **(env or {})))
         self.n = 0
 
     def send(self, method, params=None, notify=False):
@@ -85,6 +88,75 @@ def synthetic_pak():
     except OSError:
         return None
     return pak if os.path.isfile(pak) else None
+
+
+def fake_game_tools():
+    """The tools that need a game, on a made-up one: a folder with a build number and two one-file paks."""
+    exe = binary()
+    d = tempfile.mkdtemp(prefix="magician-mcp-game-")
+    env = dict(os.environ, DEADLOCK_GAME=os.path.join(d, "game"), MAGICIAN_REFERENCE=os.path.join(d, "reference"),
+               MAGICIAN_CONFIG=os.path.join(d, "config.txt"), MAGICIAN_NO_CACHE="1")
+
+    def pak(name, files):
+        src = os.path.join(d, "src-" + name.replace(os.sep, "-"))
+        for rel, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(src, rel)), exist_ok=True)
+            with open(os.path.join(src, rel), "wb") as f:
+                f.write(data)
+        out = os.path.join(d, name)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        subprocess.run([exe, "pack", src, out], capture_output=True, timeout=300, env=env)
+        return out
+
+    for side in ("citadel", "core"):
+        pak(os.path.join("game", side, "pak01_dir.vpk"), {"materials/%s.txt" % side: b"valve"})
+    with open(os.path.join(d, "game", "citadel", "steam.inf"), "w") as f:
+        f.write("ClientVersion=1234\n")
+    one = pak(os.path.join("mod", "pak10_dir.vpk"), {"materials/mine/a.txt": b"one"})
+    two = pak(os.path.join("other", "pak10_dir.vpk"), {"materials/mine/a.txt": b"two"})
+    c = Client(env)
+    c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+
+    def doc(name, args, schema):
+        r = c.call(name, args)["result"]
+        got = r["structuredContent"]
+        check(r["isError"] is False and got.get("schema") == schema, "%s: %s (%s)" % (name, schema, got.get("error", "ok")))
+        return got
+
+    got = doc("diff", {"a": one, "b": two}, "magician.diff/1")
+    check(got.get("ok") is False and got["counts"]["changed"] == 1, "diff: one file differs")
+    got = doc("ls", {"vpk": one}, "magician.ls/1")
+    check(got.get("total") == 1 and got["returned"] == 1, "ls: the counts")
+    out = os.path.join(d, "made")
+    got = doc("init", {"sources": [one], "out": out}, "magician.init/1")
+    check(os.path.isfile(os.path.join(out, "mod.toml")) and got.get("paks"), "init: a mod.toml and its pak in `out`")
+    addons = os.path.join(d, "game", "citadel", "addons")
+    r = c.call("init", {"sources": [one], "out": addons})["result"]
+    check(r["isError"] is True and "game's folder" in r["structuredContent"]["error"], "init: never into the game's folder")
+    check(not os.path.exists(addons), "init: nothing written there")
+    got = doc("check", {"mod": one, "light": True}, "magician.check/1")
+    check(got.get("drafted", {}).get("paks") == [os.path.abspath(one)], "check: a pak with no mod.toml")
+    check(os.listdir(os.path.dirname(one)) == ["pak10_dir.vpk"], "check: nothing written beside the pak")
+    got = doc("check", {"mod": os.path.dirname(two), "light": True}, "magician.check/1")
+    check(len(got.get("drafted", {}).get("paks", [])) == 1, "check: a folder of paks")
+    r = c.call("judge", {"paths": os.path.dirname(one), "policy_text": "[gate]\nproof = false\n"})["result"]
+    got = r["structuredContent"]
+    check(r["isError"] is False and got.get("schema") == "magician.judge/1", "judge: the document (%s)" % got.get("error", "ok"))
+    check(got.get("ok") == (got.get("run", {}).get("exit_code") == 0), "judge: ok is every entry allowed")
+    check(os.listdir(os.path.dirname(one)) == ["pak10_dir.vpk"], "judge: nothing written beside the pak")
+    r = c.call("judge", {"paths": one, "policy_text": "[accept]\nno_such_key = 1\n"})["result"]
+    check(r["isError"] is True and "no_such_key" in r["structuredContent"]["error"], "judge: bad rules stop it, naming the key")
+    r = c.call("judge", {"paths": one, "policy": one, "policy_text": ""})["result"]
+    check(r["isError"] is True and "rules once" in r["structuredContent"]["error"], "judge: a file and a text is refused")
+    got = doc("verify", {"vpk": one, "key": "test"}, "magician.verify/1")
+    check(got.get("textures") == 0 and "results" not in got, "verify: the summary")
+    for name, args in [("refs", {"vpk": one, "path": "materials/none.vmat_c"}), ("dump", {"vpk": one, "path": "no/such"}),
+                       ("cloth", {"vpk": one, "model": "no.vmdl_c"}), ("heroes", {}), ("headless_check", {"targets": [one]})]:
+        # a made-up game has no hero table and no server: each says why it stopped, from the CLI's own error document
+        r = c.call(name, args)["result"]
+        got = r["structuredContent"]
+        check(r["isError"] is True and "stopped (exit" in got.get("error", ""), "%s: stops with a reason (%s)" % (name, got.get("error", got.get("schema"))))
+    c.close()
 
 
 def main():
@@ -150,7 +222,7 @@ def main():
         print("skip  lint: Deadlock not found (magician paths)")
     if os.path.isfile(pak):
         r = c.call("ls", {"vpk": pak})["result"]["structuredContent"]
-        check(r["total"] >= 1 and {"path", "crc", "size"} == set(r["files"][0]), "ls: files")
+        check(r["total"] >= 1 and {"vpk", "path", "crc", "size"} == set(r["files"][0]), "ls: files")
     else:
         print("skip  lint/ls: no pak (%s)" % (pak or "magician pack failed"))
 
@@ -180,7 +252,7 @@ def main():
 
     r = c.call("policy", {})["result"]
     d = r["structuredContent"]
-    check(r["isError"] is False and len(d["fingerprint"] or "") == 64 and len(d["entries"]) > 50, "policy: %d values and a fingerprint" % len(d["entries"]))
+    check(r["isError"] is False and len(d["policy"]["fingerprint"] or "") == 64 and len(d["entries"]) > 50, "policy: %d values and a fingerprint" % len(d["entries"]))
     check(any(e["key"] == "fair_play.hitbox_egregious_units" and e["value"] == "18" for e in d["entries"]), "policy: the M129 line")
     bad = os.path.join(tempfile.mkdtemp(prefix="magician-mcp-policy-"), "bad.toml")
     with open(bad, "w") as f:
@@ -232,6 +304,7 @@ def main():
             rel.close()
         finally:
             os.chdir(here)
+    fake_game_tools()
     print("\n%s" % ("ALL PASSED" if not failures else "%d FAILED" % len(failures)))
     return 1 if failures else 0
 

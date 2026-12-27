@@ -42,18 +42,25 @@ const REAL_CALLS: &[(&str, &str)] = &[
     ("mcp/server.py", "rules --json"),
     ("mcp/server.py", "lint VPK --json --deep --allow FILE --policy FILE"),
     ("mcp/server.py", "mesh VPK MODEL --no-png --against valve --with W1 --with W2 --json-out FILE"),
-    ("mcp/server.py", "cloth VPK MODEL --against none --shapes"),
+    ("mcp/server.py", "cloth VPK MODEL --against none --shapes --json"),
     ("mcp/server.py", "grade P1 P2 --json --hero HERO --mod MOD --light --target BUILD --allow F1 --allow F2 --policy FILE"),
-    ("mcp/server.py", "release ADDON --hero HERO --no-wait --json --with W1 --with W2 --out OUT --mod MOD --no-compile"),
+    ("mcp/server.py", "release ADDON --hero HERO --no-wait --json --with W1 --with W2 --out OUT --mod MOD --no-compile --policy FILE"),
     ("mcp/server.py", "drift P1 P2 --from BUILD --json --to BUILD"),
     ("mcp/server.py", "patchday --json --capture --from BUILD --mod M1 --mod M2"),
     ("mcp/server.py", "check MOD --json --light --policy FILE"),
     ("mcp/server.py", "doctor --json --mod MOD"),
-    ("mcp/server.py", "policy --policy FILE"),
-    ("mcp/server.py", "build ADDON OUT --no-wait --no-compile"),
-    ("mcp/server.py", "ls VPK PREFIX"),
-    ("mcp/server.py", "dump VPK PATH --block TAG"),
-    ("mcp/server.py", "verify VPK --key KEY --summary"),
+    ("mcp/server.py", "policy --json --policy FILE"),
+    ("mcp/server.py", "build ADDON OUT --no-wait --no-compile --policy FILE"),
+    ("mcp/server.py", "ls VPK PREFIX --json"),
+    ("mcp/server.py", "dump VPK PATH --block TAG --json"),
+    ("mcp/server.py", "verify VPK --key KEY --summary --json"),
+    ("mcp/server.py", "refs VPK PATH --with W1 --with W2 --json"),
+    ("mcp/server.py", "diff A B --json"),
+    ("mcp/server.py", "judge P1 P2 --allow F1 --allow F2 --timeout 900 --policy FILE --json"),
+    ("mcp/server.py", "heroes NAME --json"),
+    ("mcp/server.py", "paths --json"),
+    ("mcp/server.py", "init P1 P2 --out DIR --hero HERO --slug SLUG --name NAME --force --json"),
+    ("mcp/server.py", "headless check MOD --pak P --hero HERO --map MAP --seats 2 --limit 60 --fresh --json"),
     ("release, its lint (main.rs)", "lint OUT --deep --timings --findings-out F --json-out F --allow F --sources D1 --sources D2 --game G --baseline B --policy P"),
     ("release, its grade (main.rs)", "grade OUT --hero H --scene-root D1 --scene-root D2 --addon-root D --findings F --record-out F --mod M --game G --baseline B --policy P"),
     ("a mod's folder fills lint (modctx.rs)", "lint PAK --allow F1 --allow F2"),
@@ -243,6 +250,41 @@ fn cut_call(s: &str) -> String {
         }
     }
     b[..end].iter().collect()
+}
+
+/// Rules are added all the time and a written count goes stale at once: `magician rules` lists them, and no document
+/// says how many there are or where the codes end. (The research notes are dated records.)
+#[test]
+fn no_document_states_how_many_rules_there_are() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "research") {
+                    walk(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "md") {
+                out.push(p);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut docs: Vec<PathBuf> = ["README.md", "CONTRIBUTING.md", "mcp/README.md"].iter().map(|f| root.join(f)).collect();
+    walk(&root.join("docs"), &mut docs);
+    walk(&root.join("skills"), &mut docs);
+    let mut stale = Vec::new();
+    for p in docs {
+        let text = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        for (i, line) in text.lines().enumerate() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            // fifty and up: "two rules" is about two rules, "88 rules" is a count of them all
+            let big = |w: &str| w.trim_start_matches('(').parse::<u32>().is_ok_and(|n| n >= 50);
+            let counted = words.windows(3).any(|w| big(w[0]) && (w[1].starts_with("rules") || w[1] == "lint" && w[2].starts_with("rules"))) || words.windows(2).any(|w| big(w[0]) && w[1].starts_with("rules"));
+            if counted || line.contains("M001 to M") || line.contains("M001-M") {
+                stale.push(format!("{}:{}: {line}", p.display(), i + 1));
+            }
+        }
+    }
+    assert!(stale.is_empty(), "say what `magician rules` lists, not a number of them:\n{}", stale.join("\n"));
 }
 
 #[test]

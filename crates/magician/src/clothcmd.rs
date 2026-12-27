@@ -173,6 +173,55 @@ pub fn report(path: &str, ours: &Cloth, valve: Option<&Cloth>, shapes: bool) -> 
     out
 }
 
+/// One side's chains for `--json`: the table's columns, and the motion M141 judges by.
+fn chains_json(c: &Cloth) -> String {
+    use crate::jsonout::{arr, num, Obj};
+    let arcs = lint::cloth::arcs(c);
+    let (chains, _) = cloth::chains(c);
+    arr(chains.iter().map(|ch| {
+        let m = motion(c, ch, &arcs);
+        let mut o = Obj::new().str("chain", &ch.key).int("nodes", ch.nodes.len() as i64).int("static", ch.static_nodes as i64).int("free", ch.free as i64).int("driven", ch.driven as i64);
+        for (k, v) in [("goal_mean", ch.goal_mean), ("goal_max", ch.goal_max), ("vertex_mean", ch.vertex_mean), ("vertex_max", ch.vertex_max), ("gravity_mean", ch.gravity_mean), ("radius_mean", ch.radius_mean), ("radius_max", ch.radius_max), ("stray_mean", ch.stray_mean)] {
+            o = o.num(k, v);
+        }
+        o = o.int("stray", ch.stray as i64).int("rods", ch.rods as i64).int("rods_out", ch.rods_out as i64).int("capsules", ch.capsules as i64).int("spheres", ch.spheres as i64).str("layers", &cloth::layers(ch.layers));
+        let null = || "null".to_string();
+        let leash = m.as_ref().and_then(|m| m.leash);
+        // a chain with no free node has no motion; `cycles` is null when it never settles
+        o.raw("frequency_hz", m.as_ref().map_or_else(null, |m| num(m.freq)))
+            .raw("damping_ratio", m.as_ref().map_or_else(null, |m| num(m.zeta)))
+            .raw("cycles", m.as_ref().map_or_else(null, |m| num(m.cycles)))
+            .raw("fall_offset", leash.map_or_else(null, |l| num(l.0)))
+            .raw("leash", leash.map_or_else(null, |l| num(l.1)))
+            .build()
+    }))
+}
+
+fn shapes_json(c: &Cloth) -> String {
+    use crate::jsonout::{arr, Obj};
+    arr(c.shapes.iter().map(|s| {
+        let capsule = s.kind == ShapeKind::Capsule;
+        let o = Obj::new().str("node", c.name(s.node)).int("index", s.node as i64).str("kind", if capsule { "capsule" } else { "sphere" }).num("radius", s.ends[0][3]).str("layers", &cloth::layers(s.mask));
+        if capsule { o.num("end_radius", s.ends[1][3]).num("length", s.length()).build() } else { o.build() }
+    }))
+}
+
+/// `cloth --json`. `ours` is None when the model has no cloth; `valve` says whether there was a model to put beside it.
+fn cloth_json(vpk: &str, path: &str, ours: Option<&Cloth>, valve_state: &str, valve: Option<&Cloth>, shapes: bool) -> String {
+    use crate::jsonout::{arr, Obj};
+    let mut doc = Obj::new().str("schema", "magician.cloth/1").str("vpk", vpk).str("model", path).bool("cloth", ours.is_some()).str("valve", valve_state);
+    let Some(ours) = ours else { return doc.build() };
+    let theirs = valve.map(summary);
+    let rows = arr(summary(ours).iter().enumerate().map(|(i, (label, text))| Obj::new().str("name", label).str("ours", text).opt_str("valve", theirs.as_ref().map(|v| v[i].1.as_str())).build()));
+    doc = doc.raw("summary", rows);
+    let both = |f: &dyn Fn(&Cloth) -> String| Obj::new().raw("ours", f(ours)).raw("valve", valve.map_or("null".into(), f)).build();
+    doc = doc.raw("chains", both(&chains_json));
+    if shapes {
+        doc = doc.raw("shapes", both(&shapes_json));
+    }
+    doc.build()
+}
+
 pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
     let mut pos: Vec<&String> = Vec::new();
     let mut skip = false;
@@ -180,7 +229,7 @@ pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
         if skip {
             skip = false;
         } else if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--shapes");
+            skip = !matches!(a.as_str(), "--shapes" | "--json");
         } else {
             pos.push(a);
         }
@@ -199,29 +248,44 @@ pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
     let entry = pak.find(&path).ok_or_else(|| crate::not_in(&path, Path::new(vp.as_str())))?;
     let data = pak.read(entry).map_err(|e| e.to_string())?;
     let ours = cloth::read(&data)?;
-    outln!("{path}  ({vp})");
+    let json = crate::json_mode();
+    say!("{path}  ({vp})");
     let Some(ours) = ours else {
-        outln!("no cloth: the model has no FeModel in its PHYS block");
+        say!("no cloth: the model has no FeModel in its PHYS block");
+        if json {
+            outln!("{}", cloth_json(vp, &path, None, "not looked", None, false));
+        }
         return Ok(ExitCode::SUCCESS);
     };
+    let mut valve_state = "not asked";
     let valve = if against == "valve" {
         let game = GameFiles::open(game_dir, None);
         match lint::Game::read(&game, &path) {
-            Some(d) => cloth::read(&d)?,
+            Some(d) => {
+                let v = cloth::read(&d)?;
+                valve_state = if v.is_some() { "cloth" } else { "no cloth" };
+                if v.is_none() {
+                    say!("(Valve's model at this path has no cloth)");
+                }
+                v
+            }
             None => {
-                outln!("(the game has no file at this path: nothing to put beside it)");
+                valve_state = "no file";
+                say!("(the game has no file at this path: nothing to put beside it)");
                 None
             }
         }
     } else {
         None
     };
-    if against == "valve" && valve.is_none() {
-        outln!("(Valve's model at this path has no cloth)");
+    let shapes = args.iter().any(|a| a == "--shapes");
+    if json {
+        outln!("{}", cloth_json(vp, &path, Some(&ours), valve_state, valve.as_ref(), shapes));
+        return Ok(ExitCode::SUCCESS);
     }
-    outln!();
-    for l in report(&path, &ours, valve.as_ref(), args.iter().any(|a| a == "--shapes")) {
-        outln!("{l}");
+    say!();
+    for l in report(&path, &ours, valve.as_ref(), shapes) {
+        say!("{l}");
     }
     Ok(ExitCode::SUCCESS)
 }
