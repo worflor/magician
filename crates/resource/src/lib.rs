@@ -17,8 +17,12 @@ pub mod check;
 pub mod kv3;
 pub mod lz4;
 pub mod material;
+pub mod mp3;
 pub mod zstd;
 pub mod pixels;
+pub mod snapshot;
+pub mod sheet;
+pub mod sound;
 pub mod texture;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

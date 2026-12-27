@@ -7,7 +7,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 **Judgement changed in the lint rules (M173 to M180 are new, M030 reads a model's game data, M081 and M082 read more), in the
 grading rubric (five more fair-play rules) and in the grade: a mod that ships a kind of file no fair-play rule reads is
-`fair play not checked`, where it used to read as ranked-safe. The built-in policy has five new limits, and other new keys
+`fair play not checked`, where it used to read as ranked-safe. The built-in policy has nine new limits, and other new keys
 whose defaults change nothing.** Re-run `lint --deep` and `grade` on mods that ship effects, materials, sound stacks or game
 data, a model with effects or animation of their own, or anything but models, materials, textures, particles, sounds,
 animation and text.
@@ -17,8 +17,23 @@ animation and text.
   player still gets what Valve's effect says: how far it reaches, how much of it there is, how long it lasts, who sees it,
   and whether it follows the size the game gives it. It reads the effect with everything under it, and the pictures it
   draws with. Recolours and restyles pass. What can't be measured is called not checked, never fine.
-  - Five new policy limits: `cue_size_ratio`, `cue_picture_ratio`, `cue_time_ratio`, `cue_distance_ratio` and
-    `effect_depth_bias`.
+  - Seven new policy limits: `cue_size_ratio`, `cue_picture_ratio`, `cue_time_ratio`, `cue_distance_ratio`,
+    `cue_late_seconds`, `cue_place_units` and `effect_depth_bias`.
+- **Nothing that differs from Valve's passes unread.** The effect and sound checks used to know which settings hurt, so
+  a setting they didn't know passed. Now every setting that isn't Valve's is measured, known to be harmless, or
+  named as not checked. An effect moved under the map, drawn late or drawn by a texture in some other folder is found.
+- **Sounds are judged by what is in them.** Magician decodes the samples, so a file that says it is loud and holds
+  silence is caught (M063, and M190 for the file that isn't what it says). A sound event is judged by the sounds it plays:
+  swap in your own and it's fine, as long as they're there, as loud and about as long. Delays, pitch, fades, limits on how many
+  play at once and what enemies hear are all read. The same sound for every cue is named.
+  - Two new policy limits: `sound_late_seconds` and `sound_pitch_ratio`.
+- **Pictures are judged by the frames a player sees.** Many of the game's textures are sheets of frames, and an effect
+  plays some of them. A sheet with one empty frame, and an effect held on it, used to pass because the sheet as a whole
+  looked full. Now M174 reads the sheet and measures the frames the effect plays, and a replaced sheet has to keep the
+  frames that Valve's effects play. Where the file can't say which frame that is, and it matters, it says so (M144).
+- **Models in effects are judged by what is drawn of them:** the skin and the level of detail the effect picks, measured
+  on the triangles. One with an empty skin, or all but a speck of it clear, is caught.
+- **Particle snapshots are read**, by lint and by `magician changes`.
 - **Seeing through walls is a fair-play finding: M175 for materials, M176 for effects (errors).** A mod's material or effect
   that is drawn over whatever is in front of it, where Valve's at the same path isn't. No allowance waives these two. It
   is the first fair-play check materials have.

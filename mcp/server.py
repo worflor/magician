@@ -801,8 +801,8 @@ TOOLS = [
              "addon": {"type": "string", "description": "verify: the addon's name, or its content folder."},
              "pak": {"type": "string", "description": "verify: the built pak to read the compiled side from."},
              "timeout": TIMEOUT_PROP}, ["action"]), t_material),
-    ("changes", "Read-only: what a mod changed in an effect, a sound, a sound event or stack file, an animation clip or a "
-                "game data file, against Valve's at the same path or against `other` (schema magician.changes/1): "
+    ("changes", "Read-only: what a mod changed in an effect, a sound, a sound event or stack file, a particle snapshot, an "
+                "animation clip or a game data file, against Valve's at the same path or against `other` (schema magician.changes/1): "
                 "every value that differs, by its path, with both, and for an effect what shows on each side. A pak "
                 "alone is every such file it replaces. ok when nothing differs.",
      schema({"file": {"type": "string", "description": "<pak.vpk>:<path>, valve:<path>, a compiled file, or a pak."},

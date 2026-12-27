@@ -1,17 +1,17 @@
 //! `magician changes`: what a mod changed in a file, against Valve's at the same path. The counterpart of
 //! `material diff` and `mesh --against valve` for what those do not read: effects (`.vpcf_c`), sound events
-//! (`.vsndevts_c`), sounds (`.vsnd_c`) and their stacks (`.vsndstck_c`), animation clips (`.vnmclip_c`) and game data (`.vdata_c` and the other files
-//! that hold only data). A whole pak lists every such file it replaces.
+//! (`.vsndevts_c`), sounds (`.vsnd_c`) and their stacks (`.vsndstck_c`), the snapshots effects start from (`.vsnap_c`),
+//! animation clips (`.vnmclip_c`) and game data (`.vdata_c` and the other files that hold only data). A whole pak lists every such file it replaces.
 //!
 //! An effect also says what a player reads from it (`lint::cue`: how many layers, how far, how solid, how long, with
-//! its children) on both sides, and a sound its length and level, because a list of values does not.
+//! its children) on both sides, and a sound its length and level by its samples, because a list of values does not.
 
 use crate::gamefiles::GameFiles;
 use crate::jsonout::{arr, Obj};
 use lint::changes::{self, Change, Changes};
 use lint::cue;
 use resource::kv3::Value;
-use std::cell::RefCell;
+use resource::sound::heard;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -30,6 +30,7 @@ fn kind_of(path: &str) -> Option<&'static str> {
         "vsndevts_c" => Some("sound event file"),
         "vsndstck_c" => Some("sound stack file"),
         "vsnd_c" => Some("sound"),
+        "vsnap_c" => Some("snapshot"),
         "vnmclip_c" => Some("animation clip"),
         e if lint::DATA_EXTS.contains(&e) => Some("game data"),
         _ => None,
@@ -41,7 +42,7 @@ fn elsewhere(path: &str) -> String {
     match path.rsplit('.').next().unwrap_or("") {
         "vmat_c" | "vmat" => format!("{path}: `magician material diff` compares materials"),
         "vmdl_c" | "vmdl" => format!("{path}: `magician mesh <pak> <model>` compares models"),
-        _ => format!("{path}: changes reads effects (.vpcf_c), sound events (.vsndevts_c), sounds (.vsnd_c), sound stacks (.vsndstck_c), animation clips (.vnmclip_c) and game data (.vdata_c and the like), compiled"),
+        _ => format!("{path}: changes reads effects (.vpcf_c), sound events (.vsndevts_c), sounds (.vsnd_c), sound stacks (.vsndstck_c), particle snapshots (.vsnap_c), animation clips (.vnmclip_c) and game data (.vdata_c and the like), compiled"),
     }
 }
 
@@ -113,13 +114,23 @@ fn tree(path: &str, data: &[u8]) -> Result<Value, String> {
     }
 }
 
-fn sound_words(v: &Value) -> String {
+fn sound_words(v: &Value, data: &[u8]) -> String {
     let (dur, peak) = lint::deep::vsnd_measure(v);
     let mut out = Vec::new();
     out.extend(dur.map(|d| format!("{d:.2} s")));
     out.extend(peak.map(|p| format!("peak {:.1} dB", 20.0 * p.log10())));
     out.extend(lint::deep::vsnd_format(v).map(|(rate, ch, _)| format!("{rate} Hz, {ch} channel(s)")));
-    if out.is_empty() { "no length or level in it".into() } else { out.join(", ") }
+    out.push(match heard(data) {
+        Ok(h) if h.peak <= resource::sound::SILENCE => format!("{:.2} s of samples, silent", h.seconds),
+        Ok(h) => format!("{:.2} s of samples, heard for {:.2} s from {:.2} s on, loudest {:.1} dB", h.seconds, h.sounding, h.begins, 20.0 * h.peak.log10()),
+        Err(e) => format!("samples not read: {e}"),
+    });
+    out.join(", ")
+}
+
+/// A block's bytes, none where there is no such block.
+fn block<'a>(data: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    resource::parse(data).ok().and_then(|r| r.block(tag).map(|b| resource::block_bytes(data, b))).unwrap_or(&[])
 }
 
 fn clip_words(v: &Value) -> String {
@@ -140,7 +151,7 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             let measure = |l: &Loaded, v: &Value| {
                 let read = |p: &str| bytes(l, p);
                 let system = |p: &str| read(p).and_then(|d| resource::kv3_block(&d, b"DATA")).and_then(Result::ok);
-                cue::measure(&l.path, v, &cue::Files { system: &system, bytes: &read, pictures: &RefCell::default() })
+                cue::measure(&l.path, v, &cue::Files { system: &system, bytes: &read, pictures: &cue::Measured::default() })
             };
             let (m, n) = (measure(a, &x), measure(b, &y));
             let v = cue::compare(&m, &n, &fp);
@@ -148,8 +159,30 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             (less, unjudged) = (v.lost, v.unjudged);
         }
         "sound" => {
-            reads = Some((sound_words(&x), sound_words(&y)));
-            less = lint::deep::vsnd_compare(&x, &y, &fp, a.path.starts_with("sounds/vo/")).0;
+            reads = Some((sound_words(&x, &a.data), sound_words(&y, &b.data)));
+            let voice = a.path.starts_with("sounds/vo/");
+            less = lint::deep::vsnd_compare(&x, &y, &fp, voice).0;
+            match (heard(&a.data), heard(&b.data)) {
+                (Ok(m), Ok(n)) if less.is_empty() => less = lint::deep::heard_compare(&m, &n, &fp, voice),
+                (Ok(_), Ok(_)) => {}
+                (Err(e), _) => unjudged.push(format!("what a plays: {e}")),
+                (_, Err(e)) => unjudged.push(format!("what b plays: {e}")),
+            }
+            less.extend(resource::sound::disagrees(&a.data));
+        }
+        "sound event file" => {
+            // a base in another file is the same on both sides unless an event names another one
+            let (mine, theirs) = (|n: &str| x.get(n).cloned(), |n: &str| y.get(n).cloned());
+            let play = |ours: bool, p: &str| bytes(if ours { a } else { b }, p).map(|d| heard(&d));
+            let (quieter, _) = lint::deep::sound_events(&x, &y, &fp, &theirs);
+            let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play);
+            less = quieter.into_iter().chain(told.less).collect();
+            unjudged = told.unread;
+        }
+        "snapshot" => {
+            reads = Some((lint::effectfiles::snapshot_words(&a.data), lint::effectfiles::snapshot_words(&b.data)));
+            let v = lint::effectfiles::snapshot(&a.data, &b.data, &fp);
+            (less, unjudged) = (v.lost, v.unjudged);
         }
         "animation clip" => {
             reads = Some((clip_words(&x), clip_words(&y)));
@@ -180,6 +213,15 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             changes.list.push(Change { path: "m_pEnvelopeAnalyzer".into(), ours: Some(format!("its loudness over time, {} points", points(&x))), valve: Some(format!("another, {} points", points(&y))), art: false });
         }
     }
+    // what lies outside the block that is compared value by value
+    let rest = match kind {
+        "sound" => Some(("samples", resource::sound::samples(&a.data), resource::sound::samples(&b.data))),
+        "snapshot" => Some(("points", block(&a.data, b"SNAP"), block(&b.data, b"SNAP"))),
+        _ => None,
+    };
+    if let Some((name, m, n)) = rest.filter(|(_, m, n)| m != n) {
+        changes.list.push(Change { path: name.into(), ours: Some(format!("{} bytes", m.len())), valve: Some(format!("other ones, {} bytes", n.len())), art: false });
+    }
     Ok(Compared { path: a.path.clone(), kind, a: a.label.clone(), b: b.label.clone(), reads, less, unjudged, moved, changes })
 }
 
@@ -209,8 +251,8 @@ fn print(c: &Compared, verbose: bool) {
     outln!("a\t{}", c.a);
     outln!("b\t{}", c.b);
     if let Some((x, y)) = &c.reads {
-        outln!("a {}\t{x}", if c.kind == "effect" { "shows" } else { "plays" });
-        outln!("b {}\t{y}", if c.kind == "effect" { "shows" } else { "plays" });
+        outln!("a {}\t{x}", match c.kind { "effect" => "shows", "snapshot" => "holds", _ => "plays" });
+        outln!("b {}\t{y}", match c.kind { "effect" => "shows", "snapshot" => "holds", _ => "plays" });
     }
     for l in &c.less {
         outln!("less\t{l}");

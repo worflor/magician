@@ -249,7 +249,7 @@ pub(crate) fn cmd_specimens(args: &[String]) -> Result<ExitCode, Stop> {
     let base = crate::load_base(args)?;
     let game = crate::game_files(args, &base.build)?;
     // without these a mod that an update broke would be labelled as one that works
-    if game.material_params().is_none() || game.particle_classes.is_none() {
+    if game.material_params().is_none() || game.particle_classes.is_none() || game.effect_files.is_none() {
         return Err(Stop::Refused("the game's own materials and particle effects could not be read, and the labels would be wrong without them".into()));
     }
     let scratch = Scratch::new()?;

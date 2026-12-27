@@ -90,6 +90,12 @@ pub const CUE_SIZE_RATIO: f64 = 0.4;
 pub const CUE_PICTURE_RATIO: f64 = 0.08;
 pub const CUE_TIME_RATIO: f64 = 0.4;
 pub const CUE_DISTANCE_RATIO: f64 = 0.5;
+/// M174, how many seconds later than Valve's a replacement may be seen: about a player's own time to react, so one
+/// within it is read as the same moment.
+pub const CUE_LATE_SECONDS: f64 = 0.2;
+/// M174, how many units past where Valve's effect reaches a layer may be put: a hero is about this tall, so one within
+/// it is still at the thing it belongs to.
+pub const CUE_PLACE_UNITS: f64 = 100.0;
 /// M176: Valve's effects set depth biases of -150 to 150, and one of 450 (6965). One past that is not judged.
 pub const EFFECT_DEPTH_BIAS: f64 = 150.0;
 /// M082: a particle light may exceed Valve's lumens and range by 5%, its colour's luminous output by 10%.
@@ -101,6 +107,20 @@ pub const LIGHT_RANGE_RATIO: f64 = 1.05;
 pub const SOUND_VOLUME_SLACK_DB: f64 = 0.05;
 pub const SOUND_DURATION_RATIO: f64 = 0.95;
 pub const SOUND_PEAK_SLACK_DB: f64 = 1.5;
+/// M063, how many seconds later than Valve's a replaced sound may be heard, by its event's delay or by silence at its
+/// start.
+pub const SOUND_LATE_SECONDS: f64 = 0.25;
+/// M063, how much slower or faster than Valve's an event may play: an octave down or up is still the same sound.
+pub const SOUND_PITCH_RATIO: f64 = 0.5;
+/// M063, how much of the time Valve's sound is within 30 dB of its loudest a replacement must be: a click at the start of
+/// as many seconds of silence has Valve's length and loudness.
+pub const SOUND_SOUNDING_RATIO: f64 = 0.2;
+/// M063, what a sound's loudness read from its samples may be off by: the measure leaves out the last steps of a decoder
+/// (`resource::mp3`), and is within 2 dB of ffmpeg on 238 of 239 of the game's sounds and 4 on the other.
+pub const HEARD_SLACK_DB: f64 = 3.0;
+/// M063, how far under the quietest sound Valve plays for a cue any one of a mod's may be, where the cue as a whole is as
+/// loud: 10 dB is half as loud to an ear.
+pub const SOUND_ODD_ONE_DB: f64 = 10.0;
 /// M064 (the mix, not fair play): louder by more than 0.05 dB, 10% longer, or a peak 1.5 dB higher than Valve's.
 pub const SOUND_LOUDER_SLACK_DB: f64 = 0.05;
 pub const SOUND_LONGER_RATIO: f64 = 1.10;

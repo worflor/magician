@@ -23,6 +23,8 @@ pub struct FairPlay {
     pub cue_picture_ratio: f64,
     pub cue_time_ratio: f64,
     pub cue_distance_ratio: f64,
+    pub cue_late_seconds: f64,
+    pub cue_place_units: f64,
     pub effect_depth_bias: f64,
     pub light_lumens_ratio: f64,
     pub light_output_ratio: f64,
@@ -30,6 +32,8 @@ pub struct FairPlay {
     pub sound_volume_slack_db: f64,
     pub sound_duration_ratio: f64,
     pub sound_peak_slack_db: f64,
+    pub sound_late_seconds: f64,
+    pub sound_pitch_ratio: f64,
 }
 
 /// Magician's own line: the constants in `mesh/rules.rs`.
@@ -47,6 +51,8 @@ pub const DEFAULT: FairPlay = FairPlay {
     cue_picture_ratio: r::CUE_PICTURE_RATIO,
     cue_time_ratio: r::CUE_TIME_RATIO,
     cue_distance_ratio: r::CUE_DISTANCE_RATIO,
+    cue_late_seconds: r::CUE_LATE_SECONDS,
+    cue_place_units: r::CUE_PLACE_UNITS,
     effect_depth_bias: r::EFFECT_DEPTH_BIAS,
     light_lumens_ratio: r::LIGHT_LUMENS_RATIO,
     light_output_ratio: r::LIGHT_OUTPUT_RATIO,
@@ -54,6 +60,8 @@ pub const DEFAULT: FairPlay = FairPlay {
     sound_volume_slack_db: r::SOUND_VOLUME_SLACK_DB,
     sound_duration_ratio: r::SOUND_DURATION_RATIO,
     sound_peak_slack_db: r::SOUND_PEAK_SLACK_DB,
+    sound_late_seconds: r::SOUND_LATE_SECONDS,
+    sound_pitch_ratio: r::SOUND_PITCH_RATIO,
 };
 
 impl Default for FairPlay {
@@ -86,13 +94,17 @@ pub const KEYS: &[Key] = &[
     Key { name: "cue_picture_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must put up at least this share of the picture Valve's does (area covered x how solid or bright)" },
     Key { name: "cue_time_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must last at least this share of the time Valve's does" },
     Key { name: "cue_distance_ratio", rules: "M174", min: 0.0, max: 1.0, what: "a replaced effect must be drawn from at least this share of the distance Valve's is" },
+    Key { name: "cue_late_seconds", rules: "M174", min: 0.0, max: 60.0, what: "a replaced effect must be seen no more than this many seconds later than Valve's is" },
+    Key { name: "cue_place_units", rules: "M174", min: 0.0, max: 10_000.0, what: "a layer this many units past where Valve's effect reaches, and past its own size, is not drawn where Valve's is" },
     Key { name: "effect_depth_bias", rules: "M176", min: 0.0, max: 10000.0, what: "a renderer with a depth bias past this, and past Valve's at that path, is not judged (M144)" },
     Key { name: "light_lumens_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light may be this many times Valve's lumens" },
     Key { name: "light_output_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light's colour may give this many times Valve's luminous output" },
     Key { name: "light_range_ratio", rules: "M082", min: 1.0, max: 100.0, what: "a particle light may reach this many times Valve's range" },
     Key { name: "sound_volume_slack_db", rules: "M063", min: 0.0, max: 24.0, what: "a replaced sound event may play this many dB quieter than Valve's" },
     Key { name: "sound_duration_ratio", rules: "M063", min: 0.0, max: 1.0, what: "a replaced sound may be as short as this share of Valve's length" },
-    Key { name: "sound_peak_slack_db", rules: "M063", min: 0.0, max: 24.0, what: "a replaced sound file's envelope peak may sit this many dB under Valve's" },
+    Key { name: "sound_peak_slack_db", rules: "M063", min: 0.0, max: 24.0, what: "a replaced sound's loudest moment may sit this many dB under Valve's" },
+    Key { name: "sound_late_seconds", rules: "M063", min: 0.0, max: 60.0, what: "a replaced sound must be heard no more than this many seconds later than Valve's" },
+    Key { name: "sound_pitch_ratio", rules: "M063", min: 0.0, max: 1.0, what: "a replaced sound event may play at no less than this share of the speed Valve's plays at, and no more than its inverse" },
 ];
 
 impl FairPlay {
@@ -111,6 +123,8 @@ impl FairPlay {
             "cue_picture_ratio" => self.cue_picture_ratio,
             "cue_time_ratio" => self.cue_time_ratio,
             "cue_distance_ratio" => self.cue_distance_ratio,
+            "cue_late_seconds" => self.cue_late_seconds,
+            "cue_place_units" => self.cue_place_units,
             "effect_depth_bias" => self.effect_depth_bias,
             "light_lumens_ratio" => self.light_lumens_ratio,
             "light_output_ratio" => self.light_output_ratio,
@@ -118,6 +132,8 @@ impl FairPlay {
             "sound_volume_slack_db" => self.sound_volume_slack_db,
             "sound_duration_ratio" => self.sound_duration_ratio,
             "sound_peak_slack_db" => self.sound_peak_slack_db,
+            "sound_late_seconds" => self.sound_late_seconds,
+            "sound_pitch_ratio" => self.sound_pitch_ratio,
             _ => return None,
         })
     }
@@ -142,12 +158,16 @@ impl FairPlay {
             "cue_picture_ratio" => &mut self.cue_picture_ratio,
             "cue_time_ratio" => &mut self.cue_time_ratio,
             "cue_distance_ratio" => &mut self.cue_distance_ratio,
+            "cue_late_seconds" => &mut self.cue_late_seconds,
+            "cue_place_units" => &mut self.cue_place_units,
             "effect_depth_bias" => &mut self.effect_depth_bias,
             "light_lumens_ratio" => &mut self.light_lumens_ratio,
             "light_output_ratio" => &mut self.light_output_ratio,
             "light_range_ratio" => &mut self.light_range_ratio,
             "sound_volume_slack_db" => &mut self.sound_volume_slack_db,
             "sound_duration_ratio" => &mut self.sound_duration_ratio,
+            "sound_late_seconds" => &mut self.sound_late_seconds,
+            "sound_pitch_ratio" => &mut self.sound_pitch_ratio,
             _ => &mut self.sound_peak_slack_db,
         };
         *slot = v;

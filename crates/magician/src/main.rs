@@ -220,9 +220,9 @@ Every other command:
                                                 gravity, collision and stray radii, rods, shapes and their layers, beside
                                                 Valve's model at the same path
   magician changes <a> [<b> | --against valve] [--verbose] [--json]
-                                                what a mod changed in an effect, a sound, a sound event file, an
-                                                animation clip or a game data file, against Valve's file at the same path
-                                                (or against b): every value that differs, by its path, with both, and
+                                                what a mod changed in an effect, a sound, a sound event file, a
+                                                particle snapshot, an animation clip or a game data file, against Valve's
+                                                file at the same path (or against b): every value that differs, by its path, with both, and
                                                 for an effect what a player reads from each (layers, reach, strength,
                                                 time). A file is <pak.vpk>:<path>, valve:<path> or a compiled file; a
                                                 pak alone is every such file it replaces. Exit 1 when they differ
@@ -1868,6 +1868,10 @@ fn game_files(args: &[String], build: &str) -> Result<gamefiles::GameFiles, Stri
         Ok(p) => gf.material_params = Some(p),
         Err(e) => say!("note: Valve's material parameters unavailable ({e}); material parameters (M150) not checked"),
     }
+    match gamefiles::effect_files(&gf, &game, &reference_root().join(build).join("effect_files.tsv"), build) {
+        Ok(t) => gf.effect_files = Some(t),
+        Err(e) => say!("note: which files Valve's effects draw is not known ({e}); the pictures, materials and models they draw (M174) are left undecided (M144)"),
+    }
     Ok(gf)
 }
 
@@ -2553,7 +2557,7 @@ fn findings_identity(base: &Baseline, policy: &grade::Policy, pak: &Path, source
     let pak_sha = grade::sha256::file(pak).map_err(|e| format!("{}: {e}", pak.display()))?;
     let stamp = update::Release::this_build();
     h.update(format!("{}\n{}\n{}\n{}\n{}\n{}\n", cli::version(), stamp.lint_fingerprint.as_deref().unwrap_or(""), name_for_json(pak), pak_sha, baseline_fingerprint(base)?, policy.fingerprint()).as_bytes());
-    for name in ["users.tsv", "bone_users.tsv", "attachment_users.tsv", "particle_classes.tsv", "material_params.tsv"] {
+    for name in ["users.tsv", "bone_users.tsv", "attachment_users.tsv", "particle_classes.tsv", "material_params.tsv", "effect_files.tsv"] {
         let p = users_index_path(&base.build).with_file_name(name);
         match grade::sha256::file(&p) {
             Ok(s) => h.update(s.as_bytes()),

@@ -821,7 +821,9 @@ fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
 fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     let d = scratch("judge");
     let game = fake_install(&d, "6864", b"valve clip");
-    vpk::write(game.join("citadel").join("pak01_dir.vpk"), &[(CLIP.to_string(), b"valve clip".to_vec()), (EVTS.to_string(), events(3.0)), ("materials/x/a.vmat_c".to_string(), resource::synth(&[]))]).unwrap();
+    // which files the game's effects draw is read from its effects, so it has one
+    let effect = resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ _class = \"CParticleSystemDefinition\" }").unwrap()))]);
+    vpk::write(game.join("citadel").join("pak01_dir.vpk"), &[(CLIP.to_string(), b"valve clip".to_vec()), (EVTS.to_string(), events(3.0)), ("materials/x/a.vmat_c".to_string(), resource::synth(&[])), ("particles/x/a.vpcf_c".to_string(), effect)]).unwrap();
     let pak = |files: &[(&str, Vec<u8>)]| {
         let p = d.join("tmp_dir.vpk");
         vpk::write(&p, &files.iter().map(|(n, b)| (n.to_string(), b.clone())).collect::<Vec<_>>()).unwrap();

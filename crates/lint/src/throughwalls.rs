@@ -104,6 +104,11 @@ pub fn system(v: &Value) -> Vec<String> {
     out
 }
 
+/// Whether a renderer draws over what is in front of it, by either of its switches.
+pub fn drawn_over(r: &Value) -> bool {
+    ["m_bDisableZBuffering", "m_bReverseZBuffering"].iter().any(|k| r.get(k).is_some_and(|x| x.as_bool() == Some(true) || x.as_f64().is_some_and(|n| n != 0.0)))
+}
+
 /// The largest depth bias of a system's renderers, either way.
 pub fn bias(v: &Value) -> f64 {
     v.get("m_Renderers").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|r| crate::deep::float_input(r.get("m_flDepthBias"))).map(f64::abs).fold(0.0, f64::max)

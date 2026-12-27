@@ -7,7 +7,7 @@
 //! Every test here is one Valve's own files pass (`magician corpus` keeps the count). A format not known here is
 //! [`Issue::Unchecked`], never silence.
 
-use crate::{block_bytes, kv3, lz4, texture, Resource};
+use crate::{block_bytes, kv3, lz4, mp3, texture, Resource};
 
 /// One thing wrong with a file, or one part of it nothing here can check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,10 @@ pub fn check(ext: &str, data: &[u8], r: &Resource) -> Vec<Issue> {
             }
         } else if &b.tag == b"DATA" && (PANORAMA.contains(&ext) || ext == "vtex_c" || ext == "vsnd_c" || ext == "vts_c") {
             // judged below, or a sound's empty block
+        } else if ext == "vsnap_c" && &b.tag == b"SNAP" {
+            if let Err(e) = crate::snapshot::read(data) {
+                out.push(Issue::Broken(format!("its points do not read: {e}")));
+            }
         } else if !CHECKED_ELSEWHERE.contains(&&b.tag) && !bytes.is_empty() && !raw.contains(&tag) {
             raw.push(tag);
         }
@@ -248,39 +252,20 @@ fn sound_stream(data: &[u8], r: &Resource) -> Option<Issue> {
         return Some(Issue::Broken(format!("it says {said} bytes of samples follow it and {} do: the sound is cut short", tail.len())));
     }
     let mp3 = sound.get("m_nFormat").and_then(kv3::Value::as_str) == Some("MP3");
-    (mp3 && said > 0).then(|| mp3_break(&tail[..said])).flatten().map(|at| Issue::Broken(format!("its samples are no MP3 stream from byte {at} on: the sound is damaged")))
-}
-
-/// The length of the MPEG layer III frame whose header starts `b`, when it is one.
-fn mp3_frame(b: &[u8]) -> Option<usize> {
-    let h = b.get(..4)?;
-    let (version, layer, rate, hz, pad) = ((h[1] >> 3) & 3, (h[1] >> 1) & 3, (h[2] >> 4) as usize, ((h[2] >> 2) & 3) as usize, ((h[2] >> 1) & 1) as usize);
-    if h[0] != 0xFF || h[1] & 0xE0 != 0xE0 || version == 1 || layer != 1 || rate == 0 || rate == 15 || hz == 3 {
-        return None;
+    if let Some(at) = (mp3 && said > 0).then(|| mp3_break(&tail[..said])).flatten() {
+        return Some(Issue::Broken(format!("its samples are no MP3 stream from byte {at} on: the sound is damaged")));
     }
-    let one = version == 3;
-    let kbit: [usize; 15] = if one { [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320] } else { [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160] };
-    let hz = [44100usize, 48000, 32000][hz] >> match version {
-        3 => 0,
-        2 => 1,
-        _ => 2,
-    };
-    Some(if one { 144 } else { 72 } * kbit[rate] * 1000 / hz + pad)
+    crate::sound::disagrees(data).map(Issue::Broken)
 }
 
 /// Where `stream` stops being MP3 frames one after another, if it does. The last frame may be cut, and a short tag
 /// may follow it.
 fn mp3_break(stream: &[u8]) -> Option<usize> {
-    let mut at = 0;
-    // an ID3v2 tag in front: its size is four bytes of seven bits
-    if stream.starts_with(b"ID3") {
-        let n = stream.get(6..10)?.iter().fold(0usize, |n, &b| (n << 7) | (b & 0x7F) as usize);
-        at = 10 + n;
-    }
+    let mut at = mp3::start(stream);
     while at + 4 <= stream.len() {
-        match mp3_frame(&stream[at..]) {
-            Some(n) => at += n,
-            None => return (at == 0 || stream.len() - at > 256).then_some(at),
+        match mp3::header(&stream[at..]) {
+            Some(h) => at += h.bytes,
+            None => return (at == mp3::start(stream) || stream.len() - at > 256).then_some(at),
         }
     }
     None

@@ -31,6 +31,7 @@ pub struct GameFiles {
     pub index_missing: Option<String>,
     pub particle_classes: Option<lint::deep::ParticleClasses>,
     pub material_params: Option<lint::matparams::MaterialParams>,
+    pub effect_files: Option<lint::effectfiles::EffectFiles>,
     /// The archives' sizes and times: what keys cached results to this install of the game.
     pub identity: String,
     /// The addon content trees the mod was compiled from, for M032.
@@ -129,6 +130,7 @@ impl GameFiles {
             index_missing,
             particle_classes: None,
             material_params: None,
+            effect_files: None,
             identity,
             addon_sources: None,
             game: game.to_path_buf(),
@@ -161,6 +163,9 @@ impl lint::Game for GameFiles {
     }
     fn material_params(&self) -> Option<&lint::matparams::MaterialParams> {
         self.material_params.as_ref()
+    }
+    fn effect_files(&self) -> Option<&lint::effectfiles::EffectFiles> {
+        self.effect_files.as_ref()
     }
     fn addon_sources(&self) -> Option<&HashSet<String>> {
         self.addon_sources.as_ref()
@@ -254,6 +259,48 @@ pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::m
     std::fs::write(cache, lint::matparams::to_tsv(&p, build)).map_err(|e| format!("{}: {e}", cache.display()))?;
     Ok(p)
 }
+
+/// Which files Valve's effects draw (lint::effectfiles), from `cache` when present, else by reading what every effect,
+/// and every model and material they name, refers to, once, and writing the cache. One cache per build.
+pub fn effect_files(game: &GameFiles, dir: &Path, cache: &Path, build: &str) -> Result<lint::effectfiles::EffectFiles, String> {
+    use lint::Game as _;
+    if let Ok(text) = std::fs::read_to_string(cache) {
+        if text.starts_with(&format!("{}\n", lint::effectfiles::header(build))) {
+            return Ok(lint::effectfiles::parse_tsv(&text));
+        }
+    }
+    say!("note: collecting the files Valve's effects draw for build {build} (once per build) -> {}", cache.display());
+    let mut effects: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut plays: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let measured = lint::cue::Measured::default();
+    for pak in ["core", "citadel"] {
+        let Ok(v) = vpk::Vpk::open(dir.join(pak).join("pak01_dir.vpk")) else { continue };
+        let mut todo: Vec<&vpk::Entry> = v.entries.iter().filter(|e| e.path.ends_with(".vpcf_c")).collect();
+        todo.sort_by_key(|e| (e.archive_index, e.offset));
+        for e in todo {
+            let Ok(d) = v.read(e) else { continue };
+            if let Ok(r) = resource::parse(&d) {
+                effects.insert(e.path.clone(), lint::ref_targets(&r));
+            }
+            // how it plays what it draws is in its own data: no child and no picture has to be read for it
+            if let Some(Ok(system)) = resource::kv3_block(&d, b"DATA") {
+                for (texture, how) in lint::cue::measure(&e.path, &system, &lint::cue::Files { system: &|_| None, bytes: &|_| None, pictures: &measured }).plays {
+                    plays.entry(texture).or_default().insert(how);
+                }
+            }
+        }
+    }
+    if effects.is_empty() {
+        return Err("no game particles read".into());
+    }
+    let t = lint::effectfiles::collect(&effects, &plays, &|p| game.read(p));
+    if let Some(d) = cache.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::write(cache, lint::effectfiles::to_tsv(&t, build)).map_err(|e| format!("{}: {e}", cache.display()))?;
+    Ok(t)
+}
+
 /// The format revision a users index's header names (`rev=N`): 1 for an index written before the header carried one,
 /// 0 for a file that is not an index.
 pub fn index_rev(text: &str) -> u32 {

@@ -80,6 +80,8 @@ const PROVEN: &[&str] = &[
 mod mesh_fixtures;
 #[path = "effect_fixtures.rs"]
 mod effect_fixtures;
+#[path = "ledger_fixtures.rs"]
+mod ledger_fixtures;
 
 #[test]
 fn every_rule_has_a_fixture() {
@@ -375,7 +377,7 @@ fn m190_a_good_header_with_nothing_usable_behind_it() {
 #[test]
 fn m191_what_is_not_read_is_said() {
     let g = game();
-    let odd = || blocks(&[(*b"SNAP", vec![1, 2, 3])], &[]);
+    let odd = || blocks(&[(*b"XXXX", vec![1, 2, 3])], &[]);
     let code = |path: &str| run(vec![file(path, odd())], Some(&g), None).into_iter().find(|x| x.message.starts_with("not checked")).map(|x| (x.code, x.severity));
     assert_eq!(code("particles/new.vsnap_c"), Some(("M191", crate::Severity::Info)));
     // where a fair-play comparison reads the file, it is the fair-play rule that says it
@@ -701,8 +703,14 @@ struct Fake {
     unreached: Option<std::collections::HashSet<String>>,
     /// Who outside a model names each bone (`bone_users`).
     bones: Option<crate::carry::BoneUsers>,
+    /// The files Valve's effects draw (`effect_files`): none, unless `no_table` says that is not known.
+    drawn: crate::effectfiles::EffectFiles,
+    no_table: bool,
 }
 impl Game for Fake {
+    fn effect_files(&self) -> Option<&crate::effectfiles::EffectFiles> {
+        (!self.no_table).then_some(&self.drawn)
+    }
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.files.get(path).cloned()
     }
@@ -962,9 +970,10 @@ fn m031_silent_for_a_take_named_by_the_event_file() {
     let take = "sounds/maid_lash/abilities/lash_ground_strike_impact_02.vsnd";
     let files = vec![
         file(EVTS, res_kv(&[], &[(b"DATA", events(3.0, &[take]))])),
-        file(&format!("{take}_c"), res(&[])),
+        file(&format!("{take}_c"), ledger_fixtures::tone(2.0, 0.5, 0.0)),
     ];
-    assert!(run_game(files, &g, &fake).is_empty());
+    let f = run_game(files, &g, &fake);
+    assert!(f.is_empty(), "{f:?}");
 }
 
 #[test]
@@ -1012,18 +1021,13 @@ fn m063_a_voice_lines_event_is_not_judged_by_its_length() {
 #[test]
 fn m063_sound_file_shortened() {
     let snd = "sounds/abilities/lash/a1_ground_strike/lash_ground_strike_impact.vsnd_c";
-    let ctrl = |dur: f64, peak: f64| {
-        kv(&format!(
-            "{{ m_vSound = {{ m_nRate = 44100 m_flDuration = {dur} }} m_pEnvelopeAnalyzer = {{ m_curve = {{ m_spline = [ {{ x = 0 y = {peak} }} ] }} }} }}"
-        ))
-    };
     let mut g = game();
     with(&mut g, &[snd]);
     let mut fake = Fake::default();
-    fake.files.insert(snd.into(), res_kv(&[], &[(b"CTRL", ctrl(2.49, 0.5))]));
-    let f = run_game(vec![file(snd, res_kv(&[], &[(b"CTRL", ctrl(1.2, 0.5))]))], &g, &fake);
+    fake.files.insert(snd.into(), ledger_fixtures::tone(2.49, 0.5, 0.0));
+    let f = run_game(vec![file(snd, ledger_fixtures::tone(1.2, 0.5, 0.0))], &g, &fake);
     assert_eq!(codes(&f), BTreeSet::from(["M063"]), "{f:?}");
-    let same = run_game(vec![file(snd, res_kv(&[], &[(b"CTRL", ctrl(2.49, 0.52))]))], &g, &fake);
+    let same = run_game(vec![file(snd, ledger_fixtures::tone(2.49, 0.52, 0.0))], &g, &fake);
     assert!(same.is_empty(), "same length, within 1.5 dB: {same:?}");
 }
 
@@ -1521,7 +1525,8 @@ fn light(lumens: f64, color: [u8; 3], cookie: Option<&str>, extra_light: bool) -
     let c = cookie.map(|c| format!("m_hLightCookie = \"{c}\"")).unwrap_or_default();
     let two = if extra_light { r#"{ _class = "C_OP_RenderOmni2Light" m_flBrightnessLumens = 500 }"# } else { "" };
     kv(&format!(
-        r#"{{ _class = "CParticleSystemDefinition" m_nMaxParticles = 1
+        r#"{{ _class = "CParticleSystemDefinition" m_nMaxParticles = 1 m_flConstantLifespan = 1.0
+            m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 1 }} ]
             m_Renderers = [ {{ _class = "C_OP_RenderOmni2Light"
                 m_vColorBlend = {{ m_nType = "PVEC_TYPE_LITERAL_COLOR" m_LiteralColor = [ {}, {}, {} ] }}
                 m_flBrightnessLumens = {{ m_nType = "PF_TYPE_LITERAL" m_flLiteralValue = {lumens} }} {c} }}, {two} ] }}"#,
@@ -1542,7 +1547,8 @@ fn m072_light_cookie() {
         header[27] = mips;
         vec![
             file(LIGHT, res_kv(&[GOBO], &[(b"DATA", light(2500.0, [27, 137, 255], Some(GOBO), false))])),
-            file(&format!("{GOBO}_c"), resource::synth_with(&[], &[(*b"DATA", header)])),
+            // white blocks of DXT1, every other pixel in the others, for the largest mip and all under it
+            file(&format!("{GOBO}_c"), blocks(&[(*b"DATA", header)], &[255, 255, 255, 255, 0, 0, 0, 0].repeat(usize::from(size).pow(2)))),
         ]
     };
     use resource::texture::{BGRA8888, DXT1};
@@ -1576,7 +1582,8 @@ fn m073_texture_not_pow2() {
 
 fn sprite(overbright: f64, radius: f64) -> Value {
     kv(&format!(
-        r#"{{ _class = "CParticleSystemDefinition" m_ConstantColor = [ 255, 255, 255, 255 ]
+        r#"{{ _class = "CParticleSystemDefinition" m_ConstantColor = [ 255, 255, 255, 255 ] m_flConstantLifespan = 1.0
+            m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 4 }} ]
             m_Initializers = [ {{ _class = "C_INIT_RandomColor" m_ColorMin = [ 210, 160, 120 ] m_ColorMax = [ 255, 200, 160 ] }},
                                {{ _class = "C_INIT_RandomRadius" m_flRadiusMin = 2 m_flRadiusMax = {radius} }} ]
             m_Renderers = [ {{ _class = "C_OP_RenderSprites" m_flOverbrightFactor = {overbright} }} ] }}"#
@@ -1992,7 +1999,7 @@ fn colour_tex(px: &[[u8; 4]]) -> Vec<u8> {
 }
 
 /// A pbr material naming `slots` (name, texture path without `_c`).
-fn slot_mat(slots: &[(&str, &str)]) -> Vec<u8> {
+pub(crate) fn slot_mat(slots: &[(&str, &str)]) -> Vec<u8> {
     let tex: Vec<String> = slots.iter().map(|(n, v)| format!("{{ m_name = \"{n}\" m_pValue = \"{v}\" }}")).collect();
     res_kv(&[], &[(b"DATA", kv(&format!("{{ m_shaderName = \"pbr.vfx\" m_textureParams = [ {} ] }}", tex.join(" "))))])
 }

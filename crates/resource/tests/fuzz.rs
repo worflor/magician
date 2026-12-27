@@ -203,6 +203,37 @@ fn lz4_blocks() {
 }
 
 #[test]
+fn what_sounds_play_and_snapshots_hold() {
+    let noise: Vec<u8> = (0..380u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let sound = |format: &str, stream: Vec<u8>| {
+        let ctrl = text(&format!("{{ m_vSound = {{ m_nRate = 44100 m_nFormat = \"{format}\" m_nChannels = 2 m_flDuration = 0.1 m_nStreamingSize = {} }} }}", stream.len()));
+        let mut b = resource::synth_with(&[], &[(*b"CTRL", kv3::encode(&ctrl))]);
+        let said = (b.len() as u32).to_le_bytes();
+        b[..4].copy_from_slice(&said);
+        [b, stream].concat()
+    };
+    let streams = [resource::mp3::synth_frame(16, 210, None).repeat(4), resource::mp3::synth_frame(40, 180, Some(&noise)).repeat(4)];
+    let mut seeds: Vec<Vec<u8>> = streams.iter().map(|s| sound("MP3", s.clone())).collect();
+    seeds.push(sound("PCM16", noise.clone()));
+    // a snapshot packed by hand: nine points in one place, as a zero and copies of it
+    let points = text("{ num_particles = 9 attributes = [ { name = \"position\" type = \"float3\" data_offset = 0 data_size = 108 }, { name = \"skinning\" type = \"skinning\" data_offset = 0 data_size = 8 } ] }");
+    let mut packed = 108u32.to_le_bytes().to_vec();
+    packed.extend([0b1111_1110, 0, 0, 0x0f, 0, 0x0f, 0, 0x0f, 0, 0x0f, 0, 0x0f, 0, 0x0f, 0, 0x0f, 0]);
+    seeds.push(resource::synth_with(&[], &[(*b"DATA", kv3::encode(&points)), (*b"SNAP", packed)]));
+    assert!(resource::snapshot::read(&seeds[3]).is_ok_and(|s| s.points == 9));
+    assert!(resource::sound::heard(&seeds[0]).is_ok_and(|h| h.peak > 0.0) && resource::sound::heard(&seeds[1]).is_ok_and(|h| h.peak > 0.0));
+    fuzz::run("samples", fuzz::DEFAULT_CASES, seeds, |b| {
+        let _ = resource::sound::heard(b);
+        let _ = resource::sound::disagrees(b);
+        let _ = resource::snapshot::read(b);
+    });
+    // and the frames with no file around them
+    fuzz::run("mp3", fuzz::DEFAULT_CASES, streams.to_vec(), |b| {
+        let _ = resource::mp3::levels(b);
+    });
+}
+
+#[test]
 fn zstd_frames() {
     let mut seeds = zstd_seeds();
     seeds.extend(fuzz::corpus(cases_dir("zstd")));
@@ -330,5 +361,17 @@ fn material_sources_and_compiled_materials() {
     assert!(resource::material::from_compiled(&seed).is_ok());
     fuzz::run("vmat_c", fuzz::DEFAULT_CASES, vec![seed], |b| {
         let _ = resource::material::from_compiled(b);
+    });
+}
+
+#[test]
+fn the_frames_of_a_sheet() {
+    use resource::sheet::{sheet, synth, Frame, Image, Sequence};
+    let r = |i: f32| Image { cropped: [i, 0.0, i + 0.25, 0.5], whole: [i, 0.0, i + 0.25, 1.0] };
+    let q = |id: u32, n: usize| Sequence { id, clamp: true, speed: n as f32, frames: (0..n).map(|i| Frame { time: 1.0, images: vec![r(i as f32 / 4.0); id as usize + 1] }).collect(), ..Default::default() };
+    let seeds: Vec<Vec<u8>> = [vec![q(0, 4)], vec![q(0, 1), q(1, 3), q(2, 0)]].iter().map(|s| resource::synth_with(&[], &[(*b"DATA", synth(8, 8, 28, s))])).collect();
+    assert!(seeds.iter().all(|s| matches!(sheet(s), Ok(Some(_)))));
+    fuzz::run("sheet", fuzz::DEFAULT_CASES, seeds, |b| {
+        let _ = sheet(b);
     });
 }

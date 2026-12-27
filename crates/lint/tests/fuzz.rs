@@ -21,7 +21,8 @@ const TEX: &str = "models/heroes_wip/lash/materials/lash_body_color_png_f6ecf355
 const VDATA: &str = "scripts/heroes.vdata_c";
 const SND: &str = "sounds/abilities/lash/lash_strike.vsnd_c";
 const CFG: &str = "cfg/autoexec.cfg";
-const PATHS: &[&str] = &[MODEL, PCF, EVTS, MAT, TEX, VDATA, SND, CFG];
+const SNAP: &str = "particles/abilities/lash/lash_flog.vsnap_c";
+const PATHS: &[&str] = &[MODEL, PCF, EVTS, MAT, TEX, VDATA, SND, CFG, SNAP];
 
 fn cases_dir(target: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fuzz-cases").join(target)
@@ -83,7 +84,18 @@ fn events(volume: f64) -> Vec<u8> {
 }
 
 fn sound(dur: f64) -> Vec<u8> {
-    res_kv(&[], b"CTRL", &format!("{{ m_vSound = {{ m_nRate = 44100 m_flDuration = {dur} }} m_pEnvelopeAnalyzer = {{ m_curve = {{ m_spline = [ {{ x = 0 y = 0.5 }} ] }} }} }}"))
+    // as many frames of a hum as it says it is long
+    let stream = resource::mp3::synth_frame(16, 200, None).repeat((dur * 44100.0 / 1152.0) as usize);
+    let mut b = res_kv(&[], b"CTRL", &format!("{{ m_vSound = {{ m_nRate = 44100 m_nFormat = \"MP3\" m_nChannels = 1 m_nStreamingSize = {} m_flDuration = {dur} }} m_pEnvelopeAnalyzer = {{ m_curve = {{ m_spline = [ {{ x = 0 y = 0.01 }} ] }} }} }}", stream.len()));
+    let said = (b.len() as u32).to_le_bytes();
+    b[..4].copy_from_slice(&said);
+    [b, stream].concat()
+}
+
+fn snapshot(points: usize) -> Vec<u8> {
+    let data = kv3::encode(&kv3::parse_text(&format!(r#"{{ num_particles = {points} attributes = [ {{ name = "position" type = "float3" data_offset = 0 data_size = {} }} ] }}"#, points * 12)).unwrap());
+    let snap = [((points as u32 * 12) | 0x8000_0000).to_le_bytes().to_vec(), 1.0f32.to_le_bytes().repeat(points * 3)].concat();
+    resource::synth_with(&[], &[(*b"DATA", data), (*b"SNAP", snap)])
 }
 
 fn material() -> Vec<u8> {
@@ -97,23 +109,30 @@ fn texture() -> Vec<u8> {
 }
 
 /// Valve's side: the originals at every path, as a game build would hold them.
-struct Valve(HashMap<String, Vec<u8>>);
+struct Valve(HashMap<String, Vec<u8>>, lint::effectfiles::EffectFiles);
 impl Game for Valve {
+    fn effect_files(&self) -> Option<&lint::effectfiles::EffectFiles> {
+        Some(&self.1)
+    }
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.0.get(path).cloned()
     }
 }
 
 fn valve() -> Valve {
-    Valve(HashMap::from([
+    // the texture as a picture, the material and the model as parts of the effect
+    let drawn = lint::effectfiles::parse_tsv(&format!("{TEX}\tpicture\t\n{MAT}\tpart\t{PCF}\n{MODEL}\tpart\t{PCF}\n"));
+    let files = HashMap::from([
         (MODEL.to_string(), hero(false)),
         (PCF.to_string(), effect(20.0)),
         (EVTS.to_string(), events(3.0)),
         (MAT.to_string(), material()),
         (TEX.to_string(), texture()),
         (SND.to_string(), sound(2.0)),
+        (SNAP.to_string(), snapshot(9)),
         (VDATA.to_string(), res_kv(&[], b"DATA", r#"{ hero_lash = { m_strModelName = "models/heroes_wip/lash/lash.vmdl" } }"#)),
-    ]))
+    ]);
+    Valve(files, drawn)
 }
 
 fn baseline() -> Baseline {
@@ -128,7 +147,7 @@ fn baseline() -> Baseline {
 fn a_whole_lint_over_one_hostile_file() {
     // a case is the path's index, then the file's bytes
     let mut seeds = Vec::new();
-    for (i, data) in [hero(true), particle(40.0), events(-6.0), material(), texture(), res_kv(&[], b"DATA", "{ hero_lash = { m_strModelName = \"models/x.vmdl\" } }"), sound(0.5), b"bind x \"say hi\"\nr_shadows 0\n".to_vec()].into_iter().enumerate() {
+    for (i, data) in [hero(true), particle(40.0), events(-6.0), material(), texture(), res_kv(&[], b"DATA", "{ hero_lash = { m_strModelName = \"models/x.vmdl\" } }"), sound(0.5), b"bind x \"say hi\"\nr_shadows 0\n".to_vec(), snapshot(1)].into_iter().enumerate() {
         seeds.push([vec![i as u8], data].concat());
     }
     seeds.push([vec![1u8], effect(20.0)].concat());
@@ -139,7 +158,7 @@ fn a_whole_lint_over_one_hostile_file() {
     // the seeds reach the rules they are meant to: the skirt past the hitboxes, the louder particle, the quiet event
     let seen: std::collections::BTreeSet<&str> = seeds[..3]
         .iter()
-        .chain(&seeds[7..11])
+        .chain(&seeds[7..12])
         .flat_map(|s| {
             let files = vec![ModFile { path: PATHS[s[0] as usize].into(), stored_crc: 0, inline: true, data: s[1..].to_vec() }];
             lint::lint(&Input { vpk_name: "pak10_dir.vpk".into(), files, base: Some(&base), built_against: None, original_refs: lint::no_originals(), game: Some(&game), deep: true, fair_play: &lint::policy::DEFAULT })

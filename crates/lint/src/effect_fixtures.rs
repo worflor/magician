@@ -113,7 +113,8 @@ fn m174_says_what_it_cannot_measure() {
 fn m174_an_effect_texture_that_shows_nothing() {
     let mut g = game();
     with(&mut g, &[TEX]);
-    let fake = Fake { files: HashMap::from([(TEX.into(), colour_tex(&[[200, 200, 200, 255]]))]), ..Default::default() };
+    let drawn = crate::effectfiles::EffectFiles::from([(TEX.to_string(), crate::effectfiles::Drawn { picture: true, effects: vec![RING.into()], ..Default::default() })]);
+    let fake = Fake { files: HashMap::from([(TEX.into(), colour_tex(&[[200, 200, 200, 255]]))]), drawn, ..Default::default() };
     let f = run_game(vec![file(TEX, colour_tex(&[[200, 200, 200, 0]]))], &g, &fake);
     assert!(of(&f, "M174").len() == 1 && f.iter().any(|x| x.message.contains("hardly shows")), "{f:?}");
     let f = run_game(vec![file(TEX, colour_tex(&[[0, 0, 0, 255]]))], &g, &fake);

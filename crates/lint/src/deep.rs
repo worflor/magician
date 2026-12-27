@@ -314,7 +314,7 @@ fn is_reach_key(k: &str) -> bool {
 
 /// A reach key whose number is a distance or a floor, so a smaller one carries less far; the falloff curves and the
 /// editor switch are judged by being there or not.
-fn reach_is_ordered(k: &str) -> bool {
+pub(crate) fn reach_is_ordered(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
     REACH_ORDERED.iter().any(|p| k.starts_with(p))
 }
@@ -550,6 +550,39 @@ pub fn vsnd_compare(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, v
         }
     }
     (less, more)
+}
+
+/// The same asked of the samples, which are what the game plays: whether there is anything to hear, how soon, for how much
+/// of the sound's length, and how loud. The loudness and the length have a little more slack than `vsnd_compare` gives
+/// them (`HEARD_SLACK_DB`, one level's length at each end): `CTRL` holds those two to a hair, and is itself held to the
+/// samples (M190), so this is for one that tells a little less than the truth. A voice line's length is the voice's.
+pub fn heard_compare(ours: &resource::sound::Heard, valve: &resource::sound::Heard, fp: &crate::policy::FairPlay, voice: bool) -> Vec<String> {
+    use crate::mesh::rules::{HEARD_SLACK_DB, SOUND_SOUNDING_RATIO};
+    use resource::sound::SILENCE;
+    let mut less = Vec::new();
+    if valve.peak <= SILENCE {
+        return less;
+    }
+    if ours.peak <= SILENCE {
+        return vec![format!("its samples are silent, Valve's are {:.2} s of sound", valve.sounding)];
+    }
+    if valve.loops && !ours.loops {
+        less.push(format!("it plays once, for {:.2} s, and Valve's starts over until the game stops it", ours.seconds));
+    }
+    if !voice && ours.seconds + 0.06 < valve.seconds * fp.sound_duration_ratio {
+        less.push(format!("its samples are {:.2} s long, Valve's {:.2} s", ours.seconds, valve.seconds));
+    }
+    let db = 20.0 * (ours.loud / valve.loud).log10();
+    if db < -fp.sound_peak_slack_db - HEARD_SLACK_DB {
+        less.push(format!("the loudest tenth of a second of its samples is {db:+.1} dB against Valve's"));
+    }
+    if ours.begins > valve.begins + fp.sound_late_seconds {
+        less.push(format!("it is first heard {:.2} s in, Valve's {:.2} s in", ours.begins, valve.begins));
+    }
+    if ours.sounding < valve.sounding * SOUND_SOUNDING_RATIO {
+        less.push(format!("it is heard for {:.2} s of its length, Valve's for {:.2} s", ours.sounding, valve.sounding));
+    }
+    less
 }
 
 /// What a `.vsnd_c` CTRL block says the sound is: sample rate, channels, length in seconds.

@@ -247,6 +247,8 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
             short("screen_share_of_valves", "hold it to ", f.cue_size_ratio, "fair_play.cue_size_ratio")
         } else if clause.starts_with("it is gone after ") {
             short("time_share_of_valves", "it is gone after ", f.cue_time_ratio, "fair_play.cue_time_ratio")
+        } else if clause.starts_with("it is seen ") {
+            one("seconds_later", after(clause, "it is seen ").zip(valves).map(|(a, b)| a - b), f.cue_late_seconds, "fair_play.cue_late_seconds")
         } else if clause.starts_with("it is not drawn past ") {
             short("distance_share_of_valves", "it is not drawn past ", f.cue_distance_ratio, "fair_play.cue_distance_ratio")
         } else {
@@ -262,6 +264,9 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
             v
         }
         "M063" if message.contains(": volume ") => one("db_quieter", valves.zip(after(message, ": volume ")).map(|(v, o)| v - o), f.sound_volume_slack_db, "fair_play.sound_volume_slack_db"),
+        "M063" if message.contains(": its sounds play ") => one("db_under_valves_peak", before(message, " dB quieter"), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
+        "M063" if message.starts_with("the loudest tenth ") => one("db_under_valves_peak", before(message, " dB against Valve's").map(|x| -x), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
+        "M063" if message.contains(": heard up to ") => one("seconds_later", after(message, ": heard up to ").zip(valves).map(|(a, b)| a - b), f.sound_late_seconds, "fair_play.sound_late_seconds"),
         "M063" if message.contains(" dB quieter") => one("db_quieter", before(message, " dB quieter"), f.sound_volume_slack_db, "fair_play.sound_volume_slack_db"),
         "M063" if message.contains(" s long, ") => one("share_of_valves_length", times(before(message, " s long, "), valves), f.sound_duration_ratio, "fair_play.sound_duration_ratio"),
         "M063" if message.starts_with("envelope peak ") => one("db_under_valves_peak", after(message, "envelope peak ").map(|x| -x), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
@@ -505,6 +510,10 @@ mod tests {
             ("M063", "Lash.Flog: base \"a\", Valve's \"b\", where b sets volume 6: ours plays 6.0 dB quieter", "db_quieter", 6.0),
             ("M063", "0.20 s long, Valve's 2.00 s", "share_of_valves_length", 0.1),
             ("M063", "envelope peak -14.2 dB against Valve's", "db_under_valves_peak", 14.2),
+            ("M063", "the loudest tenth of a second of its samples is -14.2 dB against Valve's", "db_under_valves_peak", 14.2),
+            ("M063", "Lash.Flog: its sounds play 12.5 dB quieter than Valve's", "db_under_valves_peak", 12.5),
+            ("M063", "Lash.Flog: its sounds are 0.20 s long, Valve's 2.00 s", "share_of_valves_length", 0.1),
+            ("M063", "Lash.Flog: heard up to 60.00 s after it starts (its delay and fade-in), Valve's 0.50 s", "seconds_later", 59.5),
             ("M081", "colour x alpha x overbright 0.900, Valve's 0.300 (3.0x)", "times_valves_glow", 3.0),
             ("M081", "largest sprite radius 40.0, Valve's 10.0 (16.0x the area)", "times_valves_radius", 4.0),
             ("M082", "light 1: 900 lumens, Valve's 300", "times_valves_lumens", 3.0),
@@ -515,6 +524,7 @@ mod tests {
             ("M174", "0.70% of Valve's picture is left 124 units out, and Valve's reaches 310", "picture_share_of_valves", 0.007),
             ("M174", "it puts up 4% of the picture Valve's does (area covered x how solid or bright): 1 layer(s) out to 9.0 units; Valve's 2 layer(s) out to 9.0 units", "picture_share_of_valves", 0.04),
             ("M174", "it is gone after 0.100 s, Valve's 1.0", "time_share_of_valves", 0.1),
+            ("M174", "it is seen 3.0 s after the effect starts, Valve's 1.0 s after", "seconds_later", 2.0),
             ("M174", "it is not drawn past 500 units from the camera, Valve's 2000", "distance_share_of_valves", 0.25),
             ("M174", "the picture is 0.50% solid on average, Valve's 25.0%: what Valve's effects draw with it hardly shows", "picture_share_of_valves", 0.02),
             ("M174", "its light is 3% of Valve's", "picture_share_of_valves", 0.03),
