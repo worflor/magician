@@ -10,17 +10,22 @@
 
 /// Decompress every frame in `src` (concatenated frames are joined, skippable frames skipped).
 pub fn decompress(src: &[u8]) -> Result<Vec<u8>, String> {
+    decompress_max(src, usize::MAX)
+}
+
+/// The same, refusing as soon as the output passes `max` bytes: a small file can name a very large one.
+pub fn decompress_max(src: &[u8], max: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut p = 0usize;
     while p < src.len() {
-        p += frame(&src[p..], &mut out)?;
+        p += frame(&src[p..], &mut out, max)?;
     }
     Ok(out)
 }
 
 /// Decompress and check the size.
 pub fn decompress_exact(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
-    let out = decompress(src)?;
+    let out = decompress_max(src, expected)?;
     if out.len() != expected {
         return Err(format!("zstd: decoded {} bytes, expected {expected}", out.len()));
     }
@@ -37,7 +42,7 @@ fn le(b: &[u8], n: usize) -> Result<u64, String> {
 }
 
 /// One frame appended to `out`; returns the bytes it took.
-fn frame(src: &[u8], out: &mut Vec<u8>) -> Result<usize, String> {
+fn frame(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<usize, String> {
     let magic = le(src, 4)? as u32;
     if magic & 0xFFFF_FFF0 == 0x184D_2A50 {
         let n = le(&src[4..], 4)? as usize;
@@ -114,6 +119,9 @@ fn frame(src: &[u8], out: &mut Vec<u8>) -> Result<usize, String> {
                 p += size;
             }
             _ => return Err("zstd: reserved block type".into()),
+        }
+        if out.len() > max {
+            return Err(format!("zstd: decodes to more than the {max} bytes it may"));
         }
         if last {
             break;

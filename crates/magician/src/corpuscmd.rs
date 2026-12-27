@@ -1,6 +1,7 @@
 //! `magician corpus`: the rules calibrated on Valve's own content of the installed build (`lint::corpus`). Reads every
 //! playable hero's model and every hero's emote voice lines from the game, measures each hero's geometry for the
-//! lines M109 and M110 draw (several minutes: the census of every hero), writes `<reference>/<build>/corpus.tsv`, and
+//! lines M109 and M110 draw (several minutes: the census of every hero), reads every compiled file of the build
+//! through for M190, writes `<reference>/<build>/corpus.tsv`, and
 //! prints each calibration: how often a rule's own test fires on content that is known to work.
 
 use crate::gamefiles::GameFiles;
@@ -84,9 +85,27 @@ pub fn run(game: &Path, build: &str, out: &Path, baseline: &lint::Baseline) -> R
         }
     }
     drop(hint);
+    // M190: every compiled file the build ships, read through
+    let mut compiled: Vec<&String> = baseline.files.keys().filter(|p| p.ends_with("_c")).collect();
+    compiled.sort();
+    let hint = crate::progress::start(&format!("reading {} compiled files through for M190", compiled.len()));
+    let read: Vec<(bool, Option<(String, String)>, bool)> = lint::par::map(&compiled, |p| {
+        let Some(data) = gf.read(p) else { return (false, None, false) };
+        let (mut broken, mut unchecked) = (None, false);
+        for issue in lint::integrity::issues(p, &data) {
+            match issue {
+                resource::check::Issue::Broken(why) => broken = broken.or(Some(((*p).clone(), why))),
+                resource::check::Issue::Unchecked(_) => unchecked = true,
+            }
+        }
+        (true, broken, unchecked)
+    });
+    drop(hint);
+    let unreadable: Vec<(String, String)> = read.iter().filter_map(|r| r.1.clone()).collect();
+    let readable = corpus::readable_calibration(&unreadable, read.iter().filter(|r| r.2).count(), read.iter().filter(|r| r.0).count());
     let fold = corpus::line_calibration("M109", "visible fold line in units of the hero's size", &folds, rules::FOLD_RATE_VALVE);
     let cross = corpus::line_calibration("M110", "visible crossing line in units of the hero's size", &crossings, rules::CROSS_RATE_VALVE);
-    let c = Corpus { build: build.to_string(), calibrations: [vec![cloth, voice, census, reach, fold, cross], effects(&gf, baseline)].concat(), attachments, models: models.iter().map(|(p, _)| p.clone()).collect(), cloth: cloth_rows };
+    let c = Corpus { build: build.to_string(), calibrations: [vec![cloth, voice, census, reach, fold, cross, readable], effects(&gf, baseline)].concat(), attachments, models: models.iter().map(|(p, _)| p.clone()).collect(), cloth: cloth_rows };
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

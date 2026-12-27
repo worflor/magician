@@ -97,6 +97,17 @@ pub fn line_calibration(rule: &'static str, measure: &'static str, rows: &[(Stri
     Calibration { rule, measure, fires, of: rows.len(), worst, worst_at, reading }
 }
 
+/// M190 over every compiled file of Valve's: of `of` files read, the ones found unreadable as (path, why), and how
+/// many held a part nothing here checks (M191).
+pub fn readable_calibration(broken: &[(String, String)], unchecked: usize, of: usize) -> Calibration {
+    let worst_at = broken.first().map_or(String::new(), |(p, why)| format!("{p}: {why}"));
+    let reading = match broken.len() {
+        0 => format!("every one of Valve's {of} compiled files reads through ({unchecked} hold a part in a form not read here, M191): a file that does not is not as a compiler writes it"),
+        n => format!("{n} of Valve's own compiled files are called unreadable: the reader is wrong about them, and M190 is wrong until it reads them"),
+    };
+    Calibration { rule: "M190", measure: "compiled files read through, streams and all", fires: broken.len(), of, worst: broken.len() as f64, worst_at, reading }
+}
+
 /// The line a voice file speaks, without the hero: `sounds/vo/orion/emote/orion_effort_dash_02.vsnd_c` is
 /// (`orion`, `emote/effort_dash_02`).
 pub fn voice_line(path: &str) -> Option<(String, String)> {

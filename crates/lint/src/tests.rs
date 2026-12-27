@@ -31,6 +31,17 @@ fn file(path: &str, mut data: Vec<u8>) -> ModFile {
             data[i..i + 16].copy_from_slice(&PARTICLE);
         }
     }
+    // a texture fixture is its header: give it the pixels the header speaks of
+    if path.ends_with(".vtex_c") {
+        if let (Ok(r), Some(t)) = (resource::parse(&data), resource::texture::info(&data)) {
+            let end = r.blocks.iter().map(|b| b.offset + b.size).max().unwrap_or(0);
+            if data.len() == end {
+                data[..4].copy_from_slice(&(end as u32).to_le_bytes());
+                let pixels: usize = (0..t.mips.max(1) as u32).filter_map(|m| resource::pixels::mip_bytes(&t, m)).sum();
+                data.resize(end + pixels, 0);
+            }
+        }
+    }
     ModFile { path: path.into(), stored_crc: vpk::crc32(&data), inline: true, data }
 }
 
@@ -55,7 +66,7 @@ fn clean() -> Vec<ModFile> {
 const PROVEN: &[&str] = &[
     "M001", "M002", "M010", "M011", "M012", "M020", "M021", "M030", "M031", "M040", "M041", "M050", "M061", "M070", "M071", "M051", "M052", "M060",
     "M013", "M032", "M033", "M042", "M062", "M063", "M064", "M065", "M072", "M073", "M074", "M081", "M082", "M083", "M084", "M090", "M091", "M092",
-    "M192",
+    "M190", "M191", "M192",
     // the mesh family: fixtures in mesh_fixtures.rs
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
@@ -294,6 +305,85 @@ fn m012_does_not_fire_on_localization() {
     let mut files = clean();
     files.push(file("resource/localization/citadel_gc_hero_names/citadel_gc_hero_names_english.txt", b"\"lang\"{}".to_vec()));
     assert!(run(files, Some(&g), None).is_empty());
+}
+
+/// A compiled resource with these blocks and `tail` streamed after them.
+fn blocks(extra: &[([u8; 4], Vec<u8>)], tail: &[u8]) -> Vec<u8> {
+    let mut b = resource::synth_with(&[], extra);
+    let said = (b.len() as u32).to_le_bytes();
+    b[..4].copy_from_slice(&said);
+    b.extend_from_slice(tail);
+    b
+}
+
+/// A 4x4 DXT1 texture with one mip (8 bytes of pixels).
+fn texture(pixels: usize) -> Vec<u8> {
+    blocks(&[(*b"DATA", resource::texture::synth_header(4, 4, 1))], &vec![7; pixels])
+}
+
+/// A sound that says `said` bytes of MP3 follow, with `samples` behind it.
+fn sound(said: usize, samples: &[u8]) -> Vec<u8> {
+    use resource::kv3::Value;
+    let ctrl = Value::Object(vec![("m_vSound".into(), Value::Object(vec![("m_nFormat".into(), Value::Str("MP3".into())), ("m_nStreamingSize".into(), Value::Int(said as i64))]))]);
+    blocks(&[(*b"CTRL", resource::kv3::encode(&ctrl)), (*b"DATA", Vec::new())], samples)
+}
+
+/// `n` silent MPEG1 layer III frames, 128 kbit at 44100 Hz (417 bytes each).
+fn mp3(n: usize) -> Vec<u8> {
+    let mut frame = vec![0u8; 417];
+    frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    frame.repeat(n)
+}
+
+/// A Panorama image's DATA: the checksum of its text, no named entries, the text.
+fn image(text: &str, sum: u32) -> Vec<u8> {
+    blocks(&[(*b"DATA", [sum.to_le_bytes().to_vec(), vec![0, 0], text.as_bytes().to_vec()].concat())], &[])
+}
+
+#[test]
+fn m190_a_good_header_with_nothing_usable_behind_it() {
+    // as it is: `file` would give a texture its pixels back
+    let as_is = |path: &str, data: Vec<u8>| ModFile { path: path.into(), stored_crc: vpk::crc32(&data), inline: true, data };
+    let of = |name: &str, data: Vec<u8>| run(vec![as_is(name, data)], None, None).into_iter().filter(|x| x.code == "M190" || x.code == "M191").map(|x| x.code).collect::<Vec<_>>();
+    let text = "<svg width='1' height='1'/>";
+    let sum = vpk::crc32(text.as_bytes());
+    let kv = resource::kv3::encode(&resource::kv3::Value::Object(vec![("m_nothing".into(), resource::kv3::Value::Int(1))]));
+    for (name, good) in [("a.vtex_c", texture(8)), ("a.vsnd_c", sound(834, &mp3(2))), ("a.vsvg_c", image(text, sum)), ("a.vmat_c", blocks(&[(*b"DATA", kv.clone())], &[]))] {
+        assert_eq!(of(name, good), Vec::<&str>::new(), "{name}");
+    }
+    // every block whole, and a header that says more follows
+    let mut cut = blocks(&[(*b"DATA", kv.clone())], &[]);
+    let longer = (cut.len() as u32 + 1).to_le_bytes();
+    cut[..4].copy_from_slice(&longer);
+    for (name, bad) in [
+        ("a.vtex_c", texture(3)),
+        ("b.vtex_c", texture(0)),
+        ("a.vsnd_c", sound(834, &mp3(1))),
+        ("b.vsnd_c", sound(834, &[0; 834])),
+        ("a.vsvg_c", image(text, sum ^ 1)),
+        ("a.vmat_c", blocks(&[(*b"DATA", vec![0x5A; 40])], &[])),
+        ("b.vmat_c", blocks(&[(*b"DATA", kv[..kv.len() / 2].to_vec())], &[])),
+        ("c.vmat_c", blocks(&[(*b"XXXX", kv.clone())], &[])),
+        ("d.vmat_c", cut),
+        ("a.vpcf_c", blocks(&[(*b"DATA", Vec::new())], &[])),
+    ] {
+        let found = of(name, bad);
+        assert!(found.contains(&"M190"), "{name}: {found:?}");
+    }
+}
+
+#[test]
+fn m191_what_is_not_read_is_said() {
+    let g = game();
+    let odd = || blocks(&[(*b"SNAP", vec![1, 2, 3])], &[]);
+    let code = |path: &str| run(vec![file(path, odd())], Some(&g), None).into_iter().find(|x| x.message.starts_with("not checked")).map(|x| (x.code, x.severity));
+    assert_eq!(code("particles/new.vsnap_c"), Some(("M191", crate::Severity::Info)));
+    // where a fair-play comparison reads the file, it is the fair-play rule that says it
+    let mut vmat = resource::synth_with(&[], &[(*b"DATA", [b"VKV\x03".to_vec(), vec![0; 20]].concat())]);
+    let said = (vmat.len() as u32).to_le_bytes();
+    vmat[..4].copy_from_slice(&said);
+    let f = run(vec![file(MAT, vmat)], Some(&g), None);
+    assert!(f.iter().any(|x| x.code == "M144"), "{f:?}");
 }
 
 #[test]

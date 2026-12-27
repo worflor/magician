@@ -40,6 +40,13 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **A pak with nothing usable behind its headers is BROKEN (new rules M190 and M191).** `lint` read a compiled file's
+  header and dependency list and little else, so textures with no pixels, sounds cut short and data blocks of noise
+  passed, and `check` said nothing in the files breaks the mod. Every block it knows is now decoded and every stream
+  held to what the header says (M190, an error). What it can't read is said (M191, or M144 where a fair-play comparison
+  reads the file), never passed. KV3 version 4 files with zstd blobs, which Valve ships on some models' physics, now
+  read. `magician corpus` counts M190 over every compiled file of the build. Re-run `lint` on your mods.
+
 - **A path a pak lists twice no longer crashes anything (new rule M192).** `lint`, `grade`, `check`, `install` and
   `drift` stopped with a panic on such a pak; it is now a finding, an error when the two entries hold other bytes.
 

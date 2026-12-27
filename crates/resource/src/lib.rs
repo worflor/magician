@@ -13,6 +13,7 @@
 // They read files other people made: an unwrap, an expect or a str sliced at a byte offset is a panic one byte away.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::string_slice)]
 
+pub mod check;
 pub mod kv3;
 pub mod lz4;
 pub mod material;

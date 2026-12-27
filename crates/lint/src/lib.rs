@@ -18,6 +18,7 @@ pub mod cue;
 pub mod deep;
 pub mod distfield;
 pub mod gamedata;
+pub mod integrity;
 pub mod layout;
 pub mod matconst;
 pub mod matparams;
@@ -93,6 +94,10 @@ pub const RULES: &[Rule] = &[
         in_game: "The stored checksum doesn't match the bytes: the VPK was patched by hand or damaged on the way. The game doesn't check it (an icon with a wrong checksum loads and shows, 6916), so nothing else will say that these are not the bytes the pak was made with: what loads may be a damaged copy, and install refuses it. If the bytes are what you meant, pack the VPK again; if not, download it again." },
     Rule { code: "M021", name: "not-a-resource", severity: Severity::Error,
         in_game: "A *_c file that isn't a valid compiled resource fails to load: error model, pink checkerboard, or silence. Worse, the game can take it for a corrupt install: a PNG renamed to .vtex_c made Steam verify the whole game at the next launch (6916), which puts gameinfo.gi back to Valve's and so switches every mod off. `install` refuses it even with --force." },
+    Rule { code: "M190", name: "unreadable-data", severity: Severity::Error,
+        in_game: "A compiled file has a good header and nothing usable behind it: pixel data or sound samples cut short, a data block that does not decode, a mesh buffer that does not open. The game cannot use it, and what the player gets in its place (nothing, an error model, a crash) is UNVERIFIED per type. A cut download or a damaged copy: get the file again, or compile it again." },
+    Rule { code: "M191", name: "data-not-checked", severity: Severity::Info,
+        in_game: "A part of a compiled file is in a form Magician does not read, so nothing here says whether it is sound. Nothing is known to be wrong with it; the check just did not happen." },
     Rule { code: "M030", name: "dangling-ref", severity: Severity::Error,
         in_game: "This resource depends on a file that exists in neither the mod nor the game build: missing material (pink checkerboard), error model, or missing effect. A file the game never reads (it replaces no game file, and no file the game reads names it) never asks for what it lacks: a warning that says so. A model's reference to an AnimGraph 1 graph (.vanmgrph) or include model (m_refAnimIncludeModels) is a warning: Deadlock ships no such graph and none of Valve's files names one, and no model of Valve's has an include model (6880), and the hero animates from its AnimGraph 2 references, which M062 judges." },
     Rule { code: "M070", name: "ships-protected-file", severity: Severity::Error,
@@ -932,6 +937,7 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
         }
     }
 
+    unreadable(input, &mut out);
     compiled_by(input, &mut out);
     deep_rules(input, &referenced, &mut out);
     stale_leftovers(input, &mut out);
@@ -971,6 +977,26 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
 
     out.sort_by(|a, b| b.severity.cmp(&a.severity).then(a.code.cmp(b.code)).then(a.path.cmp(&b.path)));
     out
+}
+
+/// The types whose fair-play comparisons read the file: one that can't be checked is said as M144.
+const COMPARED_FOR_FAIR_PLAY: [&str; 5] = ["vmdl_c", "vmat_c", "vpcf_c", "vsnd_c", "vsndevts_c"];
+
+/// M190 and M191: every compiled file of the mod, read through ([`integrity`]).
+fn unreadable(input: &Input, out: &mut Vec<Finding>) {
+    let files: Vec<&ModFile> = input.files.iter().filter(|f| ext_of(&f.path).to_ascii_lowercase().ends_with("_c")).collect();
+    let found = par::map(&files, |f| integrity::issues(&f.path, &f.data));
+    for (f, issues) in files.iter().zip(found) {
+        let p = f.path.as_str();
+        let compared = input.base.is_some_and(|b| b.contains(p)) && COMPARED_FOR_FAIR_PLAY.contains(&ext_of(p).to_ascii_lowercase().as_str());
+        for issue in issues {
+            out.push(match issue {
+                resource::check::Issue::Broken(m) => finding("M190", Some(p), m),
+                resource::check::Issue::Unchecked(m) if compared => finding("M144", Some(p), format!("not checked against Valve's: {m}")),
+                resource::check::Issue::Unchecked(m) => finding("M191", Some(p), format!("not checked: {m}")),
+            });
+        }
+    }
 }
 
 /// The models a compiled model includes for their AnimGraph 1 sequences (`m_refAnimIncludeModels`), as compiled paths.

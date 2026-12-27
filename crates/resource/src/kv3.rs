@@ -540,7 +540,8 @@ fn decode_v5(b: &[u8]) -> Result<(Value, Marks), String> {
     // several back to back), decoding to the three one after another (entity lumps, 6864)
     let mut zblobs: Option<Vec<u8>> = None;
     let (buf0, buf1) = if method == 2 {
-        let all = crate::zstd::decompress(s.take(comp_total)?)?;
+        let max = b0_size.saturating_add(b1_size).saturating_add(block_total);
+        let all = crate::zstd::decompress_max(s.take(comp_total)?, max)?;
         if all.len() < b0_size + b1_size {
             return Err(format!("kv3: zstd run decoded {} bytes, buffers need {}", all.len(), b0_size + b1_size));
         }
@@ -617,8 +618,18 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     let (block_count, block_total) = (s.u32()? as usize, s.u32()? as usize);
     let ns = s.u32()? as usize;
     let _comp_block_sizes = s.u32()? as usize / 2;
+    // zstd (method 2): the blobs' bytes may follow the buffer in the same compressed run (ice_dome's PHYS, 6965)
+    let mut after: Vec<u8> = Vec::new();
     let buf = match method {
         0 => s.take(comp)?.to_vec(),
+        2 => {
+            let mut all = crate::zstd::decompress_max(s.take(comp)?, unc.saturating_add(block_total))?;
+            if all.len() < unc {
+                return Err(format!("zstd: decoded {} bytes, expected {unc}", all.len()));
+            }
+            after = all.split_off(unc);
+            all
+        }
         _ => unpack(method, s.take(comp)?, unc)?,
     };
     let mut d = Stream::new(&buf);
@@ -642,7 +653,13 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
             return Err("kv3: missing end marker after blob sizes".into());
         }
         let mut data = Vec::new();
-        if block_total > 0 {
+        if block_total > 0 && method == 2 {
+            // or in a run of their own after it
+            if after.len() < block_total {
+                after.extend(crate::zstd::decompress_max(s.take(s.left())?, block_total - after.len())?);
+            }
+            data = after.get(..block_total).ok_or_else(|| format!("zstd: blobs decoded {} bytes, the sizes need {block_total}", after.len()))?.to_vec();
+        } else if block_total > 0 {
             let mut cs = Vec::new();
             while d.p + 2 <= d.b.len() {
                 cs.push(d.u16()?);
