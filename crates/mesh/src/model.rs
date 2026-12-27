@@ -419,7 +419,8 @@ pub(crate) fn vbib(b: &[u8], block: usize) -> Option<(Vec<VertexBuffer>, Vec<Ind
     // where a list's nth item starts
     let item = |field: usize, n: usize, size: usize| u(field)?.checked_add(field)?.checked_add(n.checked_mul(size)?);
     let bytes = |at: usize| -> Option<(usize, usize, &[u8])> {
-        let (count, size) = (u(at)?, u(at + 4)?);
+        // the size's top byte is flags (Valve's map models set them on buffers stored whole): the length says the form
+        let (count, size) = (u(at)?, u(at + 4)? & 0x00FF_FFFF);
         let from = u(at + 16)?.checked_add(at + 16)?;
         Some((count, size, b.get(from..from.checked_add(u(at + 20)?)?)?))
     };
@@ -672,5 +673,20 @@ fn normal_of(a: &Attribute, v: [f32; 4], bytes: &[u8], vi: usize, stride: usize)
             (n, Some([t[0], t[1], t[2], 1.0]))
         }
         _ => ([v[0], v[1], v[2]], None),
+    }
+}
+
+#[cfg(test)]
+mod vbib_tests {
+    #[test]
+    fn flags_in_a_buffer_s_element_size_are_not_part_of_the_size() {
+        // one vertex buffer of two 4-byte vertices and one index buffer of three 2-byte indices, sizes flagged
+        let words: [u32; 16] = [16, 1, 32, 1, /* vertex */ 2, 4 | 0x0400_0000, 0, 0, 32, 8, /* index */ 3, 2 | 0x8000_0000, 0, 0, 16, 6];
+        let mut b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        b.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        b.extend_from_slice(&[0, 0, 1, 0, 0, 0]);
+        let (v, i) = super::vbib(&b, 1).unwrap();
+        assert_eq!((v[0].stride, v[0].data.as_deref()), (4, Ok(&[1u8, 2, 3, 4, 5, 6, 7, 8][..])));
+        assert_eq!((i[0].size, i[0].data.as_deref()), (2, Ok(&[0u32, 1, 0][..])));
     }
 }

@@ -69,6 +69,7 @@ animation and text.
   held to what the header says (M190, an error). What it can't read is said (M191, or M144 where a fair-play comparison
   reads the file), never passed. KV3 version 4 files with zstd blobs, which Valve ships on some models' physics, now
   read. `magician corpus` counts M190 over every compiled file of the build. Re-run `lint` on your mods.
+  Sixty-three of Valve's map models, in the older buffer form with flags in the element size, now decode.
 
 - **A path a pak lists twice no longer crashes anything (new rule M192).** `lint`, `grade`, `check`, `install` and
   `drift` stopped with a panic on such a pak; it is now a finding, an error when the two entries hold other bytes.
