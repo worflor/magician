@@ -317,7 +317,13 @@ fn bsdtar(archive: &Path) -> Option<PathBuf> {
 fn with_bsdtar(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, String> {
     let how = "a .7z or .rar needs bsdtar (Windows 10 and later have it as tar.exe; on Linux install libarchive-tools), or unpack it yourself and give init the .vpk";
     let tar = bsdtar(archive).ok_or_else(|| format!("{}: no bsdtar on this machine to read it: {how}", archive.display()))?;
-    let listed = crate::updateapply::run(std::process::Command::new(&tar).arg("-tf").arg(archive), Some(120)).map_err(|e| format!("{} did not run ({e}): {how}", tar.display()))?;
+    // GNU tar takes a member's name as it is and lists an odd one in quotes; bsdtar takes a pattern and lists it as it is
+    let gnu = crate::updateapply::run(std::process::Command::new(&tar).arg("--version"), Some(10)).is_ok_and(|r| r.out.contains("GNU tar"));
+    let mut list = std::process::Command::new(&tar);
+    if gnu {
+        list.arg("--quoting-style=literal");
+    }
+    let listed = crate::updateapply::run(list.arg("-tf").arg(archive), Some(120)).map_err(|e| format!("{} did not run ({e}): {how}", tar.display()))?;
     if !listed.ok {
         return Err(format!("{} could not read {}: {}; {how}", tar.display(), archive.display(), listed.err.trim()));
     }
@@ -332,7 +338,7 @@ fn with_bsdtar(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, 
     let mut left = MAX_TOTAL;
     take_out(&out.vpks, |i, file, dest| {
         let most = left.min(MAX_MEMBER);
-        left -= member_out(&tar, archive, wanted[i], file, dest, most)?;
+        left -= member_out((&tar, gnu), archive, wanted[i], file, dest, most)?;
         Ok(())
     })?;
     Ok(out)
@@ -340,10 +346,9 @@ fn with_bsdtar(archive: &Path, into: &Path, layout: Layout) -> Result<Unpacked, 
 
 /// One member of a tar-readable archive into `file`, which this made: the tar writes to it and nowhere else, and is
 /// stopped when the file passes `most` bytes. Returns its length.
-fn member_out(tar: &Path, archive: &Path, member: &str, file: std::fs::File, dest: &Path, most: u64) -> Result<u64, String> {
+fn member_out((tar, gnu): (&Path, bool), archive: &Path, member: &str, file: std::fs::File, dest: &Path, most: u64) -> Result<u64, String> {
     use std::process::Stdio;
-    // the tar takes a member's name as a pattern
-    let pattern: String = member.chars().flat_map(|c| "*?[]\\".contains(c).then_some('\\').into_iter().chain([c])).collect();
+    let pattern: String = if gnu { member.into() } else { member.chars().flat_map(|c| "*?[]\\".contains(c).then_some('\\').into_iter().chain([c])).collect() };
     let mut child = std::process::Command::new(tar)
         .arg("-xOf")
         .arg(archive)

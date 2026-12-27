@@ -605,7 +605,7 @@ pub fn cmd_judge(args: &[String]) -> R {
         write_output("--csv", &f, &csv(&said, &build, &policy_name, &fingerprint))?;
     }
     if json_mode() {
-        let items = said.iter().zip(&twins).map(|(s, twin)| format!("{},{}", &Obj::new().str("submission", &s.name).opt_str("same_paks_as", twin.as_deref()).build().trim_end_matches('}'), &s.json[1..]));
+        let items = said.iter().zip(&twins).map(|(s, twin)| format!("{},{}", Obj::new().str("submission", &s.name).opt_str("same_paks_as", twin.as_deref()).build().trim_end_matches('}'), &s.json[1..]));
         outln!(
             "{}",
             Obj::new()

@@ -558,7 +558,7 @@ fn unpack_input(p: &Packed, texture: &[u8]) -> Option<Vec<u8>> {
     let (w, h, mut px) = mark::addon::decode_mip(texture, 0)?;
     let at = |c: u8| "rgba".bytes().position(|x| x == c).unwrap_or(0);
     let mut grey = false;
-    for t in px.chunks_exact_mut(4) {
+    for t in px.as_chunks_mut::<4>().0 {
         let v = match p.channels.as_bytes() {
             b"rg" => hemi_normal(t[0], t[1]),
             [c] => {

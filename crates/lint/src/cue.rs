@@ -61,7 +61,7 @@ pub fn picture(data: &[u8]) -> Option<Picture> {
         return None;
     }
     let (mut alpha, mut light, mut peak) = (0.0, 0.0, 0.0f64);
-    for p in px.chunks_exact(4) {
+    for p in px.as_chunks::<4>().0 {
         let a = f64::from(p[3]) / 255.0;
         let c = f64::from(p[0].max(p[1]).max(p[2])) / 255.0 * a;
         alpha += a;

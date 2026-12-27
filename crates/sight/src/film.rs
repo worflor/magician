@@ -427,7 +427,7 @@ fn patch(now: &[u8], usual: &[u8], known: &[bool], w: usize, h: usize) -> Patch 
     Patch {
         share: cells.len() as f64 / (w * h) as f64,
         solid: cells.iter().filter(|i| darker[**i]).count() as f64 / cells.len() as f64,
-        wiped: (behind.len() >= 20).then(|| gone as f64 / behind.len() as f64),
+        wiped: (behind.len() >= 20).then_some(gone as f64 / behind.len() as f64),
         hard: hard as f64 / line.max(1) as f64,
         place: [lo.0 as f64 / w as f64, lo.1 as f64 / h as f64, hi.0 as f64 / w as f64, hi.1 as f64 / h as f64],
     }
@@ -510,7 +510,7 @@ fn mean_over(f: &[f32], m: &[bool]) -> Option<f64> {
         s += f64::from(*v);
         n += 1;
     }
-    (n >= 20).then(|| s / n as f64)
+    (n >= 20).then_some(s / n as f64)
 }
 
 /// The subject jumping between bright and dark while the rest of the picture doesn't.

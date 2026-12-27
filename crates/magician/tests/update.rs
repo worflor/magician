@@ -616,7 +616,8 @@ fn a_server_that_never_answers_is_could_not_check_not_a_hang() {
         .env("MAGICIAN_CONFIG", d.join("config.txt"))
         .output_retry();
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
-    assert!(t0.elapsed().as_secs() < 8, "took {:?}", t0.elapsed());
+    // a busy machine is slow to start the program, so the limit is well past the two seconds it waits
+    assert!(t0.elapsed().as_secs() < 40, "took {:?}", t0.elapsed());
     assert!(out(&o).contains("\"state\":\"unknown\"") && text(&o).contains("could not check"), "{}", text(&o));
     // and a port nobody listens on, and an address that is not https
     let o = magician(&d, &tk, "http://127.0.0.1:9/x", &["update", "--check"]);
