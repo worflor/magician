@@ -10,6 +10,7 @@ the game installed; without it the lint, grade, check and patchday checks are sk
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,10 +18,15 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
             "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "changes", "diff", "init", "heroes",
-            "headless_check", "judge"}
+            "headless_check", "judge", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
 failures = []
+SCRATCH = tempfile.mkdtemp(prefix="magician-mcp-test-")   # every folder made here, removed at the end
+
+
+def folder(prefix):
+    return tempfile.mkdtemp(prefix=prefix, dir=SCRATCH)
 
 
 def check(cond, what):
@@ -77,7 +83,7 @@ def game_found():
 def synthetic_pak():
     """A one-file pak packed by the release binary, or None when it cannot be built."""
     exe = binary()
-    d = tempfile.mkdtemp(prefix="magician-mcp-test-")
+    d = folder("pak-")
     src = os.path.join(d, "src", "materials", "magician_test")
     os.makedirs(src)
     with open(os.path.join(src, "readme.txt"), "w") as f:
@@ -93,7 +99,7 @@ def synthetic_pak():
 def fake_game_tools():
     """The tools that need a game, on a made-up one: a folder with a build number and two one-file paks."""
     exe = binary()
-    d = tempfile.mkdtemp(prefix="magician-mcp-game-")
+    d = folder("game-")
     env = dict(os.environ, DEADLOCK_GAME=os.path.join(d, "game"), MAGICIAN_REFERENCE=os.path.join(d, "reference"),
                MAGICIAN_CONFIG=os.path.join(d, "config.txt"), MAGICIAN_NO_CACHE="1")
 
@@ -150,6 +156,28 @@ def fake_game_tools():
     check(r["isError"] is True and "no_such_key" in r["structuredContent"]["error"], "judge: bad rules stop it, naming the key")
     r = c.call("judge", {"paths": one, "policy": one, "policy_text": ""})["result"]
     check(r["isError"] is True and "rules once" in r["structuredContent"]["error"], "judge: a file and a text is refused")
+    # a misspelt argument, a wrong kind of value and a count below one stop the call before anything runs
+    for name, args, why in [("lint", {"vpk": one, "polcy": "x"}, "no argument 'polcy'"), ("lint", {"vpk": one, "deep": "yes"}, "deep must be a boolean"),
+                            ("ls", {"vpk": one, "limit": -1}, "limit must be 1 or more"), ("ls", {"vpk": one, "limit": True}, "limit must be an integer"),
+                            ("mesh", {"vpk": one, "model": "m", "against": "me"}, "against must be one of"), ("grade", {"vpks": [one, 3]}, "vpks item 2 must be a string")]:
+        r = c.call(name, args)["result"]
+        check(r["isError"] is True and why in r["structuredContent"]["error"], "%s: %s (%s)" % (name, why, r["structuredContent"].get("error")))
+    check(c.call("ls", {"vpk": one, "prefix": None})["result"]["isError"] is False, "ls: an argument given as null is one not given")
+    # pack and unpack hand back the same files, and neither writes into the game's folder
+    packed, loose = os.path.join(d, "packed", "pak11_dir.vpk"), os.path.join(d, "loose")
+    r = c.call("pack", {"sources": [os.path.dirname(os.path.dirname(os.path.dirname(os.path.join(d, "src-mod-pak10_dir.vpk", "materials", "mine", "a.txt"))))], "out": packed})["result"]
+    check(r["isError"] is False and os.path.isfile(packed) and "packed 1 files" in r["structuredContent"]["text"], "pack: a pak and its lint (%s)" % r["structuredContent"].get("error", "ok"))
+    r = c.call("unpack", {"vpk": packed, "out": loose})["result"]
+    check(r["isError"] is False and os.path.isfile(os.path.join(loose, "materials", "mine", "a.txt")), "unpack: the files at their paths")
+    for name, args in [("pack", {"sources": loose, "out": os.path.join(addons, "pak11_dir.vpk")}), ("unpack", {"vpk": packed, "out": os.path.join(addons, "x")}),
+                       ("build", {"addon": "x", "out": os.path.join(addons, "pak11_dir.vpk")}), ("new", {"hero": "lash", "dir": addons})]:
+        r = c.call(name, args)["result"]
+        check(r["isError"] is True and "game's folder" in r["structuredContent"]["error"] and not os.path.exists(addons), "%s: never into the game's folder" % name)
+    check(doc("scan", {"vpk": packed}, "magician.scan/1").get("ok") is not None, "scan: the document")
+    doc("textures", {"vpk": packed}, "magician.textures/1")
+    check(len(json.dumps(doc("rubric", {}, "magician.rubric/1"))) > 1000, "rubric: the criteria")
+    r = c.call("kv", {"vpk": packed, "prefix": "materials/", "key": "x"})["result"]
+    check(r["isError"] is False and isinstance(r["structuredContent"]["text"], str), "kv: text (%s)" % r["structuredContent"].get("error", "ok"))
     got = doc("verify", {"vpk": one, "key": "test"}, "magician.verify/1")
     check(got.get("textures") == 0 and "results" not in got, "verify: the summary")
     for name, args in [("refs", {"vpk": one, "path": "materials/none.vmat_c"}), ("dump", {"vpk": one, "path": "no/such"}),
@@ -208,7 +236,7 @@ def main():
             check({"broken", "description", "identity", "fair_play", "freshness", "rights", "release_gate", "policy", "label"} <= set(d) and "depth" not in d, "grade: record keys")
             check(d.get("release_gate", {}).get("pass") is False and d.get("ok") is False, "grade: the gate blocks an unproven, unreviewed mod")
         # check on a mod folder whose mod.toml names the pak: one verdict, the steps behind it
-        m = tempfile.mkdtemp(prefix="magician-mcp-mod-")
+        m = folder("mod-")
         with open(os.path.join(m, "mod.toml"), "w") as f:
             f.write('[mod]\nslug = "mcp-probe"\npaks = ["%s"]\n' % os.path.abspath(pak).replace("\\", "/"))
         r = c.call("check", {"mod": m, "light": True})["result"]
@@ -256,7 +284,7 @@ def main():
     d = r["structuredContent"]
     check(r["isError"] is False and len(d["policy"]["fingerprint"] or "") == 64 and len(d["entries"]) > 50, "policy: %d values and a fingerprint" % len(d["entries"]))
     check(any(e["key"] == "fair_play.hitbox_egregious_units" and e["value"] == "18" for e in d["entries"]), "policy: the M129 line")
-    bad = os.path.join(tempfile.mkdtemp(prefix="magician-mcp-policy-"), "bad.toml")
+    bad = os.path.join(folder("policy-"), "bad.toml")
     with open(bad, "w") as f:
         f.write("[fair_play]\nhitbox_units = 3\n")
     r = c.call("policy", {"policy": bad})["result"]
@@ -312,4 +340,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    finally:
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+    sys.exit(code)

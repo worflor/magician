@@ -663,7 +663,7 @@ def with_mods(o):
     for t in tomls + ([here] if here else []):
         import tomllib
         with open(t, "rb") as f:
-            o["regions"].update(regions(tomllib.load(f)))
+            o["regions"].update(regions(tomllib.loads(f.read().decode("utf-8-sig"))))
         if not o["pak"]:
             o["paks"] += [p for p in M.read_mod(t)["paks"] if os.path.isfile(p)]
     return o
@@ -682,8 +682,13 @@ def main(argv):
     try:
         a, o = options(argv[1:])
         return VERBS[argv[0]](a, with_mods(o))
-    except (LookError, OSError, ValueError) as e:
+    except (LookError, OSError, ValueError, RuntimeError) as e:     # RuntimeError: every reader's own error here
         print(f"camera: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        if type(e).__module__.split(".")[0] not in ("boon", "_boon"):
+            raise
+        print(f"camera: a take's demo does not read ({type(e).__name__}: {e}): an empty, cut-off or damaged file, or one still being recorded", file=sys.stderr)
         return 2
 
 

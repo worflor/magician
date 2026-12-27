@@ -1,7 +1,7 @@
 //! An organiser's own rules (`[accept]` in a policy) asked of a mod: what may be shipped, for whom, how large. Each
 //! refusal names the key that made it and the line it was set on, so a player can be told whose rule it is.
 
-use crate::files::{shipped, Kind};
+use crate::files::{as_looked_up, shipped, Kind};
 use crate::policy::Policy;
 use lint::{Finding, Severity};
 
@@ -47,13 +47,9 @@ pub fn same_hero(a: &str, b: &str) -> bool {
 /// Whether `path` is under `pattern`: a prefix, or a pattern whose `*` stands for any run of characters. Either slash
 /// parts folders, and a slash in front, one too many or a space at an end changes nothing about what was meant.
 fn under(path: &str, pattern: &str) -> bool {
-    let mut pattern = pattern.trim().to_ascii_lowercase().replace('\\', "/");
-    while pattern.contains("//") {
-        pattern = pattern.replace("//", "/");
-    }
-    let (path, pattern) = (path.to_ascii_lowercase(), pattern.trim_start_matches('/'));
+    let (path, pattern) = (as_looked_up(path), as_looked_up(pattern));
     if !pattern.contains('*') {
-        return path.starts_with(pattern);
+        return path.starts_with(&pattern);
     }
     let parts: Vec<&str> = pattern.split('*').collect();
     let (first, last) = (parts[0], parts[parts.len() - 1]);
@@ -128,6 +124,10 @@ mod tests {
         // however the folder was typed, it is the folder
         for typed in ["cfg/", "/cfg/", "CFG\\", "cfg\\\\", " cfg/", "*.cfg "] {
             assert_eq!(ask(&format!("[accept]\nnot_paths = [\"{typed}\"]\n"), &["cfg/autoexec.cfg"], &[], 0).len(), 1, "{typed:?}");
+        }
+        // and however the mod wrote its path, it is the file the game would read
+        for path in ["cfg\\autoexec.cfg", "/CFG/autoexec.cfg", "cfg//autoexec.cfg"] {
+            assert_eq!(ask("[accept]\nnot_paths = [\"cfg/\"]\n", &[path], &[], 0).len(), 1, "{path}");
         }
         assert!(ask("[accept]\nmax_mb = 10\n", &[], &[], 10_000_000).is_empty());
         assert_eq!(ask("[accept]\nmax_mb = 10\n", &[], &[], 10_100_000)[0].why, "is 10.1 MB, and the limit is 10 MB");

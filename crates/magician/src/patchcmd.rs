@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 /// (`MAGICIAN_MODS`, `mods =`); else the mods of the nearest folder, from the working one upward (then from this
 /// binary's), that has any one or two levels below it; else the mod.toml of the working folder (modctx.rs). So a
 /// folder of mods is found from inside any of them, from the folder itself and from the one above it, whatever the
-/// folders are called.
-fn find_mod_tomls(args: &[String]) -> Vec<PathBuf> {
+/// folders are called. A `--mod` that is not a mod is refused: a typo in it read as a mod with nothing to say, and the
+/// day was called clear.
+fn find_mod_tomls(args: &[String]) -> Result<Vec<PathBuf>, String> {
     let given = flags(args, "--mod");
     if !given.is_empty() {
-        return given.into_iter().map(PathBuf::from).collect();
+        return given.iter().map(|m| crate::modctx::ModCtx::load(Path::new(m), "--mod").map(|c| c.toml)).collect();
     }
     if let Some(f) = paths::mods() {
-        return patchday::mod_tomls_under(&f.path);
+        return Ok(patchday::mod_tomls_under(&f.path));
     }
     let mut starts: Vec<PathBuf> = std::env::current_dir().into_iter().collect();
     if let Ok(exe) = std::env::current_exe() {
@@ -24,12 +25,12 @@ fn find_mod_tomls(args: &[String]) -> Vec<PathBuf> {
         for dir in s.ancestors() {
             let v = patchday::mod_tomls_under(dir);
             if !v.is_empty() {
-                return v;
+                return Ok(v);
             }
         }
     }
     // no folder of mods: the mod of this folder, if it is one
-    crate::modctx::ModCtx::discover().map(|m| vec![m.toml]).unwrap_or_default()
+    Ok(std::env::current_dir().ok().and_then(|d| crate::modctx::find_upward(&d)).into_iter().collect())
 }
 
 /// A mod manifest as patch day reads it.
@@ -97,6 +98,8 @@ fn engine_report(reference: &Path, from: &str, to: &str) -> (String, String) {
 /// build is current. Exit 1 when something is broken, 4 when everything loads but something must be re-proven in
 /// game, 0 when it is all clear. `--json` prints the same report as one document.
 pub fn cmd_patchday(args: &[String]) -> R {
+    // before anything is captured, so a mistyped --mod costs nothing
+    let tomls = find_mod_tomls(args)?;
     let game = game_dir(args)?;
     let installed = game_build(&game)?;
     let reference = reference_root();
@@ -267,10 +270,12 @@ pub fn cmd_patchday(args: &[String]) -> R {
     let doc = doc.raw("install", install_json);
 
     // The mods' manifests: which owners each speaks for, its files as installed, and the builds a proof holds them on.
-    let manifests: Vec<Manifest> = find_mod_tomls(args)
+    // One that can't be read as it was meant is a problem of its own, listed under [4]: nothing is known of its mod.
+    let mut misread: Vec<String> = Vec::new();
+    let manifests: Vec<Manifest> = tomls
         .into_iter()
         .filter_map(|path| {
-            let text = std::fs::read_to_string(&path).ok()?;
+            let text = crate::manifest::open(&path).map_err(|why| misread.push(why)).ok()?;
             let slug = patchday::mod_slug(&text).unwrap_or_else(|| path.display().to_string());
             let owners = patchday::mod_owners(&text);
             let claimed = patchday::proven_builds(&text);
@@ -414,7 +419,11 @@ pub fn cmd_patchday(args: &[String]) -> R {
 
     // 4. Mod manifests: targets still exist, proven-on ledger.
     say!("\n[4] mods");
-    if manifests.is_empty() {
+    for why in &misread {
+        say!("  NOT READ: {why}");
+    }
+    hard += misread.len();
+    if manifests.is_empty() && misread.is_empty() {
         say!("  no mod.toml found (pass --mod <mod.toml>, or run from inside the workspace)");
     }
     let mut unproven: Vec<String> = Vec::new();
@@ -541,7 +550,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 .build(),
         );
     }
-    let doc = doc.raw("manifests", jsonout::arr(manifests_json));
+    let doc = doc.raw("manifests", jsonout::arr(manifests_json)).strs("manifests_not_read", &misread);
 
     say!("\nverdict");
     let installed_mods = manifests.len() - idle.len();

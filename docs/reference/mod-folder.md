@@ -37,7 +37,7 @@ next: nothing in its files breaks the mod, and its warnings are what a player mi
 
 `check` exits 1 when something is broken or the policy in force doesn't take the mod, 4 when the mod loads but is not proven on the installed build, 0 when it is proven here and clean. On a first look, 4 is the answer you hoped for: nothing in the files breaks the mod, and what is left is a look in game, which can wait until you want a proof. Under the lint line the findings are counted by rule, grouped by where a player meets them (the first row is cut short here); `magician lint --deep` prints each one (`check` lints deep, and a bare `lint` is the light run). The same bare verbs work for `lint`, `ls`, `grade`, `drift` (from the mod's last proven build), `release` (its addon), `uninstall`, `prove`, `footprint` and `scene check`; whatever you pass explicitly wins. `magician help` lists every command and option, `magician help <command>` shows one, and a mistyped command, option or hero is answered with what it most likely meant. A hero can be named the way you would say it: `lash`, `Lash`, `hero_lash`, `"Lady Geist"`, or its model's path.
 
-A `mod.toml` is plain text, read line by line: flat tables of strings, numbers and lists, the shape `new` and `init` write. The keys a mod usually carries:
+A `mod.toml` is [TOML](https://toml.io) in flat tables of strings, numbers and lists, the shape `new` and `init` write. A line that doesn't read, a key given twice, a key no command knows and a value of the wrong kind are each named with their line, by every command that opens the file. The keys a mod usually carries:
 
 ```
 [mod]

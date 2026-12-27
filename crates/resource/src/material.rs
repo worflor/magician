@@ -45,42 +45,68 @@ pub struct Route {
     pub channels: &'static str,
     /// The features that send it elsewhere, when any does: under one the input is in `alt_slot`.`alt_channels`.
     pub unless: &'static [&'static str],
+    /// The features it takes to be in `slot` at all: without one it is in `alt_slot`, or, with none, the shader does not
+    /// read the input and the compiler drops its image without a word.
+    pub with: &'static [&'static str],
     pub alt_slot: &'static str,
     pub alt_channels: &'static str,
     /// What the channel means to the shader.
     pub meaning: &'static str,
+    /// The layer a source writes after the name (`TextureColor1`); a few inputs have none (`TextureDetail`), and
+    /// written with one they are not read.
+    pub layer: &'static str,
 }
 
 const fn r(input: &'static str, slot: &'static str, channels: &'static str, meaning: &'static str) -> Route {
-    Route { input, slot, channels, unless: &[], alt_slot: "", alt_channels: "", meaning }
+    Route { input, slot, channels, unless: &[], with: &[], alt_slot: "", alt_channels: "", meaning, layer: "1" }
 }
+
+const NPR: &[&str] = &["F_USE_NPR_LIGHTING"];
+const ALT: &[&str] = &["F_USE_STATUS_EFFECTS_PROXY", "F_USE_NPR_LIGHTING"];
 
 /// Deadlock `pbr.vfx`'s packing, measured on CSDK 13 (probe materials with one pattern per input, every compiled
 /// channel matched against every input channel; docs/reference/engine.md, Materials).
 pub const ROUTES: &[Route] = &[
     r("TextureColor", "g_tColor", "rgb", "albedo (sRGB)"),
-    Route { input: "TextureMetalness", slot: "g_tColor", channels: "a", unless: &["F_TRANSLUCENT", "F_ALPHA_TEST"], alt_slot: "g_tMetalness", alt_channels: "r", meaning: "metalness" },
+    Route { unless: &["F_TRANSLUCENT", "F_ALPHA_TEST"], alt_slot: "g_tMetalness", alt_channels: "r", ..r("TextureMetalness", "g_tColor", "a", "metalness") },
     r("TextureTranslucency", "g_tColor", "a", "coverage (alpha)"),
     r("TextureNormal", "g_tNormalRoughness", "rg", "normal, hemi-octahedral"),
     r("TextureRoughness", "g_tNormalRoughness", "b", "roughness (mips filtered by the normal's variance)"),
-    r("TextureSheenColor", "g_tSheen", "rgb", "sheen colour"),
-    r("TextureSheenRoughness", "g_tSheen", "a", "sheen roughness"),
-    Route { input: "TextureTintMask", slot: "g_tTintMaskRimLightMask", channels: "r", unless: &["F_TRANSLUCENT"], alt_slot: "g_tTintMask", alt_channels: "r", meaning: "colour-tint mask" },
-    r("TextureRimLightMask", "g_tTintMaskRimLightMask", "g", "rim-light mask (the rim's strength is the scene's)"),
+    Route { with: &["F_SHEEN"], ..r("TextureSheenColor", "g_tSheen", "rgb", "sheen colour") },
+    Route { with: &["F_SHEEN"], ..r("TextureSheenRoughness", "g_tSheen", "a", "sheen roughness") },
+    Route { with: NPR, alt_slot: "g_tTintMask", alt_channels: "r", ..r("TextureTintMask", "g_tTintMaskRimLightMask", "r", "colour-tint mask") },
+    Route { with: NPR, ..r("TextureRimLightMask", "g_tTintMaskRimLightMask", "g", "rim-light mask (the rim's strength is the scene's)") },
     r("TextureSelfIllumMask", "g_tSelfIllumMask", "r", "self-illumination mask"),
     r("TextureAmbientOcclusion", "g_tAmbientOcclusion", "r", "ambient occlusion"),
-    r("TextureNprOutlineMask", "g_tNprOutlineMask", "r", "outline mask"),
-    r("TextureNprTramsissiveColor", "g_tNprTransmissiveColor", "rgb", "NPR transmissive colour (Valve's spelling)"),
+    Route { with: NPR, ..r("TextureNprOutlineMask", "g_tNprOutlineMask", "r", "outline mask") },
+    Route { with: NPR, ..r("TextureNprTramsissiveColor", "g_tNprTransmissiveColor", "rgb", "NPR transmissive colour (Valve's spelling)") },
+    Route { with: ALT, ..r("TextureAltColor", "g_tAltColor_Reveal", "rgb", "second albedo (sRGB), shown by g_flAltTextureAmount") },
+    Route { with: ALT, layer: "", ..r("TextureAltTextureReveal", "g_tAltColor_Reveal", "a", "the order the second albedo comes in") },
+    Route { with: &["F_ADVANCED_TRANSLUCENCY"], ..r("TextureAltTranslucency", "g_tAltTranslucency", "r", "second coverage") },
+    Route { with: &["F_JITTER_VERTICES"], layer: "", ..r("TextureJitterMask", "g_tJitterMask", "r", "how far the jitter moves each vertex") },
+    Route { with: &["F_DETAIL"], layer: "", ..r("TextureDetail", "g_tDetail", "rgb", "detail colour") },
+    Route { with: &["F_DETAIL"], layer: "", ..r("TextureDetailMask", "g_tMasks1", "r", "detail mask") },
+    Route { with: &["F_GLASS"], ..r("TextureGlassMask", "g_tGlass", "r", "glass mask") },
 ];
 
 impl Route {
     /// The slot and channels under the material's features.
     pub fn place(&self, m: &Material) -> (&'static str, &'static str) {
-        if self.unless.iter().any(|f| m.int(f).unwrap_or(0) != 0) {
+        if self.unless.iter().any(|f| m.int(f).unwrap_or(0) != 0) || !self.alt_slot.is_empty() && self.missing(m).is_some() {
             (self.alt_slot, self.alt_channels)
         } else {
             (self.slot, self.channels)
         }
+    }
+
+    /// A feature the input needs to be read into `slot`, and the material does not set.
+    pub fn missing(&self, m: &Material) -> Option<&'static str> {
+        self.with.iter().find(|f| m.int(f).unwrap_or(0) == 0).copied()
+    }
+
+    /// The input as a source names it on the first layer: `TextureColor1`, `TextureDetail`.
+    pub fn key(&self) -> String {
+        format!("{}{}", self.input, self.layer)
     }
 }
 
@@ -395,11 +421,20 @@ mod tests {
         m.ints.push(("F_TRANSLUCENT".into(), 1));
         assert_eq!(expected_slot(&m, "TextureMetalness1").map(|x| (x.0, x.1)), Some(("g_tMetalness", "r")));
         assert_eq!(expected_slot(&m, "TextureTranslucency1").map(|x| x.0), Some("g_tColor"));
-        // alpha test frees the colour's alpha for coverage too, but leaves the tint mask with the rim light (CSDK 13)
+        // alpha test frees the colour's alpha for coverage too; the tint mask is with the rim light exactly when the
+        // shader draws one (probed on CSDK 13, and so in all 419 of Valve's hero and prop materials on 6965)
         let mut cut = from_source(MAID).unwrap();
         cut.ints.push(("F_ALPHA_TEST".into(), 1));
         assert_eq!(expected_slot(&cut, "TextureMetalness1").map(|x| (x.0, x.1)), Some(("g_tMetalness", "r")));
+        assert_eq!(expected_slot(&cut, "TextureTintMask1").map(|x| x.0), Some("g_tTintMask"));
+        cut.ints.push(("F_USE_NPR_LIGHTING".into(), 1));
+        cut.ints.push(("F_TRANSLUCENT".into(), 1));
         assert_eq!(expected_slot(&cut, "TextureTintMask1").map(|x| x.0), Some("g_tTintMaskRimLightMask"));
+        // the second albedo and its reveal share a slot; only the first is named with its layer
+        let (alt, reveal) = (route_of("TextureAltColor1").unwrap(), route_of("TextureAltTextureReveal").unwrap());
+        assert_eq!((alt.place(&cut), reveal.place(&cut)), (("g_tAltColor_Reveal", "rgb"), ("g_tAltColor_Reveal", "a")));
+        assert_eq!((alt.key(), reveal.key()), ("TextureAltColor1".to_string(), "TextureAltTextureReveal".to_string()));
+        assert_eq!(alt.missing(&cut), Some("F_USE_STATUS_EFFECTS_PROXY"));
         assert!(expected_slot(&m, "TextureMagic1").is_none());
         assert_eq!(input_role("TextureColor12"), "TextureColor");
     }

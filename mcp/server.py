@@ -10,7 +10,7 @@ ALLOWED_SUBCOMMANDS can be run at all. headless_check runs the game's own server
 of its own; it is the one `headless` form here.
 
 Every command with a JSON form runs with --json and its one JSON document is read from stdout; nothing here parses
-their human text. `build` alone has none: its result is the tail of its report and the log.
+their human text. The few without one (`build`, `new`, `pack`, `unpack`, `kv`) return the text itself and the log.
 """
 import json
 import os
@@ -31,7 +31,7 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
     "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths", "judge",
-    "changes",
+    "changes", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
@@ -42,7 +42,8 @@ DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "releas
                    "ls": 60, "refs": 60, "dump": 60, "verify": 600, "rules": 30, "install_status": 30,
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
                    "doctor": 60, "csdk": 60, "material": 300, "changes": 300, "diff": 300, "init": 300, "heroes": 60,
-                   "headless_check": 900, "paths": 60, "judge": 3600}
+                   "headless_check": 900, "paths": 60, "judge": 3600, "new": 300, "footprint": 300, "pack": 600, "unpack": 600,
+                   "scan": 600, "kv": 300, "textures": 300, "rubric": 30}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
 EXIT_MEANING = {0: "clean", 1: "broken", 2: "usage error", 3: "refused", 4: "re-prove", 5: "update available"}
@@ -343,10 +344,10 @@ def long_run(tool, argv, a):
 
 def t_release(a):
     argv = ["release", value(a, "addon"), "--hero", value(a, "hero"), "--no-wait", "--json"]
-    for w in a.get("with") or []:
-        argv += ["--with", value({"w": w}, "w")]
+    for w in strings(a, "with"):
+        argv += ["--with", w]
     if a.get("out"):
-        argv += ["--out", value(a, "out")]
+        argv += ["--out", out_path(a, "out")]
     if a.get("mod"):
         argv += ["--mod", existing_file(a, "mod")]
     if a.get("no_compile"):
@@ -485,7 +486,7 @@ def t_policy(a):
 
 
 def t_build(a):
-    argv = ["build", value(a, "addon"), value(a, "out"), "--no-wait"]
+    argv = ["build", value(a, "addon"), out_path(a, "out"), "--no-wait"]
     if a.get("no_compile"):
         argv.append("--no-compile")
     argv += policy_args(a)
@@ -634,6 +635,90 @@ def t_init(a):
     return data
 
 
+def out_path(a, key):
+    """Where a command writes: absolute, from the server's own working folder (the binary runs in the repository), and
+    never in the game's folder, where a pak would be installed."""
+    out = os.path.abspath(value(a, key))
+    game = game_folder()
+    if game and inside(out, game):
+        raise ToolError("%s: nothing is written into the game's folder through MCP (%s): `magician install` is a command a person runs" % (key, out))
+    return out
+
+
+def text_result(tool, argv, a):
+    """A command with no JSON form: what it printed, cut to `max_chars`. A usage error or a refusal is an error."""
+    r = run_magician(tool, argv, a.get("timeout"))
+    fail_unless_ran(r, tool)
+    text = r["text"]
+    if r["exit_code"] in (2, 3):
+        raise ToolError("%s stopped (exit %s): %s; log: %s" % (tool, r["exit_code"], text.strip(), r["log"]))
+    limit = a.get("max_chars") or 40000
+    return {"ok": r["exit_code"] == 0, "text": text[:limit], "chars": len(text), "truncated": len(text) > limit, "run": run_meta(r)}
+
+
+def t_new(a):
+    where = out_path(a, "dir") if a.get("dir") else out_path({"dir": os.getcwd()}, "dir")
+    argv = ["new", value(a, "hero"), "--dir", where]
+    for flag in ("slug", "name", "author"):
+        if a.get(flag):
+            argv += ["--" + flag, value(a, flag)]
+    return text_result("new", argv, a)
+
+
+def t_pack(a):
+    sources = [os.path.abspath(p) for p in strings(a, "sources")]
+    if not sources:
+        raise ToolError("missing required argument: sources")
+    for p in sources:
+        if not os.path.exists(p):
+            raise ToolError("sources: no such file or folder: %s" % p)
+    argv = ["pack"] + sources + [out_path(a, "out")]
+    for p in strings(a, "only"):
+        argv += ["--only", p]
+    for f in existing_files(a, "allow"):
+        argv += ["--allow", f]
+    if a.get("deep"):
+        argv.append("--deep")
+    return text_result("pack", argv + policy_args(a), a)
+
+
+def t_unpack(a):
+    return text_result("unpack", ["unpack", existing_file(a, "vpk"), out_path(a, "out")] + strings(a, "prefix"), a)
+
+
+def t_kv(a):
+    argv = ["kv", existing_file(a, "vpk"), value(a, "prefix"), value(a, "key")]
+    if a.get("block"):
+        argv += ["--block", value(a, "block")]
+    return text_result("kv", argv, a)
+
+
+def document(tool, argv, a):
+    """A command's own JSON document, ok when it exits 0."""
+    data = json_result(run_magician(tool, argv + ["--json"], a.get("timeout"), json_out=True), tool)
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def t_scan(a):
+    argv = ["scan", existing_file(a, "vpk")] + strings(a, "prefix")
+    for w in existing_files(a, "with"):
+        argv += ["--with", w]
+    return document("scan", argv, a)
+
+
+def t_textures(a):
+    return document("textures", ["textures", existing_file(a, "vpk")] + strings(a, "prefix") + (["--list"] if a.get("list") else []), a)
+
+
+def t_footprint(a):
+    return document("footprint", ["footprint", value(a, "hero")] + (["--list"] if a.get("list") else []), a)
+
+
+def t_rubric(a):
+    return document("rubric", ["rubric"] + policy_args(a), a)
+
+
 def t_headless_check(a):
     """`headless check --json`: the same scene on the game's own server with the mod and without."""
     argv = list(HEADLESS_CHECK)
@@ -690,6 +775,7 @@ def t_verify(a):
 STRINGS_PROP = {"type": ["string", "array"], "items": {"type": "string"}}
 POLICY_PROP = {"type": "string", "description": "A policy file (default: the built-in lines, or MAGICIAN_POLICY)."}
 TIMEOUT_PROP = {"type": "integer", "description": "Seconds before the command is killed (the log is kept)."}
+COUNT_PROP = {"type": "integer", "minimum": 1}
 VPK_PROP = {"type": "string", "description": "Absolute path to a mod .vpk (pakNN_dir.vpk)."}
 
 
@@ -766,7 +852,7 @@ TOOLS = [
              "policy": {"type": "string", "description": "The organiser's policy file."},
              "policy_text": {"type": "string", "description": "The policy as text, instead of a file."},
              "allow": dict(STRINGS_PROP, description="The organiser's own magician.allow files."),
-             "submission_timeout": {"type": "integer", "description": "Seconds one submission may take (default 900)."},
+             "submission_timeout": {"type": "integer", "minimum": 1, "description": "Seconds one submission may take (default 900)."},
              "timeout": TIMEOUT_PROP}, ["paths"]), t_judge),
     ("doctor", "Read-only: is this machine ready (schema magician.doctor/1)? One check per part (config, game, build, "
                "addons mount, baseline, viewer, CSDK, policy, and the mod given), each ok, todo, skip or fail with "
@@ -814,7 +900,7 @@ TOOLS = [
              "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_refs),
     ("diff", "Whether two paks are the same mod, and each path that differs (schema magician.diff/1; ok when no file "
              "differs in what it holds).",
-     schema({"a": VPK_PROP, "b": VPK_PROP, "limit": {"type": "integer", "description": "Max changes returned (default 500)."},
+     schema({"a": VPK_PROP, "b": VPK_PROP, "limit": {"type": "integer", "minimum": 1, "description": "Max changes returned (default 500)."},
              "timeout": TIMEOUT_PROP}, ["a", "b"]), t_diff),
     ("init", "Write a mod.toml for paks, downloaded archives or one addon folder (schema magician.init/1). Without `out` "
              "it goes beside the pak; with `out` the paks are copied into that folder. Never writes into the game's folder.",
@@ -831,22 +917,81 @@ TOOLS = [
                        "started and nothing is installed). Says nothing about how a mod looks. ok when nothing differs.",
      schema({"targets": dict(STRINGS_PROP, description="The mod's folder, mod.toml or paks."),
              "paks": dict(STRINGS_PROP, description="More paks to mount."), "hero": {"type": "string"}, "map": {"type": "string"},
-             "seats": {"type": "integer"}, "limit": {"type": "integer", "description": "Seconds before a server is ended."},
+             "seats": {"type": "integer", "minimum": 1}, "limit": {"type": "integer", "minimum": 1, "description": "Seconds before a server is ended."},
              "fresh": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, []), t_headless_check),
     ("ls", "List the files in a VPK (path, crc, size), optionally under a prefix (schema magician.ls/1).",
-     schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "limit": {"type": "integer", "description": "Max files returned (default 500)."},
+     schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "description": "Max files returned (default 500)."},
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_ls),
-    ("dump", "A compiled file's KV3 block as text (DATA by default; CTRL, MDAT, PHYS...), or a texture's header (schema magician.dump/1).",
+    ("dump", "A compiled file's KV3 block as text (DATA by default; CTRL, MDAT, PHYS...), a texture's header, or a sound's length and level (schema magician.dump/1).",
      schema({"vpk": VPK_PROP, "path": {"type": "string"}, "block": {"type": "string", "description": "4-letter block tag."},
-             "max_chars": {"type": "integer"}, "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_dump),
+             "max_chars": {"type": "integer", "minimum": 1}, "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_dump),
     ("verify", "Detect the maker's mark in a VPK's compiled textures (summary mode by default). The key is the author's "
                "name: `key`, else the mod.toml beside the pak ([mark] key, else [mod] author); with neither it refuses "
                "(schema magician.verify/1).",
      schema({"vpk": VPK_PROP, "key": {"type": "string", "description": "The author's mark key."}, "summary": {"type": "boolean"},
-             "limit": {"type": "integer", "description": "Max textures returned without summary (default 500)."},
+             "limit": {"type": "integer", "minimum": 1, "description": "Max textures returned without summary (default 500)."},
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_verify),
+    ("new", "Start a skin from nothing: a mod folder (<dir>/<slug>, by default <hero>-skin) with a mod.toml whose [target] is the "
+            "hero's real model and skeleton, an addon folder at the game's paths, a package and a README. Never over a mod.",
+     schema({"hero": {"type": "string"}, "dir": {"type": "string", "description": "The folder the mod folder goes in (default: the server's)."},
+             "slug": {"type": "string"}, "name": {"type": "string"}, "author": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["hero"]), t_new),
+    ("footprint", "Everything a hero is made of, from the game's own data (schema magician.footprint/1). The first run on a build "
+                  "decompiles, about 30 s.",
+     schema({"hero": {"type": "string"}, "list": {"type": "boolean", "description": "Every file, not only the counts."},
+             "timeout": TIMEOUT_PROP}, ["hero"]), t_footprint),
+    ("pack", "Pack folders laid out at the game's paths, and paks, into one VPK, then lint it. A path two sources hold with "
+             "different bytes is refused. `only` keeps the files it names and what they reference. Returns the report as text; ok when lint passed.",
+     schema({"sources": dict(STRINGS_PROP, description="Folders and paks."), "out": {"type": "string", "description": "Output pakNN_dir.vpk path."},
+             "only": dict(STRINGS_PROP, description="A path in the sources, or a folder ending in /."),
+             "allow": dict(STRINGS_PROP, description="magician.allow files."), "deep": {"type": "boolean"}, "policy": POLICY_PROP,
+             "max_chars": COUNT_PROP, "timeout": TIMEOUT_PROP}, ["sources", "out"]), t_pack),
+    ("unpack", "Every file of a pak (or those under `prefix`) into a new or empty folder, at its paths. A file whose bytes are not the "
+               "ones the pak was made with is left out and named.",
+     schema({"vpk": VPK_PROP, "out": {"type": "string"}, "prefix": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["vpk", "out"]), t_unpack),
+    ("scan", "Parse every compiled resource in a pak: parse failures, damaged files, and references found neither in the paks given "
+             "nor in the game (schema magician.scan/1).",
+     schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "with": dict(STRINGS_PROP, description="More paks to look in."),
+             "timeout": TIMEOUT_PROP}, ["vpk"]), t_scan),
+    ("kv", "Every scalar under a key containing `key`, across the compiled files under `prefix`, as text: what values Valve or a mod uses.",
+     schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "key": {"type": "string"}, "block": {"type": "string", "description": "4-letter block tag."},
+             "max_chars": COUNT_PROP, "timeout": TIMEOUT_PROP}, ["vpk", "prefix", "key"]), t_kv),
+    ("textures", "A pak's texture formats and the sizes that are not a power of two, per top folder (schema magician.textures/1).",
+     schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "list": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, ["vpk"]), t_textures),
+    ("rubric", "The grading criteria, their groups and weights, the lines that name a group, and the fair-play classes of the policy in "
+               "force (schema magician.rubric/1).",
+     schema({"policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, []), t_rubric),
 ]
 TOOL_FUNCS = {name: fn for name, _d, _s, fn in TOOLS}
+SCHEMAS = {name: s for name, _d, s, _f in TOOLS}
+JSON_TYPES = {"string": lambda v: isinstance(v, str), "boolean": lambda v: isinstance(v, bool), "array": lambda v: isinstance(v, list),
+              "integer": lambda v: isinstance(v, int) and not isinstance(v, bool)}
+
+
+def misfit(v, prop):
+    """What is wrong with a value for one property of a tool's schema, or None."""
+    kinds = prop["type"] if isinstance(prop["type"], list) else [prop["type"]]
+    if not any(JSON_TYPES[k](v) for k in kinds):
+        return "must be %s, got %s" % (" or ".join(("an " if k[0] in "aeiou" else "a ") + k for k in kinds), json.dumps(v)[:80])
+    if "enum" in prop and v not in prop["enum"]:
+        return "must be one of %s, got %s" % (", ".join(prop["enum"]), json.dumps(v)[:80])
+    if "minimum" in prop and v < prop["minimum"]:
+        return "must be %d or more, got %s" % (prop["minimum"], v)
+    if isinstance(v, list):
+        return next(("item %d %s" % (i + 1, w) for i, w in enumerate(misfit(x, prop["items"]) for x in v) if w), None)
+    return None
+
+
+def check_arguments(name, args):
+    """Hold a call to the schema its tool gives: a misspelt argument was dropped in silence, and the answer read as if it
+    had been obeyed. An argument given as null is one not given; `timeout` has a check of its own."""
+    props = SCHEMAS[name]["properties"]
+    for k in args:
+        if k not in props:
+            raise ToolError("%s takes no argument %r (it takes %s)" % (name, k, ", ".join(sorted(props))))
+        why = misfit(args[k], props[k]) if k != "timeout" and args[k] is not None else None
+        if why:
+            raise ToolError("%s %s" % (k, why))
+    return {k: v for k, v in args.items() if v is not None}
 
 
 def tool_list():
@@ -860,7 +1005,7 @@ def call_tool(name, args):
     if not isinstance(args, dict):
         args = {}
     try:
-        data = fn(args)
+        data = fn(check_arguments(name, args))
         return {"content": [{"type": "text", "text": json.dumps(data, indent=2)}], "structuredContent": data, "isError": False}
     except ToolError as e:
         data = {"ok": False, "error": str(e)}

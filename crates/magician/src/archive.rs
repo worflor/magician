@@ -128,11 +128,7 @@ fn one_of_each(names: &[String]) -> Result<(), String> {
 /// The file name a member is written under: its last component, when that is one plain name on every system.
 pub(crate) fn plain_name(member: &str) -> Result<&str, String> {
     let name = base(member);
-    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ["COM", "LPT"].iter().any(|d| stem.strip_prefix(d).is_some_and(|n| n.chars().count() == 1 && "0123456789\u{b9}\u{b2}\u{b3}".contains(n)));
-    let plain = !matches!(name, "" | "." | "..") && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c.is_control() || ":<>\"|?*".contains(c));
-    match plain && !device {
+    match vpk::plain_part(name) {
         true => Ok(name),
         false => Err(format!("{member:?} is no plain file name (a drive or stream colon, a device's name, a trailing dot or space), so nothing is taken out")),
     }

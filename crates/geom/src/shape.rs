@@ -15,7 +15,6 @@
 //! sweep, so the cap is lower and a skipped shell says so).
 
 use crate::v3::{self, V3};
-use std::collections::HashMap;
 
 pub const SYMMETRY_PROBES: usize = 2048;
 pub const SPECTRUM_VERT_CAP: usize = 200;
@@ -31,50 +30,39 @@ pub struct Symmetry {
     pub sampled: bool,
 }
 
-struct Grid {
-    cell: f64,
-    map: HashMap<(i64, i64, i64), Vec<u32>>,
+/// The points as a k-d tree laid out in the slice itself: the middle element splits on `axis`, the halves on the
+/// next. A query costs about the tree's depth however the points are spread.
+fn kd_build(pts: &mut [V3], axis: usize) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mid = pts.len() / 2;
+    pts.select_nth_unstable_by(mid, |a, b| a[axis].total_cmp(&b[axis]));
+    let (lo, hi) = pts.split_at_mut(mid);
+    kd_build(lo, (axis + 1) % 3);
+    kd_build(&mut hi[1..], (axis + 1) % 3);
 }
 
-impl Grid {
-    fn new(pts: &[V3], cell: f64) -> Grid {
-        let mut map: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-        for (i, p) in pts.iter().enumerate() {
-            map.entry(Self::k(p, cell)).or_default().push(i as u32);
-        }
-        Grid { cell, map }
+/// The distance from `q` to the nearest point of a tree `kd_build` laid out, if nearer than `best`.
+fn kd_nearest(pts: &[V3], axis: usize, q: V3, best: &mut f64) {
+    if pts.is_empty() {
+        return;
     }
-    fn k(p: &V3, cell: f64) -> (i64, i64, i64) {
-        ((p[0] / cell).floor() as i64, (p[1] / cell).floor() as i64, (p[2] / cell).floor() as i64)
-    }
-    /// Nearest point, searching rings outward until a ring cannot improve.
-    fn nearest(&self, pts: &[V3], q: V3) -> f64 {
-        let c = Self::k(&q, self.cell);
-        let mut best = f64::INFINITY;
-        for r in 0..64i64 {
-            if (r - 1) as f64 * self.cell > best {
-                break;
-            }
-            for dx in -r..=r {
-                for dy in -r..=r {
-                    for dz in -r..=r {
-                        if dx.abs().max(dy.abs()).max(dz.abs()) != r {
-                            continue;
-                        }
-                        if let Some(v) = self.map.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) {
-                            for &i in v {
-                                best = best.min(v3::dist(pts[i as usize], q));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        best
+    let mid = pts.len() / 2;
+    *best = best.min(v3::dist(pts[mid], q));
+    let delta = q[axis] - pts[mid][axis];
+    let (lo, hi) = (&pts[..mid], &pts[mid + 1..]);
+    let (near, far) = if delta < 0.0 { (lo, hi) } else { (hi, lo) };
+    kd_nearest(near, (axis + 1) % 3, q, best);
+    if delta.abs() < *best {
+        kd_nearest(far, (axis + 1) % 3, q, best);
     }
 }
 
+/// The symmetry of the points that are numbers (`v3::sane`), or None for fewer than four of them.
 pub fn symmetry(pts: &[V3]) -> Option<Symmetry> {
+    let pts: Vec<V3> = pts.iter().copied().filter(|p| v3::sane(*p)).collect();
+    let pts = &pts[..];
     let n = pts.len();
     if n < 4 {
         return None;
@@ -82,9 +70,11 @@ pub fn symmetry(pts: &[V3]) -> Option<Symmetry> {
     let stride = (n / SYMMETRY_PROBES).max(1);
     let mut bb = v3::Aabb::empty();
     pts.iter().for_each(|p| bb.grow(*p));
-    let diag = v3::len(bb.size()).max(1e-9);
-    let cell = (diag / (n as f64).cbrt()).max(diag * 1e-4);
-    let grid = Grid::new(pts, cell);
+    // one of each point in the tree: a crowd of coincident ones would all have to be looked at
+    let mut tree = pts.to_vec();
+    tree.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    tree.dedup();
+    kd_build(&mut tree, 0);
     // principal axes of the sampled covariance
     let mut mean = [0.0; 3];
     let mut m = 0.0;
@@ -118,7 +108,8 @@ pub fn symmetry(pts: &[V3]) -> Option<Symmetry> {
         for (i, p) in pts.iter().enumerate().step_by(stride) {
             let off = 2.0 * (proj[i] - mid);
             let q = v3::sub(*p, v3::scale(nrm, off));
-            let d = grid.nearest(pts, q);
+            let mut d = f64::INFINITY;
+            kd_nearest(&tree, 0, q, &mut d);
             if d.is_finite() {
                 tot += d;
                 worst = worst.max(d);
@@ -148,6 +139,9 @@ pub fn spectrum(n: usize, edges: &[(u32, u32)]) -> Result<Vec<f64>, String> {
     let mut l = vec![vec![0.0f64; n]; n];
     for &(a, b) in edges {
         let (a, b) = (a as usize, b as usize);
+        if a >= n || b >= n {
+            return Err(format!("an edge names vertex {} of {n}", a.max(b)));
+        }
         if a != b && l[a][b] == 0.0 {
             l[a][b] = -1.0;
             l[b][a] = -1.0;

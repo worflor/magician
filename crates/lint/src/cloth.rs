@@ -218,7 +218,7 @@ fn median(mut a: Vec<f64>) -> f64 {
     if a.is_empty() {
         return 0.0;
     }
-    a.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    a.sort_by(|x, y| x.total_cmp(y));
     a[a.len() / 2]
 }
 
@@ -298,7 +298,7 @@ fn same_numbers(a: &Verdict, b: &Verdict) -> bool {
     }
     let mut pa = a.params.clone();
     let mut pb = b.params.clone();
-    let key = |x: &[f64; 4], y: &[f64; 4]| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal);
+    let key = |x: &[f64; 4], y: &[f64; 4]| x.iter().zip(y).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
     pa.sort_by(key);
     pb.sort_by(key);
     pa.iter().zip(&pb).all(|(x, y)| x.iter().zip(y).all(|(p, q)| (p - q).abs() <= 1e-3 * q.abs().max(1e-3)))

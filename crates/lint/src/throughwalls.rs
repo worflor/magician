@@ -93,7 +93,7 @@ pub fn system(v: &Value) -> Vec<String> {
     if on(v, "m_bScreenSpaceEffect") {
         out.push("m_bScreenSpaceEffect: laid over the finished picture".to_string());
     }
-    for r in v.get("m_Renderers").map(Value::as_array).unwrap_or(&[]).iter().filter(|r| !on(r, "m_bDisableOperator")) {
+    for r in crate::deep::in_game(v, "m_Renderers") {
         let class = r.get("_class").and_then(Value::as_str).unwrap_or("a renderer").trim_start_matches("C_OP_");
         if on(r, "m_bDisableZBuffering") {
             out.push(format!("{class} has m_bDisableZBuffering: drawn over whatever is in front of it"));
@@ -111,7 +111,7 @@ pub fn drawn_over(r: &Value) -> bool {
 
 /// The largest depth bias of a system's renderers, either way.
 pub fn bias(v: &Value) -> f64 {
-    v.get("m_Renderers").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|r| crate::deep::float_input(r.get("m_flDepthBias"))).map(f64::abs).fold(0.0, f64::max)
+    crate::deep::in_game(v, "m_Renderers").filter_map(|r| crate::deep::float_input(r.get("m_flDepthBias"))).map(f64::abs).fold(0.0, f64::max)
 }
 
 /// A system drawn in the first-person weapon's layer, over the world. Three of Valve's are (6965); this game is played

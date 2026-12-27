@@ -8,6 +8,7 @@ import base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile, unittes
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
+import bundle  # noqa: E402
 import scene_install  # noqa: E402  (its VPK writer makes the test paks)
 
 sys.path.insert(0, os.path.join(TOOLS, "..", "ingame"))
@@ -287,6 +288,32 @@ class Bundle(unittest.TestCase):
              "ai": {"art": "mostly", "models": "partly", "page": "helped", "tools": ["claude"]}}
         d.update(over)
         return self.spec(divine=d)
+
+    def test_a_pak_that_does_not_read_is_named_and_nothing_is_built(self):
+        s = self.spec()
+        for body in (b"", b"not a pak at all, only text"):
+            with open(self.pak, "wb") as f:
+                f.write(body)
+            r = self.run_bundle(s)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("pak10_dir.vpk", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertFalse(os.path.exists(self.out))
+
+    def test_the_line_new_leaves_to_be_filled_in_never_ships(self):
+        s = self.spec()
+        with open(os.path.join(self.spec_dir, "README.md"), "w", encoding="utf-8") as f:
+            f.write("# Test\n\nA hero skin for Lash. (Say what it is, in a few plain sentences.)\n")
+        r = self.run_bundle(s)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("left to be filled in", r.stderr)
+        with open(os.path.join(TOOLS, "..", "crates", "magician", "src", "newcmd.rs"), encoding="utf-8") as f:
+            self.assertIn(bundle.TEMPLATE_LINE, f.read(), "the template's own words")
+
+    def test_only_an_error_nobody_accepted_stops_a_bundle(self):
+        find = lambda sev, allowed: {"code": "M020", "path": "a.vmat_c", "message": "damaged", "severity": sev, "allowed": allowed}
+        self.assertEqual(bundle.lint_errors({"findings": [find("warn", False), find("error", True)]}), [])
+        self.assertEqual(bundle.lint_errors({"findings": [find("error", False)]}), ["M020 a.vmat_c: damaged"])
 
     def test_the_divine_kit_names_the_release_zip_and_makes_none_of_its_own(self):
         from PIL import Image

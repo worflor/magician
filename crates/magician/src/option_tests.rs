@@ -13,7 +13,7 @@ fn words(line: &str) -> Vec<String> {
 /// The checks `main` runs before anything else, on one command line.
 fn check(line: &str) -> Result<(), String> {
     let args = cli::command_first(&words(line), SHARED);
-    cli::check_options(&args, &spec()).and_then(|()| cli::check_values(&args, SWITCHES, &USAGE))
+    cli::check_options(&args, &spec()).and_then(|()| cli::check_values(&args, SWITCHES, &USAGE)).and_then(|()| check_count(&args))
 }
 
 /// Every call the toolkit's tools make of the binary, and the ones Magician makes of itself, as written there (a

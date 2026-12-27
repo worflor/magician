@@ -41,9 +41,9 @@ pub fn source_of(out: &str, all: &HashSet<String>) -> Option<String> {
             // the hash is printed without leading zeros: 8 hex digits mostly, sometimes 7 (`cannon_wrap_color_png_3dc6515`)
             let hashed = parts.last().is_some_and(|h| (5..=8).contains(&h.len()) && h.chars().all(|c| c.is_ascii_hexdigit()));
             let body = if hashed { &parts[..parts.len() - 1] } else { &parts[..] };
-            if let Some(i) = body.iter().position(|p| *p == "vmat") {
-                let vmat = format!("{dir}{}.vmat", body[..i].join("_"));
-                return Some(vmat).filter(|p| has(p));
+            // the material's own name, or the image's, may have a "vmat" in it: every place it could end is asked for
+            if let Some(vmat) = (1..body.len()).filter(|&i| body[i] == "vmat").map(|i| format!("{dir}{}.vmat", body[..i].join("_"))).find(|p| has(p)) {
+                return Some(vmat);
             }
             if body.len() >= 2 {
                 let e = body[body.len() - 1];
@@ -103,6 +103,11 @@ mod tests {
         assert!(source_of("models/x/clips/gone.vnmclip+non_additive.vnmclip_c", &all).is_none());
         assert!(generated_by("models/x/x/main_model_vmorf.vtex_c", "models/x/x.vmdl_c"));
         assert!(!generated_by("models/x/x/main_model_vmorf.vtex_c", "particles/x.vpcf_c"));
+        // a name with a "vmat" of its own in it: the material's, and an image's
+        let named: HashSet<String> = ["materials/hero/my_vmat_hero.vmat".to_string(), "materials/hero/my_vmat_test_color.png".to_string()].into_iter().collect();
+        assert_eq!(source_of("materials/hero/my_vmat_hero_vmat_g_tcolor_12345678.vtex_c", &named).as_deref(), Some("materials/hero/my_vmat_hero.vmat"));
+        assert_eq!(source_of("materials/hero/my_vmat_test_color_png_12345678.vtex_c", &named).as_deref(), Some("materials/hero/my_vmat_test_color.png"));
+        assert_eq!(source_of("materials/hero/my_vmat_gone_vmat_g_tcolor_12345678.vtex_c", &named), None);
         // a hash printed without its leading zero (a skin's cannon_wrap)
         let t: HashSet<String> = ["materials/example/fx/cannon_wrap_color.png".to_string()].into_iter().collect();
         assert!(source_of("materials/example/fx/cannon_wrap_color_png_3dc6515.vtex_c", &t).is_some());

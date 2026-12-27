@@ -120,7 +120,7 @@ fn sound_words(v: &Value, data: &[u8]) -> String {
     let (dur, peak) = lint::deep::vsnd_measure(v);
     let mut out = Vec::new();
     out.extend(dur.map(|d| format!("{d:.2} s")));
-    out.extend(peak.map(|p| format!("peak {:.1} dB", 20.0 * p.log10())));
+    out.extend(peak.map(|p| if p > 0.0 { format!("peak {:.1} dB", 20.0 * p.log10()) } else { "peak silent".to_string() }));
     out.extend(lint::deep::vsnd_format(v).map(|(rate, ch, _)| format!("{rate} Hz, {ch} channel(s)")));
     out.push(match heard(data) {
         Ok(h) if h.peak <= resource::sound::SILENCE => format!("{:.2} s of samples, silent", h.seconds),

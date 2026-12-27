@@ -430,7 +430,7 @@ impl Cue {
 /// Functions that run only after the game has ended the effect say nothing of what it looks like while it plays, and
 /// one kept for the editor never runs in the game.
 pub(crate) fn runs(op: &Value) -> bool {
-    op.get("m_nOpEndCapState").and_then(Value::as_str) != Some("PARTICLE_ENDCAP_ENDCAP_ON") && op.get("m_nToolsState").and_then(Value::as_str) != Some("PARTICLE_TOOLS_STATE_TOOLS_ONLY") && op.get("m_bDisableOperator").and_then(Value::as_bool) != Some(true)
+    op.get("m_nOpEndCapState").and_then(Value::as_str) != Some("PARTICLE_ENDCAP_ENDCAP_ON") && !crate::deep::never_runs(op)
 }
 
 fn list<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
@@ -1242,6 +1242,11 @@ fn renderer(path: &str, r: &Value, files: &Files, s: &Seen, sized_by: &BTreeSet<
             away += radius * aside("m_flCenterXOffset").hypot(aside("m_flCenterYOffset"));
             let clamp = |k: &str| num(r.get(k), f64::INFINITY, false).peak;
             screen = clamp("m_flMaxSize").min(clamp("m_flEndFadeSize").max(clamp("m_flStartFadeSize")));
+            // it fades out between two sizes on screen. One of Valve's 3776 that fade states a single end (6965), and what
+            // the game takes for the other has not been seen
+            if let (Some(one), None) | (None, Some(one)) = (r.get("m_flStartFadeSize"), r.get("m_flEndFadeSize")) {
+                unsure.insert(format!("from what size on screen it fades out (one end of the fade is not stated{})", mark(one)));
+            }
             if r.get("m_bRefract").and_then(Value::as_bool) == Some(true) {
                 let how = ["m_flRefractAmount", "m_nRefractBlurRadius", "m_nRefractBlurType", "m_bRefractSolid"].iter().filter_map(|k| Some((k.to_string(), r.get(k)?.clone()))).collect();
                 unsure.insert(format!("how solid it is (it bends what is behind it{})", mark(&Value::Object(how))));

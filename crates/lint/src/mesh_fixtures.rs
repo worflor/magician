@@ -1813,3 +1813,20 @@ fn m062_a_helper_bone_lost_in_a_whole_lint_is_a_warning() {
     let f = run_against_anim(&rigged(&lose(&rig_bones(), &["rag"]), &[("ponytail", [-6.0, 0.0, 60.0]), ("strap", [0.0, 10.0, 30.0])]), &valve, &[]);
     assert!(m062(&f).iter().any(|x| x.severity == Severity::Error && x.message.starts_with("bone 'rag' missing, and this model itself")), "{f:#?}");
 }
+
+#[test]
+fn a_vertex_as_far_out_as_a_number_goes_is_measured() {
+    // the cells a mesh is searched by are whole numbers: one past the largest of them stopped the program
+    for far in [1.0e7f32, 1.0e20, f32::MAX] {
+        for sign in [1.0, -1.0] {
+            let mut p = boxd([10.0, -3.0, 20.0], [12.0, 3.0, 30.0], CLOTH, 1);
+            p.tris.truncate(9);
+            p.positions[4] = [far * sign; 3];
+            p.positions[8] = [-far * sign; 3];
+            let mut q = boxd([14.0, -3.0, 20.0], [16.0, 3.0, 30.0], CLOTH, 1);
+            q.tris.truncate(7);
+            q.positions[4] = [far * sign; 3];
+            run_ours(&with(vec![p, q]));
+        }
+    }
+}

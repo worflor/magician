@@ -105,7 +105,7 @@ pub fn cone(axis: V3) -> Vec<V3> {
 pub fn sees_void(bvh: &Bvh, p: V3, d: V3, two_sided: &[bool], visible: &[bool], hits: &mut Vec<Hit>) -> (bool, bool) {
     let back = v3::scale(d, -1.0);
     bvh.ray_all(p, back, 1e-3, 1e4, hits);
-    let first = hits.iter().filter(|x| x.facing > 0.0 || two_sided[x.tri as usize]).min_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal)).copied();
+    let first = hits.iter().filter(|x| x.facing > 0.0 || two_sided[x.tri as usize]).min_by(|a, b| a.t.total_cmp(&b.t)).copied();
     match first {
         None => (true, true),
         Some(x) => (x.t > VOID_DEPTH && !visible[x.tri as usize], false),
@@ -136,7 +136,9 @@ pub fn holes(c: &Census, bvh: &Bvh) -> Vec<Hole> {
         }
         let (p, q) = (c.topo.pos[e.a as usize], c.topo.pos[e.b as usize]);
         let (lo, hi) = (cell([p[0].min(q[0]), p[1].min(q[1]), p[2].min(q[2])]), cell([p[0].max(q[0]), p[1].max(q[1]), p[2].max(q[2])]));
-        if (hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1) * (hi.2 - lo.2 + 1) > 4096 {
+        // counted as floats: a vertex may be as far out as a float goes, and the cells between two of them past an integer
+        let across = |a: i64, b: i64| b as f64 - a as f64 + 1.0;
+        if across(lo.0, hi.0) * across(lo.1, hi.1) * across(lo.2, hi.2) > 4096.0 {
             continue; // a degenerate span: no garment edge is 30 units long
         }
         for x in lo.0..=hi.0 {
@@ -155,7 +157,7 @@ pub fn holes(c: &Census, bvh: &Bvh) -> Vec<Hole> {
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    for (a, b, s) in rim.get(&(k.0 + dx, k.1 + dy, k.2 + dz)).map(Vec::as_slice).unwrap_or(&[]) {
+                    for (a, b, s) in rim.get(&(k.0.saturating_add(dx), k.1.saturating_add(dy), k.2.saturating_add(dz))).map(Vec::as_slice).unwrap_or(&[]) {
                         let ab = v3::sub(*b, *a);
                         let l2 = v3::dot(ab, ab);
                         let u = if l2 > 0.0 { (v3::dot(v3::sub(p, *a), ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
@@ -214,7 +216,7 @@ pub fn holes(c: &Census, bvh: &Bvh) -> Vec<Hole> {
                     (v3::centroid(a, b, cc), v3::tri_area(a, b, cc))
                 })
                 .collect();
-            samples.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(std::cmp::Ordering::Equal));
+            samples.sort_by(|x, y| y.1.total_cmp(&x.1));
             samples.truncate(48);
             let mut worst = 0usize;
             for d in cone(n) {
@@ -257,12 +259,12 @@ pub fn holes(c: &Census, bvh: &Bvh) -> Vec<Hole> {
                 }
             }
         }
-        h.bone = bone_w.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(a.0))).and_then(|(j, _)| c.model.skeleton.names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
+        h.bone = bone_w.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).and_then(|(j, _)| c.model.skeleton.names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
         h.side = side_of(n);
         Some(h)
     });
     let mut out: Vec<Hole> = found.into_iter().flatten().collect();
-    out.sort_by(|a, b| b.void_exposed.cmp(&a.void_exposed).then(b.unbacked.cmp(&a.unbacked)).then(b.area.partial_cmp(&a.area).unwrap_or(std::cmp::Ordering::Equal)));
+    out.sort_by(|a, b| b.void_exposed.cmp(&a.void_exposed).then(b.unbacked.cmp(&a.unbacked)).then(b.area.total_cmp(&a.area)));
     out
 }
 
@@ -302,7 +304,7 @@ fn cut_edge_probe(
         if v3::len(s) == 0.0 {
             continue;
         }
-        let third = *ft.iter().max_by(|x, y| (v3::dist(**x, a) + v3::dist(**x, b)).partial_cmp(&(v3::dist(**y, a) + v3::dist(**y, b))).unwrap_or(std::cmp::Ordering::Equal)).unwrap();
+        let third = *ft.iter().max_by(|x, y| (v3::dist(**x, a) + v3::dist(**x, b)).total_cmp(&(v3::dist(**y, a) + v3::dist(**y, b)))).unwrap();
         let mut m = v3::norm(v3::cross(v3::sub(b, a), s));
         if v3::dot(m, v3::sub(third, a)) > 0.0 {
             m = v3::scale(m, -1.0);

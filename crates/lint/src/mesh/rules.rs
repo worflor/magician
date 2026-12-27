@@ -154,7 +154,7 @@ pub const MIP_TEXELS_PER_PIXEL: f64 = 2.0;
 
 /// Area-weighted percentile of (value, weight) samples.
 pub fn weighted_pct(s: &mut [(f64, f64)], q: f64) -> f64 {
-    s.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    s.sort_by(|a, b| a.0.total_cmp(&b.0));
     let total: f64 = s.iter().map(|x| x.1).sum();
     let mut acc = 0.0;
     for (v, w) in s.iter() {
@@ -207,7 +207,7 @@ pub fn model_size(o: &Census) -> f64 {
 /// M109's sites: visible folds of a shell through itself over 1 unit long that are not Valve's own, longest first.
 pub fn folds<'a>(o: &'a Census, valve: Option<&Census>) -> Vec<&'a super::census::Cross> {
     let mut v: Vec<_> = o.crosses.iter().filter(|c| c.a == c.b && c.visible_pairs > 0 && c.length > 1.0 && !valve_own(o, valve, c.a) && !valve_cross(o, valve, c)).collect();
-    v.sort_by(|a, b| b.length.partial_cmp(&a.length).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(|a, b| b.length.total_cmp(&a.length));
     v
 }
 
@@ -220,7 +220,7 @@ pub fn crossings<'a>(o: &'a Census, valve: Option<&Census>) -> Vec<&'a super::ce
         .filter(|c| c.a != c.b && c.visible_pairs > 0 && c.length > 1.0 && c.depth_a_in_b.max(c.depth_b_in_a) > CROSS_DEPTH)
         .filter(|c| !(valve_cross(o, valve, c) || valve_own(o, valve, c.a) && valve_own(o, valve, c.b)))
         .collect();
-    v.sort_by(|a, b| b.length.partial_cmp(&a.length).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(|a, b| b.length.total_cmp(&a.length));
     v
 }
 
@@ -512,7 +512,7 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
         }
         let total: f64 = o.shells.iter().map(|s| s.area).sum();
         let mut floats: Vec<usize> = (0..vs(o)).filter(|&i| !grounded[i] && o.contacts[i].gap > FLOAT_GAP && o.shells[i].area >= FLOAT_MIN_AREA && o.shells[i].area < 0.05 * total && !own(i)).collect();
-        floats.sort_by(|&a, &b| o.contacts[b].gap.partial_cmp(&o.contacts[a].gap).unwrap_or(std::cmp::Ordering::Equal));
+        floats.sort_by(|&a, &b| o.contacts[b].gap.total_cmp(&o.contacts[a].gap));
         for &i in floats.iter().take(10) {
             let k = &o.contacts[i];
             out.push((
@@ -544,7 +544,7 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
                 })
             })
             .collect();
-        drift.sort_by(|&a, &b| (o.contacts[b].skin_mismatch * o.shells[b].area).partial_cmp(&(o.contacts[a].skin_mismatch * o.shells[a].area)).unwrap_or(std::cmp::Ordering::Equal));
+        drift.sort_by(|&a, &b| (o.contacts[b].skin_mismatch * o.shells[b].area).total_cmp(&(o.contacts[a].skin_mismatch * o.shells[a].area)));
         for &i in drift.iter().take(10) {
             let k = &o.contacts[i];
             let sub = k.substrate.unwrap();
@@ -696,7 +696,7 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
                 let outside: f64 = per.iter().map(|x| x.2 + x.3).sum::<f64>() / total;
                 let list = |pick: &dyn Fn(&(String, f64, f64, f64)) -> f64| -> String {
                     let mut p: Vec<&(String, f64, f64, f64)> = per.iter().filter(|x| pick(x) > 0.0).collect();
-                    p.sort_by(|a, b| pick(b).partial_cmp(&pick(a)).unwrap_or(std::cmp::Ordering::Equal));
+                    p.sort_by(|a, b| pick(b).total_cmp(&pick(a)));
                     p.iter().take(4).map(|x| format!("{} {:.0}%", x.0.rsplit('/').next().unwrap_or(&x.0), 100.0 * pick(x) / x.1)).collect::<Vec<_>>().join(", ")
                 };
                 if outside > ALBEDO_OUTSIDE {

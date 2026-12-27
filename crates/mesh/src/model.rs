@@ -262,7 +262,13 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
         m.notes.push("no model DATA block: no skeleton, LOD masks or material groups".into());
     }
 
-    for em in ctrl.get("embedded_meshes").map(Value::as_array).unwrap_or(&[]) {
+    // meshes may name the same blocks, so what is decoded is bounded for the model, not only for each buffer
+    let mut budget = meshopt::MAX_DECODED;
+    let embedded = ctrl.get("embedded_meshes").map(Value::as_array).unwrap_or(&[]);
+    if embedded.len() > MAX_MESHES {
+        return Err(format!("{} meshes, more than the {MAX_MESHES} a model is read with", embedded.len()));
+    }
+    for em in embedded {
         // a model compiled years ago spells its keys the old way and keeps its buffers together in one block
         let old = em.get("vbib_block").is_some();
         let name = text(em, if old { "name" } else { "m_Name" });
@@ -285,7 +291,7 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
         if old {
             let block = int(em, "vbib_block").max(0) as usize;
             let raw = r.blocks.get(block).map(|b| resource::block_bytes(data, b)).unwrap_or(&[]);
-            match vbib(raw, block) {
+            match vbib(raw, block, &mut budget) {
                 Some((v, i)) => (mesh.vbs, mesh.ibs) = (v, i),
                 None => m.notes.push(format!("{name}: its buffers (block {block}) can't be read")),
             }
@@ -308,7 +314,9 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                 })
                 .collect();
             let raw = r.blocks.get(block).map(|b| resource::block_bytes(data, b)).unwrap_or(&[]);
-            let decoded = if vb.get("m_bCompressedZSTD").and_then(Value::as_bool).unwrap_or(false) {
+            let decoded = if !afford(&mut budget, count.saturating_mul(stride)) {
+                Err(format!("the buffer needs {count} x {stride} bytes, past what one model's buffers may decode to"))
+            } else if vb.get("m_bCompressedZSTD").and_then(Value::as_bool).unwrap_or(false) {
                 Err("zstd-compressed stream (not decoded)".to_string())
             } else if vb.get("m_bMeshoptCompressed").and_then(Value::as_bool).unwrap_or(false) {
                 meshopt::decode_vertex_buffer(count, stride, raw)
@@ -327,7 +335,9 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
             let count = int(ib, "m_nElementCount").max(0) as usize;
             let size = int(ib, "m_nElementSizeInBytes").max(0) as usize;
             let raw = r.blocks.get(block).map(|b| resource::block_bytes(data, b)).unwrap_or(&[]);
-            let decoded = if ib.get("m_bMeshoptCompressed").and_then(Value::as_bool).unwrap_or(false) {
+            let decoded = if !afford(&mut budget, count.saturating_mul(4)) {
+                Err(format!("{count} indices is past what one model's buffers may decode to"))
+            } else if ib.get("m_bMeshoptCompressed").and_then(Value::as_bool).unwrap_or(false) {
                 if ib.get("m_bMeshoptIndexSequence").and_then(Value::as_bool).unwrap_or(false) {
                     meshopt::decode_index_sequence(count, raw)
                 } else {
@@ -409,10 +419,18 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
     Ok(m)
 }
 
+/// The most embedded meshes a model is read with.
+const MAX_MESHES: usize = 4096;
+
+/// Take `bytes` out of what is left to decode, if that much is left.
+fn afford(budget: &mut usize, bytes: usize) -> bool {
+    budget.checked_sub(bytes).map(|left| *budget = left).is_some()
+}
+
 /// The buffers of an old model's one VBIB block. Two lists, vertex then index, each an offset from its own field and a
 /// count; a buffer is its element count and size, its attributes and its bytes, both again by offset from their own
 /// field, packed by meshopt when they are shorter than count x size. `None` when a list or a buffer runs past the end.
-pub(crate) fn vbib(b: &[u8], block: usize) -> Option<(Vec<VertexBuffer>, Vec<IndexBuffer>)> {
+pub(crate) fn vbib(b: &[u8], block: usize, budget: &mut usize) -> Option<(Vec<VertexBuffer>, Vec<IndexBuffer>)> {
     const BUFFER: usize = 24;
     const ATTRIBUTE: usize = 56;
     let u = |at: usize| Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize);
@@ -441,12 +459,18 @@ pub(crate) fn vbib(b: &[u8], block: usize) -> Option<(Vec<VertexBuffer>, Vec<Ind
             })
             .collect::<Option<Vec<_>>>()?;
         let whole = count.checked_mul(stride)?;
+        if !afford(budget, whole) {
+            return None;
+        }
         let data = if raw.len() == whole { Ok(raw.to_vec()) } else { meshopt::decode_vertex_buffer(count, stride, raw) };
         vbs.push(VertexBuffer { block, count, stride, attrs, data, encoded_bytes: raw.len() });
     }
     let mut ibs = Vec::new();
     for n in 0..inn {
         let (count, size, raw) = bytes(item(8, n, BUFFER)?)?;
+        if !afford(budget, count.checked_mul(4)?) {
+            return None;
+        }
         let data = match size {
             2 if raw.len() == count.checked_mul(2)? => Ok(raw.as_chunks::<2>().0.iter().map(|c| u32::from(u16::from_le_bytes(*c))).collect()),
             4 if raw.len() == count.checked_mul(4)? => Ok(raw.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()),
@@ -506,35 +530,41 @@ impl Model {
     /// Every draw call of the default body-group choice's meshes whose LOD mask has bit `lod`, as surfaces. Errors
     /// are per draw and carried in `notes` of the returned tuple.
     pub fn surfaces(&self, lod: u32) -> (Vec<Surface>, Vec<String>) {
-        let mut out = Vec::new();
-        let mut notes = Vec::new();
-        let model_index = |name: &str| self.skeleton.index(name);
-        for mesh in &self.meshes {
-            if mesh.lod_mask & (1u64 << lod) == 0 || !self.drawn_by_default(mesh) {
-                continue;
-            }
-            // Mesh-local bone index -> model bone index.
-            let remap: Vec<u16> = mesh.bones.iter().map(|b| model_index(&b.name).map(|i| i as u16).unwrap_or(u16::MAX)).collect();
-            for (di, d) in mesh.draws.iter().enumerate() {
-                match surface(mesh, di, d, &remap) {
-                    Ok(s) => out.push(s),
-                    Err(e) => notes.push(format!("{} draw {di} ({}): {e}", mesh.name, d.material)),
-                }
-            }
-        }
-        (out, notes)
+        let bit = 1u64.checked_shl(lod).unwrap_or(0);
+        self.gather(|mesh| mesh.lod_mask & bit != 0 && self.drawn_by_default(mesh))
     }
 
     /// Every draw call of every mesh, whatever its LOD or body-group choice: what any choice the game can show puts
     /// on the model's bones. Errors are per draw and carried in `notes` of the returned tuple.
     pub fn every_surface(&self) -> (Vec<Surface>, Vec<String>) {
+        self.gather(|_| true)
+    }
+
+    /// The draw calls of the meshes `wanted`. A model draws each index once; its draw calls are the file's words, and
+    /// the same range named a million times over would fill memory, so reading stops at four times what the index
+    /// buffers hold.
+    fn gather(&self, wanted: impl Fn(&Mesh) -> bool) -> (Vec<Surface>, Vec<String>) {
         let mut out = Vec::new();
         let mut notes = Vec::new();
-        for mesh in &self.meshes {
-            let remap: Vec<u16> = mesh.bones.iter().map(|b| self.skeleton.index(&b.name).map(|i| i as u16).unwrap_or(u16::MAX)).collect();
+        let held: usize = self.meshes.iter().flat_map(|m| &m.ibs).map(|ib| ib.data.as_ref().map_or(0, Vec::len)).sum();
+        let mut left = held.saturating_mul(4);
+        let mut bones: std::collections::HashMap<&str, u16> = std::collections::HashMap::new();
+        for (i, name) in self.skeleton.names.iter().enumerate() {
+            bones.entry(name).or_insert(i as u16);
+        }
+        for mesh in self.meshes.iter().filter(|m| wanted(m)) {
+            // Mesh-local bone index -> model bone index.
+            let remap: Vec<u16> = mesh.bones.iter().map(|b| bones.get(b.name.as_str()).copied().unwrap_or(u16::MAX)).collect();
             for (di, d) in mesh.draws.iter().enumerate() {
+                let Some(rest) = left.checked_sub(d.index_count as usize) else {
+                    notes.push(format!("{} draw {di} ({}): the draw calls name more indices than the model holds four times over; the rest are not read", mesh.name, d.material));
+                    return (out, notes);
+                };
                 match surface(mesh, di, d, &remap) {
-                    Ok(s) => out.push(s),
+                    Ok(s) => {
+                        left = rest;
+                        out.push(s);
+                    }
                     Err(e) => notes.push(format!("{} draw {di} ({}): {e}", mesh.name, d.material)),
                 }
             }
@@ -685,7 +715,7 @@ mod vbib_tests {
         let mut b: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         b.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         b.extend_from_slice(&[0, 0, 1, 0, 0, 0]);
-        let (v, i) = super::vbib(&b, 1).unwrap();
+        let (v, i) = super::vbib(&b, 1, &mut 1000).unwrap();
         assert_eq!((v[0].stride, v[0].data.as_deref()), (4, Ok(&[1u8, 2, 3, 4, 5, 6, 7, 8][..])));
         assert_eq!((i[0].size, i[0].data.as_deref()), (2, Ok(&[0u32, 1, 0][..])));
     }

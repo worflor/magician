@@ -25,11 +25,14 @@ pub fn read(data: &[u8]) -> Result<Snapshot, String> {
         None => Vec::new(),
     };
     let mut out = Snapshot { points, strings: kv.get("string_list").map(Value::strings).unwrap_or_default().into_iter().map(String::from).collect(), ..Default::default() };
+    // each attribute has its own stretch of the data: many that name one stretch would copy it for each
+    let mut left = bytes.len().saturating_mul(2);
     for a in kv.get("attributes").map(Value::as_array).unwrap_or(&[]) {
         let name = a.get("name").and_then(Value::as_str).unwrap_or("").to_string();
         let at = |k: &str| a.get(k).and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as usize;
         let (from, size) = (at("data_offset"), at("data_size"));
         let part = from.checked_add(size).and_then(|end| bytes.get(from..end)).ok_or_else(|| format!("its {name} reaches past the end of its data"))?;
+        left = left.checked_sub(part.len()).ok_or("its attributes lie over one another")?;
         let each = match a.get("type").and_then(Value::as_str) {
             Some("float") => 1,
             Some("float2") => 2,

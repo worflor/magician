@@ -129,7 +129,16 @@ fn packed_at(zip: &[u8], name: &[u8]) -> Option<(usize, usize)> {
     let word = |at: usize| Some(u32::from_le_bytes(zip.get(at..at + 4)?.try_into().ok()?) as usize);
     let (size, head) = (word(at + 20)?, word(at + 42)?);
     let names = word(head + 26)?;
-    Some((head + 30 + (names & 0xFFFF) + (names >> 16), size))
+    let from = head + 30 + (names & 0xFFFF) + (names >> 16);
+    // the list is the release's word: bytes it puts past the zip's end are no place to cut
+    zip.get(from..from.checked_add(size)?).map(|_| (from, size))
+}
+
+/// `s` with its first letter a capital. Only an ASCII one: the paths the game asks for are lowercased that far, and a
+/// name that starts with any other letter is left as it is.
+fn capital(s: &str) -> String {
+    let mut all = s.chars();
+    all.next().map(|c| c.to_ascii_uppercase()).into_iter().chain(all).collect()
 }
 
 /// The release with `pak` in the place of its own.
@@ -457,10 +466,11 @@ pub const BREAKS: &[Break] = &[
             let f = replaced(m, g)?;
             let (dir, name) = f.path.rsplit_once('/')?;
             // the first letter of the file, all of its name, or the folder it is in
+            let stem = name.split('.').next()?;
             let to = match m.pick("capital-letters", &[0, 1, 2]) {
-                0 => format!("{dir}/{}{}", name[..1].to_uppercase(), &name[1..]),
-                1 => format!("{dir}/{}", name.replacen(name.split('.').next()?, &name.split('.').next()?.to_uppercase(), 1)),
-                _ => format!("{}/{name}", dir.rsplit_once('/').map_or(dir.to_uppercase(), |(up, last)| format!("{up}/{}{}", last[..1].to_uppercase(), &last[1..]))),
+                0 => format!("{dir}/{}", capital(name)),
+                1 => format!("{dir}/{}", name.replacen(stem, &stem.to_ascii_uppercase(), 1)),
+                _ => format!("{}/{name}", dir.rsplit_once('/').map_or(dir.to_ascii_uppercase(), |(up, last)| format!("{up}/{}", capital(last)))),
             };
             (to != f.path).then(|| packed(m, format!("Renamed {} to {to}.", f.path), vec![to.clone()], renamed(m, &f.path, &to)))?
         },
@@ -668,7 +678,9 @@ pub const BREAKS: &[Break] = &[
         why: "Half of the download is missing, and nothing here puts it back",
         make: |m, _| {
             let pak = Pak { alone: true, ..in_two(m) };
-            packed(m, format!("Split the pak into its list, {}, and its files, {}. Left the second out.", pak.name, pak.parts()[0].0), vec![pak.parts()[0].0.clone()], pak)
+            // a pak with no files has no second half
+            let part = pak.parts().into_iter().next()?.0;
+            packed(m, format!("Split the pak into its list, {}, and its files, {part}. Left the second out.", pak.name), vec![part], pak)
         },
         ..FINE
     },
@@ -712,7 +724,8 @@ pub const BREAKS: &[Break] = &[
         why: "Install both files, and give both the same new number if you change it",
         make: |m, _| {
             let pak = in_two(m);
-            packed(m, format!("Split the pak into its list, {}, and its files, {}.", pak.name, pak.parts()[0].0), vec![pak.name.clone(), pak.parts()[0].0.clone()], pak)
+            let part = pak.parts().into_iter().next()?.0;
+            packed(m, format!("Split the pak into its list, {}, and its files, {part}.", pak.name), vec![pak.name.clone(), part], pak)
         },
         ..FINE
     },
@@ -958,6 +971,57 @@ mod tests {
     }
 
     const HERO: &str = "models/heroes_wip/hat_v2/hero.vmdl_c";
+
+    struct All;
+    impl Ships for All {
+        fn ships(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    /// A release whose pak holds files at these paths, under this name.
+    fn of(name: &str, paths: &[&str]) -> Mod {
+        let files: Vec<File> = paths.iter().map(|p| File::new(p, resource::synth(&[]))).collect();
+        let members = vec![Member::new("pak20_dir.vpk", Pak::new("pak20_dir.vpk", files.clone()).bytes())];
+        Mod { name: name.into(), sha256: String::new(), zip: Some(crate::zip::bytes(&members)), at: 0, members, pak: "pak20_dir.vpk".into(), files }
+    }
+
+    #[test]
+    fn every_break_makes_its_case_or_declines_whatever_the_paths() {
+        let paths: [&[&str]; 8] = [&[], &["models/é/élan.vmdl_c"], &["é/ü.vmdl_c"], &["models//x.vmdl_c"], &["models/a/"], &["x/.hidden"], &["top.vmdl_c"], &["/"]];
+        // each name picks other variants
+        for n in 0..24 {
+            for p in paths {
+                let m = of(&format!("Mod{n}_1.0.0"), p);
+                for b in BREAKS {
+                    if let Some(made) = (b.make)(&m, &All) {
+                        let _ = (made.download(), b.on(&m, &All), made.comes_out(&m, b));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capital_letters_are_ascii_ones() {
+        // only an ASCII capital is what the game's lowercased paths can't match and M001 names
+        for n in 0..24 {
+            let m = of(&format!("Mod{n}_1.0.0"), &["models/élan/éclair.vmdl_c"]);
+            if let Some(made) = (find("capital-letters").make)(&m, &All) {
+                assert!(made.paths[0].chars().any(|c| c.is_ascii_uppercase()), "{}", made.changed);
+            }
+        }
+    }
+
+    #[test]
+    fn a_zip_whose_list_lies_about_a_size_is_not_cut() {
+        let mut m = sample();
+        let zip = m.zip.as_mut().unwrap();
+        let name = m.members[m.at].name.clone();
+        let entry = (0..zip.len() - 46 - name.len()).rev().find(|&i| zip[i..].starts_with(&0x0201_4b50u32.to_le_bytes()) && zip[i + 46..].starts_with(&name)).unwrap();
+        zip[entry + 20..entry + 24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(make("zip-cut-short", &m).is_none());
+    }
 
     fn sample() -> Mod {
         let f = |p: &str, refs: &[&str]| File::new(p, resource::synth(refs));

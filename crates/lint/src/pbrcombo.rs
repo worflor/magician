@@ -39,7 +39,7 @@ const GENERIC: &str = ": the compiler exits 0 but silently drops the inputs of o
 /// The problems of one compiled material, `[]` when it is not a pbr material or its combo is legal.
 pub fn problems(vmat: &[u8]) -> Vec<String> {
     let Some(Ok(d)) = resource::kv3_block(vmat, b"DATA") else { return Vec::new() };
-    if !d.get("m_shaderName").and_then(Value::as_str).unwrap_or("").starts_with("pbr") {
+    if !d.get("m_shaderName").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("pbr.vfx")) {
         return Vec::new();
     }
     let on: Vec<&str> = d

@@ -45,33 +45,50 @@ pub fn unsupported(svg: &[u8]) -> Unsupported {
     u
 }
 
-/// The value of every `d` attribute: the path data. Path data is letters for commands and numbers (whose only letter
-/// is an exponent's e), so a command is any letter in it.
+/// The path data of every `path` element: its `d` attribute. A comment, a CDATA section and the words of another
+/// attribute may read like one and are not. Path data is letters for commands and numbers (whose only letter is an
+/// exponent's e), so a command is any letter in it.
 fn path_data(svg: &[u8]) -> Vec<&[u8]> {
+    fn past<'a>(s: &'a [u8], end: &[u8]) -> &'a [u8] {
+        s.windows(end.len()).position(|w| w == end).map_or(&[], |i| &s[i + end.len()..])
+    }
+    /// What comes before the first byte that is one of `end`, and the rest from it on.
+    fn upto(s: &[u8], end: impl Fn(u8) -> bool) -> (&[u8], &[u8]) {
+        s.split_at(s.iter().position(|&c| end(c)).unwrap_or(s.len()))
+    }
     let mut out = Vec::new();
-    let mut i = 1;
-    while i < svg.len() {
-        if svg[i] == b'd' && svg[i - 1].is_ascii_whitespace() {
-            let mut j = i + 1;
-            while svg.get(j).is_some_and(u8::is_ascii_whitespace) {
-                j += 1;
+    let mut s = svg;
+    loop {
+        s = upto(s, |c| c == b'<').1;
+        if s.is_empty() {
+            return out;
+        }
+        if let Some((_, end)) = [(&b"<!--"[..], &b"-->"[..]), (b"<![CDATA[", b"]]>"), (b"<?", b"?>"), (b"<!", b">")].into_iter().find(|(start, _)| s.starts_with(start)) {
+            s = past(&s[2..], end);
+            continue;
+        }
+        let (element, rest) = upto(&s[1..], |c| c.is_ascii_whitespace() || matches!(c, b'/' | b'>'));
+        let is_path = element.rsplit(|&c| c == b':').next() == Some(b"path");
+        s = rest;
+        loop {
+            s = upto(s, |c| !c.is_ascii_whitespace() && c != b'/').1;
+            if s.is_empty() || s[0] == b'>' {
+                break;
             }
-            if svg.get(j) == Some(&b'=') {
-                j += 1;
-                while svg.get(j).is_some_and(u8::is_ascii_whitespace) {
-                    j += 1;
-                }
-                if let Some(&q) = svg.get(j).filter(|&&q| q == b'"' || q == b'\'') {
-                    if let Some(n) = svg[j + 1..].iter().position(|&c| c == q) {
-                        out.push(&svg[j + 1..j + 1 + n]);
-                        i = j + 1 + n;
-                    }
-                }
+            let (name, rest) = upto(s, |c| c.is_ascii_whitespace() || matches!(c, b'=' | b'/' | b'>'));
+            s = rest;
+            let Some(value) = rest.trim_ascii_start().strip_prefix(b"=").map(<[u8]>::trim_ascii_start) else { continue };
+            let quote = value.first().copied().filter(|q| matches!(q, b'"' | b'\''));
+            let (value, rest) = match quote {
+                Some(q) => upto(&value[1..], |c| c == q),
+                None => upto(value, |c| c.is_ascii_whitespace() || c == b'>'),
+            };
+            s = if quote.is_some() && !rest.is_empty() { &rest[1..] } else { rest };
+            if is_path && name == b"d" {
+                out.push(value);
             }
         }
-        i += 1;
     }
-    out
 }
 
 #[cfg(test)]
@@ -84,6 +101,14 @@ mod tests {
             d = 'M1e2,0 Q1,1 2,2 T3,3 C1,1 2,2 3,3 Z'/><text>d="A"</text></svg>"#;
         assert_eq!(unsupported(svg), Unsupported { arcs: 2, quadratics: 2 });
         assert_eq!(unsupported(br#"<svg><path d="M0,0 C1,1 2,2 3,3 S4,4 5,5 L6,6 H7 V8 Z"/></svg>"#), Unsupported::default());
+        // words that only look like a path's data
+        for not in [r#"<!-- <path d="M0,0 A5,5 0 1 1 10,0"/> > -->"#, r#"<text title=' d="A" '>x</text>"#, r#"<![CDATA[ <path d="A"/> ]]>"#, r#"<glyph d="A"/>"#, r#"<path d2="A" d="M0,0"/>"#, r#"<?x <path d="A"/> ?>"#] {
+            let svg = format!(r#"<svg>{not}<svg:path fill=red d="M0,0 a1 1 0 0 0 1 1"/></svg>"#);
+            assert_eq!(unsupported(svg.as_bytes()), Unsupported { arcs: 1, quadratics: 0 }, "{not}");
+        }
+        // a file cut off anywhere is read to its end
+        let whole = br#"<?xml?><!-- c --><svg a='1'><path d = "M0,0 A1"/>"#;
+        (0..whole.len()).for_each(|n| { unsupported(&whole[..n]); });
     }
 
     #[test]

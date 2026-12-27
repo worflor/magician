@@ -184,11 +184,13 @@ pub fn acquire(dir: &Path, what: &str, opt: &Options, say: &mut dyn FnMut(&str))
 fn create_whole(path: &Path, h: &Holder) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let own = path.with_file_name(format!("{name}.{}", h.token));
-    std::fs::write(&own, h.text())?;
+    // a folder nobody may write in is no lock to wait for
+    std::fs::write(&own, h.text()).map_err(|e| std::io::Error::other(e.to_string()))?;
     let linked = std::fs::hard_link(&own, path);
     let _ = std::fs::remove_file(&own);
     match linked {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && e.kind() != std::io::ErrorKind::PermissionDenied => {
+        // Linux says "not permitted" where the filesystem has no hard links, Windows where the lock is being removed
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && (e.kind() != std::io::ErrorKind::PermissionDenied || path.symlink_metadata().is_err()) => {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
             f.write_all(h.text().as_bytes())
@@ -207,12 +209,16 @@ pub fn acquire_file(dir: &Path, file: &str, what: &str, opt: &Options, say: &mut
     let mine = Holder { pid: std::process::id(), started: now_secs(), what: what.to_string(), token };
     let begun = Instant::now();
     let mut last_said: Option<Instant> = None;
+    // How long a lock that names nobody is looked at again: the whole wait, or with `--no-wait` as long as Windows may
+    // keep a file that is being removed.
+    let patience = if opt.no_wait { Duration::from_secs(1).min(opt.timeout) } else { opt.timeout };
+    let nobody = |why: &str| Stop::Refused(format!("could not lock {} in {:.1} s: {why} (lock file {}); if nothing else is running here, delete that file", dir.display(), begun.elapsed().as_secs_f64(), path.display()));
     loop {
-        match create_whole(&path, &mine) {
+        let why = match create_whole(&path, &mine) {
             Ok(()) => return Ok(BuildLock { path, mine }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || e.kind() == std::io::ErrorKind::PermissionDenied => e.to_string(),
             Err(e) => return Err(format!("{}: {e}", path.display()).into()),
-        }
+        };
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         match Holder::parse(&text) {
             Some(h) if holder_alive(h.pid, h.started) => {
@@ -242,14 +248,28 @@ pub fn acquire_file(dir: &Path, file: &str, what: &str, opt: &Options, say: &mut
                 if text.is_empty() {
                     let old = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(10));
                     if !old {
+                        if begun.elapsed() >= patience {
+                            return Err(nobody(&format!("it is there and names no holder ({why})")));
+                        }
                         std::thread::sleep(opt.poll.min(Duration::from_millis(50)));
                         continue;
                     }
                 }
-                say(&format!("clearing a stale lock in {} ({})", dir.display(), Holder::parse(&text).map_or("unreadable".into(), |h| h.describe())));
+                if last_said.is_none_or(|t| t.elapsed() >= opt.say_every) {
+                    say(&format!("clearing a stale lock in {} ({})", dir.display(), Holder::parse(&text).map_or("unreadable".into(), |h| h.describe())));
+                    last_said = Some(Instant::now());
+                }
                 // Rename first so that of several waiters exactly one clears it, then check it was the stale one.
                 let grave = dir.join(format!("{file}.stale-{}", mine.token));
-                if std::fs::rename(&path, &grave).is_ok() {
+                if let Err(e) = std::fs::rename(&path, &grave) {
+                    // another waiter had it first, or a program keeps it open
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        if begun.elapsed() >= patience {
+                            return Err(nobody(&format!("a stale lock can't be cleared ({e})")));
+                        }
+                        std::thread::sleep(opt.poll.min(Duration::from_millis(50)));
+                    }
+                } else {
                     if std::fs::read_to_string(&grave).unwrap_or_default() != text {
                         // we grabbed a fresh lock by mistake: put it back, unless a lock is there again
                         let _ = std::fs::hard_link(&grave, &path);
@@ -300,6 +320,21 @@ mod tests {
         .unwrap();
         assert!(said.iter().any(|m| m.contains("waiting for it to finish") && m.contains("build a")), "{said:?}");
         drop(got);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_lock_that_names_nobody_and_stays_is_refused_not_waited_on_for_ever() {
+        let d = scratch("nobody");
+        std::fs::create_dir_all(&d).unwrap();
+        // a file no program finished writing is given a moment, and one that is a folder can't be read or cleared
+        std::fs::create_dir(d.join(LOCK_FILE)).unwrap();
+        for (opt, most) in [(Options { no_wait: true, ..quick() }, 4.0), (Options { timeout: Duration::from_millis(300), ..quick() }, 3.0)] {
+            let begun = Instant::now();
+            let e = acquire(&d, "build", &opt, &mut |_| {}).err().unwrap();
+            assert!(e.contains("delete") && e.contains(LOCK_FILE), "{e}");
+            assert!(begun.elapsed().as_secs_f64() < most, "{:?}", begun.elapsed());
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

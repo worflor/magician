@@ -101,7 +101,9 @@ impl View {
         let mut unread = Vec::new();
         let mut read = Vec::new();
         for path in ordered {
-            match super::open(&path).and_then(|pak| ModFile::from_vpk(&pak).map_err(|e| format!("{}: {e}", path.display()))) {
+            // an empty pak is nothing to have an opinion of: it read as one that breaks no rule
+            let some = |files: Vec<ModFile>| if files.is_empty() { Err(format!("{}: an empty pak, with no file in it", path.display())) } else { Ok(files) };
+            match super::open(&path).and_then(|pak| ModFile::from_vpk(&pak).map_err(|e| format!("{}: {e}", path.display()))).and_then(some) {
                 Ok(files) => read.push((super::name_for_json(&path), path, files)),
                 Err(e) => unread.push((path, e)),
             }

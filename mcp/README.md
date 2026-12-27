@@ -48,10 +48,18 @@ The server runs `target/release/magician` (`magician.exe` on Windows), or the on
 | `heroes` | `heroes` | the installed build's hero table (`magician.heroes/1`) |
 | `headless_check` | `targets` (mod folder, `mod.toml` or paks), `paks`, `hero`, `map`, `seats`, `limit`, `fresh` | long-running: what a mod changes for the game's own server, run with no window (`magician.headless-check/1`); `ok` when nothing differs |
 | `ls` | `vpk`, `prefix`, `limit` | `magician.ls/1`: `files[]` (vpk, path, crc, size), `total`, `truncated` |
-| `dump` | `vpk`, `path`, `block`, `max_chars` | `magician.dump/1`: a KV3 block's text or a texture's header, `truncated` |
+| `dump` | `vpk`, `path`, `block`, `max_chars` | `magician.dump/1`: a KV3 block's text, a texture's header or a sound's length and level, `truncated` |
+| `new` | `hero`, `dir`, `slug`, `name`, `author` | a mod folder from nothing: a `mod.toml` naming the hero's real model, an addon folder, a package and a README. Never over a mod, never in the game's folder |
+| `footprint` | `hero`, `list` | everything a hero is made of, from the game's own data (`magician.footprint/1`): counts by kind, every file with `list` |
+| `scan` | `vpk`, `prefix`, `with[]` | `magician.scan/1`: files that don't parse, damaged ones, and references found in neither the paks given nor the game |
+| `textures` | `vpk`, `prefix`, `list` | `magician.textures/1`: a pak's texture formats, and the sizes that are not a power of two |
+| `kv` | `vpk`, `prefix`, `key`, `block`, `max_chars` | as text: every value under a key holding `key`, in the compiled files under `prefix` |
+| `rubric` | `policy` | `magician.rubric/1`: the grading criteria with their groups and weights, and the fair-play classes in force |
+| `pack` | `sources[]`, `out`, `only[]`, `allow[]`, `deep`, `policy`, `max_chars` | folders and paks as one pak, then its lint, as text; `ok` when lint passed. Never into the game's folder |
+| `unpack` | `vpk`, `out`, `prefix` | a pak's files in a new or empty folder; a damaged one is named and left out |
 | `verify` | `vpk`, `key`, `summary`, `limit` | `magician.verify/1`: `decoded`, `marked`, `pooled` (z, log10_p, payload); each texture without `summary` |
 
-Every tool takes an optional `timeout` (seconds). Results carry `run` (`exit_code`, `meaning`: clean, broken, usage error, refused, re-prove or update available, `timed_out`, `seconds`, `log`). Failures come back as `isError: true` with `{"ok": false, "error": ...}`; a lint with errors is a normal result with `ok: false`.
+Every tool takes an optional `timeout` (seconds). A call is held to the tool's schema before anything runs: an argument the tool doesn't have, one that is missing and a value of the wrong kind are each named. Results carry `run` (`exit_code`, `meaning`: clean, broken, usage error, refused, re-prove or update available, `timed_out`, `seconds`, `log`). Failures come back as `isError: true` with `{"ok": false, "error": ...}`; a lint with errors is a normal result with `ok: false`.
 
 ## Long-running commands
 
@@ -59,11 +67,11 @@ Every tool runs with a timeout (defaults: `release` and `build` 1800 s, `check` 
 
 ## Safety
 
-No tool installs, uninstalls or starts the game's client, and the server refuses any sub-command outside its allow-list (`install` is reachable only as the read-only `--status`, `material` only as `inspect`, `diff` and `verify`, and `headless` only as `check`, which runs the game's server in a private folder of its own and ends it). `init` will not write into the game's folder. Installing stays a CLI call that a person or a pipeline makes on purpose: `magician install`, `magician uninstall`, `magician session`, `magician reprove`. An argument that starts with `-` is refused, so a path cannot smuggle in a flag.
+No tool installs, uninstalls or starts the game's client, and the server refuses any sub-command outside its allow-list (`install` is reachable only as the read-only `--status`, `material` only as `inspect`, `diff` and `verify`, and `headless` only as `check`, which runs the game's server in a private folder of its own and ends it). `init`, `new`, `build`, `release`, `pack` and `unpack` will not write into the game's folder. Installing stays a CLI call that a person or a pipeline makes on purpose: `magician install`, `magician uninstall`, `magician session`, `magician reprove`. An argument that starts with `-` is refused, so a path cannot smuggle in a flag.
 
 ## JSON from the CLI
 
-Every tool but `build` runs its command with `--json` and reads that one document from stdout; stderr goes to the log. Nothing reads the human text, so the text can change without breaking a tool. `mesh` reads the file `--json-out` writes. `build` has no JSON form.
+A tool runs its command with `--json` and reads that one document from stdout; stderr goes to the log. `mesh` reads the file `--json-out` writes. `build`, `new`, `pack`, `unpack` and `kv` have no JSON form: they return the exit code's meaning and the command's text.
 
 ## Test
 

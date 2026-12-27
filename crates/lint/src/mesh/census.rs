@@ -432,7 +432,7 @@ impl Envelope {
             area[t.3 as usize] += t.1;
         }
         let mut out: Vec<(String, f64, V3, f64)> = self.caps.iter().zip(area).map(|((n, d, p), a)| (n.clone(), *d, *p, a)).collect();
-        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
         out
     }
 }
@@ -746,7 +746,7 @@ impl Census {
         let t0 = std::time::Instant::now();
         self.label_shells();
         self.timings.push(("label".into(), t0.elapsed().as_secs_f64()));
-        self.body = (0..self.shells.len()).max_by(|&a, &b| self.shells[a].area.partial_cmp(&self.shells[b].area).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(0);
+        self.body = (0..self.shells.len()).max_by(|&a, &b| self.shells[a].area.total_cmp(&self.shells[b].area)).unwrap_or(0);
         self.adj = self.topo.adjacency();
         let soup = self.geo.tri_soup();
         let bvh = Bvh::new(soup.clone());
@@ -869,7 +869,7 @@ impl Census {
                     }
                 }
             }
-            let bone = bone_w.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(a.0))).and_then(|(j, _)| names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
+            let bone = bone_w.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).and_then(|(j, _)| names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
             let n = per_mesh.entry(mesh.clone()).or_default();
             *n += 1;
             let label = format!(
@@ -1089,7 +1089,7 @@ impl Census {
             let best = per_view.values().copied().max().unwrap_or(0) as f64 * pixel;
             let mut vs: Vec<(usize, u32)> = per_view.into_iter().collect();
             vs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            let bone = bone_w.iter().max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(a.0))).and_then(|(j, _)| self.model.skeleton.names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
+            let bone = bone_w.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))).and_then(|(j, _)| self.model.skeleton.names.get(*j as usize)).cloned().unwrap_or_else(|| "unskinned".into());
             // The faces seen from behind face away from the viewer: their outward normal is the
             // side of the body they belong to (+X is the hero's front).
             let side = if nsum[0].abs() >= nsum[1].abs().max(nsum[2].abs()) {
@@ -1105,7 +1105,7 @@ impl Census {
             let shell = self.topo.shell_of[tris[0] as usize] as usize;
             out.push(Region { shell, tris, area: best, views: vs.iter().take(4).map(|(v, _)| views[*v].name).collect(), bone, side, z: (zlo, zhi), material, to_background: bg, to_model: md });
         }
-        out.sort_by(|a, b| b.area.partial_cmp(&a.area).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| b.area.total_cmp(&a.area));
         out
     }
 
@@ -1296,7 +1296,7 @@ impl Census {
                     None => none += 1,
                 }
             }
-            gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            gaps.sort_by(|a, b| a.total_cmp(b));
             let median = gaps.get(gaps.len() / 2).copied().unwrap_or(f64::INFINITY);
             // skin mismatch against the nearest substrate surface (within 1 unit)
             let (mut mis, mut nmis) = (0.0, 0usize);
@@ -1439,7 +1439,7 @@ impl Census {
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        if let Some(l) = grid.get(&(c.0 + dx, c.1 + dy, c.2 + dz)) {
+                        if let Some(l) = grid.get(&(c.0.saturating_add(dx), c.1.saturating_add(dy), c.2.saturating_add(dz))) {
                             for &j in l {
                                 if j <= i {
                                     continue;
@@ -1967,7 +1967,7 @@ impl Census {
             e.tris.push((best, area, visible, arg as u16));
         }
         let mut dists: Vec<(f64, f64)> = e.tris.iter().map(|t| (t.0, t.1)).collect();
-        dists.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        dists.sort_by(|a, b| a.0.total_cmp(&b.0));
         let target = 0.999 * e.area;
         let mut acc = 0.0;
         for (d, a) in &dists {

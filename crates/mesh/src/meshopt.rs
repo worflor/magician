@@ -37,6 +37,9 @@ const TAIL_MIN_V0: usize = 32;
 const TAIL_MIN_V1: usize = 24;
 const BITS_V0: [u32; 4] = [0, 2, 4, 8];
 const BITS_V1: [u32; 5] = [0, 1, 2, 4, 8];
+/// The most one model's buffers may decode to. The vertex codec packs a thousand bytes into one, so a small file can
+/// ask for any amount; a hero's buffers are tens of megabytes.
+pub const MAX_DECODED: usize = 1 << 30;
 
 /// Vertices per block for a vertex of `size` bytes (part of the format).
 pub fn vertex_block_size(size: usize) -> usize {
@@ -176,6 +179,9 @@ pub fn decode_vertex_buffer(count: usize, size: usize, buf: &[u8]) -> Result<Vec
     let total = count.checked_mul(size).ok_or_else(|| format!("{count} vertices of {size} bytes"))?;
     if count.div_ceil(block).saturating_mul(per_block) > end {
         return Err(format!("{count} vertices need more than the {end}-byte buffer holds"));
+    }
+    if total > MAX_DECODED {
+        return Err(format!("{count} vertices of {size} bytes decode past the 1 GiB limit"));
     }
     let mut out = vec![0u8; total];
     let mut r = Reader { b: buf, p: 1, end };
@@ -435,7 +441,8 @@ pub fn decode_index_sequence(count: usize, buf: &[u8]) -> Result<Vec<u32>> {
     if h & 0xf0 != SEQUENCE_HEADER || h & 0x0f > 1 {
         return Err(format!("not a meshoptimizer index sequence (header {h:#04x})"));
     }
-    if buf.len() < 1 + count + 4 {
+    // one byte an index at least, after the header and before the four-byte tail
+    if count.checked_add(5).is_none_or(|n| buf.len() < n) {
         return Err("index sequence too short".into());
     }
     let safe_end = buf.len() - 4;

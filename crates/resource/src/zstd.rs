@@ -13,8 +13,10 @@ pub fn decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     decompress_max(src, usize::MAX)
 }
 
-/// The same, refusing as soon as the output passes `max` bytes: a small file can name a very large one.
+/// The same, refusing before the output passes `max` bytes: a small file can name a very large one. No caller gets
+/// more than [`MAX_DECODED`](crate::MAX_DECODED).
 pub fn decompress_max(src: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    let max = max.min(crate::MAX_DECODED);
     let mut out = Vec::new();
     let mut p = 0usize;
     while p < src.len() {
@@ -33,7 +35,8 @@ pub fn decompress_exact(src: &[u8], expected: usize) -> Result<Vec<u8>, String> 
 }
 
 const MAGIC: u32 = 0xFD2F_B528;
-/// The largest block the format allows (RFC 8878, Block_Maximum_Size): it bounds what one RLE block can expand to.
+/// The largest block the format allows, stored or unpacked (RFC 8878, Block_Maximum_Size): it bounds what one block can
+/// expand to.
 const BLOCK_MAX: usize = 128 << 10;
 
 fn le(b: &[u8], n: usize) -> Result<u64, String> {
@@ -91,7 +94,7 @@ fn frame(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<usize, String> {
     let start = out.len();
     if let Some(n) = content_size {
         // the header's size is a hint from the file: reserve only what a frame this long could plausibly hold
-        out.reserve(n.min((src.len() as u64).saturating_mul(8).saturating_add(1 << 20)) as usize);
+        out.reserve(n.min((src.len() as u64).saturating_mul(8).saturating_add(1 << 20)).min((max - start) as u64) as usize);
     }
     let mut st = State::new();
     loop {
@@ -102,6 +105,10 @@ fn frame(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<usize, String> {
         let size = (h >> 3) as usize;
         if size > BLOCK_MAX {
             return Err(format!("zstd: block of {size} bytes, over the format's {BLOCK_MAX}"));
+        }
+        // a stored or repeated block is as long as it says; a compressed one is held to its limit as it unpacks
+        if kind < 2 && size > max - out.len() {
+            return Err(too_much(max));
         }
         match kind {
             0 => {
@@ -115,13 +122,10 @@ fn frame(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<usize, String> {
             }
             2 => {
                 let blk = src.get(p..p + size).ok_or("zstd: truncated compressed block")?;
-                st.block(blk, out, start)?;
+                st.block(blk, out, start, max)?;
                 p += size;
             }
             _ => return Err("zstd: reserved block type".into()),
-        }
-        if out.len() > max {
-            return Err(format!("zstd: decodes to more than the {max} bytes it may"));
         }
         if last {
             break;
@@ -141,6 +145,21 @@ fn frame(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<usize, String> {
         p += 4;
     }
     Ok(p)
+}
+
+fn too_much(max: usize) -> String {
+    format!("zstd: decodes to more than the {max} bytes it may")
+}
+
+/// Room for `more` bytes of a block that may bring `out` to `limit`.
+fn room(out: &[u8], more: usize, limit: usize, max: usize) -> Result<(), String> {
+    if more <= limit - out.len() {
+        Ok(())
+    } else if limit == max {
+        Err(too_much(max))
+    } else {
+        Err(format!("zstd: a block unpacks to more than the format's {BLOCK_MAX} bytes"))
+    }
 }
 
 // ---- bit readers ---------------------------------------------------------------------------------------------
@@ -486,7 +505,9 @@ impl State {
         State { huff: None, ll: None, of: None, ml: None, rep: [1, 4, 8] }
     }
 
-    fn block(&mut self, b: &[u8], out: &mut Vec<u8>, frame_start: usize) -> Result<(), String> {
+    /// One compressed block appended to `out`, which may hold `max` bytes in the end.
+    fn block(&mut self, b: &[u8], out: &mut Vec<u8>, frame_start: usize, max: usize) -> Result<(), String> {
+        let limit = max.min(out.len().saturating_add(BLOCK_MAX));
         let (lits, mut p) = self.literals(b)?;
         // sequences
         let b0 = *b.get(p).ok_or("zstd: truncated sequences header")? as usize;
@@ -503,6 +524,7 @@ impl State {
             v
         };
         if nseq == 0 {
+            room(out, lits.len(), limit, max)?;
             out.extend_from_slice(&lits);
             return Ok(());
         }
@@ -557,6 +579,7 @@ impl State {
                 }
             };
             let l = lits.get(lp..lp + llen).ok_or("zstd: sequence runs past the literals")?;
+            room(out, llen + mlen, limit, max)?;
             out.extend_from_slice(l);
             lp += llen;
             if off > out.len() - frame_start {
@@ -580,6 +603,7 @@ impl State {
         if br.left() != 0 {
             return Err("zstd: sequence bitstream not consumed exactly".into());
         }
+        room(out, lits.len() - lp, limit, max)?;
         out.extend_from_slice(&lits[lp..]);
         Ok(())
     }
@@ -618,6 +642,9 @@ impl State {
                 1 => ((b0 >> 4) + ((*b.get(1).ok_or("zstd: truncated")? as usize) << 4), 2),
                 _ => ((b0 >> 4) + ((le(&b[1..], 2)? as usize) << 4), 3),
             };
+            if regen > BLOCK_MAX {
+                return Err(format!("zstd: {regen} literals, over what a block may hold"));
+            }
             if kind == 0 {
                 let l = b.get(hl..hl + regen).ok_or("zstd: truncated raw literals")?.to_vec();
                 return Ok((l, hl + regen));
@@ -639,6 +666,9 @@ impl State {
                 ((h >> 4) & 0x3FFFF, (h >> 22) & 0x3FFFF, 5, 4)
             }
         };
+        if regen > BLOCK_MAX {
+            return Err(format!("zstd: {regen} literals, over what a block may hold"));
+        }
         let body = b.get(hl..hl + comp).ok_or("zstd: truncated compressed literals")?;
         let mut q = 0;
         if kind == 2 {

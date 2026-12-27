@@ -133,7 +133,13 @@ pub fn top_level_block<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// `muzzleflashx`, `splash` or `slash`. Letters on either side break the match; digits, `_`, `/`,
 /// `.` and `-` don't.
 pub fn has_token(path: &str, token: &str) -> bool {
+    token_pos(path, token).is_some()
+}
+
+/// Where a token first stands in a path as a whole word.
+pub fn token_pos(path: &str, token: &str) -> Option<usize> {
     let p = path.as_bytes();
+    let step = token.chars().next()?.len_utf8();
     let mut from = 0;
     while let Some(i) = path[from..].find(token) {
         let a = from + i;
@@ -141,11 +147,11 @@ pub fn has_token(path: &str, token: &str) -> bool {
         let before_ok = a == 0 || !p[a - 1].is_ascii_alphabetic();
         let after_ok = b >= p.len() || !p[b].is_ascii_alphabetic();
         if before_ok && after_ok {
-            return true;
+            return Some(a);
         }
-        from = a + 1;
+        from = a + step;
     }
-    false
+    None
 }
 
 /// Map a source path to the compiled path Deadlock looks up.
@@ -548,6 +554,13 @@ mod tests {
         for no in ["materials/effects/muzzleflashx.vtex_c", "particles/generic/splash.vpcf_c", "sounds/slash.vsnd_c", "x/flashlight.vtex_c"] {
             assert!(!has_token(no, "lash"), "{no}");
         }
+    }
+
+    #[test]
+    fn a_token_is_found_where_it_stands_in_any_alphabet() {
+        assert_eq!(token_pos("particles/slash/x/lash_fx.vpcf_c", "lash"), Some(18), "not the one inside slash");
+        assert_eq!(token_pos("a\u{e9}/\u{e9}", "\u{e9}"), Some(4));
+        assert_eq!((token_pos("\u{e9}lash", "lash"), token_pos("x", ""), token_pos("", "x")), (Some(2), None, None));
     }
 
     #[test]

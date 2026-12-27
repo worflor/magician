@@ -53,7 +53,7 @@ pub fn cmd_project(args: &[String]) -> crate::R {
     use crate::jsonout::Obj;
     let ctx = match crate::flag(args, "--mod") {
         Some(path) => ModCtx::load(Path::new(&path), "--mod")?,
-        None => ModCtx::discover_checked()?.ok_or("there is no mod.toml at or above the working directory")?,
+        None => ModCtx::discover()?.ok_or("there is no mod.toml at or above the working directory")?,
     };
     let paks: Vec<String> = ctx.own_paks().iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
     let slug = ctx.label();
@@ -80,7 +80,10 @@ impl ModCtx {
                 toml.display()
             ));
         }
-        let text = std::fs::read_to_string(&toml).map_err(|e| format!("{}: {e}{}", toml.display(), if path.is_dir() { " (a mod's folder holds its mod.toml; `magician init` writes one)" } else { "" }))?;
+        if path.is_dir() && !toml.exists() {
+            return Err(format!("{}: no {MANIFEST} in it (a mod's folder holds one; `magician init` writes it)", path.display()));
+        }
+        let text = crate::manifest::open(&toml)?;
         let paks = grade::manifest::string_list(&text, "mod", "paks").map_err(|e| format!("{}: {e}", toml.display()))?;
         if paks.as_ref().is_some_and(|paks| paks.is_empty() || paks.iter().any(|p| p.trim().is_empty() || p.contains(['\0', '\r', '\n']))) {
             return Err(format!("{}: [mod] paks requires at least one nonempty archive path", toml.display()));
@@ -91,11 +94,7 @@ impl ModCtx {
     }
 
     /// The mod of the working folder, if there is one.
-    pub fn discover() -> Option<ModCtx> {
-        Self::discover_checked().ok().flatten()
-    }
-
-    pub fn discover_checked() -> Result<Option<ModCtx>, String> {
+    pub fn discover() -> Result<Option<ModCtx>, String> {
         let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
         let Some(toml) = find_upward(&cwd) else { return Ok(None) };
         let how = if toml.parent() == Some(cwd.as_path()) { "the mod.toml in this folder".to_string() } else { format!("the nearest mod.toml above {}", cwd.display()) };
@@ -241,12 +240,12 @@ impl ModCtx {
         let hero = self.hero().unwrap_or_default().to_ascii_lowercase();
         let hero = hero.trim_start_matches("hero_");
         let common = ["skin", "mods", "pack", "voice", "scene", "showcase", "outfit", "model"];
-        let words: Vec<String> = self.slug().unwrap_or_default().split(['-', '_']).filter(|w| w.len() >= 4 && *w != hero && !common.contains(w)).map(str::to_string).collect();
+        let words: Vec<String> = self.slug().unwrap_or_default().to_ascii_lowercase().split(['-', '_']).filter(|w| w.len() >= 4 && *w != hero && !common.contains(w)).map(str::to_string).collect();
         let owners = self.owners();
         let mut out: Vec<String> = install::read_installed(&install::Paths { citadel: g.join("citadel") }.ledger())?
             .into_iter()
             .map(|r| r.owner)
-            .filter(|o| !owners.contains(o) && o.split(['-', '_']).any(|w| words.iter().any(|x| x == w)))
+            .filter(|o| !owners.contains(o) && o.to_ascii_lowercase().split(['-', '_']).any(|w| words.iter().any(|x| x == w)))
             .collect();
         out.sort();
         out.dedup();
@@ -342,7 +341,7 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
     let given_toml = if TOML_MOD.contains(&cmd) { crate::flag(&a, "--mod") } else { None };
     let ctx = match &given_toml {
         Some(t) => Some(ModCtx::load(Path::new(t), "--mod")?),
-        None => ModCtx::discover_checked()?,
+        None => ModCtx::discover()?,
     };
     let needs = match cmd {
         "scene" => matches!(pos.first().map(String::as_str), Some("check" | "install")) && pos.len() == 1,
@@ -597,6 +596,9 @@ mod tests {
         let kin = ModCtx { text: "[mod]\nslug = \"velvet-lash\"\nhero = \"hero_lash\"\n".into(), ..ctx.clone() };
         std::fs::write(addons.join(".magician-installed.tsv"), "pak10_dir.vpk\t00000000\tvelvet_voice\npak11_dir.vpk\t00000000\tmaid_lash\npak12_dir.vpk\t00000000\tvelvet_lash\n").unwrap();
         assert_eq!(kin.unclaimed_kin(Some(&game)).unwrap(), vec!["velvet_voice".to_string()]);
+        // a slug and an owner written with capitals are the same words
+        let loud = ModCtx { text: "[mod]\nslug = \"Velvet-Lash\"\nhero = \"hero_lash\"\n".into(), ..ctx.clone() };
+        assert!(loud.unclaimed_kin(Some(&game)).unwrap().contains(&"velvet_voice".to_string()));
         assert!(kin.unclaimed_kin(None).unwrap().is_empty());
         // a pak beside the mod.toml wins over the installed ones
         std::fs::write(m.join("pak33_dir.vpk"), "x").unwrap();

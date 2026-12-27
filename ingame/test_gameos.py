@@ -107,6 +107,7 @@ class X11(unittest.TestCase):
         x.XCreateGC.restype = P
         x.XCreateGC.argtypes = [P, UL, UL, P]
         x.XSetForeground.argtypes = [P, P, UL]
+        x.XClearWindow.argtypes = [P, UL]
         x.XFillRectangle.argtypes = [P, UL, P, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
         x.XFreeGC.argtypes = [P, P]
         x.XPending.argtypes = [P]
@@ -136,13 +137,27 @@ class X11(unittest.TestCase):
         x.XSync(cls.d, 0)
         cls.events = []
         cls.pump(1.0)
+        cls.draw()
+        cls.g = gameos.display()
+
+    @classmethod
+    def draw(cls):
+        """The rectangle the capture test looks for. Drawn again by whoever needs it: a server keeps nothing of a window
+        that another one covered."""
+        x = cls.x
+        x.XClearWindow(cls.d, cls.win)
         gc = x.XCreateGC(cls.d, cls.win, 0, None)
         x.XSetForeground(cls.d, gc, cls.FG)
         x.XFillRectangle(cls.d, cls.win, gc, 100, 50, 60, 40)
         x.XFreeGC(cls.d, gc)
         x.XSync(cls.d, 0)
-        time.sleep(0.3)
-        cls.g = gameos.display()
+
+    def until(self, seen, secs=5.0):
+        """Read events until seen() holds, for `secs` at most: a busy machine is late, not wrong."""
+        end = time.time() + secs
+        while not seen() and time.time() < end:
+            self.pump(0.05)
+        self.pump(0.05)     # and what came with it
 
     @classmethod
     def tearDownClass(cls):
@@ -209,16 +224,22 @@ class X11(unittest.TestCase):
     def test_the_capture_returns_the_pixels_drawn(self):
         w = self.g.find_window()
         self.g.bring_forward(w, 1)
-        time.sleep(0.3)
         x, y, width, height = self.g.client_rect(w)
-        px = self.g.grab(x, y, width, height, w)
-        self.assertEqual(len(px), width * height * 4)
+        px = b""
+
+        def shown():
+            nonlocal px
+            self.draw()
+            px = self.g.grab(x, y, width, height, w)
+            return len(px) == width * height * 4 and at(130, 70) == self.FG and at(10, 10) == self.BG
 
         def at(cx, cy):
             i = (cy * width + cx) * 4
             b, g_, r = px[i], px[i + 1], px[i + 2]
             return (r << 16) | (g_ << 8) | b
 
+        self.until(shown)
+        self.assertEqual(len(px), width * height * 4)
         self.assertEqual(at(10, 10), self.BG, "the window's background")
         self.assertEqual(at(130, 70), self.FG, "inside the rectangle drawn at 100,50")
         self.assertEqual(at(170, 70), self.BG, "just right of it")
@@ -239,7 +260,7 @@ class X11(unittest.TestCase):
         self.assertEqual(self.g.keys_down(["a", "rshift", "w"]), ["a", "rshift"])
         self.g.keys(["a", "rshift"], True)
         self.assertEqual(self.g.keys_down(["a", "rshift"]), [])
-        self.pump(0.5)
+        self.until(lambda: sum(k in (2, 3) for k, _ in self.events) >= 4)
         presses = [d for k, d in self.events if k == 2]
         releases = [d for k, d in self.events if k == 3]
         self.assertEqual(presses, [code_rshift, code_a], self.events)
@@ -253,7 +274,7 @@ class X11(unittest.TestCase):
         x, y, width, height = self.g.client_rect(w)
         self.x.XWarpPointer(self.d, 0, self.win, 0, 0, 0, 0, 20, 20)
         self.x.XSync(self.d, 0)
-        time.sleep(0.2)
+        self.pump(0.2)
 
         def pointer():
             r, c = ctypes.c_ulong(), ctypes.c_ulong()
@@ -264,7 +285,7 @@ class X11(unittest.TestCase):
 
         before = pointer()
         self.g.mouse_move(30, 17)
-        time.sleep(0.2)
+        self.until(lambda: pointer() != before)
         after = pointer()
         self.assertEqual((after[0] - before[0], after[1] - before[1]), (30, 17))
         self.g.button(1, False)
@@ -273,7 +294,7 @@ class X11(unittest.TestCase):
         self.g.button(2, True)
         self.g.wheel(1)
         self.g.wheel(-2)
-        self.pump(0.5)
+        self.until(lambda: sum(k == 4 for k, _ in self.events) >= 5)
         self.assertEqual([d for k, d in self.events if k == 4], [1, 3, 4, 5, 5], self.events)
 
 

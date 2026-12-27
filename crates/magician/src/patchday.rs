@@ -461,59 +461,35 @@ pub fn era_for(proven: &[String], builds: &[String], installed: &str) -> (String
 
 // ------------------------------------------------------------------------------------------------ proven ledger
 
-fn proven_section_line(toml: &str) -> Option<(usize, usize)> {
-    // (byte start, byte end) of the `builds = [...]` line inside [proven].
-    let mut in_proven = false;
-    let mut at = 0;
-    for line in toml.split_inclusive('\n') {
-        let t = line.trim();
-        if t.starts_with('[') {
-            in_proven = grade::manifest::section_of(t) == Some("proven");
-        } else if in_proven && t.split_once('=').is_some_and(|(k, _)| k.trim() == "builds") {
-            return Some((at, at + line.len()));
-        }
-        at += line.len();
-    }
-    None
-}
-
 /// The builds a mod's `mod.toml` says it was proven on (`[proven] builds = [6861, "6864"]`).
 pub fn proven_builds(toml: &str) -> Vec<String> {
     grade::manifest::proven(toml)
 }
 
 /// `mod.toml` with `build` added to `[proven] builds`, keeping the rest of the file and the line's own comment.
-/// Only the one-line array form is supported; anything else is refused rather than guessed at.
+/// A list over several lines with notes in it is refused: written on one line it would lose them.
 pub fn add_proven(toml: &str, build: &str) -> Result<String, String> {
     if build.is_empty() || !build.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("'{build}' is not a build number"));
     }
-    let (a, b) = proven_section_line(toml).ok_or("mod.toml has no `builds = [...]` line under [proven]")?;
-    let line = &toml[a..b];
-    let (key, rest) = line.split_once('=').unwrap();
-    let (body, comment) = match rest.split_once('#') {
-        Some((x, c)) => (x, Some(c)),
-        None => (rest, None),
+    let doc = grade::toml::read(toml);
+    let span = match doc.get("proven", "builds") {
+        Some(e) if matches!(e.value, grade::toml::Value::List(_)) => e.span.clone(),
+        Some(_) => return Err("[proven] builds must be a list (`builds = [6864]`)".into()),
+        None => return Err("mod.toml has no `builds = [...]` line under [proven]".into()),
     };
-    if !body.contains('[') || !body.contains(']') {
-        return Err("the `builds` array must sit on one line (`builds = [6864]`)".into());
+    if toml[span.clone()].contains('#') {
+        return Err("the `builds` list has notes inside it: put it on one line (`builds = [6864]`) with the note after it".into());
     }
     let mut builds = proven_builds(toml);
     if !builds.iter().any(|x| x == build) {
         builds.push(build.to_string());
     }
     builds.sort_by_key(|n| n.parse::<u64>().unwrap_or(0));
-    let eol = if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
-    let list = builds.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ");
-    let new = match comment {
-        Some(c) => format!("{}= [{list}]  #{}", key, c.trim_end_matches(['\r', '\n'])),
-        None => format!("{}= [{list}]", key),
-    };
-    Ok(format!("{}{}{}{}", &toml[..a], new.trim_end(), eol, &toml[b..]))
+    Ok(format!("{}[{}]{}", &toml[..span.start], builds.join(", "), &toml[span.end..]))
 }
 
-/// The `slug` and `[target]` paths of a mod.toml (line-based; the file is flat enough that a TOML parser isn't worth
-/// a dependency).
+/// The `slug` of a mod.toml.
 pub fn mod_slug(toml: &str) -> Option<String> {
     grade::manifest::string(toml, "mod", "slug")
 }
@@ -527,7 +503,8 @@ pub fn mod_tomls_under(dir: &Path) -> Vec<PathBuf> {
         v.sort();
         v
     };
-    let is_mod = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| mod_slug(&t).is_some());
+    // a slug anywhere: under `[mdo]` it is a mod whose mod.toml has a slip in it, which patch day has to say
+    let is_mod = |p: &Path| std::fs::read_to_string(p).is_ok_and(|t| grade::toml::read(&t).entries.iter().any(|e| e.key == "slug"));
     let mut out = Vec::new();
     for child in subdirs(dir) {
         let toml = child.join("mod.toml");
@@ -593,28 +570,13 @@ pub fn mod_owners(toml: &str) -> Vec<String> {
     out
 }
 
+/// The paths a mod.toml's `[target]` names, by key.
 pub fn target_paths(toml: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut in_target = false;
-    for line in toml.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            in_target = grade::manifest::section_of(t) == Some("target");
-            continue;
-        }
-        if !in_target {
-            continue;
-        }
-        if let Some((k, v)) = t.split_once('=') {
-            let v = v.split('#').next().unwrap_or("").trim();
-            if let Some(p) = v.strip_prefix('"').and_then(|x| x.split('"').next()) {
-                if p.contains('/') && p.contains('.') {
-                    out.push((k.trim().to_string(), p.to_string()));
-                }
-            }
-        }
-    }
-    out
+    let named = |e: grade::toml::Entry| match e.value {
+        grade::toml::Value::Text(p) if e.table == "target" && p.contains('/') && p.contains('.') => Some((e.key, p)),
+        _ => None,
+    };
+    grade::toml::read(toml).entries.into_iter().filter_map(named).collect()
 }
 
 /// A source-compiled target path (`models/x/y.vmdl`) as the game stores it (`.vmdl_c`).
@@ -852,7 +814,8 @@ mod tests {
         assert_eq!(proven_builds(&t), vec!["6861".to_string(), "6864".to_string()], "sorted, no duplicates");
         assert!(add_proven("[mod]\nslug = \"a\"\n", "6864").is_err());
         assert!(add_proven(toml, "x1").is_err());
-        assert!(add_proven("[proven]\nbuilds = [\n  6861,\n]\n", "6864").is_err(), "multi-line arrays are refused, not guessed at");
+        assert_eq!(add_proven("[proven]\nbuilds = [\n  6861,\n]\n", "6864").as_deref(), Ok("[proven]\nbuilds = [6861, 6864]\n"));
+        assert!(add_proven("[proven]\nbuilds = [\n  6861, # by hand\n]\n", "6864").is_err(), "a note is never dropped, not guessed at");
         // found by the long fuzz: a header grade read as [proven] and prove did not, so the build prove wrote was not
         // the one grade and patchday read
         for t in ["[[proven]\nbuilds = [6861]\n[proven]\nbuilds = [6861, 6864]\n", "[ proven ]  # spaced\nbuilds = [6861]\n"] {

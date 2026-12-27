@@ -46,9 +46,10 @@ pub fn name_of(folder: &str) -> String {
     words.join(" ")
 }
 
-/// A value fit for the line reader of `mod.toml`: no quote, `#` or line break, and trimmed.
+/// A value fit for one line of `mod.toml`, a README or a bundle.json: no line break or other control character, and
+/// trimmed. Quotes and `#` stay: a name or a mark's key is written as it was given, and `jsonout::s` escapes it.
 pub(crate) fn clean(v: &str) -> String {
-    v.chars().filter(|c| !matches!(c, '"' | '#' | '\n' | '\r' | '\0')).collect::<String>().trim().to_string()
+    v.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 
 impl Draft {
@@ -621,7 +622,8 @@ mod tests {
         let d = Draft { slug: "maid-lash".into(), name: "Maid \"Lash\" #1".into(), hero: Some("hero_lash".into()), model: Some("models/heroes_wip/lash/lash.vmdl".into()), paks: vec!["pak33_dir.vpk".into()], addon: None };
         let t = d.render();
         assert_eq!(grade::manifest::string(&t, "mod", "slug").as_deref(), Some("maid-lash"));
-        assert_eq!(grade::manifest::string(&t, "mod", "name").as_deref(), Some("Maid Lash 1"), "quotes and # can't break the line");
+        assert_eq!(grade::manifest::string(&t, "mod", "name").as_deref(), Some("Maid \"Lash\" #1"), "quotes and # are kept, and don't break the line");
+        assert_eq!(crate::manifest::problem(&t), None, "{t}");
         assert_eq!(grade::manifest::string(&t, "mod", "hero").as_deref(), Some("hero_lash"));
         assert_eq!(grade::manifest::list(&t, "mod", "paks"), vec!["pak33_dir.vpk".to_string()]);
         assert_eq!(grade::manifest::string(&t, "target", "model").as_deref(), Some("models/heroes_wip/lash/lash.vmdl"));

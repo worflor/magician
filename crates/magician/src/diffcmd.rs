@@ -130,7 +130,9 @@ pub fn cmd_diff(args: &[String]) -> R {
     let only_b = count(&|c| *c == Change::OnlySecond);
     let recompiled = count(&|c| *c == Change::Recompiled);
     let changed = count(&|c| matches!(c, Change::Changed(_)));
-    let same = a.entries.len() - only_a - recompiled - changed;
+    // a path that a pak lists twice is one file to the game
+    let paths: std::collections::BTreeSet<&str> = a.entries.iter().map(|e| e.path.as_str()).collect();
+    let same = paths.len() - only_a - recompiled - changed;
     let differs = only_a + only_b + changed > 0;
     say!(
         "{}: {na} has {} files, {nb} {}; {same} the same bytes, {recompiled} the same contents in different bytes, {changed} different, {only_a} only in {na}, {only_b} only in {nb}",

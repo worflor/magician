@@ -13,10 +13,15 @@
 //! (time since a cast, ammo fraction). That is what makes them reliable, and what makes them provable:
 //! every value is computed as an **interval** over all possible inputs, so a build can show that a
 //! glow never exceeds a ceiling, nothing divides by zero, and the cost stays small.
+//!
+//! An interval holds every value its expression can take; an end that is not a number widens it to everything. Where
+//! the engine's behaviour is not documented (which bound wins when `clamp`'s bounds cross, what a remap or a
+//! smoothstep of no width gives) the interval holds either answer, and a width of nothing is noted as a divide by
+//! zero. Arithmetic is done in `f64`, not rounded outward.
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 // ------------------------------------------------------------------ intervals
@@ -32,17 +37,25 @@ impl Iv {
     pub fn pt(x: f64) -> Iv {
         Iv { lo: x, hi: x }
     }
+    /// The interval between two values, either way round. Everything when one of them is not a number: `min` and
+    /// `max` would drop it and keep the other.
     pub fn new(a: f64, b: f64) -> Iv {
-        Iv { lo: a.min(b), hi: a.max(b) }
+        if a.is_nan() || b.is_nan() { Iv::ALL } else { Iv { lo: a.min(b), hi: a.max(b) } }
+    }
+    /// The interval from `lo` up to `hi` as computed, or everything when an end is not a number (`inf - inf`).
+    fn ends(lo: f64, hi: f64) -> Iv {
+        if lo.is_nan() || hi.is_nan() { Iv::ALL } else { Iv { lo, hi } }
     }
     fn hull(a: Iv, b: Iv) -> Iv {
         Iv { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) }
     }
     fn of(vals: &[f64]) -> Iv {
-        let finite: Vec<f64> = vals.iter().copied().map(|v| if v.is_nan() { f64::INFINITY } else { v }).collect();
+        if vals.iter().any(|v| v.is_nan()) {
+            return Iv::ALL;
+        }
         Iv {
-            lo: finite.iter().copied().fold(f64::INFINITY, f64::min),
-            hi: finite.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            lo: vals.iter().copied().fold(f64::INFINITY, f64::min),
+            hi: vals.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         }
     }
     pub fn bounded(&self) -> bool {
@@ -65,25 +78,40 @@ impl fmt::Display for Iv {
     }
 }
 
+/// `x * y` where `0 * inf` is 0: an infinite end stands for values without limit, and a zero factor annihilates every
+/// one of them (`0*time()`).
+fn times(x: f64, y: f64) -> f64 {
+    if x == 0.0 || y == 0.0 { 0.0 } else { x * y }
+}
+
 fn mul(a: Iv, b: Iv) -> Iv {
-    // 0 * inf is treated as 0: a zero factor annihilates (e.g. 0*time()).
-    let m = |x: f64, y: f64| if x == 0.0 || y == 0.0 { 0.0 } else { x * y };
-    Iv::of(&[m(a.lo, b.lo), m(a.lo, b.hi), m(a.hi, b.lo), m(a.hi, b.hi)])
+    Iv::of(&[times(a.lo, b.lo), times(a.lo, b.hi), times(a.hi, b.lo), times(a.hi, b.hi)])
+}
+
+/// `x + (y - x) * s`, keeping a weight of nothing from turning an unbounded end into "not a number". A whole weight
+/// gives `y` itself: rounding `x + (y - x)` can miss it by the last place, and with it a denominator of zero.
+fn mix(x: f64, y: f64, s: f64) -> f64 {
+    if s == 1.0 {
+        y
+    } else if x.is_finite() && y.is_finite() { x + times(y - x, s) } else { times(x, 1.0 - s) + times(y, s) }
 }
 
 fn monotone(a: Iv, f: impl Fn(f64) -> f64) -> Iv {
     Iv::new(f(a.lo), f(a.hi))
 }
 
-fn sin_iv(a: Iv) -> Iv {
-    if !a.bounded() || a.width() >= std::f64::consts::TAU {
+/// Past this an angle says nothing: its rounding in a shader is wider than the wave.
+const FAR: f64 = 1e9;
+
+/// The range of `f` (sine or cosine) over `a`, where `peak` is the first angle at which `f` is 1. Its extrema are at
+/// `peak + k*pi`, 1 for even `k` and -1 for odd.
+fn wave(a: Iv, f: fn(f64) -> f64, peak: f64) -> Iv {
+    if a.width() >= std::f64::consts::TAU || a.lo.abs().max(a.hi.abs()) > FAR {
         return Iv::new(-1.0, 1.0);
     }
-    let mut lo = a.lo.sin().min(a.hi.sin());
-    let mut hi = a.lo.sin().max(a.hi.sin());
-    // interior extrema at pi/2 + k*pi
-    let k0 = ((a.lo - std::f64::consts::FRAC_PI_2) / std::f64::consts::PI).ceil() as i64;
-    let k1 = ((a.hi - std::f64::consts::FRAC_PI_2) / std::f64::consts::PI).floor() as i64;
+    let (mut lo, mut hi) = (f(a.lo).min(f(a.hi)), f(a.lo).max(f(a.hi)));
+    let k0 = ((a.lo - peak) / std::f64::consts::PI).ceil() as i64;
+    let k1 = ((a.hi - peak) / std::f64::consts::PI).floor() as i64;
     for k in k0..=k1 {
         if k % 2 == 0 { hi = 1.0 } else { lo = -1.0 }
     }
@@ -109,9 +137,14 @@ impl Val {
             n => self.0[i.min(n - 1)],
         }
     }
-    fn zip(a: &Val, b: &Val, f: impl Fn(Iv, Iv) -> Iv) -> Val {
+    fn zip(a: &Val, b: &Val, mut f: impl FnMut(Iv, Iv) -> Iv) -> Val {
         let n = a.comps().max(b.comps());
         Val((0..n).map(|i| f(a.comp(i), b.comp(i))).collect())
+    }
+    /// `f` over one component of each argument at a time, a scalar standing for every component.
+    fn each<const N: usize>(args: [&Val; N], mut f: impl FnMut([Iv; N]) -> Iv) -> Val {
+        let n = args.iter().map(|a| a.comps()).max().unwrap_or(0);
+        Val((0..n).map(|k| f(args.map(|a| a.comp(k)))).collect())
     }
     fn map(&self, f: impl Fn(Iv) -> Iv) -> Val {
         Val(self.0.iter().map(|&x| f(x)).collect())
@@ -147,6 +180,28 @@ enum Tok {
     Dot(String),
 }
 
+/// Where the number starting at `i` ends: digits, a point, digits, an exponent. A point before a swizzle letter is the
+/// swizzle's (`1.x`, `.5.x`).
+fn number_end(s: &[char], mut i: usize) -> usize {
+    let digits = |mut i: usize| {
+        while s.get(i).is_some_and(char::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    i = digits(i);
+    if s.get(i) == Some(&'.') && !s.get(i + 1).is_some_and(|c| "xyzwrgba".contains(*c)) {
+        i = digits(i + 1);
+    }
+    if matches!(s.get(i), Some('e' | 'E')) {
+        let sign = usize::from(matches!(s.get(i + 1), Some('+' | '-')));
+        if s.get(i + 1 + sign).is_some_and(char::is_ascii_digit) {
+            i = digits(i + 1 + sign);
+        }
+    }
+    i
+}
+
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
     let s: Vec<char> = src.chars().collect();
     let mut i = 0;
@@ -159,11 +214,13 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
         }
         if c.is_ascii_digit() || (c == '.' && s.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
             let st = i;
-            while i < s.len() && (s[i].is_ascii_digit() || s[i] == '.' || s[i] == 'e' || ((s[i] == '-' || s[i] == '+') && (s[i - 1] == 'e'))) {
-                i += 1;
-            }
+            i = number_end(&s, st);
             let t: String = s[st..i].iter().collect();
-            out.push(Tok::Num(t.parse().map_err(|_| format!("bad number '{t}'"))?));
+            let n: f64 = t.parse().map_err(|_| format!("bad number '{t}'"))?;
+            if !n.is_finite() {
+                return Err(format!("number too large '{t}'"));
+            }
+            out.push(Tok::Num(n));
             continue;
         }
         if c == '.' {
@@ -174,6 +231,10 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             }
             if i == st {
                 return Err("a '.' with no swizzle after it".into());
+            }
+            // the engine's vectors hold four; a longer one would also grow without limit as locals are read
+            if i - st > 4 {
+                return Err("a swizzle names at most four components".into());
             }
             out.push(Tok::Dot(s[st..i].iter().collect()));
             continue;
@@ -424,7 +485,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
 
 // ------------------------------------------------------------------ analysis
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Note {
     DivideByZero,
     UnknownAttr(String),
@@ -464,11 +525,14 @@ struct Cx<'a> {
     cost: usize,
     notes: Vec<Note>,
     used: Vec<String>,
+    /// What `notes` and `used` already hold: a mod's file decides how many names there are.
+    noted: HashSet<Note>,
+    seen: HashSet<String>,
 }
 
 impl Cx<'_> {
     fn note(&mut self, n: Note) {
-        if !self.notes.contains(&n) {
+        if self.noted.insert(n.clone()) {
             self.notes.push(n);
         }
     }
@@ -476,7 +540,7 @@ impl Cx<'_> {
         match e {
             Ex::Num(n) => Val::s(Iv::pt(*n)),
             Ex::Attr(a) => {
-                if !self.used.contains(a) {
+                if self.seen.insert(a.clone()) {
                     self.used.push(a.clone());
                 }
                 match self.attrs.get(a) {
@@ -503,8 +567,8 @@ impl Cx<'_> {
                 self.cost += 1;
                 let (x, y) = (self.ev(a), self.ev(b));
                 match *op {
-                    "+" => Val::zip(&x, &y, |p, q| Iv { lo: p.lo + q.lo, hi: p.hi + q.hi }),
-                    "-" => Val::zip(&x, &y, |p, q| Iv { lo: p.lo - q.hi, hi: p.hi - q.lo }),
+                    "+" => Val::zip(&x, &y, |p, q| Iv::ends(p.lo + q.lo, p.hi + q.hi)),
+                    "-" => Val::zip(&x, &y, |p, q| Iv::ends(p.lo - q.hi, p.hi - q.lo)),
                     "*" => Val::zip(&x, &y, mul),
                     "/" => {
                         if y.0.iter().any(|q| q.contains0()) {
@@ -555,8 +619,8 @@ impl Cx<'_> {
                         let (lo, hi) = (arg(0).range(), arg(1).range());
                         Val::s(Iv::new(lo.lo.min(hi.lo), lo.hi.max(hi.hi)))
                     }
-                    "sin" => arg(0).map(sin_iv),
-                    "cos" => arg(0).map(|i| sin_iv(Iv { lo: i.lo + std::f64::consts::FRAC_PI_2, hi: i.hi + std::f64::consts::FRAC_PI_2 })),
+                    "sin" => arg(0).map(|i| wave(i, f64::sin, std::f64::consts::FRAC_PI_2)),
+                    "cos" => arg(0).map(|i| wave(i, f64::cos, 0.0)),
                     "abs" => arg(0).map(|i| if i.contains0() { Iv::new(0.0, i.lo.abs().max(i.hi.abs())) } else { Iv::new(i.lo.abs(), i.hi.abs()) }),
                     "frac" => arg(0).map(|i| if i.bounded() && i.lo.floor() == i.hi.floor() { Iv::new(i.lo - i.lo.floor(), i.hi - i.hi.floor()) } else { Iv::new(0.0, 1.0) }),
                     "floor" => arg(0).map(|i| monotone(i, f64::floor)),
@@ -565,63 +629,73 @@ impl Cx<'_> {
                     "saturate" => arg(0).map(|i| Iv::new(i.lo.clamp(0.0, 1.0), i.hi.clamp(0.0, 1.0))),
                     "min" => Val::zip(&arg(0), &arg(1), |p, q| Iv { lo: p.lo.min(q.lo), hi: p.hi.min(q.hi) }),
                     "max" => Val::zip(&arg(0), &arg(1), |p, q| Iv { lo: p.lo.max(q.lo), hi: p.hi.max(q.hi) }),
-                    "clamp" => {
-                        let (x, lo, hi) = (arg(0), arg(1), arg(2));
-                        let n = x.comps().max(lo.comps()).max(hi.comps());
-                        Val((0..n)
-                            .map(|k| {
-                                let (v, l, h) = (x.comp(k), lo.comp(k), hi.comp(k));
-                                Iv { lo: v.lo.max(l.lo).min(h.hi), hi: v.hi.min(h.hi).max(l.lo) }
-                            })
-                            .collect())
-                    }
-                    "lerp" => {
-                        let (p, q, t) = (arg(0), arg(1), arg(2));
-                        let n = p.comps().max(q.comps()).max(t.comps());
-                        Val((0..n)
-                            .map(|k| {
-                                let (a0, b0, t0) = (p.comp(k), q.comp(k), t.comp(k));
-                                // a + (b-a)t, evaluated over the corners
-                                let mut vs = vec![];
-                                for &x in &[a0.lo, a0.hi] {
-                                    for &y in &[b0.lo, b0.hi] {
-                                        for &s in &[t0.lo, t0.hi] {
-                                            vs.push(x + (y - x) * s);
-                                        }
-                                    }
+                    // `min(max(x, lo), hi)` or `max(min(x, hi), lo)`: the same until the bounds cross. Both only rise
+                    // with each input, so their ends come from the inputs' ends.
+                    "clamp" => Val::each([&arg(0), &arg(1), &arg(2)], |[v, l, h]| {
+                        Iv::hull(Iv::new(v.lo.max(l.lo).min(h.lo), v.hi.max(l.hi).min(h.hi)), Iv::new(v.lo.min(h.lo).max(l.lo), v.hi.min(h.hi).max(l.hi)))
+                    }),
+                    // a + (b-a)t is linear in each of the three, so its extremes are at the corners
+                    "lerp" => Val::each([&arg(0), &arg(1), &arg(2)], |[a, b, t]| {
+                        let mut vs = vec![];
+                        for x in [a.lo, a.hi] {
+                            for y in [b.lo, b.hi] {
+                                for s in [t.lo, t.hi] {
+                                    vs.push(mix(x, y, s));
                                 }
-                                Iv::of(&vs)
-                            })
-                            .collect())
-                    }
-                    "smoothstep" => {
-                        let (e0, e1, x) = (arg(0).range(), arg(1).range(), arg(2));
+                            }
+                        }
+                        Iv::of(&vs)
+                    }),
+                    "smoothstep" => Val::each([&arg(0), &arg(1), &arg(2)], |[e0, e1, x]| {
+                        if e0.lo <= e1.hi && e1.lo <= e0.hi {
+                            self.note(Note::DivideByZero);
+                        }
                         if e0.lo == e0.hi && e1.lo == e1.hi && e0.lo < e1.lo {
                             let ss = |v: f64| {
                                 let t = ((v - e0.lo) / (e1.lo - e0.lo)).clamp(0.0, 1.0);
                                 t * t * (3.0 - 2.0 * t)
                             };
-                            x.map(|i| Iv::new(ss(i.lo), ss(i.hi)))
+                            Iv::new(ss(x.lo), ss(x.hi))
                         } else {
-                            x.map(|_| Iv::new(0.0, 1.0))
+                            Iv::new(0.0, 1.0)
                         }
-                    }
+                    }),
                     "pow" => Val::zip(&arg(0), &arg(1), |b, e| {
+                        // zero to a negative power is one over zero
+                        if b.contains0() && e.lo < 0.0 {
+                            self.note(Note::DivideByZero);
+                        }
                         if b.lo >= 0.0 && e.bounded() {
-                            Iv::of(&[b.lo.powf(e.lo), b.lo.powf(e.hi), b.hi.powf(e.lo), b.hi.powf(e.hi)])
+                            let lo = b.lo.abs(); // `-0` to a negative power would be `-inf`
+                            Iv::of(&[lo.powf(e.lo), lo.powf(e.hi), b.hi.powf(e.lo), b.hi.powf(e.hi)])
                         } else {
                             Iv::ALL
                         }
                     }),
-                    "RemapVal" => {
-                        // RemapVal(x, a, b, c, d): linear map [a,b] -> [c,d], unclamped
-                        let (x, a0, b0, c0, d0) = (arg(0).range(), arg(1).range(), arg(2).range(), arg(3).range(), arg(4).range());
-                        if b0.contains0() && a0.contains0() && (b0.hi - a0.lo) == 0.0 {
+                    // RemapVal(x, a, b, c, d): linear map [a,b] -> [c,d], unclamped. With `b - a` of one sign,
+                    // t = (x-a)/(b-a) is monotone in each of x, a and b, and c + (d-c)t is linear in c, d and t, so
+                    // the extremes are at the corners.
+                    "RemapVal" => Val::each([&arg(0), &arg(1), &arg(2), &arg(3), &arg(4)], |[x, a, b, c, d]| {
+                        if a.lo <= b.hi && b.lo <= a.hi {
                             self.note(Note::DivideByZero);
+                            return Iv::ALL;
                         }
-                        let f = |v: f64| c0.lo + (d0.lo - c0.lo) * (v - a0.lo) / (b0.lo - a0.lo);
-                        Val::s(Iv::new(f(x.lo), f(x.hi)))
-                    }
+                        let mut vs = vec![];
+                        for x in [x.lo, x.hi] {
+                            for a in [a.lo, a.hi] {
+                                for b in [b.lo, b.hi] {
+                                    let t = (x - a) / (b - a);
+                                    for c in [c.lo, c.hi] {
+                                        for d in [d.lo, d.hi] {
+                                            // `inf / inf`: nothing is known of t
+                                            vs.push(if t.is_nan() { t } else { mix(c, d, t) });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Iv::of(&vs)
+                    }),
                     "float2" | "float3" | "float4" => {
                         let mut comps = Vec::new();
                         for v in &a {
@@ -645,7 +719,7 @@ impl Cx<'_> {
 }
 
 pub fn analyze(p: &Program, attrs: &HashMap<String, Iv>) -> Analysis {
-    let mut cx = Cx { attrs, locals: HashMap::new(), cost: 0, notes: vec![], used: vec![] };
+    let mut cx = Cx { attrs, locals: HashMap::new(), cost: 0, notes: vec![], used: vec![], noted: HashSet::new(), seen: HashSet::new() };
     for (name, e) in &p.stmts {
         let v = cx.ev(e);
         cx.locals.insert(name.clone(), v);

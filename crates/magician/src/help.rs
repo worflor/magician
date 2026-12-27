@@ -37,7 +37,7 @@ pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("specimens", "render a mod's effects and materials as labelled specimens", &[0, 1, 2, 3]),
     ("kv", "find every value under a key across files", &[0, 2]),
     ("textures", "texture formats and sizes in a pak", &[0, 2]),
-    ("scan", "parse every compiled resource and find unresolved references", &[0, 2]),
+    ("scan", "parse every compiled resource and find unresolved references", &[0, 1, 2]),
     ("mesh", "judge a compiled model against Valve's", &[0, 1, 2]),
     ("cloth", "read a compiled model's cloth", &[0, 2]),
     ("changes", "say what a mod changed in a file against Valve's", &[0, 1, 2]),

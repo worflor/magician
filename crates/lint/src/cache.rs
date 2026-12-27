@@ -149,8 +149,13 @@ pub fn load(key: &str) -> Option<Entry> {
 }
 
 pub fn store(key: &str, e: &Entry) {
-    let Some(dir) = dir() else { return };
-    let file = file_of(&dir, key);
+    if let Some(dir) = dir() {
+        store_in(&dir, key, e);
+    }
+}
+
+fn store_in(dir: &Path, key: &str, e: &Entry) {
+    let file = file_of(dir, key);
     let Some(parent) = file.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() {
         return;
@@ -166,8 +171,10 @@ pub fn store(key: &str, e: &Entry) {
         t.push_str(&format!("find\t{c}\t{}\n", esc(m)));
     }
     t.push_str("end\n");
-    // write then rename: a reader never sees half an entry, and two runs storing the same key just agree
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    // write then rename: a reader never sees half an entry, and two storing the same key just agree. Each writes a file
+    // of its own, by process and by turn: two threads of one process store too
+    static STORED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = file.with_extension(format!("tmp{}-{}", std::process::id(), STORED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     if std::fs::write(&tmp, t).is_ok() && std::fs::rename(&tmp, &file).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -236,6 +243,21 @@ mod tests {
             assert_eq!(unesc(&esc(s)), s);
             assert!(!esc(s).contains(['\t', '\n', '\r']));
         }
+    }
+
+    #[test]
+    fn threads_that_store_one_key_leave_one_whole_entry() {
+        let d = std::env::temp_dir().join(format!("magician-cache-{}", std::process::id()));
+        let e = Entry { deps: BTreeMap::new(), findings: vec![("M100".into(), "x".repeat(200_000))] };
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..10).for_each(|_| store_in(&d, "abcd", &e)));
+            }
+        });
+        let file = file_of(&d, "abcd");
+        assert!(std::fs::read_to_string(&file).unwrap().ends_with("end\n"));
+        assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "nothing half-written is left");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

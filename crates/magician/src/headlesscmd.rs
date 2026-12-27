@@ -102,7 +102,8 @@ fn send(args: &[String], root: &Path) -> R {
     let which = pos.first().ok_or_else(|| Stop::Usage("headless send <seat> '<command>'...".into()))?;
     let t = pick(root, Some(which))?;
     let mut text = String::new();
-    for c in commands(args)?.iter().filter(|c| c != which) {
+    // the seat is the first word; a command may well be the same number
+    for c in commands(&crate::without(args, which))? {
         text += &format!("{c}\n");
     }
     if text.is_empty() {
@@ -420,7 +421,7 @@ mod here {
         let place = flag(args, "--mod").or_else(|| pos.iter().find(|p| !is_pak(p)).map(|p| p.to_string()));
         let ctx = match place {
             Some(p) => Some(ModCtx::load(Path::new(&p), "given")?),
-            None if paks.is_empty() => Some(ModCtx::discover_checked()?.ok_or_else(|| Stop::Usage("headless check <mod folder | mod.toml | pak>... [--hero NAME]: there is no mod.toml in this folder or above it".into()))?),
+            None if paks.is_empty() => Some(ModCtx::discover()?.ok_or_else(|| Stop::Usage("headless check <mod folder | mod.toml | pak>... [--hero NAME]: there is no mod.toml in this folder or above it".into()))?),
             None => None,
         };
         let heroes = crate::heroes::Heroes::from_game(game)?;
@@ -769,6 +770,13 @@ mod here {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_reads_like_the_seat_is_sent() {
+        let args: Vec<String> = ["1", "1", "echo 1", "1"].map(String::from).to_vec();
+        let which = positional(&args)[0];
+        assert_eq!(crate::without(&args, which), ["1", "echo 1", "1"]);
+    }
 
     #[test]
     fn a_kept_scene_is_whole_or_not_there() {

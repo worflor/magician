@@ -352,9 +352,10 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                     r.bit = 0;
                     r.p += 1;
                 }
-                let len = u16::from_le_bytes([r.b[r.p], r.b[r.p + 1]]) as usize;
+                let head = r.b.get(r.p..r.p + 4).ok_or("inflate ran out")?;
+                let len = u16::from_le_bytes([head[0], head[1]]) as usize;
                 r.p += 4;
-                out.extend_from_slice(&r.b[r.p..r.p + len]);
+                out.extend_from_slice(r.b.get(r.p..r.p + len).ok_or("inflate ran out")?);
                 r.p += len;
             }
             1 | 2 => {
@@ -387,6 +388,9 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                             _ => lens.extend(std::iter::repeat_n(0, 11 + r.bits(7)? as usize)),
                         }
                     }
+                    if lens.len() != hlit + hdist {
+                        return Err("code lengths run past their count".into());
+                    }
                     (build(&lens[..hlit]), build(&lens[hlit..]))
                 };
                 loop {
@@ -397,10 +401,11 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                         break;
                     } else {
                         let li = (s - 257) as usize;
-                        let len = LEN_BASE[li] + r.bits(LEN_EXTRA[li])?;
+                        // the last two length codes and distance codes are reserved
+                        let len = LEN_BASE.get(li).ok_or("bad length code")? + r.bits(LEN_EXTRA[li])?;
                         let di = sym(&mut r, &dt)? as usize;
-                        let dist = DIST_BASE[di] + r.bits(DIST_EXTRA[di])?;
-                        let start = out.len() - dist as usize;
+                        let dist = DIST_BASE.get(di).ok_or("bad distance code")? + r.bits(DIST_EXTRA[di])?;
+                        let start = out.len().checked_sub(dist as usize).ok_or("a match reaches before the start")?;
                         for k in 0..len as usize {
                             out.push(out[start + k]);
                         }

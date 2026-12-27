@@ -39,7 +39,7 @@ pub fn pretty(json: &str) -> String {
                 flat -= 1;
                 out.push(c);
             }
-            '[' if !chars[i + 1..].iter().take_while(|&&x| x != ']').any(|&x| x == '{') => {
+            '[' if !holds_object(&chars[i + 1..]) => {
                 flat = 1;
                 out.push(c);
             }
@@ -49,7 +49,8 @@ pub fn pretty(json: &str) -> String {
                 line(&mut out, depth);
             }
             ']' | '}' => {
-                depth -= 1;
+                // text that closes what it never opened is laid out as far as it goes
+                depth = depth.saturating_sub(1);
                 line(&mut out, depth);
                 out.push(c);
             }
@@ -66,9 +67,44 @@ pub fn pretty(json: &str) -> String {
     out
 }
 
+/// Whether an object is among the things in the list that starts `rest`, at any depth. A bracket in a string is text.
+fn holds_object(rest: &[char]) -> bool {
+    let (mut open, mut quoted, mut escaped) = (0usize, false, false);
+    for &c in rest {
+        if quoted {
+            quoted = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '{' => return true,
+            '[' => open += 1,
+            ']' if open == 0 => break,
+            ']' => open -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bracket_inside_a_string_does_not_end_the_list_around_it() {
+        assert_eq!(pretty(r#"["]",{"a":1}]"#), "[\n  \"]\",\n  {\n    \"a\": 1\n  }\n]\n");
+        assert_eq!(pretty(r#"{"a":["{"]}"#), "{\n  \"a\": [\"{\"]\n}\n");
+        assert_eq!(pretty(r#"[[1],{"a":2}]"#), "[\n  [1],\n  {\n    \"a\": 2\n  }\n]\n");
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_laid_out_without_a_panic() {
+        for t in ["]", "}}", "{]]", "[\"", "\\"] {
+            pretty(t);
+        }
+    }
 
     #[test]
     fn pretty_json_keeps_strings_whole_and_short_lists_on_a_line() {

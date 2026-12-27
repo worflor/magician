@@ -279,13 +279,17 @@ struct Ctx<'a> {
     counts: Option<Stream<'a>>,
     types: Vec<u8>,
     tp: usize,
-    blobs: Option<(Vec<u32>, Vec<u8>, usize)>,
+    /// The sizes of the blobs not read yet, their bytes, and where the next one starts.
+    blobs: Option<(std::vec::IntoIter<u32>, Vec<u8>, usize)>,
     use_b0: bool,
     /// v4 has one buffer, so "read from buffer 0" (type 25) reads the same streams.
     single: bool,
     /// Elements typed arrays may still hold. A typed array of constants (null, true, 0, 1.0) costs no bytes per
     /// element, so its length, a number in the file, is bounded by this instead.
     budget: usize,
+    /// Bytes of text the values may still hold. A string is written once and named by its number, so one long string
+    /// named many times would be copied out for each.
+    text: usize,
     /// How many objects and arrays the value being read is inside.
     depth: usize,
     /// The specifier of the value being read, and what was seen of them so far.
@@ -323,7 +327,12 @@ impl Marks {
 /// How many typed-array elements a document whose buffers hold `bytes` may decode to: far more than any real file
 /// (they hold a few constants per byte at most), far less than memory.
 fn element_budget(bytes: usize) -> usize {
-    bytes.saturating_mul(16).max(1 << 20)
+    bytes.saturating_mul(16).clamp(1 << 20, 1 << 26)
+}
+
+/// The same for the text of its strings and keys.
+fn text_budget(bytes: usize) -> usize {
+    bytes.saturating_mul(16).clamp(1 << 26, 1 << 29)
 }
 
 impl<'a> Ctx<'a> {
@@ -348,7 +357,18 @@ impl<'a> Ctx<'a> {
         if id < 0 {
             return Ok(String::new());
         }
-        self.strings.get(id as usize).cloned().ok_or_else(|| format!("kv3: string id {id} out of range"))
+        self.named(id as usize).ok_or_else(|| format!("kv3: string id {id} out of range"))?
+    }
+    /// A copy of the table's string `id`, counted against what the document may hold.
+    fn named(&mut self, id: usize) -> Option<Result<String, String>> {
+        let s = self.strings.get(id)?;
+        Some(match self.text.checked_sub(s.len()) {
+            Some(left) => {
+                self.text = left;
+                Ok(s.clone())
+            }
+            None => Err("kv3: its strings are named more often than the data could mean".into()),
+        })
     }
     fn value(&mut self) -> Result<Value, String> {
         let t = self.ty()?;
@@ -382,7 +402,7 @@ impl<'a> Ctx<'a> {
             }
             7 => match &mut self.blobs {
                 Some((sizes, data, at)) => {
-                    let n = if sizes.is_empty() { 0 } else { sizes.remove(0) as usize };
+                    let n = sizes.next().unwrap_or(0) as usize;
                     let b = data.get(*at..*at + n).ok_or("kv3: blob past end")?.to_vec();
                     *at += n;
                     Value::Blob(b)
@@ -408,7 +428,7 @@ impl<'a> Ctx<'a> {
                 let mut m = Vec::with_capacity(n.min(1 << 16));
                 for i in 0..n {
                     let id = self.cur().ints.u32()? as i32;
-                    let k = if id < 0 { i.to_string() } else { self.strings.get(id as usize).cloned().ok_or("kv3: bad member name")? };
+                    let k = if id < 0 { i.to_string() } else { self.named(id as usize).ok_or("kv3: bad member name")?? };
                     let v = self.value()?;
                     m.push((k, v));
                 }
@@ -522,6 +542,9 @@ fn chained_blobs(method: u32, frame: usize, sizes: &[u32], comp_sizes: &[u16], s
     if method == 0 {
         return Ok(s.take(total)?.to_vec());
     }
+    if total > crate::MAX_DECODED {
+        return Err(format!("kv3: its blobs say they hold {total} bytes, past the 1 GiB limit"));
+    }
     // the sizes are the file's word: reserve no more than the frames left could decode to
     let mut out = Vec::with_capacity(total.min(s.left().saturating_mul(255)));
     let mut ci = 0;
@@ -531,7 +554,8 @@ fn chained_blobs(method: u32, frame: usize, sizes: &[u32], comp_sizes: &[u16], s
             let n = *comp_sizes.get(ci).ok_or("kv3: missing blob frame size")? as usize;
             ci += 1;
             let before = out.len();
-            lz4::decompress_into(s.take(n)?, &mut out)?;
+            // a frame holds one chunk, and no chunk is longer than the frame size's sixteen bits
+            lz4::decompress_within(s.take(n)?, &mut out, before + (1 << 16))?;
             let keep = frame.min(left);
             if out.len() - before < keep {
                 return Err("kv3: blob frame decoded short".into());
@@ -621,10 +645,10 @@ fn decode_v5(b: &[u8]) -> Result<(Value, Marks), String> {
                 }
             }
         }
-        Some((sizes, data, 0))
+        Some((sizes.into_iter(), data, 0))
     };
-    let budget = element_budget(buf0.len() + buf1.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget, depth: 0, mark: None, marks: Marks::default() };
+    let held = buf0.len() + buf1.len() + blobs.as_ref().map_or(0, |b| b.1.len());
+    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget: element_budget(held), text: text_budget(held), depth: 0, mark: None, marks: Marks::default() };
     let v = c.value()?;
     Ok((v, c.marks))
 }
@@ -690,11 +714,11 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
             }
             data = chained_blobs(method, frame.max(1), &sizes, &cs, &mut s)?;
         }
-        Some((sizes, data, 0))
+        Some((sizes.into_iter(), data, 0))
     };
     let empty = Streams { bytes: Stream::new(&[]), shorts: Stream::new(&[]), ints: Stream::new(&[]), doubles: Stream::new(&[]) };
-    let budget = element_budget(buf.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget, depth: 0, mark: None, marks: Marks::default() };
+    let held = buf.len() + blobs.as_ref().map_or(0, |b| b.1.len());
+    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget: element_budget(held), text: text_budget(held), depth: 0, mark: None, marks: Marks::default() };
     let v = c.value()?;
     Ok((v, c.marks))
 }
@@ -730,6 +754,8 @@ fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
         compact: bool,
         bytes: Vec<u8>,
         strings: Vec<String>,
+        /// Each string's place in `strings`.
+        ids: std::collections::HashMap<String, i32>,
         counts: Vec<u8>,
         ints: Vec<u8>,
         doubles: Vec<u8>,
@@ -747,13 +773,13 @@ fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
             if s.is_empty() {
                 return -1;
             }
-            match self.strings.iter().position(|x| x == s) {
-                Some(i) => i as i32,
-                None => {
-                    self.strings.push(s.to_string());
-                    self.strings.len() as i32 - 1
-                }
+            if let Some(&i) = self.ids.get(s) {
+                return i;
             }
+            let i = self.strings.len() as i32;
+            self.strings.push(s.to_string());
+            self.ids.insert(s.to_string(), i);
+            i
         }
         fn val(&mut self, v: &Value) {
             match v {
@@ -865,7 +891,7 @@ fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
             }
         }
     }
-    let mut w = W { marks, compact: packed, bytes: vec![], strings: vec![], counts: vec![], ints: vec![], doubles: vec![], types: vec![], blobs: vec![], objects: 0, arrays: 0, members: 0, loose: 0, elements: 0 };
+    let mut w = W { marks, compact: packed, bytes: vec![], strings: vec![], ids: Default::default(), counts: vec![], ints: vec![], doubles: vec![], types: vec![], blobs: vec![], objects: 0, arrays: 0, members: 0, loose: 0, elements: 0 };
     w.val(v);
     let pad = |b: &mut Vec<u8>, n: usize| {
         while !b.len().is_multiple_of(n) {

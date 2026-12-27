@@ -223,17 +223,7 @@ fn cloth_json(vpk: &str, path: &str, ours: Option<&Cloth>, valve_state: &str, va
 }
 
 pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
-    let mut pos: Vec<&String> = Vec::new();
-    let mut skip = false;
-    for a in args {
-        if skip {
-            skip = false;
-        } else if a.starts_with("--") {
-            skip = !matches!(a.as_str(), "--shapes" | "--json");
-        } else {
-            pos.push(a);
-        }
-    }
+    let pos = crate::positional(args);
     let vp = pos.first().ok_or(USAGE)?;
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let against = flag("--against").unwrap_or_else(|| "valve".into());

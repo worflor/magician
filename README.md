@@ -220,7 +220,7 @@ The in-game pass needs a desktop, and someone has to look at the pictures before
 
 Named for The Magnificent Sinclair, Deadlock's own magician. Its sibling, [Mycelium](https://github.com/worflor/mycelium), does the same job for Minecraft mods.
 
-Magician's readers are checked against [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) (ValveResourceFormat, MIT licence), and `grade`, `footprint` and `index` run its CLI to decompile the game's files. No part of it ships with Magician.
+Magician's readers are checked against [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) (ValveResourceFormat, MIT licence), and `grade` and `footprint` run its CLI to decompile the game's files. No part of it ships with Magician.
 
 ## Licence
 

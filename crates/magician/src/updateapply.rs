@@ -28,6 +28,29 @@ use std::time::{Duration, Instant};
 const PARTIAL: &str = ".magician-previous.partial";
 const PREVIOUS: &str = ".magician-previous";
 
+/// The old files an update couldn't delete, because a program of theirs still ran: `PREVIOUS`, or `PREVIOUS-2` and up
+/// where that one is still in use too (a server left open over two updates).
+fn previous(root: &Path) -> Vec<PathBuf> {
+    let ours = |n: &str| n.strip_prefix(PREVIOUS).is_some_and(|r| r.is_empty() || r.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())));
+    let mut v: Vec<PathBuf> = std::fs::read_dir(root).map(|d| d.flatten().filter(|e| ours(&e.file_name().to_string_lossy())).map(|e| e.path()).collect()).unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Give `partial` up once the new files are in: what of it can't be deleted is moved out of the way of the next update.
+fn retire(root: &Path, partial: &Path) {
+    let _ = remove_any(partial);
+    for n in 1..=99 {
+        if partial.symlink_metadata().is_err() {
+            return;
+        }
+        let to = root.join(if n == 1 { PREVIOUS.to_string() } else { format!("{PREVIOUS}-{n}") });
+        if to.symlink_metadata().is_err() {
+            let _ = std::fs::rename(partial, &to);
+        }
+    }
+}
+
 fn exe_name() -> String {
     format!("magician{}", std::env::consts::EXE_SUFFIX)
 }
@@ -118,7 +141,9 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
 
 /// Clear what an earlier update left: the previous version, and a renamed-aside executable. Never the `.partial` one.
 fn clear_leftovers(root: &Path, exes: &[&Path]) {
-    let _ = remove_any(&root.join(PREVIOUS));
+    for p in previous(root) {
+        let _ = remove_any(&p);
+    }
     for e in exes {
         let _ = remove_any(&aside(e));
     }
@@ -269,7 +294,7 @@ fn release_install(root: &Path, exe: &Path, src: Source, dry: bool) -> R {
             "check the archive's SHA-256 against SHA256SUMS".to_string(),
             format!("unpack it into {} and run its {name} --version", staging.display()),
             format!("move each entry of the toolkit {} aside into {PARTIAL} and put the new one in its place, putting everything back if a step fails", root.display()),
-            format!("run the installed {name} --version, keep the old files as {PREVIOUS} until the next update"),
+            format!("run the installed {name} --version, delete the old files (one that is still running stays in {PREVIOUS} until the next update)"),
         ] {
             say!("  would        {step}");
         }
@@ -290,8 +315,11 @@ fn release_install(root: &Path, exe: &Path, src: Source, dry: bool) -> R {
     if let Some(j) = &judge {
         say!("  judgement    {j}");
     }
-    say!("  kept         the previous files, as {} (cleared by the next update; the old {name} can't be deleted while it runs)", root.join(PREVIOUS).display());
-    finish(doc("updated").str("previous", &root.join(PREVIOUS).to_string_lossy()));
+    let left = previous(root).pop();
+    if let Some(p) = &left {
+        say!("  kept         {} (the old {name} can't be deleted while it runs; the next update clears it)", p.display());
+    }
+    finish(doc("updated").opt_str("previous", left.as_ref().map(|p| p.to_string_lossy()).as_deref()));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -333,8 +361,7 @@ fn fetch_and_swap(root: &Path, staging: &Path, src: &Source, latest: &Release, n
         }));
     }
     say!("  swapped      {} entries ({})", names.len(), names.join(", "));
-    let _ = std::fs::rename(&partial, root.join(PREVIOUS));
-    let _ = remove_any(&root.join(PREVIOUS));
+    retire(root, &partial);
     Ok(())
 }
 
@@ -527,6 +554,21 @@ mod tests {
         assert!(live.contains(&("mine/notes.txt".into(), "not in the release".into())), "an entry the release does not hold is left alone");
         let kept = tree(&root.join(PARTIAL));
         assert_eq!(kept, vec![("docs/a.md".into(), "old doc".into()), ("ingame/mod_session.py".into(), "old session".into()), ("magician.exe".into(), "old exe".into())]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn old_files_are_deleted_and_what_cannot_be_is_moved_out_of_the_next_updates_way() {
+        let d = scratch("retire");
+        let part = d.join(PARTIAL);
+        put(&part.join("docs/a.md"), "old");
+        retire(&d, &part);
+        assert!(previous(&d).is_empty() && !part.exists(), "nothing of it was in use");
+        // names of the user's that begin the same are not Magician's
+        put(&d.join(format!("{PREVIOUS}-mine/a")), "mine");
+        put(&d.join(format!("{PREVIOUS}-2/a")), "ours");
+        put(&d.join(PREVIOUS).join("a"), "ours");
+        assert_eq!(previous(&d).len(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 

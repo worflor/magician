@@ -88,7 +88,7 @@ pub fn cloth_census(models: &[(String, Vec<u8>)]) -> (Vec<(String, cloth::Airbor
 /// M109 or M110 over Valve's heroes: (model path, the hero's measure in units of its size), judged at `line`.
 pub fn line_calibration(rule: &'static str, measure: &'static str, rows: &[(String, f64)], line: f64) -> Calibration {
     let fires = rows.iter().filter(|(_, x)| *x > line).count();
-    let (worst_at, worst) = rows.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)).map_or((String::new(), 0.0), |(p, x)| (file_name(p).to_string(), *x));
+    let (worst_at, worst) = rows.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or((String::new(), 0.0), |(p, x)| (file_name(p).to_string(), *x));
     let reading = if fires == 0 {
         format!("no Valve hero is over the line ({line}); the most is {worst:.2}: a model past it crosses more than Valve builds any hero")
     } else {

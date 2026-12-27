@@ -52,13 +52,21 @@ fn source_path(p: &str) -> String {
     p.strip_suffix("_c").map(str::to_string).unwrap_or(p)
 }
 
-/// The game-relative part of a file path: from its last folder named like a top game folder.
+/// The game-relative part of a file path, and the content folder it is in: what is under `citadel_addons/<name>/`, or
+/// under a mod's `addon/`; else from the first folder named like a top game folder, in the path as it was given and then
+/// in the whole of it. A hero's materials are in `models/<hero>/materials/`, so the last such folder is not the top one.
 fn game_rel(file: &Path) -> Option<(PathBuf, String)> {
-    let comps: Vec<String> = file.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
-    let tops = ["materials", "models", "particles", "panorama", "maps"];
-    let i = comps.iter().rposition(|c| tops.contains(&c.to_ascii_lowercase().as_str()))?;
-    let root: PathBuf = file.components().take(i).collect();
-    Some((root, comps.get(i..)?.join("/")))
+    const TOPS: [&str; 5] = ["materials", "models", "particles", "panorama", "maps"];
+    let whole = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    let names: Vec<String> = whole.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let is = |i: usize, name: &str| names.get(i).is_some_and(|c| c.eq_ignore_ascii_case(name));
+    let top = |i: usize| i + 1 < names.len() && TOPS.iter().any(|t| is(i, t));
+    let given = names.len().saturating_sub(file.components().count());
+    let i = (0..names.len()).rev().filter(|&i| is(i, "citadel_addons") && i + 3 < names.len()).map(|i| i + 2).next()
+        .or_else(|| (1..names.len()).rev().find(|&i| is(i - 1, "addon") && top(i)))
+        .or_else(|| (given..names.len()).find(|&i| top(i)))
+        .or_else(|| (0..names.len()).find(|&i| top(i)))?;
+    Some((whole.components().take(i).collect(), names[i..].join("/")))
 }
 
 fn game_src(args: &[String]) -> Option<Src> {
@@ -169,9 +177,9 @@ fn as_compiled_names(src: &Material) -> Material {
 
 pub fn cmd_material(args: &[String]) -> crate::R {
     let pos = crate::positional(args);
-    let verb = pos.first().map(|s| s.as_str()).ok_or(USAGE)?;
-    let rest: Vec<String> = args.iter().filter(|a| a.as_str() != verb).cloned().collect();
-    match verb {
+    let verb = pos.first().ok_or(USAGE)?;
+    let rest: Vec<String> = crate::without(args, verb);
+    match verb.as_str() {
         "inspect" => inspect(&rest),
         "diff" => diff(&rest),
         "export" => export(&rest),
@@ -417,6 +425,13 @@ fn same_number(a: &str, b: &str) -> bool {
 
 /// Words in a source image's name that say which input it is, longest first so `_sheenrough` is not `_sheen`.
 const ROLE_WORDS: &[(&str, &[&str])] = &[
+    ("TextureAltTextureReveal", &["_reveal"]),
+    ("TextureAltTranslucency", &["_alttrans", "_alt_trans"]),
+    ("TextureAltColor", &["_altcolor", "_alt_color"]),
+    ("TextureJitterMask", &["_jitter"]),
+    ("TextureDetailMask", &["_detailmask", "_detail_mask"]),
+    ("TextureDetail", &["_detail"]),
+    ("TextureGlassMask", &["_glass"]),
     ("TextureSheenRoughness", &["_sheenrough", "_sheen_rough"]),
     ("TextureSelfIllumMask", &["_selfillum", "_illum", "_emissive"]),
     ("TextureRimLightMask", &["_rim"]),
@@ -507,6 +522,13 @@ const ROLE_NAMES: &[(&str, &str)] = &[
     ("TextureAmbientOcclusion", "ao"),
     ("TextureNprOutlineMask", "outline"),
     ("TextureNprTramsissiveColor", "transmissive"),
+    ("TextureAltColor", "altcolor"),
+    ("TextureAltTextureReveal", "reveal"),
+    ("TextureAltTranslucency", "alttrans"),
+    ("TextureJitterMask", "jitter"),
+    ("TextureDetail", "detail"),
+    ("TextureDetailMask", "detailmask"),
+    ("TextureGlassMask", "glass"),
 ];
 
 /// An input of a compiled material that can be taken back out of the slot it was packed into.
@@ -542,6 +564,14 @@ fn packed_inputs(m: &Material, material: &str) -> Vec<Packed> {
         out.push(Packed { role, image, slot, channels, texture: texture.to_string() });
     }
     out
+}
+
+/// The slots of a compiled material whose own texture no input written for it fills: ones the table does not know, and,
+/// without `--images`, ones whose source image the file does not say. A copy is left with the engine's default there.
+fn left_behind(m: &Material, material: &str, images: bool) -> Vec<(String, String)> {
+    let roles: Vec<String> = if images { packed_inputs(m, material).into_iter().map(|p| p.role.to_string()).collect() } else { guessed_inputs(m).into_iter().map(|g| g.0).collect() };
+    let filled: Vec<&str> = roles.iter().filter_map(|r| mat::route_of(r)).map(|r| r.place(m).0).collect();
+    m.textures.iter().filter(|(slot, tex)| !is_default(tex) && !tex.contains("_vmat_g_t") && !filled.iter().any(|f| f.eq_ignore_ascii_case(slot))).cloned().collect()
 }
 
 /// A tangent-space normal from the two channels `pbr.vfx` keeps it in (hemi-octahedral).
@@ -686,11 +716,14 @@ fn preset(l: &Loaded, images: bool) -> String {
     if m.compiled {
         let guessed = if images { Vec::new() } else { guessed_inputs(m) };
         for p in if images { packed_inputs(m, &l.path) } else { Vec::new() } {
-            o += &format!("input\t{}1\t{}\t# cut from {}.{}\n", p.role, tokenise(&p.image, &l.path), p.slot, p.channels);
+            o += &format!("input\t{}\t{}\t# cut from {}.{}\n", source_key(p.role), tokenise(&p.image, &l.path), p.slot, p.channels);
         }
         for (role, img) in guessed {
             let (slot, ch) = mat::route_of(&role).map(|r| r.place(m)).unwrap_or(("", ""));
-            o += &format!("input\t{role}1\t{}\t# guessed from the compiled-from image {img}; lands in {slot}.{ch}\n", tokenise(&img, &l.path));
+            o += &format!("input\t{}\t{}\t# guessed from the compiled-from image {img}; lands in {slot}.{ch}\n", source_key(&role), tokenise(&img, &l.path));
+        }
+        for (slot, tex) in left_behind(m, &l.path, images) {
+            o += &format!("# not carried {slot}: {tex}\n");
         }
         for (slot, tex) in &m.textures {
             if let Some((_, d)) = (!is_default(tex)).then(|| l.read(&format!("{tex}_c"))).flatten().and_then(|d| tex_desc(&d)) {
@@ -728,6 +761,11 @@ fn preset(l: &Loaded, images: bool) -> String {
     o
 }
 
+/// An input's name as a source writes it (`TextureColor1`, `TextureDetail`).
+fn source_key(role: &str) -> String {
+    mat::route_of(role).map_or_else(|| format!("{role}1"), |r| r.key())
+}
+
 /// Paths inside a text file (a .vtex) written against the material's own.
 fn tokenise_text(t: &str, material: &str) -> String {
     t.split('"').enumerate().map(|(i, s)| if i % 2 == 1 && s.contains('/') { tokenise(s, material) } else { s.to_string() }).collect::<Vec<_>>().join("\"")
@@ -749,6 +787,11 @@ fn export(args: &[String]) -> crate::R {
             say!("wrote {o}: {} line(s), the setup of {}", text.lines().count(), l.path);
         }
         None => out!("{text}"),
+    }
+    let left = if l.m.compiled { left_behind(&l.m, &l.path, images.is_some()) } else { Vec::new() };
+    for (slot, tex) in &left {
+        let why = if images.is_some() { "no input Magician knows fills it" } else { "the file does not say which image it was made from (--images takes the inputs out of the compiled textures)" };
+        errln!("magician: {slot} is not in the preset, so a copy has the engine's default there: {tex}; {why}");
     }
     if let Some((dir, n)) = written {
         // stderr without --out, so the preset on stdout stays a preset
@@ -808,6 +851,7 @@ fn apply(args: &[String]) -> crate::R {
     let pos = crate::positional(args);
     let preset_file = pos.first().ok_or("material apply <preset> --to <.../materials/.../new.vmat> [--images DIR] [--force]")?;
     let to = PathBuf::from(crate::flag(args, "--to").ok_or("material apply needs --to <the new .vmat>")?);
+    let to = std::path::absolute(&to).map_err(|e| format!("--to {}: {e}", to.display()))?;
     let force = args.iter().any(|a| a == "--force");
     let (root, path) = game_rel(&to).ok_or_else(|| format!("{}: no materials/ or models/ folder in its path, so its game path is not known", to.display()))?;
     if !path.to_ascii_lowercase().ends_with(".vmat") {
@@ -893,7 +937,8 @@ fn compare(src: &mark::image::Image, sc: usize, tex: &[u8], tc: usize) -> Option
 fn compare_weighted(src: &mark::image::Image, sc: usize, tex: &[u8], tc: usize, covered: bool) -> Option<Match> {
     let t = resource::texture::info(tex)?;
     let mut pick = 0;
-    for mip in 0..t.mips.max(1) as u32 {
+    // the file states its own mip count, up to 255, and a 16-bit side is one texel after 16 halvings
+    for mip in 0..u32::from(t.mips.clamp(1, 17)) {
         let (w, h) = ((t.width as usize >> mip).max(1), (t.height as usize >> mip).max(1));
         if w == src.w && h == src.h {
             pick = mip;
@@ -959,13 +1004,27 @@ struct Check {
     detail: String,
 }
 
+/// The addon a content folder is in the CSDK: the one it lies in or is linked as, else the one its mod.toml names, else
+/// the one of its own name.
+fn addon_of(csdk: &Path, dir: &Path) -> Option<String> {
+    let addons = csdk.join("content").join("citadel_addons");
+    let real = std::fs::canonicalize(dir).ok()?;
+    let linked = std::fs::read_dir(&addons).into_iter().flatten().flatten().find(|e| std::fs::canonicalize(e.path()).is_ok_and(|p| p == real));
+    if let Some(e) = linked {
+        return Some(e.file_name().to_string_lossy().into_owned());
+    }
+    let whole = std::path::absolute(dir).ok()?;
+    let named = crate::modctx::find_upward(&whole).and_then(|t| crate::modctx::ModCtx::load(&t, "beside").ok()).and_then(|m| m.addon(Some(csdk))).map(|a| a.path.to_string_lossy().into_owned());
+    named.or_else(|| whole.file_name().map(|n| n.to_string_lossy().into_owned())).filter(|n| crate::paths::addon_name(n).is_ok() && csdk.join("game").join("citadel_addons").join(n).is_dir())
+}
+
 fn verify(args: &[String]) -> crate::R {
     let pos = crate::positional(args);
     let target = pos.first().ok_or("material verify <addon | content folder> [--pak FILE]")?;
     let (content, compiled_dir) = if Path::new(target.as_str()).is_dir() {
         let c = PathBuf::from(target.as_str());
-        let name = c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let out = crate::paths::csdk(crate::flag(args, "--csdk")).ok().map(|f| f.path.join("game").join("citadel_addons").join(&name));
+        let csdk = crate::paths::csdk(crate::flag(args, "--csdk")).ok().map(|f| f.path);
+        let out = csdk.and_then(|csdk| addon_of(&csdk, &c).map(|name| csdk.join("game").join("citadel_addons").join(name)));
         (c, out)
     } else {
         if target.to_ascii_lowercase().ends_with(".vpk") {
@@ -988,7 +1047,7 @@ fn verify(args: &[String]) -> crate::R {
     let compiled_from = match (&pak, &compiled_dir) {
         (Some(_), _) => crate::flag(args, "--pak").unwrap_or_default(),
         (None, Some(d)) => d.display().to_string(),
-        (None, None) => return Err(crate::Stop::Usage("no compiled side: give --pak, or --csdk for the addon's game folder".into())),
+        (None, None) => return Err(crate::Stop::Usage("which CSDK addon this folder is can't be told, so its compiled files can't be found: give the addon's name (`material verify <addon>`), or the pak that holds them (--pak FILE)".into())),
     };
     let mut rels = Vec::new();
     crate::build::rel_files(&content, &content, &mut rels).map_err(|e| format!("{}: {e}", content.display()))?;
@@ -1102,7 +1161,8 @@ fn verify_one(rel: &str, content: &Path, read_compiled: &dyn Fn(&str) -> Option<
             continue;
         };
         let Some(tex) = c.texture(slot) else {
-            push(Level::Fail, k, format!("{img} should land in {slot}.{chans}, and the compiled file has no {slot}"));
+            let why = route.missing(&src).map(|f| format!(": the shader reads {} only with {f}, which the source does not set", route.input)).unwrap_or_default();
+            push(Level::Fail, k, format!("{img} should land in {slot}.{chans}, and the compiled file has no {slot}{why}"));
             continue;
         };
         if is_default(tex) && is_default(img) {
@@ -1218,7 +1278,15 @@ mod tests {
         let m = Material { inputs: vec!["models/x/body_color.png".into(), "models/x/body_metal.png".into(), "models/x/body_sheenrough.png".into(), "models/x/body_sheen.png".into()], ..Material::default() };
         let g = guessed_inputs(&m);
         assert_eq!(g.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>(), ["TextureColor", "TextureMetalness", "TextureSheenColor", "TextureSheenRoughness"]);
-        assert_eq!(game_rel(Path::new("D:/c/content/citadel_addons/x/materials/a/b.vmat")).map(|x| x.1).as_deref(), Some("materials/a/b.vmat"));
+        let rel = |p: &str| game_rel(Path::new(p)).map(|x| x.1);
+        assert_eq!(rel("/c/content/citadel_addons/x/materials/a/b.vmat").as_deref(), Some("materials/a/b.vmat"));
+        // a hero's own materials, in the CSDK, in a mod's folder, and by a short path
+        const BODY: &str = "models/heroes_wip/lash/materials/lash_body.vmat";
+        for under in ["/c/content/citadel_addons/x", "/models/maps/skins/lash/addon", "addon", "source/look"] {
+            assert_eq!(rel(&format!("{under}/{BODY}")).as_deref(), Some(BODY), "{under}");
+        }
+        assert_eq!(rel(BODY).as_deref(), Some(BODY));
+        assert_eq!(rel("notes/b.vmat"), None);
     }
 
     #[test]

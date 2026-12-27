@@ -337,25 +337,10 @@ fn named_files(v: &Value) -> BTreeSet<String> {
     out
 }
 
-/// Where a hero token first appears in a path as a whole word (letters on neither side).
-fn token_pos(path: &str, token: &str) -> Option<usize> {
-    let p = path.as_bytes();
-    let mut from = 0;
-    while let Some(i) = path[from..].find(token) {
-        let a = from + i;
-        let b = a + token.len();
-        if (a == 0 || !p[a - 1].is_ascii_alphabetic()) && (b >= p.len() || !p[b].is_ascii_alphabetic()) {
-            return Some(a);
-        }
-        from = a + 1;
-    }
-    None
-}
-
 /// The hero a path is named for: the leftmost hero token. `sounds/vo/lash/lash_kill_wraith_01` is Lash's
 /// line about Wraith, not Wraith's.
 fn owner_by_token<'a>(path: &str, tokens: &'a [(String, String)]) -> Option<&'a String> {
-    tokens.iter().filter_map(|(t, h)| token_pos(path, t).map(|p| (p, h))).min_by_key(|(p, _)| *p).map(|(_, h)| h)
+    tokens.iter().filter_map(|(t, h)| grade::footprint::token_pos(path, t).map(|p| (p, h))).min_by_key(|(p, _)| *p).map(|(_, h)| h)
 }
 
 pub struct IndexStats {
@@ -521,7 +506,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
             // nobody can pick (`ability_boho_*`) is nobody's.
             None => match owner_by_token(key, &token_owner) {
                 Some(h) => BTreeSet::from([h.clone()]),
-                None if dead_tokens.iter().any(|t| token_pos(key, t).is_some()) => continue,
+                None if dead_tokens.iter().any(|t| grade::footprint::token_pos(key, t).is_some()) => continue,
                 None => BTreeSet::from([key.clone()]),
             },
         };
@@ -630,7 +615,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
             strings_of(&d, &mut named);
         }
     }
-    let mut maps: Vec<std::path::PathBuf> = std::fs::read_dir(game.join("citadel").join("maps")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vpk")).collect()).unwrap_or_default();
+    let mut maps: Vec<std::path::PathBuf> = std::fs::read_dir(game.join("citadel").join("maps")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vpk"))).collect()).unwrap_or_default();
     maps.sort();
     for m in maps {
         let Ok(v) = vpk::Vpk::open(&m) else { continue };

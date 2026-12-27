@@ -228,6 +228,12 @@ fn m172_finds_a_wrist_past_its_range_and_an_elbow_off_its_hinge() {
     // turned 150 degrees by the forearm: past it too
     let found = m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([1.0, 0.0, 0.0], 150.0))], false));
     assert!(found.iter().any(|m| m.contains("'hand_R'") && m.contains("turned")), "{found:?}");
+    // a clip of another number of frames: which of its moments is Valve's is not known, so it is held to the furthest
+    // Valve's ever goes. The wrist Valve turns at its last frame is turned at the middle one of three
+    let turned = |d: f32| frame(elbow_bind, about([1.0, 0.0, 0.0], d));
+    let far = Fake { files: HashMap::from([(CLIP.into(), nm_clip(SKEL, &[rest.clone(), turned(140.0)], false)), ("test/arm.vnmskel_c".into(), rig.clone())]), ..Default::default() };
+    let slower = |d: f32| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, nm_clip(SKEL, &[turned(d), rest.clone(), turned(0.0)], false))], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&far), deep: true, fair_play: &policy::DEFAULT }).into_iter().filter(|f| f.code == "M172").count();
+    assert_eq!((slower(140.0), slower(175.0)), (0, 1));
     // an additive clip is not judged
     assert!(m172(nm_clip(SKEL, &[rest.clone(), frame(elbow_bind, about([1.0, 0.0, 0.0], 150.0))], true)).is_empty());
 }
@@ -310,6 +316,10 @@ fn m002_backslash_path() {
     let g = game();
     let f = run(vec![file("models\\heroes_wip\\lash.vmdl_c", res(&[]))], Some(&g), None);
     assert!(codes(&f).contains("M002"));
+    for p in ["C:/Users/a.txt", "models/a.vmdl_c:stream", "materials/CON.txt", "materials/a./b.vmat_c", "materials//b.vmat_c"] {
+        assert!(codes(&run(vec![file(p, res(&[]))], Some(&g), None)).contains("M002"), "{p}");
+    }
+    assert!(!codes(&run(vec![file("materials/console/com10 b.v1.vmat_c", res(&[]))], Some(&g), None)).contains("M002"));
 }
 
 #[test]
@@ -2015,6 +2025,8 @@ fn m143_legal_combos_are_silent() {
     assert!(combo("pbr.vfx", &["F_ALPHA_TEST", "F_RENDER_BACKFACES", "F_SHEEN", "F_USE_NPR_LIGHTING", "F_USE_STATUS_EFFECTS_PROXY"]).is_empty());
     assert!(combo("pbr.vfx", &["F_DETAIL", "F_SELF_ILLUM", "F_USE_STATUS_EFFECTS_PROXY"]).is_empty());
     assert!(combo("pbr.vfx", &["F_USE_FRONT_FACE_NORMALS_FOR_BACK_FACES", "F_ALPHA_TEST", "F_RENDER_BACKFACES"]).is_empty());
+    // the same shader however it is written, and another whose name begins the same
+    assert_eq!((combo("PBR.vfx", &["F_SHEEN", "F_DETAIL"]).len(), combo("pbr_other.vfx", &["F_SHEEN", "F_DETAIL"]).len()), (1, 0));
     // another shader's flags of the same names are not judged by pbr's rules
     assert!(combo("particles.vfx", &["F_SHEEN", "F_DETAIL"]).is_empty());
     assert_eq!(rule("M143").severity, Severity::Error);
@@ -2423,4 +2435,70 @@ fn m074_a_vector_image_draws_arcs() {
     // a new image the mod adds is judged on its own
     let f = run_game(vec![file("panorama/images/mine.vsvg_c", vsvg(rings))], &g, &fake);
     assert!(f.iter().any(|x| x.code == "M074" && x.severity == Severity::Error), "{f:?}");
+}
+
+// ------------------------------------------------------------------------------------------ numbers and counts a file states
+
+#[test]
+fn a_texture_that_states_255_mips_is_read_as_far_as_it_goes() {
+    let t = |w: u16, h: u16, mips: u8| resource::texture::TexInfo { version: 1, width: w, height: h, depth: 1, mips, format: resource::texture::BGRA8888, flags: 0 };
+    assert_eq!(deep::cookie_problems(&t(256, 256, 255)).len(), 1);
+    assert!(deep::cookie_problems(&t(512, 512, 255)).is_empty() && deep::cookie_problems(&t(2048, 2048, 3)).is_empty());
+    assert_eq!(deep::cookie_problems(&t(2048, 2048, 2)).len(), 1, "its 512 mip is not in the file");
+}
+
+#[test]
+fn a_child_hung_twice_lights_twice_and_a_system_under_itself_once() {
+    let lamp = r#"{ _class = "C_OP_RenderOmni2Light" m_flBrightnessLumens = 100 }"#;
+    let sys = |lights: usize, kids: &[&str]| kv(&format!(r#"{{ _class = "CParticleSystemDefinition" m_Renderers = [ {} ] m_Children = [ {} ] }}"#, vec![lamp; lights].join(" "), kids.iter().map(|k| format!(r#"{{ m_ChildRef = "{k}" }}"#)).collect::<Vec<_>>().join(" ")));
+    let files = HashMap::from([("p/a.vpcf_c", sys(1, &["p/a.vpcf"])), ("p/two.vpcf_c", sys(0, &["p/a.vpcf", "p/a.vpcf"])), ("p/loop.vpcf_c", sys(1, &["p/back.vpcf"])), ("p/back.vpcf_c", sys(1, &["p/loop.vpcf"]))]);
+    let reads = std::cell::Cell::new(0);
+    let count = |p: &str| deep::lights_in_tree(p, &files[p], &|q| { reads.set(reads.get() + 1); files.get(q).cloned() });
+    assert_eq!((count("p/a.vpcf_c"), count("p/two.vpcf_c"), count("p/loop.vpcf_c")), (1, 2, 2));
+    // sixty children of each of six levels: counted, and each file read once
+    let wide: HashMap<String, Value> = (0..7).map(|i| (format!("w/{i}.vpcf_c"), sys(1, &vec![format!("w/{}.vpcf", i + 1).as_str(); 60]))).collect();
+    reads.set(0);
+    let n = deep::lights_in_tree("w/0.vpcf_c", &wide["w/0.vpcf_c"], &|q| { reads.set(reads.get() + 1); wide.get(q).cloned() });
+    assert_eq!((n, reads.get()), ((0..7).map(|i| 60usize.pow(i)).sum(), 6));
+}
+
+#[test]
+fn what_the_game_never_runs_is_not_measured() {
+    let sys = |more: &str, child: &str| kv(&format!(r#"{{ _class = "CParticleSystemDefinition" m_ConstantColor = [ 10, 10, 10, 255 ] m_flConstantRadius = 5.0
+        m_Renderers = [ {{ _class = "C_OP_RenderOmni2Light" m_flBrightnessLumens = 100 }} {{ _class = "C_OP_RenderOmni2Light" m_flBrightnessLumens = 900 {more} }} {{ _class = "C_OP_RenderSprites" m_flDepthBias = 90.0 m_flOverbrightFactor = 9.0 {more} }} ]
+        m_Initializers = [ {{ _class = "C_INIT_RandomRadius" m_flRadiusMax = 500.0 {more} }} ] m_Children = [ {{ m_ChildRef = "p/a.vpcf" {child} }} ] }}"#));
+    let read = |v: &Value| { let p = deep::particle_profile(v); (p.lights.len(), p.radius, p.energy > 0.0, p.children.len(), throughwalls::bias(v)) };
+    assert_eq!(read(&sys("", "")), (2, 500.0, true, 1, 90.0));
+    for off in ["m_bDisableOperator = true", r#"m_nToolsState = "PARTICLE_TOOLS_STATE_TOOLS_ONLY""#] {
+        assert_eq!(read(&sys(off, "m_bDisableChild = true")), (1, 5.0, false, 0, 0.0), "{off}");
+    }
+}
+
+#[test]
+fn an_events_bases_are_followed_in_every_form_they_are_written() {
+    let events = HashMap::from([("Child", kv(r#"{ base = [ "A", { event_name = "B" } ] }"#)), ("A", kv(r#"{ base = "Root" }"#)), ("B", kv("{ }")), ("Root", kv("{ }"))]);
+    let all = deep::base_closure("Child", &|n| events.get(n).cloned());
+    assert_eq!(all.iter().map(String::as_str).collect::<Vec<_>>(), ["A", "B", "Child", "Root"]);
+}
+
+#[test]
+fn m144_a_number_that_is_not_one_is_never_let_by() {
+    let nan = |v: Value, key: &str| {
+        let Value::Object(mut m) = v else { panic!() };
+        m.push((key.into(), Value::Double(f64::NAN)));
+        Value::Object(m)
+    };
+    let said = |f: &[Finding]| f.iter().filter(|x| x.code == "M144" && x.message.contains("is not a number")).map(|x| x.message.clone()).collect::<Vec<_>>();
+    let mut g = game();
+    with(&mut g, &[LIGHT]);
+    let valve = light(2500.0, [27, 137, 255], None, false);
+    let as_file = |v: Value| res_kv(&[], &[(b"DATA", v)]);
+    let mut fake = Fake { files: HashMap::from([(LIGHT.into(), as_file(valve.clone()))]), ..Default::default() };
+    let odd = || vec![file(LIGHT, as_file(nan(valve.clone(), "m_flConstantRadius")))];
+    let f = said(&run_game(odd(), &g, &fake));
+    assert!(f.len() == 1 && f[0].contains("m_flConstantRadius") && f[0].contains("M174"), "{f:?}");
+    // infinity is a number a limit holds; and what Valve's own file has there is Valve's
+    assert!(said(&run_game(vec![file(LIGHT, as_file(valve.clone()))], &g, &fake)).is_empty());
+    fake.files.insert(LIGHT.into(), as_file(nan(valve.clone(), "m_flConstantRadius")));
+    assert!(said(&run_game(odd(), &g, &fake)).is_empty());
 }

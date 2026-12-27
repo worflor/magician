@@ -25,7 +25,7 @@ For reading code and rules when a finding needs explaining, or when you are aske
 | `crates/grade/src/identity.rs`, `compliance.rs`, `record.rs` | What kind of mod it is; fair play; the record, its label and the release gate |
 | `crates/grade/src/policy.rs` | The policy file: every key, its range, the reader, the fingerprint |
 | `crates/vpk`, `resource`, `mesh`, `geom`, `expr`, `mark` | Readers and writers: VPK, resources and KV3, meshes and cloth, geometry, material expressions, the maker's mark |
-| `mcp/server.py` | The MCP server (seventeen JSON tools; no install or launch tool) |
+| `mcp/server.py` | The MCP server (one JSON tool per command that reads or builds; no install or launch tool) |
 | `ingame/` | The in-game harness: `mod_session.py` (one session), `reprove.py` (patch day's passes), `logdiff.py` (warnings over vanilla), `gamelock.py` (the seat), `gamepaths.py` (locations), `scenarios/` (examples on a stock hero) |
 | `qa/`, `harness/` | Offline Blender QA and renders; `qa/heroes/<hero>.json` per-hero configs |
 | `tools/bundle.py`, `source.py`, `publish.py` | Release bundles, the static mod source with its pages, and the upload to Nexus Mods; each documents its spec keys at the top |

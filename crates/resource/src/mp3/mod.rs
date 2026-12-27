@@ -292,10 +292,15 @@ pub struct Levels {
     pub power: Vec<(f32, f32)>,
 }
 
-/// Where the first frame of a stream starts: after an ID3v2 tag, whose size is four bytes of seven bits.
+/// Where the first frame of a stream starts: after an ID3v2 tag, whose size is four bytes of seven bits and counts
+/// neither its ten bytes of header nor, from version 2.4, the ten of a footer its flags announce.
 pub fn start(stream: &[u8]) -> usize {
     match stream.get(..10) {
-        Some(t) if t.starts_with(b"ID3") => 10 + t[6..10].iter().fold(0usize, |n, &b| (n << 7) | usize::from(b & 0x7F)),
+        Some(t) if t.starts_with(b"ID3") => {
+            let size = t[6..10].iter().fold(0usize, |n, &b| (n << 7) | usize::from(b & 0x7F));
+            let footer = if t[3] >= 4 && t[5] & 0x10 != 0 { 10 } else { 0 };
+            10 + size + footer
+        }
         _ => 0,
     }
 }

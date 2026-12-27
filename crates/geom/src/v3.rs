@@ -2,6 +2,13 @@
 
 pub type V3 = [f64; 3];
 
+/// Whether every coordinate is a number small enough (1e100) that the products the kernel takes of it stay finite:
+/// a stranger's file can hold anything.
+#[inline]
+pub fn sane(p: V3) -> bool {
+    p.iter().all(|x| x.abs() <= 1e100)
+}
+
 #[inline]
 pub fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]

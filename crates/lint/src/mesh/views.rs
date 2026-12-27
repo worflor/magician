@@ -283,7 +283,7 @@ fn covers(f: &Frame, shape: &HitShape, x: f64, y: f64) -> bool {
                     (sx, sy)
                 })
                 .collect();
-            pts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
             let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
             // monotone chain: the lower hull, then the upper
             let mut hull: Vec<(f64, f64)> = Vec::new();

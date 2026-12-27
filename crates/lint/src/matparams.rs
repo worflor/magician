@@ -38,11 +38,13 @@ pub fn split_windows(m: &resource::material::Material) -> Vec<(String, char, u32
                 continue; // a whole sheet, a tile, or no grid
             }
             let cell = (0.5 - 0.5 * scale[i] + offset[i]) * n;
+            // half way between two, the one before it
+            let nearest = (cell - 0.51).ceil();
             let steps = offset[i] * n;
             let aimed = steps.abs() > 0.5 && (steps - steps.round()).abs() < 0.01
                 || n >= 3.0 && m.dynamic.iter().any(|(d, _)| *d == offset_name);
-            if aimed && (cell - cell.round()).abs() > 0.05 {
-                out.push((offset_name.clone(), axis, n as u32, offset[i], offset[i] + (cell.floor() - cell) / n));
+            if aimed && (cell - nearest).abs() > 0.05 {
+                out.push((offset_name.clone(), axis, n as u32, offset[i], offset[i] + (nearest - cell) / n));
             }
         }
     }

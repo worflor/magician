@@ -97,7 +97,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `diff` | `magician.diff/1` | `state`, `a` and `b` (`vpk`, `sha256`, `files`), `counts`, `changes[]` (`path`, `change`, `why`) |
 | `refs` | `magician.refs/1` | `vpk`, `path`, `blocks[]`, `references[]` (`path`, `resolves`, `found`: pak, game, missing or unknown; `vpk`), `unresolved` |
 | `scan` | `magician.scan/1` | `parsed`, `failed`, `parse_errors[]`, `references`, `unresolved`, `targets[]` |
-| `dump` | `magician.dump/1` | `vpk`, `path`, `block` and `text`, or `texture`. `--hitboxes` is `magician.hitboxes/1` |
+| `dump` | `magician.dump/1` | `vpk`, `path`, `block` and `text`, or `texture`, or `sound` (its length, whether it loops, how loud it is). `--hitboxes` is `magician.hitboxes/1` |
 | `textures` | `magician.textures/1` | `vpk`, `prefix`, `folders[]` (`folder`, `format`, `textures`, `non_pow2`), `non_pow2[]` |
 | `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `silhouettes[]`, `findings[]`; `--json-out FILE` writes the same |
 | `cloth` | `magician.cloth/1` | `vpk`, `model`, `cloth`, `valve`, `summary[]`, `chains`, `shapes` with `--shapes` |

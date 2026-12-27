@@ -269,7 +269,11 @@ impl Ledger {
     /// Every proof, gathered by build and id, oldest build first.
     pub fn proofs(&self) -> Vec<Proof> {
         let mut by: BTreeMap<(u64, String, String), Proof> = BTreeMap::new();
+        // The rows of one recording are its files as they were mounted, two of the same bytes included. One proof
+        // recorded again from other slots has the same id, so its rows are never counted together.
+        let mut recordings: BTreeMap<(u64, String, String), BTreeMap<(String, String, String), Vec<FileId>>> = BTreeMap::new();
         for r in &self.rows {
+            recordings.entry((r.build_n, r.build.clone(), r.proof.clone())).or_default().entry((r.date.clone(), r.evidence.clone(), r.evidence_sha256.clone())).or_default().push(r.id.clone());
             let p = by.entry((r.build_n, r.build.clone(), r.proof.clone())).or_insert_with(|| Proof { build: r.build.clone(), id: r.proof.clone(), dates: BTreeSet::new(), files: Vec::new(), evidence: BTreeSet::new(), complete: false, effective: r.effective.clone() });
             p.dates.insert(r.date.clone());
             if r.evidence != "-" {
@@ -279,9 +283,13 @@ impl Ledger {
                 p.files.push(r.id.clone());
             }
         }
-        by.into_values()
-            .map(|mut p| {
-                p.complete = mounted_proof_id(&p.build, &p.files, p.effective.as_deref()) == p.id || (p.effective.is_none() && proof_id(&p.build, &p.files) == p.id);
+        by.into_iter()
+            .map(|(key, mut p)| {
+                let whole = |files: &[FileId]| mounted_proof_id(&p.build, files, p.effective.as_deref()) == p.id || (p.effective.is_none() && proof_id(&p.build, files) == p.id);
+                match recordings.remove(&key).unwrap_or_default().into_values().find(|files| whole(files)) {
+                    Some(files) => (p.files, p.complete) = (files, true),
+                    None => p.complete = whole(&p.files),
+                }
                 p
             })
             .collect()
@@ -537,6 +545,24 @@ mod tests {
         l.add("6940", "2026-12-23", &skin, Some(("D:\\passes\\x", Some(&sha)))).unwrap();
         let seen: Vec<_> = l.proofs()[0].evidence.iter().cloned().collect();
         assert_eq!(seen, [("D:\\passes\\other".to_string(), "-".to_string()), ("D:\\passes\\x".to_string(), sha)]);
+    }
+
+    #[test]
+    fn two_files_of_the_same_bytes_are_both_in_the_proof() {
+        // a scene map installed for two heroes is one file twice
+        let (a, b) = (f("x_scene", "maps/ui/hero_prefabs/x.vpk", "scene"), f("x_scene", "maps/ui/hero_prefabs/y.vpk", "scene"));
+        let skin = f("x_skin", "pak10_dir.vpk", "b43");
+        let sha = "a".repeat(64);
+        let mut l = Ledger::default();
+        l.add("6866", "2026-11-24", &[skin.clone(), a.clone(), b.clone()], Some(("D:\\one", Some(&sha)))).unwrap();
+        let p = &Ledger::parse(&l.text()).proofs()[0];
+        assert!(p.complete && p.files.len() == 3, "{p:?}");
+        // recorded again another day and from another slot: one proof, and its files are not counted twice
+        let mut moved = skin.clone();
+        moved.file = "pak20_dir.vpk".into();
+        l.add("6866", "2026-11-25", &[moved, a, b], Some(("D:\\two", Some(&sha)))).unwrap();
+        let all = Ledger::parse(&l.text()).proofs();
+        assert!(all.iter().all(|p| p.complete && p.files.len() == 3), "{all:?}");
     }
 
     #[test]

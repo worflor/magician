@@ -161,7 +161,10 @@ fn count(v: &Value, key: &str) -> usize {
 pub fn from_value(phys: &Value) -> Option<Cloth> {
     let fe = phys.get("m_pFeModel")?;
     let names: Vec<String> = fe.get("m_CtrlName").map(|n| n.as_array().iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let node_count = count(fe, "m_nNodeCount").max(if fe.get("m_nNodeCount").is_some() { 0 } else { names.len() });
+    // callers walk the nodes and size arrays by this, so it is no more than the model describes any node of
+    let described = |k: &str| fe.get(k).map_or(0, |a| a.as_array().len());
+    let most = names.len().max(described("m_NodeIntegrator")).max(described("m_NodeInvMasses")).max(described("m_InitPose"));
+    let node_count = if fe.get("m_nNodeCount").is_some() { count(fe, "m_nNodeCount").min(most) } else { names.len() };
     let first_driven = match count(fe, "m_nFirstPositionDrivenNode") {
         0 => node_count,
         n => n.min(node_count),
@@ -317,7 +320,27 @@ pub fn chains(c: &Cloth) -> (Vec<Chain>, Vec<usize>) {
         }
         groups.entry(key).or_default().push(i);
     }
-    let key_of = |n: usize| c.names.get(n).map(|s| chain_key(s));
+    // each node's chain once, and one pass over the rods and shapes: both lists can be long
+    let keys: Vec<String> = c.names.iter().map(|s| chain_key(s)).collect();
+    let key_of = |n: usize| keys.get(n).map(String::as_str);
+    let mut rods: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for r in &c.rods {
+        match (key_of(r.a), key_of(r.b)) {
+            (Some(a), Some(b)) if a == b => rods.entry(a).or_default().0 += 1,
+            (a, b) => [a, b].into_iter().flatten().for_each(|k| rods.entry(k).or_default().1 += 1),
+        }
+    }
+    let mut shapes: BTreeMap<&str, (usize, usize, u32)> = BTreeMap::new();
+    for s in &c.shapes {
+        if let Some(k) = key_of(s.node) {
+            let e = shapes.entry(k).or_default();
+            match s.kind {
+                ShapeKind::Capsule => e.0 += 1,
+                ShapeKind::Sphere => e.1 += 1,
+            }
+            e.2 |= s.mask;
+        }
+    }
     let (mut out, mut anchors) = (Vec::new(), Vec::new());
     for key in order {
         let nodes = groups.remove(&key).unwrap_or_default();
@@ -356,20 +379,8 @@ pub fn chains(c: &Cloth) -> (Vec<Chain>, Vec<usize>) {
         if ch.stray > 0 {
             ch.stray_mean = stray / ch.stray as f64;
         }
-        for r in &c.rods {
-            match (key_of(r.a).as_deref() == Some(&key), key_of(r.b).as_deref() == Some(&key)) {
-                (true, true) => ch.rods += 1,
-                (true, false) | (false, true) => ch.rods_out += 1,
-                _ => {}
-            }
-        }
-        for s in c.shapes.iter().filter(|s| key_of(s.node).as_deref() == Some(&key)) {
-            match s.kind {
-                ShapeKind::Capsule => ch.capsules += 1,
-                ShapeKind::Sphere => ch.spheres += 1,
-            }
-            ch.layers |= s.mask;
-        }
+        (ch.rods, ch.rods_out) = rods.get(key.as_str()).copied().unwrap_or_default();
+        (ch.capsules, ch.spheres, ch.layers) = shapes.get(key.as_str()).copied().unwrap_or_default();
         out.push(ch);
     }
     (out, anchors)

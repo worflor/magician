@@ -380,7 +380,7 @@ pub fn check_options(args: &[String], spec: &Spec) -> Result<(), String> {
 }
 
 /// Options that take no value whichever command they are on.
-const ALWAYS_SWITCHES: &[&str] = &["--help", "-h", "--version", "--json", "--no-cache"];
+pub(crate) const ALWAYS_SWITCHES: &[&str] = &["--help", "-h", "--version", "--json", "--no-cache"];
 
 /// The arguments with the command first: the shared options may come before it (`magician --no-cache lint x.vpk
 /// --json`, `magician --reference D:\ref patchday`), and they move behind it, so the command is what dispatch and

@@ -20,5 +20,6 @@ pub mod policy;
 pub mod record;
 pub mod rubric;
 pub mod sha256;
+pub mod toml;
 pub use policy::Policy;
 pub use rubric::{grade, Archetype, Group, ModFacts, Report, CRITERIA};

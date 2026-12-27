@@ -80,7 +80,7 @@ pub fn apply(findings: Vec<Finding>, allowances: &[Allowance], deep: bool, shipp
     let stale = allowances
         .iter()
         .zip(used)
-        .filter(|(a, u)| !u && (deep || (a.code != "M171" && a.code != "M172" && a.code != "M173" && !crate::mesh::deep_only(&a.code))) && (a.path == "*" || shipped.is_none_or(|s| s.contains(a.path.as_str()))))
+        .filter(|(a, u)| !u && (deep || !crate::mesh::deep_only(&a.code)) && (a.path == "*" || shipped.is_none_or(|s| s.contains(a.path.as_str()))))
         .map(|(a, _)| a.clone())
         .collect();
     Applied { kept, allowed, stale }
@@ -104,6 +104,14 @@ mod tests {
         assert_eq!(r.allowed.len(), 1);
         assert!(r.allowed[0].1.contains("feather duster"));
         assert!(r.stale.is_empty());
+    }
+
+    #[test]
+    fn a_light_run_calls_stale_what_its_own_rules_did_not_find() {
+        let a = parse("M171\ta.vnmclip_c\t*\tthe pose bends on purpose\nM172\ta.vnmclip_c\t*\tthe pose bends on purpose\nM173\ta.vpcf_c\t*\tthe light is the point of it\nM124\ta.vmdl_c\t*\tthe hat needs its corners\n").unwrap();
+        let stale = |deep| apply(Vec::new(), &a, deep, None).stale.iter().map(|x| x.code.clone()).collect::<Vec<_>>();
+        assert_eq!(stale(false), ["M171", "M172", "M173"], "the mesh family did not run, so nothing is known of M124");
+        assert_eq!(stale(true).len(), 4);
     }
 
     #[test]

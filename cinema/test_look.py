@@ -103,6 +103,20 @@ class Lines(unittest.TestCase):
 
 
 class Words(unittest.TestCase):
+    def test_a_take_that_does_not_read_is_one_line_and_exit_2(self):
+        def main(error):
+            err = io.StringIO()
+            with patch.dict(L.VERBS, {"check": lambda a, o: (_ for _ in ()).throw(error)}), contextlib.redirect_stderr(err):
+                return L.main(["check", "x.txt"]), err.getvalue()
+        Invalid = type("InvalidDemoError", (Exception,), {"__module__": "_boon"})
+        for error, said in ((L.R.T.TrackError("no such take"), "no such take"), (Invalid("bad magic"), "does not read")):
+            code, err = main(error)
+            self.assertEqual(code, 2)
+            self.assertIn(said, err)
+            self.assertEqual(err.count("\n"), 1, err)
+        with self.assertRaises(KeyError):     # a bug here is not a bad take
+            main(KeyError("x"))
+
     def test_regions(self):
         got = L.regions({"regions": {"a": "x|y", "b": {"see": "z", "keep": "dark"}}})
         self.assertEqual(got, {"a": {"see": "x|y", "keep": None}, "b": {"see": "z", "keep": "dark"}})

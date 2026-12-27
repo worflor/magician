@@ -6,7 +6,9 @@
 //! faces sharing that edge compute the same crossing and the cap welds with no tolerance; the cap
 //! boundary is the residue of unmatched half-edges, assembled into loops and triangulated by
 //! `triangulate::triangulate_loop`. An input that was already open along the cut is returned
-//! uncapped (never a guessed cap over a hole).
+//! uncapped (never a guessed cap over a hole): every edge of a cap must join two points on the cut,
+//! which are the vertices exactly on the plane and the crossings. A crossing is on the cut by how it
+//! was made, though as a rounded double it rarely satisfies the plane exactly.
 //!
 //! `section` returns the segments where a plane cuts a triangle soup: the cross-section used for
 //! girth and silhouette-by-height comparisons.
@@ -24,18 +26,24 @@ pub struct Plane {
 
 /// Exact sign of n . p - d.
 pub fn side(pl: &Plane, p: V3) -> i8 {
+    offset(pl, p).sign()
+}
+
+/// n . p - d, exactly.
+fn offset(pl: &Plane, p: V3) -> Exact {
     let mut e = Exact::from(-pl.d);
     for k in 0..3 {
         e.add_assign(&Exact::product(pl.n[k], p[k]));
     }
-    e.sign()
+    e
 }
 
 fn crossing(a: V3, b: V3, pl: &Plane) -> V3 {
     // Order the endpoints canonically so a shared edge yields bit-identical points.
     let (p, q) = if (a[0], a[1], a[2]) <= (b[0], b[1], b[2]) { (a, b) } else { (b, a) };
-    let fp = v3::dot(pl.n, p) - pl.d;
-    let fq = v3::dot(pl.n, q) - pl.d;
+    // from the exact values: rounded ones can both be 0, or share a sign, for endpoints on opposite sides
+    let fp = offset(pl, p).approx();
+    let fq = offset(pl, q).approx();
     v3::lerp(p, q, fp / (fp - fq))
 }
 
@@ -44,16 +52,24 @@ fn key(p: V3) -> [u64; 3] {
     [k(p[0]), k(p[1]), k(p[2])]
 }
 
-/// Clip a closed mesh to `n . x <= d` and cap it. Returns (positions, triangles, capped).
+/// Clip a closed mesh to `n . x <= d` and cap it. Returns (positions, triangles, capped). Nothing is returned for a
+/// plane or a position that is not a finite number.
 pub fn clip(pos: &[V3], tris: &[[u32; 3]], pl: &Plane) -> (Vec<V3>, Vec<[u32; 3]>, bool) {
+    if !(v3::sane(pl.n) && v3::sane([pl.d, 0.0, 0.0]) && pos.iter().all(|p| v3::sane(*p))) {
+        return (Vec::new(), Vec::new(), false);
+    }
     let sides: Vec<i8> = pos.iter().map(|p| side(pl, *p)).collect();
     let mut pts: Vec<V3> = Vec::new();
     let mut pool: HashMap<[u64; 3], u32> = HashMap::new();
-    let mut intern = |p: V3, pts: &mut Vec<V3>| -> u32 {
-        *pool.entry(key(p)).or_insert_with(|| {
+    let mut on_cut: Vec<bool> = Vec::new();
+    let mut intern = |p: V3, on: bool, pts: &mut Vec<V3>| -> u32 {
+        let id = *pool.entry(key(p)).or_insert_with(|| {
             pts.push(p);
+            on_cut.push(false);
             pts.len() as u32 - 1
-        })
+        });
+        on_cut[id as usize] |= on;
+        id
     };
     let mut faces: Vec<Vec<u32>> = Vec::new();
     for t in tris {
@@ -64,12 +80,12 @@ pub fn clip(pos: &[V3], tris: &[[u32; 3]], pl: &Plane) -> (Vec<V3>, Vec<[u32; 3]
             // coplanar: keep only if it faces the removed side (it is then part of the cap)
             let n = v3::tri_normal(pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
             if v3::dot(n, pl.n) > 0.0 {
-                faces.push(t.iter().map(|&i| intern(pos[i as usize], &mut pts)).collect());
+                faces.push(t.iter().map(|&i| intern(pos[i as usize], true, &mut pts)).collect());
             }
             continue;
         }
         if !any_out {
-            faces.push(t.iter().map(|&i| intern(pos[i as usize], &mut pts)).collect());
+            faces.push(t.iter().map(|&i| intern(pos[i as usize], sides[i as usize] == 0, &mut pts)).collect());
             continue;
         }
         if !any_in {
@@ -80,10 +96,10 @@ pub fn clip(pos: &[V3], tris: &[[u32; 3]], pl: &Plane) -> (Vec<V3>, Vec<[u32; 3]
             let (a, b) = (t[k], t[(k + 1) % 3]);
             let (sa, sb) = (sides[a as usize], sides[b as usize]);
             if sa <= 0 {
-                out.push(intern(pos[a as usize], &mut pts));
+                out.push(intern(pos[a as usize], sa == 0, &mut pts));
             }
             if (sa < 0 && sb > 0) || (sa > 0 && sb < 0) {
-                out.push(intern(crossing(pos[a as usize], pos[b as usize], pl), &mut pts));
+                out.push(intern(crossing(pos[a as usize], pos[b as usize], pl), true, &mut pts));
             }
         }
         if out.len() >= 3 {
@@ -111,7 +127,7 @@ pub fn clip(pos: &[V3], tris: &[[u32; 3]], pl: &Plane) -> (Vec<V3>, Vec<[u32; 3]
     }
     let mut cap: Vec<(u32, u32)> = open.keys().map(|&(a, b)| (b, a)).collect();
     cap.sort();
-    if cap.iter().any(|(a, b)| side(pl, pts[*a as usize]) != 0 || side(pl, pts[*b as usize]) != 0) {
+    if cap.iter().any(|&(a, b)| !on_cut[a as usize] || !on_cut[b as usize]) {
         return (pts, out_tris, false);
     }
     let mut by_tail: HashMap<u32, Vec<usize>> = HashMap::new();

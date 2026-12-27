@@ -64,7 +64,7 @@ class ActingError(RuntimeError):
 def install_as(path):
     """The pak name the acting file asks to be installed as (default pak90_dir.vpk), validated."""
     with open(path, "rb") as f:
-        d = tomllib.load(f)
+        d = tomllib.loads(f.read().decode("utf-8-sig"))
     name = str(d.get("pak", {}).get("install_as", "pak90_dir.vpk")).lower()
     if not (name.startswith("pak") and name.endswith("_dir.vpk") and name[3:5].isdigit() and len(name) == 13):
         raise ActingError(f"[pak] install_as must be pakNN_dir.vpk: {name!r}")
@@ -79,7 +79,7 @@ def slot(name):
 
 def load(path):
     with open(path, "rb") as f:
-        d = tomllib.load(f)
+        d = tomllib.loads(f.read().decode("utf-8-sig"))
     items = []
     for kind in ("remap", "file"):
         for e in d.get(kind, []):

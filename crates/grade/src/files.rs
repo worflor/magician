@@ -178,6 +178,18 @@ pub fn in_the_world(path: &str) -> bool {
     (p.starts_with("models/") || p.starts_with("materials/")) && !NOT.iter().any(|d| p.starts_with(d))
 }
 
+/// A path as the game looks it up: lowercase, folders parted by one forward slash, none in front.
+pub fn as_looked_up(path: &str) -> String {
+    let p = path.trim().to_ascii_lowercase().replace('\\', "/");
+    let mut out = String::with_capacity(p.len());
+    for c in p.chars() {
+        if c != '/' || !(out.is_empty() || out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// How many files of one kind a mod ships, and one of them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shipped {
@@ -210,6 +222,13 @@ pub fn shipped<'a>(paths: impl IntoIterator<Item = &'a str>, valves: impl Fn(&st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_looked_up_in_lowercase_with_plain_slashes() {
+        for p in ["models/a.vmdl_c", " Models//A.vmdl_c ", "\\models\\a.VMDL_C", "/models/a.vmdl_c"] {
+            assert_eq!(as_looked_up(p), "models/a.vmdl_c", "{p}");
+        }
+    }
 
     #[test]
     fn a_file_is_what_the_game_reads_it_as() {

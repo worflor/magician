@@ -18,22 +18,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     let fp = &policy.fair_play;
     // Each code at the severity a lint would report it under this policy (fair play is lenient unless enforced).
     let severity = |code: &str| grade::compliance::severity(code, "", lint::rule(code).severity, policy);
-    let pos: Vec<&String> = {
-        let mut out = Vec::new();
-        let mut skip = false;
-        for a in args {
-            if skip {
-                skip = false;
-                continue;
-            }
-            if a.starts_with("--") {
-                skip = !matches!(a.as_str(), "--no-png" | "--json");
-                continue;
-            }
-            out.push(a);
-        }
-        out
-    };
+    let pos = crate::positional(args);
     let vp = pos.first().ok_or(USAGE)?;
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     let withs: Vec<String> = args.windows(2).filter(|w| w[0] == "--with").map(|w| w[1].clone()).collect();

@@ -20,7 +20,8 @@ write anything else, the store's `check` fails a release zip that holds more, an
 The readme has to describe that zip. `bundle.py` refuses one that still sends the player to the old folder layout
 (`mod-interchange.json`, `mod.config.json`, `SHA256SUMS`, DMM's Open export file, a pak under `files/NNNN-.../`), names
 a `pakNN_dir.vpk` the release does not carry, or says it is built for a Deadlock build other than the spec's
-`game_build`. For a mod manager, the readme says: in Mods Library, open **Add mods** and drop the zip on it. That
+`game_build`, or still holds the line `magician new` leaves for you to write. A pak with a lint error is refused too.
+For a mod manager, the readme says: in Mods Library, open **Add mods** and drop the zip on it. That
 dialog runs the same steps as Divine's Install with DMM button (extract the zip, install every `.vpk`).
 
 ## What a rebuild replaces

@@ -302,7 +302,7 @@ impl<'a> Record<'a> {
             if total > 0.0 { l.weight * (1.0 - l.coverage) / total } else { 0.0 }
         };
         let mut gaps: Vec<(f64, &rubric::Line)> = r.lines.iter().filter(|l| l.counted && l.coverage < 1.0 - 1e-9).map(|l| (share(l), l)).filter(|(g, _)| *g > 0.0).collect();
-        gaps.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.id.cmp(b.1.id)));
+        gaps.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(b.1.id)));
         gaps.truncate(5);
         gaps.into_iter().map(|(_, l)| (l.id, l.group.id(), l.name, l.missing.iter().take(3).cloned().collect())).collect()
     }

@@ -23,9 +23,12 @@ pub fn key_in_toml(text: &str) -> Option<(String, &'static str)> {
 
 /// The mod a sign or verify is for: the nearest mod.toml at or above `near` (an addon inside a mod's folder, a pak
 /// beside its mod.toml), else the working folder's.
-fn mod_near(near: Option<&Path>) -> Option<ModCtx> {
+fn mod_near(near: Option<&Path>) -> Result<Option<ModCtx>, String> {
     let abs = near.map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
-    abs.as_deref().and_then(modctx::find_upward).and_then(|t| ModCtx::load(&t, "beside").ok()).or_else(ModCtx::discover)
+    match abs.as_deref().and_then(modctx::find_upward) {
+        Some(t) => ModCtx::load(&t, "beside").map(Some),
+        None => ModCtx::discover(),
+    }
 }
 
 /// The key and where it came from: `--key`, else the mod's mod.toml, else `fallback` (the key the addon's
@@ -55,23 +58,6 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 fn flags(args: &[String], name: &str) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
-}
-fn positional(args: &[String]) -> Vec<&String> {
-    let mut out = Vec::new();
-    let mut skip = false;
-    for a in args {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if a.starts_with("--") {
-            // boolean flags take no value
-            skip = !matches!(a.as_str(), "--dry-run" | "--force" | "--summary" | "--all");
-            continue;
-        }
-        out.push(a);
-    }
-    out
 }
 
 /// The private secondary key, if the environment holds one. Never printed, never stored.
@@ -105,16 +91,16 @@ fn resolve_addon(arg: &str, args: &[String]) -> Result<(PathBuf, String), String
     let csdk = crate::paths::csdk(flag(args, "--csdk"))?.path;
     let dir = csdk.join("content").join("citadel_addons").join(arg);
     if !dir.is_dir() {
-        return Err(format!("no addon sources at {}", dir.display()));
+        return Err(crate::no_addon(&csdk, arg));
     }
     Ok((dir, arg.to_string()))
 }
 
 pub fn cmd_sign(args: &[String]) -> R {
     let usage = "sign <addon|dir> [--mod NAME] [--date YYYY-MM-DD] [--key NAME] [--dry-run] [--force]";
-    let p = positional(args);
+    let p = crate::positional(args);
     let (root, name) = resolve_addon(p.first().ok_or(usage)?, args)?;
-    let ctx = mod_near(Some(&root));
+    let ctx = mod_near(Some(&root))?;
     let signed_with = addon::manifest_key(&root).map(|(k, _)| (k, format!("the key {} was signed with", root.join(addon::MANIFEST).display())));
     let (key_name, from) = mark_key(args, ctx.as_ref(), signed_with)?;
     errln!("magician:   mark key {key_name} ({from})");
@@ -309,10 +295,10 @@ fn strip_hash(p: &str) -> String {
 
 pub fn cmd_verify(args: &[String]) -> R {
     let usage = "verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]...";
-    let p = positional(args);
+    let p = crate::positional(args);
     let vpath = PathBuf::from(p.first().ok_or(usage)?.as_str());
     let v = vpk::Vpk::open(&vpath).map_err(|e| format!("{}: {e}", vpath.display()))?;
-    let ctx = mod_near(vpath.parent());
+    let ctx = mod_near(vpath.parent())?;
     let (key_name, from) = mark_key(args, ctx.as_ref(), None)?;
     errln!("magician:   mark key {key_name} ({from})");
     let key = Key::new(&key_name);
@@ -477,7 +463,13 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
     }
     // the key the sources were signed with (their manifest says), else the mod's own; with neither, nothing to check
     let signed_with = roots.iter().find_map(|r| addon::manifest_key(r));
-    let ctx = mod_near(roots.first().map(PathBuf::as_path));
+    let ctx = match mod_near(roots.first().map(PathBuf::as_path)) {
+        Ok(ctx) => ctx,
+        Err(why) => {
+            lines.push(format!("signed: not checked ({why})"));
+            return lines;
+        }
+    };
     let key_name = match signed_with.as_ref().map(|(k, _)| k.clone()).or_else(|| ctx.as_ref().and_then(|c| key_in_toml(&c.text)).map(|(k, _)| k)) {
         Some(k) => k,
         None => {

@@ -78,6 +78,41 @@ fn dump_distinguishes_texture_headers_from_vector_and_text_blocks() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A compiled sound as Valve's compiler leaves one: what it says of itself in `CTRL`, its samples behind the blocks.
+fn sound(says: f64, loop_start: i32, samples: &[i16]) -> Vec<u8> {
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    let ctrl = resource::kv3::parse_text(&format!(
+        "{{ m_vSound = {{ m_nRate = 8000 m_nFormat = \"PCM16\" m_nChannels = 1 m_nLoopStart = {loop_start} m_flDuration = {says} m_nStreamingSize = {} }} m_pEnvelopeAnalyzer = {{ m_curve = {{ m_spline = [ {{ x = 0 y = 0 }} ] }} }} }}",
+        bytes.len()
+    ))
+    .unwrap();
+    let mut d = resource::synth_with(&[], &[(*b"CTRL", resource::kv3::encode(&ctrl))]);
+    d.extend_from_slice(&bytes);
+    d
+}
+
+#[test]
+fn a_sound_is_dumped_as_what_it_plays() {
+    let d = scratch("dump-sound");
+    let pak = d.join("pak01_dir.vpk");
+    let tone: Vec<i16> = (0..8000).map(|i| (16384.0 * (f64::from(i) * 0.5).sin()) as i16).collect();
+    vpk::write(&pak, &[("sounds/a.vsnd_c".to_string(), sound(1.0, 0, &tone)), ("sounds/b.vsnd_c".to_string(), sound(3.0, -1, &[0; 8000]))]).unwrap();
+    let dump = |args: &[&str]| magician(&d, &[&["dump", pak.to_str().unwrap()], args].concat());
+    let o = dump(&["sounds/a.vsnd_c"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("1.00 s, PCM16, 8000 Hz, 1 channel(s), loops") && text(&o).contains("dB over its loudest tenth"), "{}", text(&o));
+    let o = dump(&["sounds/a.vsnd_c", "--json"]);
+    assert!(text(&o).contains("\"sound\":{\"format\":\"PCM16\",\"rate\":8000,\"channels\":1,\"seconds\":1.") && text(&o).contains("\"disagrees\":null"), "{}", text(&o));
+    // silence has no level, and a file that says it is longer than its samples is told
+    let o = dump(&["sounds/b.vsnd_c"]);
+    assert!(text(&o).contains("plays once") && text(&o).contains("silent") && text(&o).contains("it says it is 3.00 s long"), "{}", text(&o));
+    let o = dump(&["sounds/b.vsnd_c", "--json"]);
+    assert!(text(&o).contains("\"peak_db\":null"), "{}", text(&o));
+    // the block itself when asked for, and its silent peak is a word, not minus infinity
+    assert!(text(&dump(&["sounds/a.vsnd_c", "--block", "CTRL"])).contains("m_nStreamingSize"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn version_names_the_toolchain() {
     let d = scratch("version");
@@ -1249,8 +1284,14 @@ fn new_scaffolds_a_mod_from_the_games_own_data_and_never_over_a_folder() {
     let o = magician_in(&d, &m, &["check", "--light"]);
     assert!(matches!(o.status.code(), Some(0 | 1 | 4)) && String::from_utf8_lossy(&o.stdout).starts_with("x-skin: "), "{}", text(&o));
     let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("tools").join("bundle.py");
-    match Command::new(python().unwrap_or("python")).arg("-I").arg(&bundle).arg(m.join("package").join("bundle.json")).args(["--no-valve-check", "--magician", env!("CARGO_BIN_EXE_magician")]).env("DEADLOCK_GAME", &game).output() {
+    let bundled = || Command::new(python().unwrap_or("python")).arg("-I").arg(&bundle).arg(m.join("package").join("bundle.json")).args(["--no-valve-check", "--magician", env!("CARGO_BIN_EXE_magician")]).env("DEADLOCK_GAME", &game).output();
+    match bundled() {
         Ok(o) => {
+            assert!(!o.status.success() && text(&o).contains("left to be filled in"), "bundle.py: {}", text(&o));
+            let readme = m.join("package").join("README.template.md");
+            let written = std::fs::read_to_string(&readme).unwrap().replace(" (Say what it is, in a few plain sentences.)", " A coat.");
+            std::fs::write(&readme, written).unwrap();
+            let o = bundled().unwrap();
             assert_eq!(o.status.code(), Some(0), "bundle.py: {}", text(&o));
             let dist = m.join("dist");
             assert!(dist.join("x-skin").join("pak10_dir.vpk").is_file(), "the pak at the bundle's top");
@@ -1774,5 +1815,90 @@ fn a_file_or_folder_that_is_not_what_was_asked_for_is_named() {
     assert!(text(&o).contains("--fairplay sideways: no such view") && !text(&o).contains("LODs"), "{}", text(&o));
     let o = magician(&d, &["mesh", &p, "models/x/x.vmdl_c", "--against", "vlave", "--no-png", "--game", &g]);
     assert!(text(&o).contains("--against vlave: valve or none"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_mod_that_is_not_there_or_does_not_read_is_never_a_clear_day() {
+    let d = scratch("patchday-manifest");
+    let game = fake_install(&d, "6864", b"clip").to_string_lossy().into_owned();
+    let m = d.join("mods").join("a-skin");
+    std::fs::create_dir_all(&m).unwrap();
+    let toml = m.join("mod.toml");
+    let write = |t: &str| std::fs::write(&toml, t).unwrap();
+    let run = |args: &[&str]| magician(&d, args);
+    // a typo, a pak and a folder with no mod in it: refused by name, with nothing captured
+    let pak = d.join("x_dir.vpk");
+    std::fs::write(&pak, b"pak").unwrap();
+    for m in [d.join("nope"), d.join("nope").join("mod.toml"), pak, d.join("mods")] {
+        let m = m.to_string_lossy().into_owned();
+        let o = run(&["patchday", "--game", &game, "--mod", &m]);
+        assert!(o.status.code() == Some(2) && text(&o).contains(&m), "{m}: {}", text(&o));
+    }
+    // a slip is refused with its line, by every command that opens the file
+    write("[mod]\nslug = \"a-skin\"\nheroo = \"hero_lash\"\n");
+    let (ts, dir) = (toml.to_string_lossy().into_owned(), m.to_string_lossy().into_owned());
+    for args in [&["patchday", "--game", &game, "--mod", &dir][..], &["check", &dir, "--game", &game], &["project", "--mod", &ts], &["paths", "--mod", &ts], &["prove", &ts, "--game", &game]] {
+        let o = run(args);
+        assert!(o.status.code() == Some(2) && text(&o).contains("line 3: heroo") && text(&o).contains("did you mean hero?"), "{args:?}: {}", text(&o));
+    }
+    // a byte-order mark is no slip
+    write("\u{feff}[mod]\nslug = \"b-skin\"\n");
+    let o = run(&["project", "--mod", &dir]);
+    assert!(o.status.code() == Some(0) && text(&o).contains("b-skin"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_argument_more_than_a_command_reads_is_refused() {
+    let d = scratch("extra");
+    for (args, extra) in [(&["check", "one", "two"][..], "two"), (&["doctor", "junk"], "junk"), (&["patchday", "junk"], "junk"), (&["diff", "a", "b", "c"], "c"), (&["unpack", "a", "b", "c", "d e"], "\"d e\"")] {
+        let o = magician(&d, args);
+        assert!(o.status.code() == Some(2) && text(&o).contains(&format!("{extra} is one argument more than")), "{args:?}: {}", text(&o));
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_path_listed_twice_is_one_file_to_diff() {
+    let d = scratch("diff-twice");
+    let (a, b) = (d.join("a_dir.vpk"), d.join("b_dir.vpk"));
+    let f = |p: &str, x: &str| (p.to_string(), x.as_bytes().to_vec());
+    vpk::write(&a, &[f("x.txt", "1"), f("x.txt", "1"), f("y.txt", "2")]).unwrap();
+    vpk::write(&b, &[f("x.txt", "1"), f("y.txt", "3")]).unwrap();
+    let o = magician(&d, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
+    assert!(o.status.code() == Some(1) && text(&o).contains("; 1 the same bytes, 0 the same contents in different bytes, 1 different, 0 only in"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_damaged_pak_is_never_written_out_as_a_whole_one() {
+    let d = scratch("damaged");
+    let pak = d.join("pak10_dir.vpk");
+    vpk::write(&pak, &[("materials/a.vmat_c".into(), b"the first file".to_vec()), ("materials/b.vmat_c".into(), b"the second file".to_vec())]).unwrap();
+    let mut b = std::fs::read(&pak).unwrap();
+    let at = b.windows(15).position(|w| w == b"the second file").unwrap();
+    b[at] ^= 0x20;
+    std::fs::write(&pak, &b).unwrap();
+    let (p, out, again) = (pak.to_string_lossy().into_owned(), d.join("out"), d.join("again").join("pak11_dir.vpk"));
+    let o = magician(&d, &["unpack", &p, &out.to_string_lossy()]);
+    assert!(o.status.code() == Some(1) && text(&o).contains("materials/b.vmat_c") && text(&o).contains("checksum"), "{}", text(&o));
+    assert!(out.join("materials").join("a.vmat_c").is_file() && !out.join("materials").join("b.vmat_c").exists());
+    let o = magician(&d, &["pack", &p, &again.to_string_lossy()]);
+    assert!(o.status.code() == Some(1) && !again.exists(), "{}", text(&o));
+    // a pak made into the folder it is made of would hold itself the next time
+    let inner = out.join("inner_dir.vpk");
+    let o = magician(&d, &["pack", &out.to_string_lossy(), &inner.to_string_lossy()]);
+    assert!(o.status.code() == Some(2) && !inner.exists() && text(&o).contains("somewhere else"), "{}", text(&o));
+    // no file at all is nothing to have an opinion of
+    let empty = d.join("pak12_dir.vpk");
+    vpk::write(&empty, &[]).unwrap();
+    let game = fake_install(&d, "6864", b"clip").to_string_lossy().into_owned();
+    let o = magician(&d, &["scan", &p, "--game", &game]);
+    assert!(o.status.code() == Some(1) && text(&o).contains("damaged materials/b.vmat_c"), "{}", text(&o));
+    let o = magician(&d, &["lint", &empty.to_string_lossy(), "--game", &game]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("an empty pak"), "{}", text(&o));
+    let o = magician(&d, &["lint", &out.to_string_lossy(), "--game", &game]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("a folder; a pak is one .vpk file"), "{}", text(&o));
     let _ = std::fs::remove_dir_all(&d);
 }

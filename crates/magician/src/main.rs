@@ -69,6 +69,7 @@ mod lock;
 mod markcmd;
 mod materialcmd;
 mod meshcmd;
+mod manifest;
 mod modctx;
 mod newcmd;
 mod out;
@@ -179,7 +180,8 @@ Every other command:
                                                 unknown, never missing (a path in a pak, here and for dump, mesh and
                                                 cloth, can be given as its source: models/x.vmdl for models/x.vmdl_c)
   magician dump <vpk> <path> [--block TAG | --hitboxes] [--json]
-                                                a compiled resource block, texture header or native hitbox records (JSON)
+                                                a compiled resource block, a texture's header, a sound's length and
+                                                level, or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
   magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
   magician corpus [--game DIR] [--out FILE]     calibrate the rules on Valve's own content: how often each calibrated
@@ -205,7 +207,8 @@ Every other command:
   magician scan <vpk> [prefix] [--with <vpk>]... [--baseline FILE] [--json]
                                                 parse every compiled resource under a prefix: parse failures and
                                                 references found neither in the pak(s) given nor in the game (the
-                                                installed build, or the one --baseline holds)
+                                                installed build, or the one --baseline holds). Exits 1 when a file
+                                                is damaged or doesn't parse
   magician mesh <vpk> <model path> [--against valve|none] [--with <vpk>]... [--out DIR] [--glb FILE] [--no-png]
                 [--fairplay VIEW] [--fairplay-unit U] [--json-out FILE] [--json]
                                                 a compiled model's mesh verdict against Valve's (mesh rules M100-M148),
@@ -598,7 +601,7 @@ fn main() -> ExitCode {
     }
     let wants_json = args.iter().any(|a| a == "--json");
     let command = args.iter().find(|a| !a.starts_with('-')).cloned().unwrap_or_default();
-    if let Err(e) = cli::check_options(&args, &spec()).and_then(|()| cli::check_values(&args, SWITCHES, &USAGE)) {
+    if let Err(e) = cli::check_options(&args, &spec()).and_then(|()| cli::check_values(&args, SWITCHES, &USAGE)).and_then(|()| check_count(&args)) {
         return stop(&Stop::Usage(e), &command, wants_json);
     }
     if args.iter().any(|a| a == "--json") {
@@ -717,12 +720,16 @@ fn orientation() -> String {
         }
         Err(_) => o += "  game  not found: `magician doctor` says how to point Magician at it\n",
     }
-    let ctx = modctx::ModCtx::discover();
+    let (ctx, slip) = match modctx::ModCtx::discover() {
+        Ok(ctx) => (ctx, None),
+        Err(why) => (None, Some(why)),
+    };
     let game = paths::game(None).ok().map(|g| g.path);
     let no_pak = ctx.as_ref().is_some_and(|m| m.paks(game.as_deref()).is_ok_and(|p| p.is_empty()));
     match &ctx {
         Some(m) if no_pak => o += &format!("  mod   {}, {} ({}); no pak yet\n", m.label(), m.toml.display(), m.found),
         Some(m) => o += &format!("  mod   {}, {} ({})\n", m.label(), m.toml.display(), m.found),
+        None if slip.is_some() => o += &format!("  mod   {}\n", slip.as_deref().unwrap_or_default()),
         None => o += "  mod   none here (no mod.toml in this folder or above it)\n",
     }
     o += "\nNext:\n";
@@ -821,7 +828,7 @@ const SWITCHES: &[&str] = &[
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
 /// keeps `x.vpk`.
-fn positional(args: &[String]) -> Vec<&String> {
+pub(crate) fn positional(args: &[String]) -> Vec<&String> {
     let mut out = Vec::new();
     let mut skip = false;
     for a in args {
@@ -830,12 +837,37 @@ fn positional(args: &[String]) -> Vec<&String> {
             continue;
         }
         if a.starts_with("--") {
-            skip = !SWITCHES.contains(&a.as_str());
+            skip = !SWITCHES.contains(&a.as_str()) && !cli::ALWAYS_SWITCHES.contains(&a.as_str());
             continue;
         }
         out.push(a);
     }
     out
+}
+
+/// How many arguments a command that takes a set number of them takes (its own name and its options aside). The rest
+/// take as many as they are given.
+const MOST: &[(&str, usize)] = &[
+    ("doctor", 0), ("baseline", 0), ("index", 0), ("corpus", 0), ("specimens", 0), ("patchday", 0), ("project", 0), ("inspect", 0), ("rehearse", 0), ("rubric", 0), ("policy", 0), ("paths", 0), ("csdk", 0), ("update", 0),
+    ("new", 1), ("check", 1), ("cache", 1), ("footprint", 1), ("uninstall", 1), ("release", 1), ("sign", 1), ("verify", 1), ("prove", 1), ("sight", 1), ("expr", 1),
+    ("ls", 2), ("diff", 2), ("refs", 2), ("dump", 2), ("textures", 2), ("scan", 2), ("mesh", 2), ("cloth", 2), ("changes", 2), ("build", 2), ("scene", 2),
+    ("kv", 3), ("unpack", 3), ("material", 3),
+];
+
+/// Refuse an argument more than the command reads. It was passed over in silence, and `check <mod> <another>` read as
+/// a verdict on both.
+fn check_count(args: &[String]) -> Result<(), String> {
+    let Some((cmd, most)) = args.first().and_then(|c| MOST.iter().find(|(m, _)| m == c)) else { return Ok(()) };
+    match positional(&args[1..]).get(*most) {
+        None => Ok(()),
+        Some(extra) => Err(format!("{} is one argument more than `magician {cmd}` reads ({}); `magician help {cmd}` shows its form", quoted_arg(extra), match most { 0 => "it takes only options".to_string(), 1 => "it takes one".to_string(), n => format!("it takes {n} at most") })),
+    }
+}
+
+/// The arguments but for one word of `positional`'s: that word where it stands, and not another that reads the same
+/// (`material export x.vmat --out export`).
+fn without(args: &[String], word: &String) -> Vec<String> {
+    args.iter().filter(|a| !std::ptr::eq(*a, word)).cloned().collect()
 }
 
 fn game_build(game: &Path) -> Result<String, String> {
@@ -958,7 +990,7 @@ fn cmd_paths(args: &[String]) -> R {
     // The mod: --mod, else the one of this folder. Every answer a bare verb would take from it, with its source.
     let ctx = match flag(args, "--mod") {
         Some(m) => Some(modctx::ModCtx::load(Path::new(&m), "--mod")?),
-        None => modctx::ModCtx::discover_checked()?,
+        None => modctx::ModCtx::discover()?,
     };
     let mut mod_json = "null".to_string();
     if let Some(m) = ctx {
@@ -1276,6 +1308,9 @@ fn cmd_dump(args: &[String]) -> R {
             return Ok(ExitCode::SUCCESS);
         }
     }
+    if path.ends_with(".vsnd_c") && flag(args, "--block").is_none() {
+        return dump_sound(path, &data, doc());
+    }
     let tag = flag(args, "--block").unwrap_or("DATA".into());
     let tag: [u8; 4] = tag.as_bytes().try_into().map_err(|_| "--block takes a 4-letter tag")?;
     let block = String::from_utf8_lossy(&tag).into_owned();
@@ -1302,6 +1337,38 @@ fn cmd_dump(args: &[String]) -> R {
             print(text);
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What a compiled sound is: how its samples are kept, how long and how loud they are, and whether it starts over. A sound
+/// has no `DATA` block to print; its `CTRL` block is what it says of itself (`--block CTRL`).
+fn dump_sound(path: &str, data: &[u8], doc: jsonout::Obj) -> R {
+    use resource::kv3::Value;
+    let ctrl = resource::kv3_block(data, b"CTRL").ok_or_else(|| format!("{path} has no CTRL block: it is no compiled sound"))?.map_err(|e| format!("{path}: {e}"))?;
+    let number = |k: &str| ctrl.at(&format!("m_vSound.{k}")).and_then(Value::as_f64);
+    let format = ctrl.at("m_vSound.m_nFormat").and_then(Value::as_str).unwrap_or("unknown").to_string();
+    let (rate, channels, says) = (number("m_nRate").unwrap_or(0.0), number("m_nChannels").unwrap_or(0.0), number("m_flDuration").unwrap_or(0.0));
+    let heard = resource::sound::heard(data).map_err(|e| crate::Stop::Broken(format!("{path}: {e}")))?;
+    let odd = resource::sound::disagrees(data);
+    // silence has no level in decibels
+    let db = |x: f64| (x > resource::sound::SILENCE).then(|| 20.0 * x.log10());
+    if json_mode() {
+        let level = |x: f64| db(x).map_or("null".to_string(), |d| format!("{d:.1}"));
+        let sound = jsonout::Obj::new().str("format", &format).int("rate", rate as i64).int("channels", channels as i64).raw("seconds", format!("{:.3}", heard.seconds)).raw("says_seconds", format!("{says:.3}"))
+            .bool("loops", heard.loops).raw("peak_db", level(heard.peak)).raw("loud_db", level(heard.loud)).raw("begins", format!("{:.3}", heard.begins)).int("bytes", data.len() as i64).opt_str("disagrees", odd.as_deref()).build();
+        outln!("{}", doc.raw("sound", sound).build());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let level = match (db(heard.loud), db(heard.peak)) {
+        (Some(l), Some(p)) => format!("{l:.1} dB over its loudest tenth of a second, {p:.1} dB at its peak, begins at {:.2} s", heard.begins),
+        _ => "silent".into(),
+    };
+    say!("{path}: {:.2} s, {format}, {rate} Hz, {channels} channel(s), {}, {} bytes", heard.seconds, if heard.loops { "loops" } else { "plays once" }, data.len());
+    say!("  {level}");
+    if let Some(odd) = odd {
+        say!("  {odd}");
+    }
+    say!("  its own words: --block CTRL");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1631,21 +1698,22 @@ pub(crate) fn write_output(flag: &str, path: &str, text: &str) -> Result<(), Sto
 /// and `grade` read them (`paths::mod_allowances`). Without this, installing a mod's own pak showed the findings its
 /// author had already accepted per site as fresh warnings (Venator's M152 and M062 on 6909), and a policy that
 /// enforces fair play would have refused the pak `check` passes.
-fn mod_allow_files(args: &[String], paks: &[PathBuf]) -> Vec<PathBuf> {
+fn mod_allow_files(args: &[String], paks: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     if !flags(args, "--allow").is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let ctx = match flag(args, "--project") {
-        Some(p) => modctx::ModCtx::load(Path::new(&p), "--project").ok(),
+        Some(p) => Some(modctx::ModCtx::load(Path::new(&p), "--project")?),
         None => paks
             .first()
             .and_then(|p| std::path::absolute(p).ok())
             .and_then(|p| p.parent().and_then(modctx::find_upward))
-            .and_then(|t| modctx::ModCtx::load(&t, "the mod.toml above the pak").ok()),
+            .map(|t| modctx::ModCtx::load(&t, "the mod.toml above the pak"))
+            .transpose()?,
     };
-    let Some(ctx) = ctx else { return Vec::new() };
+    let Some(ctx) = ctx else { return Ok(Vec::new()) };
     let csdk = paths::csdk(flag(args, "--csdk")).ok().map(|f| f.path);
-    paths::mod_allowances(&ctx.dir.join(modctx::MANIFEST), &ctx.text, csdk.as_deref()).0.into_iter().map(|f| f.path).collect()
+    Ok(paths::mod_allowances(&ctx.dir.join(modctx::MANIFEST), &ctx.text, csdk.as_deref()).0.into_iter().map(|f| f.path).collect())
 }
 
 fn load_allowances(args: &[String], default: Vec<PathBuf>) -> Result<Vec<lint::allow::Allowance>, String> {
@@ -1781,7 +1849,7 @@ pub(crate) fn lint_group(paks: &[PathBuf], args: &[String]) -> Result<LintOut, S
     let default_allow: Vec<PathBuf> = match flag(args, "--addon-root") {
         Some(r) => vec![PathBuf::from(r).join("magician.allow")],
         None if !own_word(args, &policy) => Vec::new(),
-        None => mod_allow_files(args, paks),
+        None => mod_allow_files(args, paks)?,
     };
     let allowances = load_allowances(args, default_allow)?;
     let json_out = flag(args, "--json-out");
@@ -1870,7 +1938,11 @@ fn users_index_path(build: &str) -> PathBuf {
 /// the shared-file rule (M090) can't run, and lint says so (M091).
 fn game_files(args: &[String], build: &str) -> Result<gamefiles::GameFiles, String> {
     let game = game_dir(args)?;
-    let idx = flag(args, "--users").map(PathBuf::from).unwrap_or_else(|| users_index_path(build));
+    let given = flag(args, "--users").map(PathBuf::from);
+    if let Some(p) = given.as_ref().filter(|p| !p.is_file()) {
+        return Err(format!("--users {}: no such file (`magician index` writes one)", p.display()));
+    }
+    let idx = given.unwrap_or_else(|| users_index_path(build));
     let mut gf = gamefiles::GameFiles::open(&game, Some(&idx));
     if let Some(why) = &gf.index_missing {
         say!("note: shared files (M090) not checked for build {build}: {why}");
@@ -2092,6 +2164,12 @@ fn cmd_pack(args: &[String]) -> R {
         let src = PathBuf::from(s);
         let mut files = Vec::new();
         if src.is_dir() {
+            // the pak made last time would be a file of the one made now
+            if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&src), std::fs::canonicalize(out.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")))) {
+                if b.starts_with(&a) {
+                    return Err(Stop::Usage(format!("{}: is inside {}, which is packed whole; write the pak somewhere else", out.display(), src.display())));
+                }
+            }
             walk(&src, &src, &mut files).map_err(|e| format!("{}: {e}", src.display()))?;
         } else if src.is_file() && src.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
             if out.exists() && updateapply::same_file(&src, &out) {
@@ -2099,7 +2177,7 @@ fn cmd_pack(args: &[String]) -> R {
             }
             let v = open(&src)?;
             for e in &v.entries {
-                files.push((e.path.clone(), v.read(e).map_err(|x| format!("{}: {}: {x}", src.display(), e.path))?));
+                files.push((e.path.clone(), v.read_whole(e).map_err(|x| Stop::Broken(format!("{}: {}: {x}; nothing written", src.display(), e.path)))?));
             }
         } else {
             return Err(Stop::Usage(format!("{}: no such folder or pak (pack takes folders laid out at the game's paths, or paks)", src.display())));
@@ -2187,18 +2265,27 @@ fn cmd_unpack(args: &[String]) -> R {
     }
     let entries: Vec<_> = v.entries.iter().filter(|e| e.path.starts_with(prefix)).collect();
     one_file_each(entries.iter().map(|e| e.path.as_str())).map_err(|why| Stop::Broken(format!("{}: {why}; nothing written", vp.display())))?;
-    let mut n = 0;
+    let (mut n, mut damaged) = (0, Vec::new());
     for e in entries {
+        let data = match v.read_whole(e) {
+            Ok(data) => data,
+            Err(x) => {
+                damaged.push(format!("{}: {x}", e.path));
+                continue;
+            }
+        };
         let dst = out.join(&e.path);
         if let Some(dir) = dst.parent() {
             std::fs::create_dir_all(dir).map_err(|x| format!("{}: {x}", dir.display()))?;
         }
-        let data = v.read(e).map_err(|x| format!("{}: {}: {x}", vp.display(), e.path))?;
         // made new: two entries one file system takes for one (unforeseen above) stop here, not in silence
         std::fs::File::create_new(&dst).and_then(|mut f| std::io::Write::write_all(&mut f, &data)).map_err(|x| format!("{}: {x}", dst.display()))?;
         n += 1;
     }
     say!("unpacked {n} files -> {}", out.display());
+    if !damaged.is_empty() {
+        return Err(Stop::Broken(format!("{}: {} file(s) left out: {}", vp.display(), damaged.len(), damaged.join("; "))));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2265,12 +2352,16 @@ fn cmd_scan(args: &[String]) -> R {
     // every distinct target, with the files that name it
     let mut targets: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut parse_errors: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut damaged: Vec<String> = Vec::new();
     // Read in physical order (archive, offset). The game lives on a spinning disk here; path order
     // turns every read into a random seek across 26 GB of chunks (~14 ms each).
     let mut todo: Vec<&vpk::Entry> = v.entries.iter().filter(|e| e.path.starts_with(prefix) && e.path.ends_with("_c")).collect();
     todo.sort_by_key(|e| (e.archive_index, e.offset));
     for e in todo {
-        let data = v.read(e).map_err(|e| e.to_string())?;
+        let data = v.read(e).map_err(|x| format!("{}: {x}", e.path))?;
+        if vpk::crc32(&data) != e.crc {
+            damaged.push(e.path.clone());
+        }
         match resource::parse(&data) {
             Err(err) => {
                 bad += 1;
@@ -2295,12 +2386,14 @@ fn cmd_scan(args: &[String]) -> R {
             unresolved.push((t, from));
         }
     }
+    // a file that doesn't read, or isn't the one that was packed, is a pak that doesn't work
+    let broken = if bad > 0 || !damaged.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS };
     if json_mode() {
         let errors = jsonout::arr(parse_errors.iter().map(|(e, n)| jsonout::Obj::new().str("error", e).int("count", *n as i64).build()));
         let items = jsonout::arr(targets.iter().map(|(t, from)| reference_json(t, found.find(t)).int("files", from.len() as i64).str("named_by", &from[0]).build()));
-        let doc = jsonout::Obj::new().str("schema", "magician.scan/1").str("vpk", &vp.display().to_string()).str("prefix", prefix).int("parsed", ok as i64).int("failed", bad as i64).raw("parse_errors", errors);
+        let doc = jsonout::Obj::new().str("schema", "magician.scan/1").str("vpk", &vp.display().to_string()).str("prefix", prefix).int("parsed", ok as i64).int("failed", bad as i64).raw("parse_errors", errors).strs("damaged", &damaged);
         outln!("{}", doc.int("references", refs as i64).int("unresolved", unresolved.len() as i64).raw("targets", items).build());
-        return Ok(ExitCode::SUCCESS);
+        return Ok(broken);
     }
     say!("{ok} parsed, {bad} failed, {refs} references, {} unresolved targets", unresolved.len());
     if !at.is_empty() {
@@ -2309,10 +2402,13 @@ fn cmd_scan(args: &[String]) -> R {
     for (k, n) in &parse_errors {
         say!("  parse error x{n}: {k}");
     }
+    for p in damaged.iter().take(40) {
+        say!("  damaged {p}: its bytes are not the ones the pak was made with (M020)");
+    }
     for (t, from) in unresolved.iter().take(40) {
         say!("  unresolved {t}  (from {} file(s), e.g. {})", from.len(), from[0]);
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(broken)
 }
 
 fn grade_sources(args: &[String]) -> Result<grade::Sources, String> {
@@ -2641,11 +2737,8 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     if paks.is_empty() {
         return Err(usage.into());
     }
-    let toml_path = flag(args, "--mod").map(PathBuf::from);
-    let toml = match &toml_path {
-        Some(p) => Some(std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?),
-        None => None,
-    };
+    let toml_path = flag(args, "--mod").map(manifest::at);
+    let toml = toml_path.as_deref().map(manifest::open).transpose()?;
     let t = toml.as_deref().unwrap_or("");
     let hero = match flag(args, "--hero").or_else(|| grade::manifest::string(t, "mod", "hero")) {
         Some(h) => h,
@@ -2672,6 +2765,9 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     let first_name = pak_records.first().map(|p| p.name.clone()).unwrap_or_default();
     let base = load_base(args)?;
     let target = flag(args, "--target").unwrap_or_else(|| base.build.clone());
+    if target.is_empty() || !target.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Stop::Usage(format!("--target {target}: a Deadlock build is a number, such as {}", base.build)));
+    }
     let originals = original_refs(&files, args)?;
     let game = game_dir(args)?;
     let valve_game = gamefiles::GameFiles::open(&game, None);
@@ -2714,6 +2810,9 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     // UI scenes are separate map VPKs: looked for beside each pak (`<dir>/maps/ui/...`, where `release` leaves them)
     // and under every `--scene-root`. Only a scene with entities of its own counts.
     let mut scene_roots: Vec<PathBuf> = flags(args, "--scene-root").into_iter().map(PathBuf::from).collect();
+    if let Some(p) = scene_roots.iter().find(|p| !p.is_dir()) {
+        return Err(Stop::Usage(format!("--scene-root {}: no such folder", p.display())));
+    }
     for p in &paks {
         if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
             if !scene_roots.contains(&d.to_path_buf()) {
@@ -2953,6 +3052,14 @@ struct Built {
     content: PathBuf,
 }
 
+/// Why an addon's sources can't be found: the CSDK is not where it was said to be, or it has no such addon.
+pub(crate) fn no_addon(csdk: &Path, addon: &str) -> String {
+    if !csdk.join("content").is_dir() {
+        return format!("{} is not a CSDK: it has no content/ folder (--csdk, MAGICIAN_CSDK or `csdk =` in the config file says where it is)", csdk.display());
+    }
+    format!("no addon {addon} in the CSDK: {} is not there", csdk.join("content").join("citadel_addons").join(addon).display())
+}
+
 /// Compile one CSDK addon (unless `--no-compile`) and choose what ships. See `build.rs` for the rules.
 /// `explicit_bin` is `--bin`, honoured only for a single-addon build: a release compiles several addons, and each
 /// gets its own compiler from its `.magician-compiler` marker or from its clips (build::choose_bin).
@@ -2962,7 +3069,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
     let content = csdk.join("content").join("citadel_addons").join(addon);
     let game_out = csdk.join("game").join("citadel_addons").join(addon);
     if !content.is_dir() {
-        return Err(format!("no addon sources at {}", content.display()).into());
+        return Err(no_addon(&csdk, addon).into());
     }
     // One run at a time per addon: the compiler writes into game_out and packaging reads it back.
     let _lock = lock::acquire(
@@ -3065,7 +3172,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         let generated = build::GeneratedImageList::create(&content, &game_out, &sources).map_err(|e| format!("{addon}: temporary image list: {e}"))?;
         let paths: Vec<PathBuf> = sources.roots.iter().map(|r| content.join(build::native(r)))
             .chain(generated.iter().map(|input| input.source.clone())).collect();
-        let (skels, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "vnmskel"));
+        let (skels, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vnmskel")));
         // model documents with distance fields compile against the gameinfo that allows them (build::distance_field_game)
         let dstf: Vec<PathBuf> = build::needs_distance_fields(&content, &sources.roots).iter().map(|r| content.join(build::native(r))).collect();
         let dstf_game = if dstf.is_empty() { None } else { build::distance_field_game(&csdk).map_err(|e| format!("{addon}: {e}"))? };
@@ -3228,6 +3335,7 @@ fn cmd_release(args: &[String]) -> R {
     // The lint and the grade run as their own processes with this policy: a policy that does not read stops the
     // release here, before anything is compiled.
     load_policy(args)?;
+    let claimed = flag(args, "--mod").map(|m| manifest::open(&manifest::at(m))).transpose()?.map(|t| grade::manifest::proven(&t)).unwrap_or_default();
     let compile = !args.iter().any(|a| a == "--no-compile");
     let out = flag(args, "--out")
         .map(PathBuf::from)
@@ -3384,9 +3492,8 @@ fn cmd_release(args: &[String]) -> R {
     let proof_line = match flag(args, "--mod") {
         None => "no mod.toml (--mod): no proof ledger read; a pak is proven only by `magician prove` after its in-game pass".to_string(),
         Some(m) => {
-            let toml = PathBuf::from(&m);
+            let toml = manifest::at(m);
             let ledger = proofs::Ledger::for_toml(&toml)?;
-            let claimed = std::fs::read_to_string(&toml).map(|t| grade::manifest::proven(&t)).unwrap_or_default();
             let sha = grade::sha256::file(&out).map_err(|e| format!("{}: {e}", out.display()))?;
             let b = proofs::Binding::of(&ledger, &claimed, std::slice::from_ref(&sha));
             let note = b.unbound_note();

@@ -10,7 +10,7 @@
 //! `conditioning` is scene3d's sum of |tet| / 6, the scale of the float error bound.
 
 use crate::exact::{det3, Exact};
-use crate::v3::V3;
+use crate::v3::{self, V3};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mass {
@@ -24,6 +24,7 @@ pub struct Mass {
     pub conditioning: f64,
 }
 
+/// None when the surface encloses no volume, or a corner of it is not a finite number.
 pub fn mass(pos: &[V3], tris: &[[u32; 3]]) -> Option<Mass> {
     let mut six = Exact::zero();
     let mut six_f = 0.0;
@@ -32,6 +33,9 @@ pub fn mass(pos: &[V3], tris: &[[u32; 3]]) -> Option<Mass> {
     let mut c120 = [[0.0; 3]; 3];
     for t in tris {
         let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+        if !(v3::sane(a) && v3::sane(b) && v3::sane(c)) {
+            return None;
+        }
         let d = det3(a, b, c);
         let df = d.approx();
         six.add_assign(&d);

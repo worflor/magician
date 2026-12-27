@@ -375,7 +375,7 @@ pub fn weights(rgba: &[u8], w: usize, h: usize, g: Grid, mask_alpha: bool) -> Op
     let mut wv: Vec<f64> = (0..n).map(|i| if use_[i] { r[i] / (local[i] + floor) } else { 0.0 }).collect();
     let mut mags: Vec<f64> = (0..n).filter(|&i| use_[i]).map(|i| wv[i].abs()).collect();
     let mid = valid / 2;
-    mags.select_nth_unstable_by(mid, |a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    mags.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
     let clip = 3.0 * 1.4826 * mags[mid];
     if clip > 0.0 {
         for x in wv.iter_mut() {

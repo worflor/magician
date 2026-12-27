@@ -44,6 +44,9 @@ pub fn check(ext: &str, data: &[u8], r: &Resource) -> Vec<Issue> {
     // files of older compilers describe their own layout, so their binary blocks are not noise
     let old = r.block(b"NTRO").is_some();
     let mut raw: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // a snapshot is read whole, whichever of its blocks asked
+    let mut points_read = false;
     for b in &r.blocks {
         let bytes = block_bytes(data, b);
         let tag = b.tag_str();
@@ -63,10 +66,12 @@ pub fn check(ext: &str, data: &[u8], r: &Resource) -> Vec<Issue> {
         } else if &b.tag == b"DATA" && (PANORAMA.contains(&ext) || ext == "vtex_c" || ext == "vsnd_c" || ext == "vts_c") {
             // judged below, or a sound's empty block
         } else if ext == "vsnap_c" && &b.tag == b"SNAP" {
-            if let Err(e) = crate::snapshot::read(data) {
-                out.push(Issue::Broken(format!("its points do not read: {e}")));
+            if !std::mem::replace(&mut points_read, true) {
+                if let Err(e) = crate::snapshot::read(data) {
+                    out.push(Issue::Broken(format!("its points do not read: {e}")));
+                }
             }
-        } else if !CHECKED_ELSEWHERE.contains(&&b.tag) && !bytes.is_empty() && !raw.contains(&tag) {
+        } else if !CHECKED_ELSEWHERE.contains(&&b.tag) && !bytes.is_empty() && seen.insert(b.tag) {
             raw.push(tag);
         }
     }

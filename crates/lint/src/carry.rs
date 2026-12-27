@@ -909,7 +909,10 @@ pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> 
                 stock_at.insert((k, frame), measure(&joints[k].2, bind[i], pose));
             }
         }).ok()?;
-        // the stock clip's furthest, for a replacement with more frames than it
+        // the stock clip's furthest, for a replacement of another number of frames: which of its moments is which of the
+        // stock clip's is not known (it may be slower, or play it twice), so it is held to the furthest it ever goes
+        let frames = |d: &Value| d.get("m_compressedPoseOffsets").map(|t| t.numbers().len()).unwrap_or(0).max(1);
+        let same_length = frames(ours) == frames(stock);
         let mut stock_max: HashMap<usize, [f64; 6]> = HashMap::new();
         for ((k, _), m) in &stock_at {
             let e = stock_max.entry(*k).or_insert([0.0; 6]);
@@ -923,7 +926,7 @@ pub(super) fn joint_strains(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> 
         visit_clip_poses(ours, |frame, i, pose| {
             let Some(&k) = wanted.get(&i) else { return };
             let m = measure(&joints[k].2, bind[i], pose);
-            let s = stock_at.get(&(k, frame)).copied();
+            let s = stock_at.get(&(k, frame)).copied().filter(|_| same_length);
             let sm = stock_max.get(&k).copied().unwrap_or([0.0; 6]);
             let stock_of = |a: usize, sign: f64| s.map_or(if sign > 0.0 { sm[2 * a] } else { sm[2 * a + 1] }, |s| sign * s[a]).max(0.0);
             let checks: &[(&'static str, usize, f64, f64)] = match joints[k].2 {

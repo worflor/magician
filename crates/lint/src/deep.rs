@@ -100,7 +100,7 @@ pub fn particle_profile(v: &Value) -> ParticleProfile {
     max_a = max_a.max(*constant.get(3).unwrap_or(&255.0));
 
     let mut strength: f64 = 0.0;
-    for r in v.get("m_Renderers").map(Value::as_array).unwrap_or(&[]) {
+    for r in in_game(v, "m_Renderers") {
         let c = class(r);
         if c.contains("Light") {
             // Valve's plain lights (`C_OP_RenderStandardLight`, 576 of 687 on 6965) keep their strength, reach and colour
@@ -137,7 +137,7 @@ pub fn particle_profile(v: &Value) -> ParticleProfile {
     let mut later: f64 = 0.0;
     let mut scale: f64 = 1.0;
     for list in ["m_Initializers", "m_Operators"] {
-        for op in v.get(list).map(Value::as_array).unwrap_or(&[]) {
+        for op in in_game(v, list) {
             for key in ["m_ColorMin", "m_ColorMax", "m_ColorFade", "m_TintMin", "m_TintMax"] {
                 if let Some(c) = color(op.get(key)) {
                     max_y = max_y.max(luminance(c));
@@ -165,12 +165,48 @@ pub fn particle_profile(v: &Value) -> ParticleProfile {
     p.energy = max_y * (max_a / 255.0) * strength;
     let radius = born.unwrap_or_else(|| float_input(v.get("m_flConstantRadius")).unwrap_or(5.0)).max(later);
     p.radius = radius * scale;
-    for c in v.get("m_Children").map(Value::as_array).unwrap_or(&[]) {
-        if let Some(s) = c.get("m_ChildRef").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            p.children.push(compiled(s));
+    p.children = children(v);
+    p
+}
+
+/// The keys under which a file holds a number that is not one (NaN). It is neither over a limit nor under it, so every
+/// comparison lets it by: whoever compares a file's numbers asks this first. Items of an array go by the array's key.
+pub fn not_numbers(v: &Value) -> std::collections::BTreeSet<String> {
+    fn go(key: &str, v: &Value, out: &mut std::collections::BTreeSet<String>) {
+        match v {
+            Value::Double(x) if x.is_nan() => {
+                out.insert(key.to_string());
+            }
+            Value::Array(a) => a.iter().for_each(|x| go(key, x, out)),
+            Value::Object(m) => m.iter().for_each(|(k, x)| go(k, x, out)),
+            _ => {}
         }
     }
-    p
+    let mut out = Default::default();
+    go("the file", v, &mut out);
+    out
+}
+
+/// Whether the game never runs an operator: it is switched off, or kept for the editor.
+pub fn never_runs(op: &Value) -> bool {
+    op.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) || op.get("m_nToolsState").and_then(Value::as_str) == Some("PARTICLE_TOOLS_STATE_TOOLS_ONLY")
+}
+
+/// A system's operators of one list that the game runs.
+pub fn in_game<'a>(v: &'a Value, list: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(list).map(Value::as_array).unwrap_or(&[]).iter().filter(|op| !never_runs(op))
+}
+
+/// The systems a particle hangs under itself, as compiled paths, in its order; one named twice plays twice. A child
+/// that is switched off is not one.
+pub fn children(v: &Value) -> Vec<String> {
+    v.get("m_Children")
+        .map(Value::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|c| c.get("m_bDisableChild").and_then(Value::as_bool) != Some(true))
+        .filter_map(|c| c.get("m_ChildRef").and_then(Value::as_str).filter(|s| !s.is_empty()).map(compiled))
+        .collect()
 }
 
 pub fn compiled(s: &str) -> String {
@@ -178,23 +214,43 @@ pub fn compiled(s: &str) -> String {
     if s.ends_with("_c") { s } else { format!("{s}_c") }
 }
 
-/// Lights in a system and every child under it, following children through `read` (depth-limited).
-pub fn lights_in_tree(root: &Value, read: &dyn Fn(&str) -> Option<Value>) -> Vec<Light> {
-    fn go(v: &Value, read: &dyn Fn(&str) -> Option<Value>, depth: usize, out: &mut Vec<Light>) {
-        let p = particle_profile(v);
-        out.extend(p.lights);
-        if depth >= 6 {
-            return;
-        }
-        for c in p.children {
-            if let Some(cv) = read(&c) {
-                go(&cv, read, depth + 1, out);
+/// How many lights a system at `path` and every child under it make, following children through `read` (depth-limited).
+/// A child hung twice lights twice, as 249 of Valve's systems do (6965), so each is read once and counted every time it
+/// is hung; a system under itself is not followed again.
+pub fn lights_in_tree(path: &str, root: &Value, read: &dyn Fn(&str) -> Option<Value>) -> usize {
+    struct Walk<'a> {
+        read: &'a dyn Fn(&str) -> Option<Value>,
+        /// Each system read: its own lights and its children.
+        seen: std::collections::HashMap<String, (usize, Vec<String>)>,
+        /// What the tree under a system holds, by how far it was followed.
+        held: std::collections::HashMap<(String, usize), usize>,
+        above: Vec<String>,
+    }
+    impl Walk<'_> {
+        fn count(&mut self, p: &str, depth: usize) -> usize {
+            if self.above.iter().any(|a| a == p) {
+                return 0;
             }
+            if let Some(&n) = self.held.get(&(p.to_string(), depth)) {
+                return n;
+            }
+            if !self.seen.contains_key(p) {
+                let read = (self.read)(p).map(|v| particle_profile(&v)).unwrap_or_default();
+                self.seen.insert(p.to_string(), (read.lights.len(), read.children));
+            }
+            let (mut n, children) = self.seen[p].clone();
+            if depth < 6 {
+                self.above.push(p.to_string());
+                n = children.iter().fold(n, |n, c| n.saturating_add(self.count(c, depth + 1)));
+                self.above.pop();
+            }
+            self.held.insert((p.to_string(), depth), n);
+            n
         }
     }
-    let mut out = Vec::new();
-    go(root, read, 0, &mut out);
-    out
+    let own = particle_profile(root);
+    let seen = [(path.to_string(), (own.lights.len(), own.children))].into_iter().collect();
+    Walk { read, seen, held: Default::default(), above: Vec::new() }.count(path, 0)
 }
 
 /// Light caps against Valve's original (M082), at the limits in `fp`. Returns one message per breach.
@@ -270,7 +326,8 @@ pub fn cookie_problems(t: &TexInfo) -> Vec<String> {
             t.format_name()
         ));
     }
-    let has_512 = (0..t.mips.max(1) as u32).any(|k| (t.width as u32 >> k) == COOKIE_SIZE as u32 && (t.height as u32 >> k) == COOKIE_SIZE as u32);
+    // a file states its own mip count, up to 255, and a 16-bit side is gone after 16 halvings
+    let has_512 = (0..u32::from(t.mips.clamp(1, 16))).any(|k| u32::from(t.width) >> k == u32::from(COOKIE_SIZE) && u32::from(t.height) >> k == u32::from(COOKIE_SIZE));
     if !has_512 {
         out.push(format!(
             "it is {}x{} with {} mip(s) and none is 512x512 (game log: \"Unable to AddTextureToSet(...): ... has no mip levels of size 512x512\"); make it 512x512",
@@ -349,11 +406,7 @@ pub fn base_closure(name: &str, events: &dyn Fn(&str) -> Option<Value>) -> std::
             continue;
         }
         let Some(def) = events(&n) else { continue };
-        match def.get("base") {
-            Some(Value::Str(s)) => todo.push(s.clone()),
-            Some(Value::Array(a)) => todo.extend(a.iter().filter_map(|x| x.get("event_name").and_then(Value::as_str).map(String::from))),
-            _ => {}
-        }
+        todo.extend(bases(def.get("base")));
     }
     seen
 }

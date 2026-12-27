@@ -144,13 +144,9 @@ fn value(b: &[u8], p: &mut usize, depth: usize) -> Result<Json, String> {
                             b'r' => s.push('\r'),
                             b'b' => s.push('\u{8}'),
                             b'f' => s.push('\u{c}'),
-                            b'u' => {
-                                let h = std::str::from_utf8(b.get(*p..*p + 4).ok_or("bad \\u")?).map_err(|e| e.to_string())?;
-                                let cp = u32::from_str_radix(h, 16).map_err(|e| e.to_string())?;
-                                *p += 4;
-                                s.push(char::from_u32(cp).unwrap_or('?'));
-                            }
-                            other => s.push(other as char),
+                            b'u' => s.push(unicode_escape(b, p)?),
+                            b'"' | b'\\' | b'/' => s.push(e as char),
+                            _ => return Err(format!("unknown escape at {p}")),
                         }
                     }
                     _ => {
@@ -184,9 +180,60 @@ fn value(b: &[u8], p: &mut usize, depth: usize) -> Result<Json, String> {
                 *p += 1;
             }
             let t = std::str::from_utf8(&b[start..*p]).map_err(|e| e.to_string())?;
-            t.parse::<f64>().map(Json::Num).map_err(|_| format!("bad number '{t}' at {start}"))
+            let n = t.parse::<f64>().ok().filter(|n| n.is_finite() && is_json_number(t.as_bytes()));
+            n.map(Json::Num).ok_or_else(|| format!("bad number '{t}' at {start}"))
         }
     }
+}
+
+/// The four hex digits of a `\\u` escape at `p`.
+fn hex4(b: &[u8], p: usize) -> Option<u32> {
+    b.get(p..p + 4)?.iter().try_fold(0, |n, &c| Some(n * 16 + (c as char).to_digit(16)?))
+}
+
+/// The character of the `\\u` escape whose digits start at `p`, taking the second half of a surrogate pair with it. A
+/// half on its own is U+FFFD.
+fn unicode_escape(b: &[u8], p: &mut usize) -> Result<char, String> {
+    let mut code = hex4(b, *p).ok_or("bad \\u")?;
+    *p += 4;
+    if (0xd800..0xdc00).contains(&code) && b.get(*p..*p + 2) == Some(b"\\u") {
+        if let Some(low) = hex4(b, *p + 2).filter(|l| (0xdc00..0xe000).contains(l)) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            *p += 6;
+        }
+    }
+    Ok(char::from_u32(code).unwrap_or('\u{fffd}'))
+}
+
+/// JSON's number: `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`. Rust's own parser takes more.
+fn is_json_number(t: &[u8]) -> bool {
+    let digits = |mut i: usize| {
+        while t.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        i
+    };
+    let mut i = usize::from(t.first() == Some(&b'-'));
+    let whole = digits(i);
+    if whole == i || (t.get(i) == Some(&b'0') && whole > i + 1) {
+        return false;
+    }
+    i = whole;
+    if t.get(i) == Some(&b'.') {
+        let end = digits(i + 1);
+        if end == i + 1 {
+            return false;
+        }
+        i = end;
+    }
+    if matches!(t.get(i), Some(b'e' | b'E')) {
+        let from = i + 1 + usize::from(matches!(t.get(i + 1), Some(b'+' | b'-')));
+        i = digits(from);
+        if i == from {
+            return false;
+        }
+    }
+    i == t.len()
 }
 
 pub struct Glb {
@@ -241,6 +288,10 @@ impl Glb {
         // offsets, strides and counts are the file's numbers: every step is checked, and past the buffer is an error
         let base = (bv.get("byteOffset").and_then(Json::num).unwrap_or(0.0) as usize).checked_add(a.get("byteOffset").and_then(Json::num).unwrap_or(0.0) as usize).ok_or("accessor offset out of range")?;
         let stride = bv.get("byteStride").and_then(Json::num).map(|x| x as usize).unwrap_or(n * csize);
+        // a stride of nothing would read the same bytes for as many elements as the count names
+        if stride == 0 {
+            return Err("byteStride is 0".into());
+        }
         let mut out = Vec::with_capacity(count.min(self.bin.len()).saturating_mul(n));
         for e in 0..count {
             for c in 0..n {

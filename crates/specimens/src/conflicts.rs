@@ -100,7 +100,7 @@ pub struct Conflict {
 /// `pak10_dir.vpk` with another number that far from its own, or on the other side when there is no such number.
 fn moved(pak: &str, by: i32) -> Option<String> {
     let n: i32 = pak.strip_prefix("pak")?.strip_suffix("_dir.vpk")?.parse().ok()?;
-    (1..=99).contains(&(n + by)).then(|| format!("pak{:02}_dir.vpk", n + by))
+    n.checked_add(by).filter(|n| (1..=99).contains(n)).map(|n| format!("pak{n:02}_dir.vpk"))
 }
 
 /// Of `newest` (indices into `all`): every two that meet or hide each other, and for each mod one other that it has
@@ -266,6 +266,13 @@ mod tests {
 
     fn release(name: &str, pak: &str, files: &[(&str, u32)], uses: &[&str], outdated: bool) -> Release {
         Release { name: name.into(), hero: None, pak: format!("{pak}_dir.vpk"), files: files.iter().map(|(p, c)| (p.to_string(), (*c, 1))).collect(), uses: uses.iter().map(|u| u.to_string()).collect(), drops: BTreeSet::new(), outdated, zip: Download::default(), renumbered: None }
+    }
+
+    #[test]
+    fn a_pak_number_at_the_end_of_numbers_has_no_neighbour() {
+        assert_eq!(moved("pak2147483647_dir.vpk", 1), None);
+        assert_eq!(moved("pak-2147483648_dir.vpk", -1), None);
+        assert_eq!(moved("pak10_dir.vpk", -1), Some("pak09_dir.vpk".into()));
     }
 
     #[test]

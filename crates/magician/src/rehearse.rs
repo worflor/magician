@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 fn read_mod(args: &[String]) -> Result<ModCtx, String> {
     match crate::flag(args, "--mod") {
         Some(p) => ModCtx::load(Path::new(&p), "--mod"),
-        None => ModCtx::discover_checked()?.ok_or("pass --mod or run inside a project".into()),
+        None => ModCtx::discover()?.ok_or("pass --mod or run inside a project".into()),
     }
 }
 
@@ -58,7 +58,7 @@ impl Case {
         if paks.is_empty() { return Err(format!("{} has no archives to inspect", ctx.label())); }
         if extra != "stock" {
             let path = Path::new(extra);
-            if path.extension().is_some_and(|e| e == "vpk") {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
                 paks.push(path.to_path_buf());
             } else {
                 let over = ModCtx::load(path, "--over")?;

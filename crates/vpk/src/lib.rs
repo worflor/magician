@@ -188,9 +188,21 @@ fn split_path(path: &str) -> (String, String, String) {
     (sp(dir), sp(name), sp(ext))
 }
 
+/// Whether one part of a path (a folder, or the file) is a name every system can write: no drive or stream colon, no
+/// wildcard, not the name of a device, and nothing Windows drops off the end of it. No file of Valve's has another kind.
+pub fn plain_part(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|d| stem.strip_prefix(d).is_some_and(|n| n.chars().count() == 1 && "0123456789\u{b9}\u{b2}\u{b3}".contains(n)));
+    !device && !matches!(name, "" | "." | "..") && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c.is_control() || ":<>\"|?*".contains(c))
+}
+
 impl Vpk {
     pub fn open(dir_path: impl AsRef<Path>) -> Result<Vpk> {
         let dir_path = dir_path.as_ref().to_path_buf();
+        if dir_path.is_dir() {
+            return Err(Error::Format("a folder; a pak is one .vpk file".into()));
+        }
         let mut f = File::open(&dir_path)?;
         let len = f.metadata()?.len();
         if len < 12 {
@@ -298,6 +310,16 @@ impl Vpk {
             f.read_exact(&mut out[start..])?;
         }
         Ok(out)
+    }
+
+    /// `read`, for a file that is about to be written somewhere else: refused when the bytes are not the ones the pak was
+    /// made with. A copy gets a checksum of its own, so past this point nothing could tell that they are damaged.
+    pub fn read_whole(&self, e: &Entry) -> Result<Vec<u8>> {
+        let data = self.read(e)?;
+        match crc32(&data) {
+            crc if crc == e.crc => Ok(data),
+            crc => Err(Error::Format(format!("its bytes are not the ones the pak was made with (checksum {:08x} in its directory, {crc:08x} here): damaged on the way, or edited by hand", e.crc))),
+        }
     }
 
     /// Several entries' bytes, in the order given, read in the order they lie on disk (archive, then offset). On a

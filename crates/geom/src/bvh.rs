@@ -303,7 +303,8 @@ fn build(nodes: &mut Vec<Node>, ni: usize, order: &mut [u32], start: usize, end:
     let s = cb.size();
     let axis = if s[0] >= s[1] && s[0] >= s[2] { 0 } else if s[1] >= s[2] { 1 } else { 2 };
     let mid = start + n / 2;
-    order[start..end].sort_by(|a, b| cents[*a as usize][axis].partial_cmp(&cents[*b as usize][axis]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(b)));
+    // a total order whatever the file holds: `sort_by` may panic on one that is not (`+ 0.0` makes -0 equal 0)
+    order[start..end].sort_by(|a, b| (cents[*a as usize][axis] + 0.0).total_cmp(&(cents[*b as usize][axis] + 0.0)).then(a.cmp(b)));
     let l = nodes.len();
     nodes.push(Node { bb: Aabb::empty(), start: 0, count: 0 });
     nodes.push(Node { bb: Aabb::empty(), start: 0, count: 0 });

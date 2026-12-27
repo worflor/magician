@@ -80,12 +80,24 @@ thread_local! {
     /// The engine's main thread is the one that called `run`.
     static HOOK_AT: std::cell::Cell<Option<Hook>> = const { std::cell::Cell::new(None) };
 }
-static TICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Who types a run's commands: whoever is first, for the whole run. Two would each read the script from the top.
+static TYPIST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(NOBODY);
+const NOBODY: u8 = 0;
+const THE_HOOK: u8 = 1;
+const ALONE: u8 = 2;
+
+/// Take the typing on. False when somebody else has it.
+fn claim(who: u8) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    TYPIST.compare_exchange(NOBODY, who, SeqCst, SeqCst).map_or_else(|has| has == who, |_| true)
+}
 
 /// The top of the update loop: a tick has ended and the next has not begun. Returns whether the next must keep to the
 /// wall's clock.
 fn on_tick() -> bool {
-    TICKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    if !claim(THE_HOOK) {
+        return false;
+    }
     let (mut d, errors) = match HOOK_AT.take() {
         Some(Hook::Running(d, e)) => (d, e),
         Some(Hook::Waiting(make)) => {
@@ -207,10 +219,10 @@ fn watch_for_ticks(run: PathBuf) {
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_secs(20));
-        if TICKED.load(std::sync::atomic::Ordering::Relaxed) {
+        if !claim(ALONE) {
             return;
         }
-        let why = "the engine no longer sleeps through ThreadNanoSleep between ticks";
+        let why = "no tick came by ThreadNanoSleep in the first 20 s";
         let _ = std::fs::write(run.join(HOOK), why);
         // the driver has the console of the main thread; this is another way into the same one
         if let Ok(c) = Console::open() {
@@ -303,6 +315,9 @@ mod net {
     /// The remote console's: this machine only, on whatever port is free, so that it can't take the one a game or
     /// another server uses. (The engine won't start without a remote console, or with one that can't listen.)
     unsafe extern "system" fn quiet_bind(s: usize, a: *const u8, n: i32) -> i32 {
+        if a.is_null() {
+            return bind(s, a, n);
+        }
         let mut v = to_loopback(std::slice::from_raw_parts(a, n.max(0) as usize));
         if v.len() >= 4 {
             v[2..4].fill(0);
@@ -320,7 +335,8 @@ mod net {
     }
     /// WSAMSG begins with the address and its length.
     unsafe extern "system" fn my_send_msg(s: usize, m: *const *const u8, f: u32, sent: usize, ov: usize, done: usize) -> i32 {
-        if local(*m, *m.add(1).cast::<i32>()) { WSASendMsg(s, m, f, sent, ov, done) } else { refuse(UNREACHABLE) }
+        // no message at all is Winsock's to refuse
+        if m.is_null() || local(*m, *m.add(1).cast::<i32>()) { WSASendMsg(s, m, f, sent, ov, done) } else { refuse(UNREACHABLE) }
     }
     /// The extension functions (ConnectEx, WSASendMsg) would be called past the slots, so they are not given out.
     unsafe extern "system" fn my_ioctl(s: usize, code: u32, i: usize, il: u32, o: usize, ol: u32, got: usize, ov: usize, done: usize) -> i32 {
@@ -370,6 +386,13 @@ mod net {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn one_hand_types_a_run() {
+            assert!(claim(ALONE) && claim(ALONE), "whoever has it keeps it");
+            assert!(!claim(THE_HOOK), "and nobody else begins");
+        }
+
         fn v6(ip: [u8; 16]) -> Vec<u8> {
             [vec![23, 0, 0x6A, 0x40, 0, 0, 0, 0], ip.to_vec(), vec![0; 4]].concat()
         }

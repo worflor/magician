@@ -81,14 +81,14 @@ pub struct Rule {
 /// 10: M081 reads a colour by gradient, M082 the lights that state an intensity; M063 and M174 answer for every
 /// difference from Valve's, and a sound is judged by its samples (6965).
 /// 11: M181 holds a replaced clip's climb to the stock clip's.
-pub const JUDGEMENT: u32 = 12;
+pub const JUDGEMENT: u32 = 13;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
     Rule { code: "M001", name: "path-case", severity: Severity::Error,
         in_game: "Source 2 looks paths up in lowercase. A path with capitals that the game would look for (it replaces a game file, or the mod names it) is never found, so the original asset shows instead: an error. One nothing looks for (a leftover '- Copy', an exported folder) or one with a lowercase twin in the mod is never read whatever its case: a warning to remove it. So is a font under panorama/fonts/: Panorama finds fonts through fontconfig, which scans folders on disk (Valve ships all 82 of its fonts loose, none in a pak, and names them by family in stylesheets, never by file), so a font in a pak is not read at all (UNVERIFIED in game). Not said of a file the game never reads by kind (M012)." },
     Rule { code: "M002", name: "path-shape", severity: Severity::Error,
-        in_game: "Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight." },
+        in_game: "Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight. So is a path with a name no file can have (a drive's or stream's colon, a device such as CON), which can also make a tool that unpacks the pak write somewhere else." },
     Rule { code: "M192", name: "path-listed-twice", severity: Severity::Error,
         in_game: "The pak's list names one path twice (also counting case and slashes, which the game's lookup ignores). Only one entry can be the file at that path, and a tool that shows or checks the pak may show the other. Pack the pak again from the files. No packer in use writes such a list." },
     Rule { code: "M010", name: "uncompiled-source", severity: Severity::Error,
@@ -747,6 +747,8 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
         }
         if p.contains('\\') || p.starts_with('/') || p.split('/').any(|s| s == ".." || s == ".") {
             out.push(finding("M002", Some(p), "path is not a clean forward-slash relative path".into()));
+        } else if let Some(part) = p.split('/').find(|s| !vpk::plain_part(s)) {
+            out.push(finding("M002", Some(p), format!("{part:?} is not a name a file or folder can have (a colon, a device's name, a dot or space at its end), so no build of the game writes or asks for this path")));
         }
         if vpk::crc32(&f.data) != f.stored_crc {
             out.push(finding("M020", Some(p), format!("stored {:08x}, actual {:08x}", f.stored_crc, vpk::crc32(&f.data))));
@@ -1504,6 +1506,27 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         let p = f.path.as_str();
         let ext = ext_of(p).to_ascii_lowercase();
         drawn_by_effects(p, f, &ext, out);
+        // a number that is not one passes every limit there is: what it sets is not judged by those that follow. Two of
+        // Valve's own effects hold some (6965), so the same one at Valve's path is Valve's
+        let judged_by = match ext.as_str() {
+            "vpcf_c" => "M081, M082, M174, M176",
+            "vsndevts_c" | "vsnd_c" => "M063, M182",
+            _ => "",
+        };
+        if !judged_by.is_empty() && input.game.is_some() {
+            let block = if ext == "vsnd_c" { b"CTRL" } else { b"DATA" };
+            let odd = |d: &[u8]| resource::kv3_block(d, block).and_then(Result::ok).map(|v| deep::not_numbers(&v)).unwrap_or_default();
+            let mut mine = odd(&f.data);
+            if !mine.is_empty() && replaces(p) {
+                let theirs = game_read(p).map(|d| odd(&d)).unwrap_or_default();
+                mine.retain(|k| !theirs.contains(k));
+            }
+            if !mine.is_empty() {
+                let keys: Vec<&str> = mine.iter().take(4).map(String::as_str).collect();
+                let more = if mine.len() > 4 { format!(" and {} more", mine.len() - 4) } else { String::new() };
+                out.push(finding("M144", Some(p), format!("what it sets with {}{more} is not a number (NaN), so it cannot be held to Valve's ({judged_by})", keys.join(", "))));
+            }
+        }
         match ext.as_str() {
             "vnmclip_c" if replaces(p) => {
                 if let (Some(ours), Some(stock)) = (data_of(&f.data), valve_kv(p)) {
@@ -1584,7 +1607,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     out.push(finding("M082", Some(p), m));
                 }
                 if prof.lights.len() <= vprof.lights.len() {
-                    let (ot, vt) = (deep::lights_in_tree(&kv, &ours_kv).len(), deep::lights_in_tree(&vk, &valve_kv).len());
+                    let (ot, vt) = (deep::lights_in_tree(p, &kv, &ours_kv), deep::lights_in_tree(p, &vk, &valve_kv));
                     if ot > vt {
                         out.push(finding("M082", Some(p), format!("{ot} light renderer(s) in the system and its children, Valve's tree has {vt}")));
                     }

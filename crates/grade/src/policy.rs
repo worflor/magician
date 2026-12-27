@@ -462,7 +462,7 @@ impl Policy {
         if let Some(bad) = self.accept.stop_on.iter().find(|c| !lint::RULES.iter().any(|r| r.code == c.as_str())) {
             return Err(format!("accept.stop_on: {bad} is not a rule (`magician rules` lists them)"));
         }
-        if let Some(bad) = self.accept.not_paths.iter().find(|p| p.trim_matches(['*', '/']).is_empty()) {
+        if let Some(bad) = self.accept.not_paths.iter().find(|p| p.trim_matches(|c: char| c.is_whitespace() || "*/\\".contains(c)).is_empty()) {
             return Err(format!("accept.not_paths: \"{bad}\" matches every file"));
         }
         if let Some(both) = self.compliance.never.iter().find(|c| self.compliance.advisory.contains(c)) {
@@ -699,7 +699,9 @@ mod tests {
         assert!(bad("[accept]\nfiles = [\"texture\"]\n").contains("\"texture\" is not a kind of file (they are models, materials"));
         assert!(bad("[accept]\nunchecked = [\"models\"]\n").contains("needs no exception"));
         assert!(bad("[accept]\nstop_on = [\"M999\"]\n").contains("M999 is not a rule"));
-        assert!(bad("[accept]\nnot_paths = [\"*\"]\n").contains("matches every file"));
+        for all in ["*", "**/*", " * ", "\\\\", ""] {
+            assert!(bad(&format!("[accept]\nnot_paths = [\"{all}\"]\n")).contains("matches every file"), "{all:?}");
+        }
         assert!(bad("[accept]\nfiles = \"textures\"\n").contains("takes a list"));
         assert!(bad("[gate]\nproof = true\nnsfr = \"warn\"\n").contains("nsfr is gone"));
     }

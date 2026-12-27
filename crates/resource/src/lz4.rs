@@ -5,6 +5,11 @@
 /// is what a chained ("continue") decoder needs: decoding consecutive frames into one buffer gives each
 /// frame the previous ones as its dictionary.
 pub fn decompress_into(src: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
+    decompress_within(src, out, usize::MAX)
+}
+
+/// The same, refusing before `out` grows past `max` bytes: a block can name 255 times its own size.
+pub fn decompress_within(src: &[u8], out: &mut Vec<u8>, max: usize) -> Result<(), String> {
     let mut i = 0usize;
     let err = |what: &str| Err(format!("lz4: {what}"));
     while i < src.len() {
@@ -22,6 +27,9 @@ pub fn decompress_into(src: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
             }
         }
         let Some(lits) = src.get(i..i + lit) else { return err("literals past end of input") };
+        if lits.len() > max.saturating_sub(out.len()) {
+            return err(&format!("decodes to more than the {max} bytes it may"));
+        }
         out.extend_from_slice(lits);
         i += lit;
         if i >= src.len() {
@@ -46,6 +54,9 @@ pub fn decompress_into(src: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
             }
         }
         len += 4;
+        if len > max.saturating_sub(out.len()) {
+            return err(&format!("decodes to more than the {max} bytes it may"));
+        }
         let start = out.len() - off;
         if off >= len {
             out.extend_from_within(start..start + len);
@@ -62,8 +73,9 @@ pub fn decompress_into(src: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
 /// Decompress one LZ4 block that must decode to `expected` bytes. `expected` comes from the file, so it only sizes
 /// the buffer as far as the input could fill it: LZ4 expands at most 255 times, plus a sequence's slack.
 pub fn decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(expected.min(src.len().saturating_mul(255).saturating_add(16)));
-    decompress_into(src, &mut out)?;
+    let max = expected.min(crate::MAX_DECODED);
+    let mut out = Vec::with_capacity(max.min(src.len().saturating_mul(255).saturating_add(16)));
+    decompress_within(src, &mut out, max)?;
     if out.len() != expected {
         return Err(format!("lz4: decoded {} bytes, expected {expected}", out.len()));
     }

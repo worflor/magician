@@ -88,19 +88,23 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
             let guv = attr("TEXCOORD_0").map(|i| g.accessor(i)).transpose()?;
             let gj = attr("JOINTS_0").map(|i| g.accessor(i)).transpose()?;
             let gw = attr("WEIGHTS_0").map(|i| g.accessor(i)).transpose()?;
-            let ib = &mesh.ibs[d.index_buffer];
-            let Ok(ours_idx) = &ib.data else {
+            let Some(Ok(ours_idx)) = mesh.ibs.get(d.index_buffer).map(|ib| &ib.data) else {
                 proof.failures.push(format!("{short} draw {di}: index buffer not decoded"));
                 continue;
             };
-            let (vbi, bind) = d.vertex_buffers[0];
-            let vb = &mesh.vbs[vbi];
-            let Ok(vbytes) = &vb.data else {
+            let Some(&(vbi, bind)) = d.vertex_buffers.first() else {
+                proof.failures.push(format!("{short} draw {di}: no vertex buffer bound"));
+                continue;
+            };
+            let Some((vb, Ok(vbytes))) = mesh.vbs.get(vbi).map(|vb| (vb, &vb.data)) else {
                 proof.failures.push(format!("{short} draw {di}: vertex buffer not decoded"));
                 continue;
             };
             let bind_v = bind as usize / vb.stride.max(1);
-            let range = &ours_idx[d.start_index as usize..(d.start_index + d.index_count) as usize];
+            let Some(range) = ours_idx.get(d.start_index as usize..).and_then(|r| r.get(..d.index_count as usize)) else {
+                proof.failures.push(format!("{short} draw {di}: index range past {} indices", ours_idx.len()));
+                continue;
+            };
             if gidx.len() != range.len() {
                 proof.failures.push(format!("{short} draw {di}: {} glb indices, {} ours", gidx.len(), range.len()));
                 continue;
@@ -109,10 +113,20 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
             let ours_v: Vec<usize> = range.iter().map(|&i| i as usize + d.base_vertex as usize + bind_v).collect();
             let attr_of = |sem: &str| vb.attrs.iter().find(|a| a.semantic == sem && a.index == 0);
             let pos_a = attr_of("POSITION").ok_or("no POSITION attribute")?;
-            let read = |a: &model::Attribute, v: usize| {
-                let at = v * vb.stride + a.offset as usize;
-                format::decode(a.format, &vbytes[at..at + format::size_of(a.format).unwrap_or(4)]).unwrap_or([0.0; 4])
-            };
+            // offsets, strides and indices are the files' numbers: `None` is one that points past its buffer
+            let bytes_of = |a: &model::Attribute, v: usize| vbytes.get(v.checked_mul(vb.stride)?.checked_add(a.offset as usize)?..);
+            let read = |a: &model::Attribute, v: usize| format::decode(a.format, bytes_of(a, v)?);
+            // every vertex both sides name must be there, on ours and in each of the export's arrays
+            let past = gidx.iter().copied().max().map_or(0, |m| m as usize + 1);
+            let short_of = |a: &Option<(usize, Vec<f32>)>, n: usize| a.as_ref().is_some_and(|(k, x)| *k != n || x.len() / n < past);
+            if gpos.len() / 3 < past || short_of(&gnrm, 3) || short_of(&guv, 2) || short_of(&gj, 4) || short_of(&gw, 4) {
+                proof.failures.push(format!("{short} draw {di}: the export's vertex arrays are shorter than its indices need, or of another shape"));
+                continue;
+            }
+            if let Some(a) = std::iter::once(pos_a).chain(attr_of("NORMAL")).chain(attr_of("TEXCOORD")).find(|a| ours_v.iter().any(|&v| read(a, v).is_none())) {
+                proof.failures.push(format!("{short} draw {di}: {} of a vertex lies past its buffer or has a format not read", a.semantic));
+                continue;
+            }
             if !fitted {
                 fit_axes(&mut proof, &ours_v, &gidx, |v| read(pos_a, v), &gpos);
                 fitted = true;
@@ -131,33 +145,40 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
             proof.vertices += map.len();
             for (&o, &gi) in &map {
                 let gi = gi as usize;
-                let p = read(pos_a, o);
+                let p = read(pos_a, o).unwrap_or_default();
                 let q = &gpos[gi * 3..gi * 3 + 3];
                 for ax in 0..3 {
                     let (src, sign) = proof.axes[ax];
                     let e = (p[src] as f64 * sign * proof.scale - q[ax] as f64).abs() / proof.scale;
-                    proof.max_position_error = proof.max_position_error.max(e);
+                    worsen(&mut proof.max_position_error, e);
                 }
                 if let (Some(a), Some((_, gn))) = (attr_of("NORMAL"), &gnrm) {
-                    let (n, _) = normal_for(a, read(a, o), vbytes, o, vb.stride);
+                    let (n, _) = normal_for(a, read(a, o).unwrap_or_default(), vbytes, o, vb.stride);
                     for ax in 0..3 {
                         let (src, sign) = proof.axes[ax];
                         let e = (n[src] as f64 * sign - gn[gi * 3 + ax] as f64).abs();
-                        proof.max_normal_error = proof.max_normal_error.max(e);
+                        worsen(&mut proof.max_normal_error, e);
                     }
                 }
                 if let (Some(a), Some((_, gu))) = (attr_of("TEXCOORD"), &guv) {
-                    let t = read(a, o);
-                    proof.max_uv_error = proof.max_uv_error.max((t[0] - gu[gi * 2]).abs() as f64).max((t[1] - gu[gi * 2 + 1]).abs() as f64);
+                    let t = read(a, o).unwrap_or_default();
+                    worsen(&mut proof.max_uv_error, (t[0] - gu[gi * 2]).abs() as f64);
+                    worsen(&mut proof.max_uv_error, (t[1] - gu[gi * 2 + 1]).abs() as f64);
                 }
                 if let (Some(a), Some((_, gjv))) = (attr_of("BLENDINDICES"), &gj) {
-                    let ji = read(a, o);
-                    let w = attr_of("BLENDWEIGHT").or_else(|| attr_of("BLENDWEIGHTS")).map(|w| read(w, o));
+                    // read as `surfaces` reads them: an eight-influence stream does not follow its format's name
+                    let ji = bytes_of(a, o).and_then(|b| format::blend_indices(a.format, b));
+                    let w = attr_of("BLENDWEIGHT").or_else(|| attr_of("BLENDWEIGHTS")).map(|w| bytes_of(w, o).and_then(|b| format::blend_weights(w.format, b)));
+                    let (Some((ji, _)), false) = (ji, matches!(w, Some(None))) else {
+                        proof.failures.push(format!("{short} draw {di}: the skin of vertex {o} lies past its buffer or has a format not read"));
+                        break;
+                    };
+                    let w = w.flatten();
                     let before = proof.max_weight_error;
                     for k in 0..4 {
                         let ow = w.map(|w| w[k]).unwrap_or(if k == 0 { 1.0 } else { 0.0 });
                         let gwk = gw.as_ref().map(|(_, x)| x[gi * 4 + k]).unwrap_or(0.0);
-                        proof.max_weight_error = proof.max_weight_error.max((ow - gwk).abs() as f64);
+                        worsen(&mut proof.max_weight_error, (ow - gwk).abs() as f64);
                         if ow > 0.0 {
                             let ours_name = mesh.bones.get(ji[k] as usize).map(|b| b.name.as_str()).unwrap_or("?");
                             let theirs = skin_joints.get(gjv[gi * 4 + k] as usize).map(String::as_str).unwrap_or("?");
@@ -170,7 +191,7 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
                         let gwv: Vec<f32> = (0..4).map(|k| gw.as_ref().map(|(_, x)| x[gi * 4 + k]).unwrap_or(0.0)).collect();
                         let gjn: Vec<&str> = (0..4).map(|k| skin_joints.get(gjv[gi * 4 + k] as usize).map(String::as_str).unwrap_or("?")).collect();
                         let ojn: Vec<&str> = (0..4).map(|k| mesh.bones.get(ji[k] as usize).map(|b| b.name.as_str()).unwrap_or("?")).collect();
-                        proof.worst_weight = format!("{short} vertex {o}: ours {ojn:?} {:?}, export {gjn:?} {gwv:?}", w.map(|w| w.to_vec()));
+                        proof.worst_weight = format!("{short} vertex {o}: ours {ojn:?} {:?}, export {gjn:?} {gwv:?}", w.map(|w| w[..4].to_vec()));
                     }
                 }
             }
@@ -189,6 +210,11 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
     Ok(proof)
 }
 
+/// Keep the largest error, taking one that is not a number for the worst there is: `max` would drop it.
+fn worsen(max: &mut f64, e: f64) {
+    *max = if e.is_nan() { f64::INFINITY } else { max.max(e) };
+}
+
 fn normal_for(a: &model::Attribute, v: [f32; 4], bytes: &[u8], vi: usize, stride: usize) -> ([f32; 3], ()) {
     match (a.format, model::packed4(a, bytes, vi, stride)) {
         (42, Some(b)) => (format::unpack_tangent_frame(u32::from_le_bytes(b)).0, ()),
@@ -198,13 +224,13 @@ fn normal_for(a: &model::Attribute, v: [f32; 4], bytes: &[u8], vi: usize, stride
 }
 
 /// Find the signed axis permutation and scale that maps our positions onto the export's.
-fn fit_axes(proof: &mut Proof, ours_v: &[usize], gidx: &[u32], pos: impl Fn(usize) -> [f32; 4], gpos: &[f32]) {
+fn fit_axes(proof: &mut Proof, ours_v: &[usize], gidx: &[u32], pos: impl Fn(usize) -> Option<[f32; 4]>, gpos: &[f32]) {
     let samples: Vec<([f64; 3], [f64; 3])> = ours_v
         .iter()
         .zip(gidx)
         .step_by((ours_v.len() / 64).max(1))
         .map(|(&o, &g)| {
-            let p = pos(o);
+            let p = pos(o).unwrap_or_default();
             let g = g as usize;
             ([p[0] as f64, p[1] as f64, p[2] as f64], [gpos[g * 3] as f64, gpos[g * 3 + 1] as f64, gpos[g * 3 + 2] as f64])
         })

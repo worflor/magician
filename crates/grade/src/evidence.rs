@@ -183,7 +183,7 @@ fn vertices(m: &mesh::Model, surfaces: &[mesh::Surface]) -> Vec<([f32; 3], bool)
     for s in surfaces {
         for (i, p) in s.positions.iter().enumerate() {
             let strongest = s.joints.get(i).zip(s.weights.get(i)).and_then(|(j, w)| {
-                (0..8).filter(|&k| j[k] != u16::MAX && w[k] > 0.0).max_by(|&a, &b| w[a].partial_cmp(&w[b]).unwrap_or(std::cmp::Ordering::Equal).then(b.cmp(&a))).map(|k| j[k] as usize)
+                (0..8).filter(|&k| j[k] != u16::MAX && w[k] > 0.0).max_by(|&a, &b| w[a].total_cmp(&w[b]).then(b.cmp(&a))).map(|k| j[k] as usize)
             });
             out.push((*p, strongest.is_some_and(below_head)));
         }

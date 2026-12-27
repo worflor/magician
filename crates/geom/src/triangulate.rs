@@ -9,7 +9,7 @@
 //! measured, rendered and closed for volume.
 
 use crate::exact::{orient2d, Exact};
-use crate::v3::V3;
+use crate::v3::{self, V3};
 
 #[derive(Clone, Copy, Debug)]
 pub struct P2 {
@@ -420,12 +420,16 @@ fn fan(poly: &[P2]) -> Vec<[u32; 3]> {
 }
 
 /// Triangulate a counter-clockwise simple polygon into counter-clockwise triangles.
-/// Returns (triangles, trusted): untrusted means the input was not a valid simple polygon and the
-/// output is a fan.
+/// Returns (triangles, trusted): untrusted means the input was not a valid simple polygon (or a
+/// coordinate is not a finite number) and the output is a fan.
 pub fn triangulate_polygon(poly: &[P2]) -> (Vec<[u32; 3]>, bool) {
     let n = poly.len();
     if n < 3 {
         return (vec![], n == 0);
+    }
+    // the predicates order nothing among values that are not numbers, and a sort of them may panic
+    if !poly.iter().all(|p| v3::sane([p.x, p.y, 0.0])) {
+        return (fan(poly), false);
     }
     if n == 3 {
         return (vec![[poly[0].i, poly[1].i, poly[2].i]], true);

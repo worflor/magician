@@ -503,16 +503,16 @@ mod tests {
     #[test]
     fn an_old_models_buffers_are_never_read_past_their_block() {
         let whole = vbib(&[0; 56], 2, 28, &[0; 24], 6);
-        assert!(crate::model::vbib(&whole, 0).is_some());
+        assert!(crate::model::vbib(&whole, 0, &mut crate::meshopt::MAX_DECODED.clone()).is_some());
         for n in 0..whole.len() {
-            let _ = crate::model::vbib(&whole[..n], 0);
+            let _ = crate::model::vbib(&whole[..n], 0, &mut crate::meshopt::MAX_DECODED.clone());
         }
         // every word of the header turned to nonsense in turn: an answer or none, never a panic
         for w in 0..16 {
             for bad in [u32::MAX, u32::MAX / 2, 0, 0x7fff_fff0] {
                 let mut b = whole.clone();
                 b[w * 4..w * 4 + 4].copy_from_slice(&bad.to_le_bytes());
-                let _ = crate::model::vbib(&b, 0);
+                let _ = crate::model::vbib(&b, 0, &mut crate::meshopt::MAX_DECODED.clone());
             }
         }
     }

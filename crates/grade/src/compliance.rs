@@ -91,6 +91,8 @@ pub struct Applicable {
     pub stacks: bool,
     pub data: bool,
     pub ships: Vec<Shipped>,
+    /// One of Valve's files, under a name the game never looks up (`lash.VMDL_C`): no rule compared it.
+    pub misnamed: Vec<String>,
 }
 
 impl Applicable {
@@ -100,6 +102,9 @@ impl Applicable {
         let ships = files::shipped(paths.clone(), &valves);
         let any = |kind: Kind| ships.iter().any(|s| s.kind == kind);
         let effects = paths.clone().into_iter().any(|p| p.ends_with(".vpcf_c"));
+        let named: std::collections::BTreeSet<&str> = paths.clone().into_iter().collect();
+        // beside one of the right name the game reads that, and the rules did
+        let misnamed = named.iter().filter(|p| Kind::of(p).reads() == Reads::Judged).filter(|p| { let l = files::as_looked_up(p); l != **p && valves(&l) && !named.contains(l.as_str()) }).map(|p| p.to_string()).collect();
         Applicable {
             models: replaced(".vmdl_c"),
             particles: replaced(".vpcf_c"),
@@ -109,6 +114,7 @@ impl Applicable {
             stacks: any(Kind::Stacks),
             data: lint::DATA_EXTS.iter().any(|e| replaced(&format!(".{e}"))),
             ships,
+            misnamed,
         }
     }
 
@@ -305,6 +311,10 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     for s in &not_examined {
         unknown.push(Unknown { rules: Vec::new(), path: Some(s.example.clone()), why: format!("{}: no fair-play rule reads this kind of file, so a person has to look", s.says()) });
     }
+    if let Some(first) = applicable.misnamed.first() {
+        let more = applicable.misnamed.len() - 1;
+        unknown.push(Unknown { rules: Vec::new(), path: Some(first.clone()), why: format!("{first}{}: the game looks files up in lowercase, so it never reads this one, and it wasn't compared with Valve's (M001)", if more > 0 { format!(" and {more} more") } else { String::new() }) });
+    }
     let not_run: Vec<&String> = unknown.iter().flat_map(|u| u.rules.iter()).collect();
     let checks_run: Vec<&'static str> = wanted.iter().map(|(c, _)| *c).filter(|c| !not_run.iter().any(|n| n.as_str() == *c)).collect();
 
@@ -337,6 +347,7 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
             violations.push(item(f, Some(reason.clone()), measured(f.code, &f.message, p), "never allowable: an allowance does not waive it"));
         } else {
             match measures(f.code, &f.message, p) {
+                Some(m) if m.is_empty() => allowed.push(item(f, Some(reason.clone()), m, "allowed with a written reason; this rule has no limit of its own")),
                 Some(m) if m.iter().all(|x| x.value <= x.limit + 1e-12) => allowed.push(item(f, Some(reason.clone()), m, "within the allowance limit")),
                 Some(m) => {
                     let over: Vec<String> = m.iter().filter(|x| x.value > x.limit + 1e-12).map(|x| format!("{} {} over the limit {}", x.name, crate::json::num(x.value), crate::json::num(x.limit))).collect();
@@ -410,7 +421,7 @@ mod tests {
         lint::allow::parse(text).unwrap()
     }
 
-    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false, materials: false, effects: false, stacks: false, data: false, ships: Vec::new() };
+    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false, materials: false, effects: false, stacks: false, data: false, ships: Vec::new(), misnamed: Vec::new() };
 
     #[test]
     fn nothing_found_on_a_deep_run_is_a_pass_naming_the_checks_that_ran() {
@@ -418,6 +429,16 @@ mod tests {
         assert_eq!(r.state, State::Pass);
         assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180", "M182"]);
         assert_eq!(r.state.mark(), Some("ranked-safe"));
+    }
+
+    #[test]
+    fn one_of_valves_files_under_a_name_the_game_never_looks_up_is_left_to_a_person() {
+        const REAL: &str = "models/heroes_wip/lash/lash.vmdl_c";
+        let of = |paths: &[&str]| judge(&[], &[], Depth::Deep, Applicable::of(paths.iter().copied(), |p| p == REAL), &Policy::default());
+        let r = of(&["models/heroes_wip/lash/Lash.vmdl_c"]);
+        assert!(r.state == State::Unknown && r.unknown.iter().any(|u| u.why.contains("lowercase") && u.why.contains("Lash.vmdl_c")), "{r:?}");
+        assert_eq!(of(&[REAL]).state, State::Pass);
+        assert!(!of(&[REAL, "models/heroes_wip/lash/Lash.vmdl_c"]).unknown.iter().any(|u| u.why.contains("lowercase")), "the one the game reads is there and was judged");
     }
 
     #[test]

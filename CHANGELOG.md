@@ -34,6 +34,50 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   already in the game had a lint error, so one new rule could stop every pass. Now it says so and puts the pak back.
 - `session film` stops the session's own recording first. It used to fail on a take that was still being written.
 
+**Materials**
+
+- **A hero's material keeps its own path.** `material apply`, `inspect` and `diff` cut a path at its last `materials/`, so a preset
+  put on `models/heroes_wip/<hero>/materials/x.vmat` wrote image paths that weren't there, and the compile failed.
+- **`material export` carries the second albedo,** and the detail, jitter, glass and second coverage images. It dropped them
+  without a word. A slot it can't carry is named, in the preset and on the way out.
+- The tint mask is looked for where the compiler puts it: beside the rim light when the material draws one, by itself when not.
+- `material verify` says which feature an input is waiting for. It takes a folder too.
+
+**Saying what's wrong**
+
+- **A `mod.toml` is read as TOML, and a slip in one is named with its line:** a key no command knows, a key given twice, a value of
+  the wrong kind. A byte-order mark or a `#` inside quotes no longer changes what it says.
+- **A mod that isn't there, or doesn't read, is never a clear day.** `patchday --mod` with a wrong path left it out and said all was well.
+- **An argument more than a command reads is refused,** and so is a folder, a scene root or a users index that isn't there.
+- **A damaged pak is never written out as a whole one.** `pack`, `unpack` and `install` hold every file to the bytes the pak was
+  made with. `scan` lists the damaged ones and exits 1 for them, and an empty pak is an error.
+- `check` says when a mod's target isn't in the build, and when its sources have changed since the last compile.
+- `bundle` lints the paks it packs, and refuses a readme with the line `magician new` leaves for you to write.
+- `dump` reads a sound: how long it is, whether it loops, how loud it is.
+- The camera's own errors are one line each.
+
+**Rules**
+
+- M002 finds a path with a name no file can have: a colon, a device's name, a dot or space at its end.
+- M144 finds a number that isn't one (NaN) in an effect or a sound. It used to pass every limit there is.
+- M082 counts the lights the game makes: not a switched-off operator's or child's, and a child hung twice counts twice.
+- M172 holds a clip of another length to the furthest the game's own goes. It compared moments that weren't the same moment.
+- M154 names the nearest cell, M074 skips comments, M032 finds a source with `vmat` in its name, and M063 follows a sound's plain
+  base names.
+- An effect that states one end of its fade is undecided for M176: what the game takes for the other end isn't known.
+
+**For agents**
+
+- The MCP server has `new`, `footprint`, `pack`, `unpack`, `scan`, `kv`, `textures` and `rubric`. It holds every call to its tool's
+  schema, and nothing it writes can go into the game's folder.
+
+**Under it**
+
+- `update` follows no redirect from https to http. Old files a running program holds open no longer block the update after it.
+- A build lock that can't be taken obeys `--no-wait` and `--timeout`. A proof of two files with the same bytes holds both.
+- Files made to break a reader (textures, sounds, models, compressed blocks, expressions) end in an error.
+- An install right after the game closes no longer thinks it is still open.
+
 ## 0.11.0 (2026-12-27)
 
 **Judgement changed in the lint rules (M173 to M180 are new, M030 reads a model's game data, M081 and M082 read more), in the

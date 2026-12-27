@@ -48,10 +48,12 @@ the spec's date, so the same inputs give the same zip. With a `divine` block it 
 Checks before it writes anything: the spec has every key it needs, each name is one plain file or folder name,
 and every source exists; no path lives in two paks unless listed in `allowed_overlap`; no compiled file is
 byte-identical to Valve's file at the same path (crc against pak01_dir.vpk), so a Valve file can never ride along;
+no mod has a lint error (its paks as one, by its own magician.allow), so nothing ships that `magician install` refuses;
 no two paks share a name; nothing goes in that a release zip does not take. The bundle is built in a new folder
 beside `out` and swapped in when it is complete. What it put there is recorded beside it (<out>.made.json), and an
 existing `out` is replaced only when it is empty, or all it holds is in that record, unchanged: anything else is named
-and nothing is touched.
+and nothing is touched. The two checks against the installed game, Valve's files and lint, are what --no-valve-check
+leaves out, for a machine without the game.
 
 --target divine writes the Divine Skins page kit (docs/reference/divine-skins.md) from the spec's `divine` block: the
 listing for the upload form, the thumbnail and gallery. The file to upload is the release zip itself, so build it
@@ -264,9 +266,48 @@ def allowed_member(rel):
     return d == "previews" and "/" not in f and f.lower().endswith(IMAGE_EXT)
 
 
+def said(r):
+    """What a magician run said on its way out, on one line."""
+    lines = [l.strip() for l in (r.stderr or r.stdout or "").splitlines() if l.strip()]
+    return lines[-1].removeprefix("magician: ") if lines else f"exit {r.returncode}"
+
+
 def listing(exe, vpk):
-    out = subprocess.run([exe, "ls", vpk], capture_output=True, text=True, check=True).stdout
-    return {l.split("\t")[0]: l.split("\t")[1] for l in out.splitlines() if "\t" in l}
+    try:
+        r = subprocess.run([exe, "ls", vpk], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as e:
+        sys.exit(f"{exe} did not run: {e}")
+    if r.returncode:
+        sys.exit(f"{vpk} can't be read: {said(r)}")
+    return {l.split("\t")[0]: l.split("\t")[1] for l in r.stdout.splitlines() if "\t" in l}
+
+
+def lint_errors(doc):
+    """The findings that stop `magician install`, from a `lint --json` document, each on a line of its own."""
+    return [f"{f['code']} {f['path'] or ''}: {f['message']}" for f in doc["findings"] if f["severity"] == "error" and not f["allowed"]]
+
+
+def lint(exe, spec_path, mod):
+    """Refuse a mod `magician install` would refuse: its paks linted as one, by its own magician.allow."""
+    args = [exe, "lint"] + [f["_src"] for f in mod["files"]] + ["--json"]
+    folder = os.path.dirname(spec_path)
+    while not os.path.isfile(os.path.join(folder, "mod.toml")):
+        if os.path.dirname(folder) == folder:
+            folder = None
+            break
+        folder = os.path.dirname(folder)
+    r = subprocess.run(args + (["--project", os.path.join(folder, "mod.toml")] if folder else []), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError:
+        doc = {}
+    if doc.get("schema") != "magician.lint/1":
+        sys.exit(f"mod {mod['slug']} could not be linted: {doc.get('error') or said(r)}")
+    errors = lint_errors(doc)
+    if errors:
+        more = f"\n  and {len(errors) - 5} more" if len(errors) > 5 else ""
+        sys.exit(f"mod {mod['slug']}: lint finds {len(errors)} error(s), so `magician install` would refuse it:\n  " + "\n  ".join(errors[:5]) + more)
+    print(f"lint {mod['slug']}: no error, {doc['counts']['warnings']} warning(s)")
 
 
 def sha256(path):
@@ -284,6 +325,7 @@ def plain_name(v):
 
 # What a folder bundle carried before 0.7.0 and a release zip no longer does. A readme that sends the player to one of
 # these, or to a pak under files/, describes a zip they do not have.
+TEMPLATE_LINE = "(Say what it is, in a few plain sentences.)"   # newcmd.rs writes it
 OLD_LAYOUT = (("mod-interchange.json", "mod-interchange.json"), ("mod.config.json", "mod.config.json"),
               ("SHA256SUMS", "a SHA256SUMS file"), ("Open export file", "DMM's Open export file, which needs mod-interchange.json"))
 
@@ -294,6 +336,8 @@ def readme_problem(md, spec):
     for needle, what in OLD_LAYOUT:
         if needle in md:
             return f"it names {what}; the release zip holds only the paks, the readme, the changelog and previews/"
+    if TEMPLATE_LINE in md:
+        return f"it still holds the line `magician new` left to be filled in: {TEMPLATE_LINE}"
     m = re.search(r"files/[0-9]{4}-[a-z0-9-]+/", md)
     if m:
         return f"it puts a pak under {m.group(0)}; the release zip has its paks at the top"
@@ -599,6 +643,8 @@ def main():
             if same:
                 sys.exit(f"{slug}/{name} carries {len(same)} file(s) byte-identical to Valve's, e.g. {same[0]}")
         print("valve check: no file is byte-identical to the game's")
+        for m in spec["mods"]:
+            lint(exe, spec_path, m)
     for pth in sorted(allowed):
         print("overlap allowed (lower order wins):", pth)
     if target == "divine":

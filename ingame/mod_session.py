@@ -139,7 +139,7 @@ def find_mod_toml(start):
 def read_mod(path):
     import tomllib
     with open(path, "rb") as f:
-        d = tomllib.load(f)
+        d = tomllib.loads(f.read().decode("utf-8-sig"))
     ing = d.get("ingame", {}) if isinstance(d.get("ingame"), dict) else {}
     passes = ing.get("pass", [])
     quick = ing.get("quick", [])

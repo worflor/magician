@@ -99,7 +99,7 @@ Source 2 looks paths up in lowercase. A path with capitals that the game would l
 ### path-shape (M002)
 Breaks the mod.
 
-Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight.
+Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight. So is a path with a name no file can have (a drive's or stream's colon, a device such as CON), which can also make a tool that unpacks the pak write somewhere else.
 
 ### path-listed-twice (M192)
 Breaks the mod.

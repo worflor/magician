@@ -183,7 +183,7 @@ pub fn touched(heroes: &Heroes, paths: &[&str]) -> Vec<Touched> {
                 return Some(0);
             }
             let whole = (h.playable || theirs).then(|| p.split('/').scan(0, |at, part| Some((std::mem::replace(at, *at + part.len() + 1), part))).find(|(_, part)| tokens.iter().any(|t| part.split('.').next() == Some(t.as_str()))).map(|(at, _)| at + 1)).flatten();
-            let word = theirs.then(|| tokens.iter().filter(|t| grade::footprint::has_token(&p, t)).filter_map(|t| p.find(t.as_str())).min()).flatten().map(|at| at + 1);
+            let word = theirs.then(|| tokens.iter().filter_map(|t| grade::footprint::token_pos(&p, t)).min()).flatten().map(|at| at + 1);
             whole.into_iter().chain(word).min()
         };
         if let Some((h, _)) = known.iter().filter_map(|(h, dir, tokens)| says(h, dir, tokens).map(|at| (h, at))).min_by_key(|(_, at)| *at) {

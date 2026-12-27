@@ -340,7 +340,7 @@ class Scene:
                 if tomllib is None:
                     raise SceneError("TOML needs Python 3.11+ (tomllib); write the scene as JSON instead")
                 with open(path, "rb") as fh:
-                    d = tomllib.load(fh)
+                    d = tomllib.loads(fh.read().decode("utf-8-sig"))
         except (OSError, ValueError) as e:   # tomllib.TOMLDecodeError and json errors are ValueErrors
             raise SceneError(f"{path}: {e}")
         sc = d.get("scene")

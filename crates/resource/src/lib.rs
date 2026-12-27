@@ -25,6 +25,10 @@ pub mod sheet;
 pub mod sound;
 pub mod texture;
 
+/// The most one compressed run may unpack to, whatever its file claims: far past any buffer of Valve's, and short of
+/// what a few kilobytes of zstd can otherwise ask for.
+pub const MAX_DECODED: usize = 1 << 30;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub tag: [u8; 4],
@@ -90,7 +94,7 @@ pub fn kv3_block(data: &[u8], tag: &[u8; 4]) -> Option<Result<kv3::Value, String
 /// it writes changes (`Animation Clip Compiler Version` is 21 on every clip of build 6880, 10 or 14 on clips older
 /// kits compiled). Sorted by name; empty when the file names none.
 pub fn compilers(data: &[u8]) -> Vec<(String, i64)> {
-    let mut out: Vec<(String, i64)> = Vec::new();
+    let mut out = std::collections::BTreeMap::new();
     for tag in [b"RED2", b"REDI"] {
         let Some(Ok(v)) = kv3_block(data, tag) else { continue };
         for s in v.get("m_SpecialDependencies").map(kv3::Value::as_array).unwrap_or(&[]) {
@@ -99,13 +103,10 @@ pub fn compilers(data: &[u8]) -> Vec<(String, i64)> {
                 continue;
             }
             let Some(f) = s.get("m_nFingerprint").and_then(kv3::Value::as_f64) else { continue };
-            if !out.iter().any(|(n, _)| n == name) {
-                out.push((name.to_string(), f as i64));
-            }
+            out.entry(name.to_string()).or_insert(f as i64);
         }
     }
-    out.sort();
-    out
+    out.into_iter().collect()
 }
 
 pub const KNOWN_HEADER_VERSION: u16 = 12;
@@ -167,6 +168,9 @@ pub fn parse(b: &[u8]) -> Result<Resource, Error> {
         return Err(Error::NotAResource(format!("block table ({block_count} blocks) runs past end of file")));
     }
     let mut blocks = Vec::with_capacity(block_count);
+    // A compiler lays blocks one after another. A table that lays thousands over the same bytes would have a small file
+    // read as a huge one by everything that goes through its blocks.
+    let mut held = 0usize;
     for i in 0..block_count {
         let at = table + i * 12;
         let t = b.get(at..at + 4).ok_or(Error::OutOfBounds("block table", at))?;
@@ -176,6 +180,10 @@ pub fn parse(b: &[u8]) -> Result<Resource, Error> {
         let offset = at + 4 + rel;
         if offset + size > b.len() {
             return Err(Error::OutOfBounds("block", offset));
+        }
+        held += size;
+        if held > b.len().saturating_mul(2) {
+            return Err(Error::NotAResource("its blocks lie over one another".into()));
         }
         blocks.push(Block { tag, offset, size });
     }
@@ -194,14 +202,17 @@ pub fn parse_rerl(b: &[u8]) -> Result<Vec<ExtRef>, Error> {
         return Ok(ext_refs);
     }
     let (Some(rel), Some(count)) = (u32_at(b, 0), u32_at(b, 4)) else { return Ok(ext_refs) };
-    let (rel, count) = (rel as usize, count as usize);
-    let start = rel;
+    let (start, count) = (rel as usize, count as usize);
+    // each record has its own name in the block: records that all name one long text would copy it without end
+    let mut text = b.len().saturating_mul(4);
     for i in 0..count {
-        let rec = start + i * 16;
+        let rec = i.checked_mul(16).and_then(|n| n.checked_add(start)).ok_or(Error::OutOfBounds("RERL record", start))?;
         let id = u64_at(b, rec).ok_or(Error::OutOfBounds("RERL record", rec))?;
         let name_rel = i64_at(b, rec + 8).ok_or(Error::OutOfBounds("RERL name", rec + 8))?;
-        let name_at = (rec as i64 + 8 + name_rel) as usize;
+        // `rec` is inside the block, the offset from it is any number
+        let name_at = (rec as i64 + 8).checked_add(name_rel).and_then(|at| usize::try_from(at).ok()).ok_or(Error::OutOfBounds("RERL string", rec + 8))?;
         let name = cstr_at(b, name_at).ok_or(Error::OutOfBounds("RERL string", name_at))?;
+        text = text.checked_sub(name.len()).ok_or_else(|| Error::NotAResource("its reference list names more text than it holds".into()))?;
         ext_refs.push(ExtRef { id, name });
     }
     Ok(ext_refs)
@@ -225,6 +236,10 @@ pub fn refs_by_range(read: &mut dyn FnMut(u64, u64) -> Option<Vec<u8>>) -> Optio
         if t.get(at..at + 4)? == b"RERL" {
             let off = table + at as u64 + 4 + u32_at(&t, at + 4)? as u64;
             let size = u32_at(&t, at + 8)? as u64;
+            // the size is asked of the reader before a byte of it is seen; the largest list of Valve's is far under this
+            if size > 1 << 24 {
+                return None;
+            }
             return parse_rerl(&read(off, size)?).ok();
         }
     }

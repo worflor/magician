@@ -368,10 +368,16 @@ pub fn system_tool(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// What curl may speak: https, and http to this machine alone. Where a source sends it on to is https, always: a plain
+/// address there would hand the release to whoever is on the way.
+fn protocols(url: &str) -> [&'static str; 4] {
+    ["--proto", if loopback(url) { "=https,http" } else { "=https" }, "--proto-redir", "=https"]
+}
+
 fn curl(url: &str, out: Option<&Path>, whole_secs: u64, stall_secs: Option<u64>) -> Result<Vec<u8>, String> {
     let t = timeout_secs().to_string();
     let mut cmd = Command::new(system_tool("curl"));
-    cmd.args(["--silent", "--show-error", "--fail", "--location", "--max-redirs", "5", "--proto", "=https,http", "--proto-redir", "=https,http"]);
+    cmd.args(["--silent", "--show-error", "--fail", "--location", "--max-redirs", "5"]).args(protocols(url));
     cmd.args(["--connect-timeout", &t, "--max-time", &whole_secs.to_string(), "--user-agent", &format!("magician/{}", env!("CARGO_PKG_VERSION"))]);
     if let Some(s) = stall_secs {
         cmd.args(["--speed-limit", "1000", "--speed-time", &s.to_string()]);
@@ -571,6 +577,12 @@ mod tests {
 
     fn rel(version: &str, commit: &str, date: &str) -> Release {
         Release { version: version.into(), commit: commit.into(), date: date.into(), ..Release::default() }
+    }
+
+    #[test]
+    fn a_source_that_sends_on_to_plain_http_is_not_followed() {
+        assert_eq!(protocols("https://example.com/VERSION"), ["--proto", "=https", "--proto-redir", "=https"]);
+        assert_eq!(protocols("http://127.0.0.1:8000/VERSION"), ["--proto", "=https,http", "--proto-redir", "=https"]);
     }
 
     #[test]

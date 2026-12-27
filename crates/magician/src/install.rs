@@ -478,7 +478,7 @@ pub fn validate_scene(path: &Path, file: &str) -> Result<(), String> {
     if v.find(&format!("{own}.vmap_c")).is_none() {
         return Err(format!("{}: no {own}.vmap_c inside; not a UI scene map for {stem}", path.display()));
     }
-    let strays: Vec<&str> = v.entries.iter().map(|e| e.path.as_str()).filter(|p| !(p.starts_with(&format!("{own}/")) || p.starts_with(&format!("{own}.")))).collect();
+    let strays: Vec<&str> = v.entries.iter().map(|e| e.path.as_str()).filter(|p| !(p.starts_with(&format!("{own}/")) || p.starts_with(&format!("{own}."))) || p.contains('\\') || p.split('/').any(|part| matches!(part, "" | "." | ".."))).collect();
     if !strays.is_empty() {
         return Err(format!("{}: {} file(s) outside {own} (first: {}); a scene map installs only its own paths", path.display(), strays.len(), strays[0]));
     }
@@ -552,7 +552,7 @@ fn joined(src: &Path) -> Result<Option<(Vec<u8>, usize)>, String> {
     if parts.is_empty() {
         return Ok(None);
     }
-    let files = v.entries.iter().map(|e| Ok((e.path.clone(), v.read(e)?))).collect::<vpk::Result<Vec<_>>>().map_err(at)?;
+    let files = v.entries.iter().map(|e| Ok((e.path.clone(), v.read_whole(e).map_err(|x| vpk::Error::Format(format!("{}: {x}", e.path)))?))).collect::<vpk::Result<Vec<_>>>().map_err(at)?;
     Ok(Some((vpk::to_bytes(&files).map_err(at)?, parts.len())))
 }
 
@@ -847,7 +847,8 @@ pub fn runs_from(game: &Path, exes: &[Option<PathBuf>]) -> bool {
 
 /// The executables of the running games (`deadlock.exe`), each `None` when its path can't be read (another user's or
 /// an elevated process, or a Wine drive that can't be placed). Windows asks the system; Linux reads `/proc`, where the
-/// game under Proton names its program by a Wine path (`wine_to_unix`). Elsewhere every running game is unplaced.
+/// game under Proton names its program by a Wine path (`wine_to_unix`). Elsewhere every running game is unplaced. None
+/// at all is a game that closed after it was seen (`game_running`), and it holds nothing.
 pub fn running_game_exes() -> Vec<Option<PathBuf>> {
     if cfg!(target_os = "linux") {
         let mut v = Vec::new();
@@ -865,7 +866,7 @@ pub fn running_game_exes() -> Vec<Option<PathBuf>> {
             let prefix = environ.split('\0').find_map(|kv| kv.strip_prefix("WINEPREFIX=")).map(PathBuf::from);
             v.push(game_program(&cmdline).and_then(|prog| wine_to_unix(prog, prefix.as_deref())));
         }
-        return if v.is_empty() { vec![None] } else { v };
+        return v;
     }
     if !cfg!(windows) {
         return vec![None];
@@ -874,10 +875,7 @@ pub fn running_game_exes() -> Vec<Option<PathBuf>> {
         .args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='deadlock.exe'\" | ForEach-Object { if ($_.ExecutablePath) { $_.ExecutablePath } else { '?' } }"])
         .output();
     match o {
-        Ok(o) if o.status.success() => {
-            let v: Vec<Option<PathBuf>> = String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l != "?").then(|| PathBuf::from(l))).collect();
-            if v.is_empty() { vec![None] } else { v }
-        }
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| (l != "?").then(|| PathBuf::from(l))).collect(),
         _ => vec![None],
     }
 }
@@ -1325,6 +1323,12 @@ mod tests {
     fn a_scene_map_with_other_paths_or_no_map_is_refused() {
         let (d, _ip) = scratch("scenebad");
         let stray = scene(&d, "lash", &["materials/default/default_color_tga_96b3aa03.vtex_c"]);
+        // a path that begins in the scene's folder and climbs out of it
+        for out in ["maps/ui/hero_prefabs/lash/../../../cfg/autoexec.cfg", "maps/ui/hero_prefabs/lash/a\\..\\b", "maps/ui/hero_prefabs/lash//b", "maps/ui/hero_prefabs/lash/./b"] {
+            let p = d.join("climbs.vpk");
+            vpk::write(&p, &[("maps/ui/hero_prefabs/lash.vmap_c".to_string(), b"m".to_vec()), (out.to_string(), b"x".to_vec())]).unwrap();
+            assert!(validate_scene(&p, "lash.vpk").unwrap_err().contains("outside"), "{out}");
+        }
         let e = validate_scene(&stray, "lash.vpk").unwrap_err();
         assert!(e.contains("outside maps/ui/hero_prefabs/lash"), "{e}");
         let p = d.join("scenes2/maps/ui/hero_prefabs/abrams.vpk");

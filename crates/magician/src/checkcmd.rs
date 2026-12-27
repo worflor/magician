@@ -113,6 +113,25 @@ fn rows(kept: &[lint::Finding], advisory: &[String], no_hero: bool, stale: &[Str
     Rows { first_error: errors.first().map(|t| t.code), warned: tally.iter().any(|(_, t)| t.severity == Severity::Warn), rows, json }
 }
 
+/// Why an addon's pak may not be what its sources make: they changed after the last compile here that finished, or the
+/// last one did not finish (`build` keeps its stamp only when it does). `None` for an addon never built here.
+fn behind_sources(csdk: &Path, addon: &str) -> Option<String> {
+    paths::addon_name(addon).ok()?;
+    let state = build::state_dir(csdk, addon);
+    if !state.is_dir() {
+        return None;
+    }
+    let Some(built) = std::fs::metadata(state.join(build::BUILD_STAMP)).and_then(|m| m.modified()).ok() else {
+        return Some(format!("the last compile of {addon} did not finish, so the pak judged here is from before it: `magician release` builds a new one"));
+    };
+    let content = csdk.join("content").join("citadel_addons").join(addon);
+    let mut rels = Vec::new();
+    build::rel_files(&content, &content, &mut rels).ok()?;
+    let newer: Vec<String> = rels.into_iter().filter(|r| std::fs::metadata(content.join(build::native(r))).and_then(|m| m.modified()).is_ok_and(|t| t > built)).collect();
+    let first = newer.first()?;
+    Some(format!("{} source file(s) of {addon} changed after its last compile (first: {first}), so the pak judged here may not hold them: `magician release` builds a new one", newer.len()))
+}
+
 pub fn cmd_check(args: &[String]) -> R {
     let pos = positional(args);
     let ctx = match pos.first().map(|p| p.as_str()).or(flag(args, "--mod").as_deref().map(|_| "")) {
@@ -121,7 +140,7 @@ pub fn cmd_check(args: &[String]) -> R {
             return Err(Stop::Usage(format!("{p}: check judges a mod's folder, by its mod.toml. `magician judge {p}` says whether it is allowed, `magician init {p}` makes a folder of it that check takes")));
         }
         Some(p) => ModCtx::load(Path::new(p), "given")?,
-        None => ModCtx::discover_checked()?.ok_or_else(|| {
+        None => ModCtx::discover()?.ok_or_else(|| {
             Stop::Usage("no mod.toml in this folder or above it: run `magician check` from a mod's folder, give one (`magician check <folder or mod.toml>`), or write one with `magician init <pak>`".into())
         })?,
     };
@@ -397,7 +416,19 @@ pub fn cmd_check(args: &[String]) -> R {
             }
         }
     }
-    // 4. What the game's own server made of these bytes, when `magician headless check` has played them on this build.
+    // 4. What the mod.toml says it replaces, which a new build can move: the mod then replaces nothing.
+    let gone: Vec<String> = match load_base(args) {
+        Ok(now) => crate::patchday::target_paths(&ctx.text).into_iter().filter(|(_, p)| crate::patchday::is_game_resource(p) && !now.contains(&crate::patchday::compiled_target(p))).map(|(k, p)| format!("[target] {k} = {p}")).collect(),
+        Err(_) => Vec::new(),
+    };
+    if !gone.is_empty() {
+        items.push(Item { what: "target", state: "warn", text: format!("not in build {build}: {} (a slip in the mod.toml, or Valve moved it and the mod replaces nothing)", gone.join("; ")), json: jsonout::Obj::new().str("state", "missing").strs("missing", &gone).build() });
+    }
+    // 5. Whether the pak judged is what the addon's sources make today.
+    if let Some(note) = csdk.as_deref().zip(ctx.addon(csdk.as_deref())).and_then(|(c, a)| behind_sources(c, &a.path.to_string_lossy())) {
+        items.push(Item { what: "sources", state: "warn", text: note.clone(), json: jsonout::Obj::new().str("state", "newer").str("text", &note).build() });
+    }
+    // 6. What the game's own server made of these bytes, when `magician headless check` has played them on this build.
     let all: Vec<PathBuf> = paks.iter().map(|p| p.path.clone()).collect();
     if let Some(k) = crate::headlesskept::of(&all, &build) {
         broken |= k.state == "broken";
@@ -416,7 +447,7 @@ pub fn cmd_check(args: &[String]) -> R {
     let pass = if no_hero {
         "a look in game: `magician install` puts it in (a mod for no hero has no stock scenario to film, so someone plays and looks at what it changes), then `magician prove`".to_string()
     } else {
-        format!("the in-game pass (`magician session qa --mod {} --out <dir>`, which launches the game on this machine), a look at its frames, then `magician prove --evidence <dir>`", ctx.dir.display())
+        format!("the in-game pass (`magician session qa --mod {} --out <dir>`, which launches the game on this machine), a look at its frames, then `magician prove --evidence <dir>`", crate::quoted_arg(&ctx.dir.display().to_string()))
     };
     if broken {
         // name only the list that holds what broke it: a drift with nothing to compare from has nothing to list

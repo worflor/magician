@@ -182,9 +182,9 @@ pub fn checks(args: &[String]) -> Vec<Check> {
         if rev.is_some_and(|r| r >= crate::gamefiles::INDEX_REV) {
             out.push(c("users", State::Ok, format!("users index for build {b}"), None));
         } else if rev.is_some() {
-            out.push(c("users", State::Todo, format!("the users index for build {b} is from an older Magician: the shared-file rule (M090) does not read it (M091)"), Some("magician index   (a few minutes, needs Source 2 Viewer)".into())));
+            out.push(c("users", State::Todo, format!("the users index for build {b} is from an older Magician: the shared-file rule (M090) does not read it (M091)"), Some("magician index   (a few minutes)".into())));
         } else {
-            out.push(c("users", State::Skip, format!("no users index for build {b}: the shared-file rule (M090) does not run"), Some("magician index   (optional; a few minutes, needs Source 2 Viewer)".into())));
+            out.push(c("users", State::Skip, format!("no users index for build {b}: the shared-file rule (M090) does not run"), Some("magician index   (optional; a few minutes)".into())));
         }
         let on_record = patchday::builds_on_record(&reference.path);
         let older: Vec<&String> = on_record.iter().filter(|x| *x != b).collect();
@@ -196,7 +196,7 @@ pub fn checks(args: &[String]) -> Vec<Check> {
     let vrf_at = if vrf.path.components().count() > 1 { Some(vrf.path.clone()).filter(|p| p.is_file()) } else { on_path(&vrf.path) };
     match vrf_at {
         Some(p) => out.push(c("viewer", State::Ok, format!("Source 2 Viewer CLI {} ({})", p.display(), vrf.source), None)),
-        None => out.push(c("viewer", State::Skip, format!("no Source 2 Viewer CLI at {} ({}): grade, footprint and index need it", vrf.path.display(), vrf.source), Some(format!("install Source 2 Viewer 21.1's CLI (github.com/ValveResourceFormat/ValveResourceFormat, release 21.1), then {}", config_line("vrf", if cfg!(windows) { "<...>\\Source2Viewer-CLI.exe" } else { "<...>/Source2Viewer-CLI" }))))),
+        None => out.push(c("viewer", State::Skip, format!("no Source 2 Viewer CLI at {} ({}): grade and footprint need it", vrf.path.display(), vrf.source), Some(format!("install Source 2 Viewer 21.1's CLI (github.com/ValveResourceFormat/ValveResourceFormat, release 21.1), then {}", config_line("vrf", if cfg!(windows) { "<...>\\Source2Viewer-CLI.exe" } else { "<...>/Source2Viewer-CLI" }))))),
     }
     match paths::csdk(flag(args, "--csdk")) {
         Ok(f) => {
@@ -239,7 +239,7 @@ pub fn checks(args: &[String]) -> Vec<Check> {
     // The mod of this folder.
     let ctx = match flag(args, "--mod") {
         Some(m) => ModCtx::load(Path::new(&m), "--mod").map(Some),
-        None => ModCtx::discover_checked(),
+        None => ModCtx::discover(),
     };
     match ctx {
         Err(e) => out.push(c("mod", State::Fail, e, None)),
