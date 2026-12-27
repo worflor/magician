@@ -1,4 +1,4 @@
-# Magician's 110 rules
+# Magician's 111 rules
 
 What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them. `magician judge` enforces them.
 
@@ -433,6 +433,11 @@ A wrist, elbow or knee in a replacement animation clip goes past what a body doe
 Breaks the mod.
 
 The mod places something on a named point its own model does not have: an effect in the model's game data (the ambient effect's control points), or an animation event in a clip the mod ships. The game logs 'Unable to lookup attachment' and the effect goes to the model's origin, so it plays at the hero's feet (seen on 6962). The compiler says nothing. On 6880 none of Valve's 42 playable heroes names one its model lacks in its own game data or in a clip its graphs play. A name Valve's own file at the same path names too is left to M062.
+
+### clip-climb-lost (M181)
+Breaks the mod.
+
+A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more.
 
 ## Materials and textures
 
