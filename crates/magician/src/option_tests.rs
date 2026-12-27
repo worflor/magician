@@ -157,6 +157,7 @@ const NOT_OPTIONS: &[&str] = &[
     "--silent", "--speed-limit", "--speed-time", "--user-agent", "--abbrev-ref", "--count", "--ff-only", "--hard", "--left-right", "--porcelain",
     "--quiet", "--release", "--short", "--symbolic-full-name",
     "--headless-host", // makes a copy of this program in a headless seat that seat's server; main.rs reads it before any option
+    "--init", // wineboot's, which makes a Wine prefix
     "--poses-from", "--steps", "--vpk", "--who", "--work", // passed to the offline QA runner by rehearse
 ];
 
