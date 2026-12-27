@@ -51,6 +51,7 @@ sys.path.insert(0, TOOLS)
 import source  # noqa: E402  (the same `~/` paths, sha256 and changelog section as the mod source)
 
 sys.path.insert(0, os.path.join(TOOLS, "..", "ingame"))
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402  (the magician binary, as the CLI finds it)
 
 API_BASE = "https://api.nexusmods.com/v3"
@@ -655,7 +656,7 @@ def main(argv=None):
 
 
 def run(args):
-    if not args or args[0] in ("--help", "-h") or "--help" in args or "-h" in args:
+    if not args or clihelp.asked(args):
         print(__doc__)
         return 0
     dest, rest = args[0], args[1:]

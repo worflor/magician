@@ -40,6 +40,9 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **`--help` is help wherever it stands** for `bundle`, `source`, `publish`, `session`, `reprove` and `camera`:
+  `magician reprove accept --help` took `--help` as the pass folder.
+
 - **The mesh rules hold to a memory budget.** A model with its parts stacked in one place could give the z-fighting and
   intersection search gigabytes of pairs to hold at once. They are now judged a batch at a time, with the same results.
 

@@ -47,6 +47,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import clihelp  # noqa: E402
 import replay as R  # noqa: E402
 
 FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 50), "back": (180, 50), "right": (-90, 50)}
@@ -672,7 +673,7 @@ VERBS = {"check": check, "find": find, "seen": seen, "matte": matte}
 
 
 def main(argv):
-    if not argv or argv[0] in ("-h", "--help") or "--help" in argv:
+    if not argv or clihelp.asked(argv):
         print(__doc__)
         return 0
     if argv[0] not in VERBS:

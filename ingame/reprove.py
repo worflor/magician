@@ -59,6 +59,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
 import mod_session as S  # noqa: E402
@@ -478,7 +479,7 @@ def result(pdir, build, slug, rc, mod=None):
 
 def main(argv):
     try:
-        if argv[:1] and argv[0] in ("--help", "-h", "help"):
+        if argv[:1] == ["help"] or clihelp.asked(argv):
             raise S.Stop(0, __doc__)
         if argv[:1] == ["accept"]:
             if len(argv) != 2:

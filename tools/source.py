@@ -89,6 +89,9 @@ Same inputs and same earlier tree, same bytes.
 """
 import hashlib, html, io, json, os, posixpath, re, shutil, sys, urllib.parse, zipfile
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
+import clihelp  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MANIFEST = ".dmm-source-files"
 MAX_MEDIA = 2 * 1024 * 1024          # DMM's limit per image response
@@ -808,7 +811,7 @@ def check_tree(tree, base_url, descriptor):
 
 def main():
     args = sys.argv[1:]
-    if args[:1] in (["--help"], ["-h"]):
+    if clihelp.asked(args):
         print(__doc__)
         return
     if not args or args[0].startswith("--"):

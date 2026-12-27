@@ -32,6 +32,24 @@ def webp_loop(colors=("red", "blue", "green"), size=(64, 40)):
     return buf.getvalue()
 
 
+class Help(unittest.TestCase):
+    def test_help_anywhere_is_help_for_every_tool_behind_magician(self):
+        """`--help` after other arguments was taken as a file name, a pass folder or nothing: help, and nothing done."""
+        top = os.path.dirname(TOOLS)
+        cases = [("tools/bundle.py", ["x.json", "more"]), ("tools/source.py", ["x.json", "more"]),
+                 ("tools/publish.py", ["nexus", "x.json"]), ("ingame/reprove.py", ["accept"]),
+                 ("ingame/mod_session.py", ["run", "x"]), ("cinema/look.py", ["check"])]
+        with tempfile.TemporaryDirectory() as empty:
+            for script, before in cases:
+                for flag in ("--help", "-h"):
+                    r = subprocess.run([sys.executable, "-I", os.path.join(top, script), *before, flag], cwd=empty,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                                       env=dict(os.environ, PYTHONUTF8="1"))
+                    self.assertEqual(r.returncode, 0, f"{script} {before} {flag}: {r.stdout}{r.stderr}")
+                    self.assertGreater(len(r.stdout), 100, f"{script} {flag}")
+            self.assertEqual(os.listdir(empty), [])
+
+
 class Source(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="magician-source-")
