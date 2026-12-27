@@ -539,6 +539,27 @@ maid_lash: RE-PROVE (last proven on 6861)
   </div>
 </section>
 
+<section class="w" id="sign">
+  <div class="pair">
+    <div>
+      <h2>Sign your work</h2>
+      <p>Magician can put your name in a mod's textures, where nobody sees it. If somebody posts your skin as their own, <strong>your name is still in their copy</strong> and <code>magician verify</code> finds it.</p>
+      <p class="needs">This is the fleece on Venator's sweatpants. Drag to see my name in it, made 60 times stronger.</p>
+      <details class="how"><summary>How it does that</summary>
+        <p><code>magician sign</code> nudges the colours by a step or two out of 255, in a pattern made from your name. It's still there after the game compresses the texture, or after somebody shrinks it to a quarter of the size.</p>
+        <p>Your name is the public key, so anybody can check a mod for it. Add a private key and there's a second pattern only you can find.</p>
+        <p>Check my XOXO, Witch download for <q>woflo</q> and Magician finds it, with the day I signed it, 8 December. The chance of that by luck is under 1 in 10<sup>3981</sup>.</p>
+      </details>
+    </div>
+    <figure><div class="wipe" style="--x:62%">
+      <picture><source type="image/avif" srcset="img/sign-shown.avif"><img src="img/sign-shown.jpg" alt="Grey fleece, signed. Nothing shows." width="1200" height="600" loading="lazy"></picture>
+      <picture><source type="image/avif" srcset="img/sign-hidden.avif"><img src="img/sign-hidden.jpg" alt="The signature alone: a fine pattern of light and dark squares" width="1200" height="600" loading="lazy"></picture>
+      <input type="range" min="0" max="100" value="62" step="any" aria-label="Show more of the fleece or more of the signature in it">
+      <b>What you see</b><b>What's in it</b>
+    </div></figure>
+  </div>
+</section>
+
 <section class="w" id="rules">
   <h2><span data-rules>110</span> things that go wrong</h2>
   <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file has the same fault, <strong>the mod isn't blamed</strong>. A bright name is an error; the rest are warnings and notes. Full text: <a href="rules.md?v=dc1b05ca">rules.md</a>.</p>

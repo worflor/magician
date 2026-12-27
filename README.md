@@ -115,6 +115,7 @@ To start a new skin, `magician new lash` lays out the folder from the game's own
 
 6. **Record the proof.** Once someone has looked at the frames, Magician records the game build and the exact bytes they saw.
 7. **Survive the patch.** When Valve ships an update, one offline command says what changed under every installed mod: still fine, needs a look in game, or broken, and why.
+8. **Sign your work.** `magician sign` puts your name in the mod's own textures, as a pattern too faint to see. It survives the game's texture compression and being shrunk to a quarter of the size, so if somebody posts your skin as their own, `magician verify` finds your name in their copy. Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find.
 
 [Lint, grading and policy](docs/reference/judging.md) covers what the checks look for and which limits you can move. [The headless server](docs/reference/headless.md) and [the camera](docs/reference/camera.md) have pages of their own.
 

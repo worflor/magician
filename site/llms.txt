@@ -58,6 +58,13 @@ Doesn't write to the game: `doctor`, `init`, `check`, `lint`, `grade`, `drift`, 
 
 A mod is proven only when somebody has looked at it working in the real game. The proof names the game build and the hash of every file seen; change one byte and it no longer applies. A clean `check` or `headless check` is not a proof. Never record one (`prove`, `reprove accept`) for something nobody has looked at. A headless server draws nothing: it says nothing about textures, effects or sound.
 
+## Signing
+
+    magician sign <addon> --key NAME       # the author's name in the mod's textures, invisible; build after it
+    magician verify <pak.vpk> --key NAME --json
+
+The key is the author's own name: never sign with anybody else's. `[mod] author` in mod.toml is used when `--key` isn't given.
+
 ## More
 
 - Every command: https://raw.githubusercontent.com/worflor/magician/main/docs/reference/commands.md
