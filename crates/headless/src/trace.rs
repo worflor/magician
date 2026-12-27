@@ -19,6 +19,8 @@ pub const UNSEEN_VOLUMES: u64 = 1 << 2 | 1 << 24;
 /// a ray that is to reach those leaves keyframed bodies out.
 pub const EVERY_SET: u8 = 0x0F;
 pub const KEYFRAMED: u8 = 0x02;
+/// The map: a ray stops at a floor or a wall whatever entity it was cast for, and looks at nothing beyond.
+pub const STATIC: u8 = 0x01;
 
 /// The size of the engine's ray (a line is all zeroes: no offset, no radius, shape 0).
 pub const RAY: usize = 48;

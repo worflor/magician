@@ -10,7 +10,7 @@
 //! cube and its twelve edges: whatever sticks out past a face or an edge of the box is met by the rays that come
 //! through it slanting.
 
-use crate::trace::{Query, Tracer, EVERY_SET, HITBOX, KEYFRAMED};
+use crate::trace::{Query, Tracer, EVERY_SET, HITBOX, KEYFRAMED, STATIC};
 
 /// The middle of every grid, above the entity's origin, and how far a grid reaches from it each way. A hero is some 100
 /// units tall, and the widest poses seen reach 80 from there.
@@ -89,8 +89,17 @@ pub fn on_the_rim(place: usize, step: f32) -> bool {
 }
 
 /// A view's hits: the ray's place in its grid, the hitbox hit (an index into the scan's names) and the distance to it
-/// in hundredths of a unit.
-pub type Hits = Vec<(usize, usize, u32)>;
+/// in hundredths of a unit, and whether it only skims the surface there (`skims`).
+pub type Hits = Vec<(usize, usize, u32, bool)>;
+
+/// Does a ray only skim what it hit? The engine solves each hit in single precision from hundreds of units away, and
+/// starts from where the ray enters the box round the entity, which blurs a hitbox's edge by some hundredths of a
+/// unit. At this angle a ray is less than a tenth of a unit inside the edge of anything up to 8 units in radius (a
+/// limb's is 3 to 5), and whether it hits is that blur's to say.
+fn skims(normal: [f32; 3], along: [f32; 3]) -> bool {
+    let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>();
+    dot(normal, normal) > 0.25 && dot(normal, along).abs() < 0.15
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Scan {
@@ -116,7 +125,7 @@ pub fn scan(tracer: &dyn Tracer, target: usize, origin: [f32; 3], step: f32, nam
         for place in 0..columns(step).pow(2) {
             let (from, to) = ray(origin, view, place, step);
             s.rays += 1;
-            let Some(h) = tracer.trace(&Query { from, to, with: HITBOX, without: 0, only: Some(target), objects: EVERY_SET & !KEYFRAMED })? else { continue };
+            let Some(h) = tracer.trace(&Query { from, to, with: HITBOX, without: 0, only: Some(target), objects: EVERY_SET & !(KEYFRAMED | STATIC) })? else { continue };
             if h.entity != target {
                 continue;
             }
@@ -126,7 +135,7 @@ pub fn scan(tracer: &dyn Tracer, target: usize, origin: [f32; 3], step: f32, nam
             });
             s.rim += usize::from(h.inside || on_the_rim(place, step));
             let distance = h.fraction * 2.0 * REACH;
-            hits.push((place, i, (distance * 100.0).round().max(0.0) as u32));
+            hits.push((place, i, (distance * 100.0).round().max(0.0) as u32, skims(h.normal, view.along)));
         }
         s.views.push(hits);
     }
@@ -136,7 +145,7 @@ pub fn scan(tracer: &dyn Tracer, target: usize, origin: [f32; 3], step: f32, nam
 /// The scan as the record holds it.
 pub fn json(s: &Scan, origin: [f32; 3], step: f32) -> String {
     let list = |of: fn(&(String, String)) -> &str| s.names.iter().map(|n| crate::world::quote(of(n))).collect::<Vec<_>>().join(",");
-    let views: Vec<String> = VIEWS.iter().zip(&s.views).map(|(v, hits)| format!("\"{}\":\"{}\"", v.name, hits.iter().map(|(r, n, d)| format!("{r}:{n}:{d}")).collect::<Vec<_>>().join(" "))).collect();
+    let views: Vec<String> = VIEWS.iter().zip(&s.views).map(|(v, hits)| format!("\"{}\":\"{}\"", v.name, hits.iter().map(|(r, n, d, skims)| format!("{r}:{n}:{d}{}", if *skims { ":1" } else { "" })).collect::<Vec<_>>().join(" "))).collect();
     format!("\"origin\":[{},{},{}],\"step\":{step},\"rays\":{},\"rim\":{},\"names\":[{}],\"boxes\":[{}],\"views\":{{{}}}", origin[0], origin[1], origin[2], s.rays, s.rim, list(|n| &n.0), list(|n| &n.1), views.join(","))
 }
 
@@ -197,7 +206,7 @@ mod tests {
         assert_eq!((s.names.len(), s.views.len(), s.rays, s.rim), (1, 18, 18 * 3600, 0));
         // a ray every 4 meets a box 20 wide (its edges count) 6 times across and 20 up, and 6 by 6 from above
         assert_eq!([seen(&s, "+x", "chest"), seen(&s, "-y", "chest"), seen(&s, "+z", "chest")], [120, 120, 36]);
-        assert!(s.views[0].iter().all(|(_, _, d)| *d == 24600), "246 units from a start 256 back to a face at -10");
+        assert!(s.views[0].iter().all(|(_, _, d, _)| *d == 24600), "246 units from a start 256 back to a face at -10");
         assert!(s.views.iter().all(|v| !v.is_empty()));
         assert!(json(&s, [0.0; 3], 4.0).starts_with("\"origin\":[0,0,0],\"step\":4,\"rays\":64800,\"rim\":0,"));
         assert!(scan(&Hero { round: ROUND, boxes: vec![] }, 1, [0.0; 3], 0.1, &mut |_, _| Default::default()).is_err());
@@ -217,6 +226,29 @@ mod tests {
         let past = look(&Hero { round: ROUND, boxes: vec![POST, ([40.0, -8.0, 116.0], [52.0, 8.0, 128.0])] }, 3.0);
         assert!(seen(&past, "-x-z", "head") > 0);
         assert_eq!(seen(&past, "-z", "head") + seen(&past, "+x", "head"), 0);
+    }
+
+    #[test]
+    fn the_map_is_no_part_of_the_question() {
+        // the engine answers a ray that asks for the map with the floor, and looks at nothing whose box lies past it
+        struct Asked(std::cell::Cell<bool>);
+        impl Tracer for Asked {
+            fn trace(&self, q: &Query) -> Result<Option<Hit>, String> {
+                self.0.set(self.0.get() || q.objects & (STATIC | KEYFRAMED) != 0);
+                Ok(None)
+            }
+        }
+        let t = Asked(false.into());
+        scan(&t, 1, [0.0; 3], 16.0, &mut |_, _| Default::default()).unwrap();
+        assert!(!t.0.get());
+    }
+
+    #[test]
+    fn a_ray_along_a_surface_skims_it() {
+        assert!(skims([0.1, 0.995, 0.0], X) && !skims([-0.2, 0.98, 0.0], X) && !skims([-1.0, 0.0, 0.0], X));
+        assert!(!skims([0.0; 3], X), "an answer with no normal says nothing");
+        let s = Scan { views: vec![vec![(7, 0, 100, false), (8, 0, 200, true)]], ..Scan::default() };
+        assert!(json(&s, [0.0; 3], 2.0).contains("\"+x\":\"7:0:100 8:0:200:1\""));
     }
 
     #[test]

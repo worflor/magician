@@ -333,7 +333,7 @@ mod here {
         let gi = crate::install::add_addons_search_path(&gi).map_err(Stop::Broken)?.unwrap_or(gi);
         let exe = os::host()?;
         // before the server exists: it ends with this process, however this one ends
-        let system = os::System::ready()?;
+        let system = os::System::ready(&p.game)?;
         s.build(&seat::Recipe { game: &p.game, exe: &exe, steam, paks: &p.paks, gameinfo: &gi }).map_err(Stop::Broken)?;
         let state = |t: &str| std::fs::write(p.out.join(STATE), format!("{t}\n"));
         let config = p.out.join("host.txt");

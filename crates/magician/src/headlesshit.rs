@@ -39,6 +39,8 @@ pub struct Shot {
     /// For each ray that hit: its view and place in it, the box (the bone it follows and its hit group), and how far
     /// along.
     pub hits: BTreeMap<(String, u32), (String, f64)>,
+    /// The rays that only skim what they hit (`headless::scan`).
+    pub skims: BTreeSet<(String, u32)>,
     /// What the model calls each box.
     pub called: BTreeMap<String, String>,
 }
@@ -68,6 +70,9 @@ pub fn read(j: &Json) -> Option<Shot> {
             let mut n = hit.split(':').map(str::parse::<u32>);
             let (Some(Ok(ray)), Some(Ok(name)), Some(Ok(distance))) = (n.next(), n.next(), n.next()) else { return None };
             shot.hits.insert((view.clone(), ray), ((*boxes.get(name as usize)?).to_string(), f64::from(distance) / 100.0));
+            if n.next().is_some() {
+                shot.skims.insert((view.clone(), ray));
+            }
         }
     }
     Some(shot)
@@ -135,11 +140,17 @@ fn low(s: &Shot, seen: impl Fn(&(String, u32)) -> bool) -> f64 {
 pub fn compare(own: &Shot, with: &Shot) -> Difference {
     // only rays both heroes' boxes let through can be compared; the boxes are told of by themselves
     let both = |k: &(String, u32)| crosses(own, &k.0, k.1) && crosses(with, &k.0, k.1);
+    // a ray that skims the nearer of what the two runs hit says nothing: a box that did move is met square by others
+    let skimmed = |k: &(String, u32)| {
+        let far = |s: &Shot| s.hits.get(k).map_or(f64::MAX, |h| h.1);
+        let nearer = if far(own) <= far(with) { own } else { with };
+        nearer.skims.contains(k)
+    };
     let shifted = own.origin.iter().zip(&with.origin).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
     let mut d = Difference { bounds: own.bounds.iter().flatten().zip(with.bounds.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max), rays: own.hits.keys().filter(|k| both(k)).count(), low: (low(own, both), low(with, both)), shifted, rim: own.rim.max(with.rim), ..Difference::default() };
     let mut changed: BTreeMap<String, usize> = BTreeMap::new();
     let mut note = |n: &str| *changed.entry(n.to_string()).or_default() += 1;
-    for (ray, (name, at)) in own.hits.iter().filter(|(k, _)| both(k)) {
+    for (ray, (name, at)) in own.hits.iter().filter(|(k, _)| both(k) && !skimmed(k)) {
         match with.hits.get(ray) {
             None => {
                 d.lost += 1;
@@ -157,7 +168,7 @@ pub fn compare(own: &Shot, with: &Shot) -> Difference {
             Some(_) => {}
         }
     }
-    for (ray, (name, _)) in with.hits.iter().filter(|(k, _)| both(k)) {
+    for (ray, (name, _)) in with.hits.iter().filter(|(k, _)| both(k) && !skimmed(k)) {
         if !own.hits.contains_key(ray) {
             d.gained += 1;
             note(name);
@@ -267,6 +278,17 @@ mod tests {
         assert!(!compare(&a, &a).any() && compare(&a, &a).rays == 5);
         let m = &moments(&[a], &[b])[0];
         assert!(m.changed() && say(m).starts_with("shoot +0: 1 shots that hit the game's hero miss, 1 hit where"), "{}", say(m));
+    }
+
+    #[test]
+    fn a_ray_that_only_skims_a_box_decides_nothing() {
+        // the shin in front is skimmed in one run and missed by a hair in the other, which hits the one behind
+        let a = shot("shoot", "p", "1:0:10000:1 2:0:10000 3:0:10000:1");
+        assert!(!compare(&a, &shot("shoot", "p", "1:1:14000 2:0:10000")).any());
+        assert!(!compare(&shot("shoot", "p", "1:1:14000 2:0:10000"), &a).any());
+        // skimming what is behind excuses nothing in front
+        assert!(compare(&shot("shoot", "p", "1:1:14000:1"), &shot("shoot", "p", "1:0:10000")).any());
+        assert!(compare(&a, &shot("shoot", "p", "1:0:10000:1 2:0:10300")).any());
     }
 
     #[test]
