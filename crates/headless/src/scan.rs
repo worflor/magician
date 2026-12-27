@@ -92,13 +92,13 @@ pub fn on_the_rim(place: usize, step: f32) -> bool {
 /// in hundredths of a unit, and whether it only skims the surface there (`skims`).
 pub type Hits = Vec<(usize, usize, u32, bool)>;
 
-/// Does a ray only skim what it hit? The engine solves each hit in single precision from hundreds of units away, and
-/// starts from where the ray enters the box round the entity, which blurs a hitbox's edge by some hundredths of a
-/// unit. At this angle a ray is less than a tenth of a unit inside the edge of anything up to 8 units in radius (a
-/// limb's is 3 to 5), and whether it hits is that blur's to say.
+/// Does a ray only skim what it hit? Then the answer can't be leaned on. Whether a ray meets a surface it runs along is
+/// for the last bit of a bone's place to say, and the engine can name such a hit over a nearer one that is solid: on
+/// build 6965 a ray that went 0.9 units into one shin was answered with the other, 47 units behind it and met by less
+/// than a thousandth of a unit. Under this angle it is a hundredth of a unit inside a leg, or less.
 fn skims(normal: [f32; 3], along: [f32; 3]) -> bool {
     let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f32>();
-    dot(normal, normal) > 0.25 && dot(normal, along).abs() < 0.15
+    dot(normal, normal) > 0.25 && dot(normal, along).abs() < 0.05
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_ray_along_a_surface_skims_it() {
-        assert!(skims([0.1, 0.995, 0.0], X) && !skims([-0.2, 0.98, 0.0], X) && !skims([-1.0, 0.0, 0.0], X));
+        assert!(skims([0.02, 0.9998, 0.0], X) && !skims([-0.1, 0.995, 0.0], X) && !skims([-1.0, 0.0, 0.0], X));
         assert!(!skims([0.0; 3], X), "an answer with no normal says nothing");
         let s = Scan { views: vec![vec![(7, 0, 100, false), (8, 0, 200, true)]], ..Scan::default() };
         assert!(json(&s, [0.0; 3], 2.0).contains("\"+x\":\"7:0:100 8:0:200:1\""));

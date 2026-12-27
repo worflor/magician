@@ -140,12 +140,8 @@ fn low(s: &Shot, seen: impl Fn(&(String, u32)) -> bool) -> f64 {
 pub fn compare(own: &Shot, with: &Shot) -> Difference {
     // only rays both heroes' boxes let through can be compared; the boxes are told of by themselves
     let both = |k: &(String, u32)| crosses(own, &k.0, k.1) && crosses(with, &k.0, k.1);
-    // a ray that skims the nearer of what the two runs hit says nothing: a box that did move is met square by others
-    let skimmed = |k: &(String, u32)| {
-        let far = |s: &Shot| s.hits.get(k).map_or(f64::MAX, |h| h.1);
-        let nearer = if far(own) <= far(with) { own } else { with };
-        nearer.skims.contains(k)
-    };
+    // a ray that skims what either run hit says nothing: a box that did move is met square by others
+    let skimmed = |k: &(String, u32)| own.skims.contains(k) || with.skims.contains(k);
     let shifted = own.origin.iter().zip(&with.origin).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
     let mut d = Difference { bounds: own.bounds.iter().flatten().zip(with.bounds.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max), rays: own.hits.keys().filter(|k| both(k)).count(), low: (low(own, both), low(with, both)), shifted, rim: own.rim.max(with.rim), ..Difference::default() };
     let mut changed: BTreeMap<String, usize> = BTreeMap::new();
@@ -286,8 +282,8 @@ mod tests {
         let a = shot("shoot", "p", "1:0:10000:1 2:0:10000 3:0:10000:1");
         assert!(!compare(&a, &shot("shoot", "p", "1:1:14000 2:0:10000")).any());
         assert!(!compare(&shot("shoot", "p", "1:1:14000 2:0:10000"), &a).any());
-        // skimming what is behind excuses nothing in front
-        assert!(compare(&shot("shoot", "p", "1:1:14000:1"), &shot("shoot", "p", "1:0:10000")).any());
+        // the engine can answer with a skim over a solid hit in front of it
+        assert!(!compare(&shot("shoot", "p", "1:1:14000:1 2:0:10000"), &shot("shoot", "p", "1:0:10000 2:0:10000")).any());
         assert!(compare(&a, &shot("shoot", "p", "1:0:10000:1 2:0:10300")).any());
     }
 
