@@ -413,7 +413,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 
   <div class="second" id="proof">
     <h3>A proof covers exact files</h3>
-    <p>Once somebody has seen a mod work, Magician records the game build and a checksum, or fingerprint, of each file.<span class="needs"> Change one byte of my Lash skin.</span></p>
+    <p>Once somebody has seen a mod work, Magician records the game build and a fingerprint (a checksum) of each file.<span class="needs"> Change one byte of my Lash skin.</span></p>
     <div class="proof">
     <div class="bytes needs" id="bytes" aria-label="The first bytes of the pak" role="img"></div>
     <div><p class="sum" id="sum">ec5c87d0</p>
@@ -456,7 +456,7 @@ maid_lash: RE-PROVE (last proven on 6861)
       <h2>If you run an event</h2>
       <p>Put everybody's downloads in one folder and each gets an answer, with <strong>a reason you can read out</strong> to the player who sent it.</p>
       <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.</p>
-      <p>These are my skins, and two hats I made up to sneak something in. The strictest outline setting fails mine: a bare chest covers less than a coat did.<span class="needs"> Change a rule.</span></p>
+      <p>These are my skins, and two hats I made up to sneak something in. The strictest outline setting fails two of mine: a bare chest covers less than a coat did.<span class="needs"> Change a rule.</span></p>
       <div class="needs rules-of" id="asks">
         <div class="ask"><label for="keeps">At least <output for="keeps">97%</output> of <span class="game">Valve's</span> outline has to stay</label>
           <div class="line"><input type="range" id="keeps" min="60" max="97" step="1" value="97"></div></div>
@@ -532,7 +532,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 
 <section class="w" id="rules">
   <h2><span data-rules>110</span> things that go wrong</h2>
-  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file does it too, <strong><span class="mod">the mod</span> isn't blamed</strong>. Bright names break a mod. Full text: <a href="rules.md?v=dc1b05ca">rules.md</a>.</p>
+  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file does it too, <strong>the mod isn't blamed</strong>. A bright name is one that breaks the mod; the rest are warnings and notes. Full text: <a href="rules.md?v=dc1b05ca">rules.md</a>.</p>
   <div class="rules">
 <!-- rules -->
 <details class="group"><summary>Fair play <span class="n">16</span></summary>
@@ -1964,8 +1964,12 @@ for (const w of $$('.wipe')) {
     try {
       const words = (await (book ||= read())).get($('b', d).textContent.match(/M\d{3}/)[0]);
       if (!words || !full.isConnected) return;
+      // whole sentences, enough to know what it is; the few long ones go on in the file
+      let first = '';
+      for (const s of words.split(/(?<=\.) (?=[A-Z`])/)) { if (first.length > 160 || first && first.length + s.length > 460) break; first += (first && ' ') + s; }
       const into = document.createDocumentFragment();
-      words.split('`').forEach((part, i) => { if (i % 2) into.appendChild(document.createElement('code')).textContent = part; else into.append(part); });
+      first.split('`').forEach((part, i) => { if (i % 2) into.appendChild(document.createElement('code')).textContent = part; else into.append(part); });
+      if (first.length < words.length) { const a = $('a', full).cloneNode(); a.textContent = 'The rest is in rules.md'; into.append(' ', a); }
       full.replaceWith(into);
     } catch { book = null; }
   }, true);
@@ -2000,7 +2004,7 @@ near($('footer'), () => github('commits?per_page=1').then(c => {
   const p = $('#last'), a = document.createElement('a'), when = ago(c.date);
   if (!when) return;
   a.href = c.url; a.textContent = c.said;
-  p.append(`Last worked on ${when}: `, a); p.hidden = false;
+  p.append(`Newest change, ${when}: `, a); p.hidden = false;
 }).catch(() => {}));
 
 const hour = new Date().toISOString().slice(0, 13);  // woflo.dev's service worker keeps what it has fetched for good, so ask by the hour
