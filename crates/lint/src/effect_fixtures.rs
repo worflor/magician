@@ -253,6 +253,27 @@ fn m180_a_sound_stack_of_valves_changed_dropped_or_taken() {
 }
 
 #[test]
+fn m063_an_event_moved_to_another_stack_is_not_judged() {
+    // every number of the event is Valve's, and a stack of the mod's own can still play it at nothing
+    let base = "soundevents/base/example_base_events.vsndevts_c";
+    let mut g = game();
+    with(&mut g, &[EVTS, base]);
+    let data = |t: &str| res_kv(&[], &[(b"DATA", kv(t))]);
+    let fake = Fake {
+        files: HashMap::from([(base.into(), data(r#"{ Base.Ability = { type = "citadel_ability" } }"#)), (EVTS.into(), data(r#"{ Lash.Cast = { base = "Base.Ability" volume = -3.0 } }"#))]),
+        ..Default::default()
+    };
+    let on = |t: &str| -> Vec<String> { of(&run_game(vec![file(EVTS, data(t))], &g, &fake), "M144").iter().map(|x| x.message.clone()).collect() };
+    let m = on(r#"{ Lash.Cast = { base = "Base.Ability" type = "mod_hum" volume = -3.0 } }"#);
+    assert!(m.len() == 1 && m[0].contains("Lash.Cast through 'mod_hum', Valve's through 'citadel_ability'") && m[0].ends_with("(M063)"), "{m:?}");
+    // through an event of the mod's own is the same thing
+    let m = on(r#"{ Mine = { type = "mod_hum" } Lash.Cast = { base = "Mine" volume = -3.0 } }"#);
+    assert!(m.len() == 1 && m[0].contains("'mod_hum'"), "{m:?}");
+    // Valve's stack named outright, and events of the mod's own on a stack of its own
+    assert!(on(r#"{ Mine = { type = "mod_hum" } Lash.Cast = { type = "citadel_ability" base = "Base.Ability" volume = -3.0 } }"#).is_empty());
+}
+
+#[test]
 fn m179_settings_and_code_are_named() {
     let mut g = game();
     with(&mut g, &["cfg/video_defaults_0.txt"]);

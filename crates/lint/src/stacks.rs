@@ -1,7 +1,8 @@
 //! Sound stacks (`soundstacks/*.vsndstck_c`) against Valve's, stack by stack: M180. A stack is the little program every
 //! sound event runs through: it sets how loud a sound is, how far it carries, who hears it and what muffles it. So a
 //! mod that changes one of Valve's changes every sound that uses it, an enemy's included, and none of the sound events
-//! says so (M063 reads those). A stack of the mod's own, under a name of its own, changes nothing of Valve's.
+//! says so (M063 reads those). A stack of the mod's own, under a name of its own, changes nothing of Valve's until
+//! one of Valve's events is moved to it, which M063 says it can't judge (`deep::stacks_swapped`).
 //!
 //! Stacks go by name, not by file: which of two with one name the game takes is not known, so a name of Valve's in
 //! another file is a finding as well.

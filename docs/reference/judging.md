@@ -31,7 +31,7 @@ The **release gate** is separate from the label: it decides whether automated pa
 
 | Rule | Reads | Doesn't read |
 |---|---|---|
-| M063 sound-cue-reduced | A replaced sound event's level and reach; a replaced sound's length and loudness | |
+| M063 sound-cue-reduced | A replaced sound event's level and reach; a replaced sound's length and loudness | What another sound stack does with one of Valve's events: an event moved to one is not judged (M144 says so) |
 | M081 particle-energy, M082 particle-light-budget | A replaced effect that is brighter, bigger or lit harder than Valve's | |
 | M174 effect-cue-reduced | A replaced effect, a picture effects draw with or a decal that shows far less than Valve's: how far it reaches, how much picture it puts up, how long it lasts, from how far and by whom it is seen, and whether it still follows the size the game gives it. Read from the compiled systems with all their children | Whether another shape means the same: a ring swapped for a cloud of the same size and strength reads as a restyle. A colour that is hard to see against the map |
 | M175 material-through-walls | A material whose shader feature turns the depth test off, where Valve's at that path doesn't | A shader that states no depth test (M144 says so) |

@@ -131,8 +131,18 @@ fn input(v: &Value) -> Option<String> {
 }
 
 fn same(a: &Value, b: &Value) -> bool {
+    // whole numbers as they are: above 2^53 two of them can be one float
+    let whole = |v: &Value| match v {
+        Value::Int(i) => Some(i128::from(*i)),
+        Value::UInt(u) => Some(i128::from(*u)),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (whole(a), whole(b)) {
+        return x == y;
+    }
+    // the game's own compiler writes a 32-bit float widened to 64 (0.7868710160 for 0.786871), a text source does not
     match (a.as_f64(), b.as_f64()) {
-        (Some(x), Some(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (Some(x), Some(y)) => x == y || (x as f32).is_finite() && x as f32 == y as f32 || (x.is_nan() && y.is_nan()),
         _ => a == b,
     }
 }
@@ -251,6 +261,15 @@ mod tests {
         assert!(r.iter().any(|x| x.0 == "m_Operators[C_OP_New]" && x.2.is_none()) && r.iter().any(|x| x.0 == "m_Operators[C_OP_Fade].y"), "{r:?}");
         let turned = r#"{ m_Operators = [ { _class = "C_OP_Fade" y = 2 }, { _class = "C_OP_Decay" x = 1 } ] }"#;
         assert_eq!(rows(turned, one).iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["m_Operators (order)"]);
+    }
+
+    #[test]
+    fn a_float_written_at_another_width_is_the_same_and_a_whole_number_is_exact() {
+        assert!(same(&Value::Double(0.786871), &Value::Double(f64::from(0.786871f32))));
+        assert!(!same(&Value::Double(0.786871), &Value::Double(0.78688)));
+        assert!(!same(&Value::Double(1e300), &Value::Double(2e300)), "both past what 32 bits hold");
+        assert!(!same(&Value::Int(9007199254740993), &Value::UInt(9007199254740992)), "one float, two numbers");
+        assert!(same(&Value::Int(2), &Value::Double(2.0)));
     }
 
     #[test]

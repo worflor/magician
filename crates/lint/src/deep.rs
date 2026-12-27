@@ -379,6 +379,43 @@ pub fn base_difference(ours: &str, valve: &str, events: &dyn Fn(&str) -> Option<
     Some(out)
 }
 
+/// The stack an event plays through: its own `type`, or the first its bases give it, nearest first. None when none of
+/// them names one, or a base is defined nowhere `events` looks.
+fn stack_of(event: &Value, events: &dyn Fn(&str) -> Option<Value>) -> Option<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = std::collections::VecDeque::from([event.clone()]);
+    while let Some(e) = todo.pop_front() {
+        if let Some(t) = e.get("type").and_then(Value::as_str) {
+            return Some(t.to_ascii_lowercase());
+        }
+        for b in bases(e.get("base")) {
+            if seen.len() < 64 && seen.insert(b.clone()) {
+                todo.extend(events(&b));
+            }
+        }
+    }
+    None
+}
+
+/// Valve's events that play through another stack here than in Valve's file. A stack is a program that sets how loud a
+/// sound is and who hears it, and what another one does with the same event is not worked out, so this is said and not
+/// passed: a stack of the mod's own can be silent while the event keeps every number of Valve's.
+pub fn stacks_swapped(ours: &Value, valve: &Value, events: &dyn Fn(&str) -> Option<Value>) -> Option<String> {
+    let mine = |n: &str| ours.get(n).cloned().or_else(|| events(n));
+    let moved: Vec<String> = valve
+        .members()
+        .iter()
+        .filter_map(|(name, ve)| {
+            let (o, v) = (stack_of(ours.get(name)?, &mine), stack_of(ve, events));
+            let say = |s: Option<String>| s.map_or("one that isn't known".to_string(), |s| format!("'{s}'"));
+            (o != v).then(|| format!("{name} through {}, Valve's through {}", say(o), say(v)))
+        })
+        .collect();
+    let first = moved.first()?;
+    let more = if moved.len() > 1 { format!(" (and {} more)", moved.len() - 1) } else { String::new() };
+    Some(format!("{} sound event(s) of Valve's play through another sound stack: {first}{more}; whether they are as loud and carry as far is not known", moved.len()))
+}
+
 /// Compare a replaced sound-event file with Valve's. Returns (reduced cues, louder cues): the first at the fair-play
 /// limits in `fp` (M063), the second at the mix limits in `mesh::rules` (M064). `events` gives an event's definition
 /// from the game's sound-event files, to read what a changed base really changes.

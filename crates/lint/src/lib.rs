@@ -1396,6 +1396,9 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     continue;
                 };
                 let events = |n: &str| -> Option<Value> { all_events().get(n).cloned() };
+                if let Some(m) = deep::stacks_swapped(&kv, &vk, &events) {
+                    out.push(finding("M144", Some(p), format!("{m} (M063)")));
+                }
                 let (less, more) = deep::sound_events(&kv, &vk, fp, &events);
                 less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
                 more.into_iter().for_each(|m| out.push(finding("M064", Some(p), m)));

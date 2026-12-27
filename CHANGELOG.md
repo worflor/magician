@@ -29,6 +29,8 @@ animation and text.
 - **Sound stacks are read: M180 (error).** A stack is what sets how loud and how far a whole group of sounds plays. A mod that
   only adds one of its own is fine, and says so now. One that changes, drops or takes the name of one of Valve's is a
   fair-play finding, with the field and both values.
+- **A sound event moved to another stack is not judged** (M144, for M063). An event could keep every number of Valve's and
+  play through a silent stack of the mod's own, and that passed.
 - **Settings and scripts in a pak are named: M179 (warning).** Every cfg, script, shader and settings file, with the binds
   and console commands in it. The game does read a `.cfg` out of a pak: its `exec` finds it there, and its
   server runs `cfg/server.cfg` by itself. For scripts and shaders that isn't known, and it says so.
