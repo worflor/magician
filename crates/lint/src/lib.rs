@@ -81,6 +81,8 @@ pub const RULES: &[Rule] = &[
         in_game: "Source 2 looks paths up in lowercase. A path with capitals that the game would look for (it replaces a game file, or the mod names it) is never found, so the original asset shows instead: an error. One nothing looks for (a leftover '- Copy', an exported folder) or one with a lowercase twin in the mod is never read whatever its case: a warning to remove it. So is a font under panorama/fonts/: Panorama finds fonts through fontconfig, which scans folders on disk (Valve ships all 82 of its fonts loose, none in a pak, and names them by family in stylesheets, never by file), so a font in a pak is not read at all (UNVERIFIED in game). Not said of a file the game never reads by kind (M012)." },
     Rule { code: "M002", name: "path-shape", severity: Severity::Error,
         in_game: "Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight." },
+    Rule { code: "M192", name: "path-listed-twice", severity: Severity::Error,
+        in_game: "The pak's list names one path twice (also counting case and slashes, which the game's lookup ignores). Only one entry can be the file at that path, and a tool that shows or checks the pak may show the other. Pack the pak again from the files. No packer in use writes such a list." },
     Rule { code: "M010", name: "uncompiled-source", severity: Severity::Error,
         in_game: "The game only loads compiled resources (*_c). A source .vmdl/.vmat/.vpcf in a VPK is ignored." },
     Rule { code: "M011", name: "loose-media", severity: Severity::Warn,
@@ -619,7 +621,30 @@ pub fn archive_findings(vpk_name: &str, files: &[ModFile]) -> Vec<Finding> {
     if let Some(f) = files.iter().find(|f| !f.inline) {
         out.push(finding("M051", Some(&f.path), "data stored outside the _dir.vpk".into()));
     }
+    listed_twice(files, &mut out);
     out
+}
+
+/// M192: two entries of one pak's list that name one path, as the game looks paths up (lowercase, forward slashes).
+fn listed_twice(files: &[ModFile], out: &mut Vec<Finding>) {
+    let mut seen: HashMap<String, &ModFile> = HashMap::new();
+    for f in files {
+        let as_looked_up = f.path.to_ascii_lowercase().replace('\\', "/");
+        let Some(first) = seen.get(&as_looked_up) else {
+            seen.insert(as_looked_up, f);
+            continue;
+        };
+        let same_bytes = first.data == f.data;
+        let found = if first.path != f.path {
+            // the lookup finds the spelling it asks for, if one of them is it: M001 and M002 judge the spelling
+            Finding { severity: Severity::Warn, ..finding("M192", Some(&f.path), format!("the same path as '{}', spelled another way: the game reads one of them", first.path)) }
+        } else if same_bytes {
+            Finding { severity: Severity::Warn, ..finding("M192", Some(&f.path), "listed twice, with the same bytes".into()) }
+        } else {
+            finding("M192", Some(&f.path), "listed twice, with other bytes each time: which one the game reads is not known (UNVERIFIED), so what was judged here may not be what plays".into())
+        };
+        out.push(found);
+    }
 }
 
 /// M155: the paths two of `paks` hold with different bytes. The paks come in the order the game reads them, lowest number

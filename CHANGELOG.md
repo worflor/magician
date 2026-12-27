@@ -40,6 +40,9 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **A path a pak lists twice no longer crashes anything (new rule M192).** `lint`, `grade`, `check`, `install` and
+  `drift` stopped with a panic on such a pak; it is now a finding, an error when the two entries hold other bytes.
+
 - **`bundle` deletes only what it made.** A rebuild cleared any `--out` that looked like a bundle, taking your own paks,
   readmes and preview sources with it, and cleared `<out>.partial` unasked. It now records what it writes
   (`<out>.made.json`) and refuses, naming the file, when the folder holds anything else. A bundle folder made before

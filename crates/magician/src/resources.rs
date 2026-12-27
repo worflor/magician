@@ -115,7 +115,9 @@ impl View {
             for f in files {
                 match view.providers.entry(f.path.clone()) {
                     std::collections::btree_map::Entry::Occupied(winner) => {
-                        view.shadowed.push(format!("{} ({} wins over {name})", f.path, view.archives[*winner.get()].name));
+                        // a pak that lists a path twice loses to itself, before it is among the archives (M192)
+                        let wins = view.archives.get(*winner.get()).map_or(name.as_str(), |a| a.name.as_str());
+                        view.shadowed.push(format!("{} ({wins} wins over {name})", f.path));
                     }
                     std::collections::btree_map::Entry::Vacant(provider) => {
                         provider.insert(new);
@@ -138,6 +140,27 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A v2 pak with `path` listed twice, which `vpk::write` refuses to make.
+    fn listed_twice() -> Vec<u8> {
+        let one = vpk::to_bytes(&[("panorama/styles/a.vcss_c".into(), b"one".to_vec()), ("panorama/styles/b.vcss_c".into(), b"one".to_vec())]).unwrap();
+        let at = one.windows(2).position(|w| w == b"b\0").unwrap();
+        let mut two = one;
+        two[at] = b'a';
+        two
+    }
+
+    #[test]
+    fn a_path_a_pak_lists_twice_is_a_finding_not_a_crash() {
+        let root = std::env::temp_dir().join(format!("magician-resource-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pak = root.join("pak10_dir.vpk");
+        std::fs::write(&pak, listed_twice()).unwrap();
+        let (archives, groups, _) = View::open(std::slice::from_ref(&pak)).unwrap().into_groups();
+        assert_eq!(groups[0].len(), 1);
+        assert!(archives[0].diagnostics.iter().any(|f| f.code == "M192"));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn effective_identity_follows_winners_and_ignores_unrelated_mounts() {

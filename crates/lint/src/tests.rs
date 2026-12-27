@@ -55,6 +55,7 @@ fn clean() -> Vec<ModFile> {
 const PROVEN: &[&str] = &[
     "M001", "M002", "M010", "M011", "M012", "M020", "M021", "M030", "M031", "M040", "M041", "M050", "M061", "M070", "M071", "M051", "M052", "M060",
     "M013", "M032", "M033", "M042", "M062", "M063", "M064", "M065", "M072", "M073", "M074", "M081", "M082", "M083", "M084", "M090", "M091", "M092",
+    "M192",
     // the mesh family: fixtures in mesh_fixtures.rs
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
@@ -293,6 +294,25 @@ fn m012_does_not_fire_on_localization() {
     let mut files = clean();
     files.push(file("resource/localization/citadel_gc_hero_names/citadel_gc_hero_names_english.txt", b"\"lang\"{}".to_vec()));
     assert!(run(files, Some(&g), None).is_empty());
+}
+
+#[test]
+fn m192_a_path_listed_twice() {
+    let g = game();
+    let twice = |second: ModFile| {
+        let mut files = clean();
+        files.push(second);
+        run(files, Some(&g), None).into_iter().filter(|x| x.code == "M192").collect::<Vec<_>>()
+    };
+    let same = clean().remove(0);
+    assert_eq!(twice(same.clone()).iter().map(|x| x.severity).collect::<Vec<_>>(), [crate::Severity::Warn]);
+    let mut other = res(&[]);
+    other.push(0);
+    assert_eq!(twice(file(MAT, other)).iter().map(|x| x.severity).collect::<Vec<_>>(), [crate::Severity::Error]);
+    for spelled in [MAT.to_ascii_uppercase(), MAT.replace('/', "\\")] {
+        let f = twice(ModFile { path: spelled, ..same.clone() });
+        assert_eq!(f.iter().map(|x| x.severity).collect::<Vec<_>>(), [crate::Severity::Warn], "{f:?}");
+    }
 }
 
 #[test]
