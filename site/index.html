@@ -1018,8 +1018,11 @@ const city = async () => {
 
 // ---- the hero: data/body.bin.gz is every ray that hit him, and for each broken copy the rays that answered differently
 
+// a copy picked before he has arrived is the one he arrives as
+for (const b of $$('#which button')) b.onclick = () => $$('#which button').forEach(x => x.setAttribute('aria-pressed', x === b));
+
 const unpack = async () => {
-  const r = await fetch('data/body.bin.gz?v=3');
+  const r = await fetch('data/body.bin.gz?v=4');
   let raw = new Uint8Array(await r.arrayBuffer());
   if (raw[0] === 31 && raw[1] === 139) raw = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   const n = raw[0] | raw[1] << 8 | raw[2] << 16 | raw[3] << 24, head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + n)));
@@ -1180,6 +1183,7 @@ const body = async () => {
     $('#said').innerHTML = `<p>${p}</p>` + (pre ? `<pre>${pre}</pre>` : '');
     wake();
   };
+  $('#which [aria-pressed=true]').click();  // the one picked while he was on his way
   const spot = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   cv.addEventListener('pointerdown', e => {
     if (held || e.button) return;
