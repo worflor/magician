@@ -76,6 +76,7 @@ mod paths;
 mod progress;
 mod proofs;
 mod rehearse;
+mod resolve;
 mod resources;
 mod scene;
 mod matte;
@@ -169,9 +170,12 @@ Every other command:
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
                                                 different, with the blocks that differ; exit 0 when no file differs in
                                                 what it holds, 1 when one does
-  magician refs <vpk> <path>                    what a compiled resource depends on, and whether each resolves (a path
-                                                in a pak, here and for dump, mesh and cloth, can be given as its source:
-                                                models/x.vmdl for models/x.vmdl_c)
+  magician refs <vpk> <path> [--with <vpk>]... [--baseline FILE]
+                                                what a compiled resource depends on, and where each is found: in the
+                                                pak(s) given, then in the game (the installed one, or the one
+                                                --baseline holds), as lint resolves; with no game it is said to be
+                                                unknown, never missing (a path in a pak, here and for dump, mesh and
+                                                cloth, can be given as its source: models/x.vmdl for models/x.vmdl_c)
   magician dump <vpk> <path> [--block TAG | --hitboxes]
                                                 a compiled resource block, texture header or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
@@ -195,10 +199,10 @@ Every other command:
                                                 lint missed a fault it has a rule for, or --verify found a difference
   magician kv <vpk> <prefix> <key> [--block TAG]  every scalar under a key containing <key>, across files (evidence)
   magician textures <vpk> [prefix] [--list]     texture formats and non-power-of-two sizes, per top folder
-  magician scan <vpk> [prefix] [--baseline FILE]
+  magician scan <vpk> [prefix] [--with <vpk>]... [--baseline FILE]
                                                 parse every compiled resource under a prefix: parse failures and
-                                                references that don't resolve in the build (the installed one, or the
-                                                one --baseline holds)
+                                                references found neither in the pak(s) given nor in the game (the
+                                                installed build, or the one --baseline holds)
   magician mesh <vpk> <model path> [--against valve|none] [--with <vpk>]... [--out DIR] [--glb FILE] [--no-png]
                 [--fairplay VIEW] [--fairplay-unit U] [--json-out FILE]
                                                 a compiled model's mesh verdict against Valve's (mesh rules M100-M148),
@@ -502,7 +506,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -1060,20 +1064,48 @@ pub(crate) fn quoted_arg(a: &str) -> String {
     if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() }
 }
 
+/// The pak a command was given and the ones `--with` names, in that order: where a reference may be found.
+fn given_paks(first: &Path, args: &[String]) -> Result<Vec<(PathBuf, vpk::Vpk)>, String> {
+    let mut all = vec![(first.to_path_buf(), open(first)?)];
+    for w in flags(args, "--with") {
+        let w = PathBuf::from(w);
+        let v = open(&w)?;
+        all.push((w, v));
+    }
+    Ok(all)
+}
+
+fn resolver(paks: &[(PathBuf, vpk::Vpk)], game: Option<Baseline>) -> resolve::Resolver {
+    resolve::Resolver::new(&paks.iter().map(|(p, v)| (p.as_path(), v)).collect::<Vec<_>>(), game)
+}
+
 fn cmd_refs(args: &[String]) -> R {
+    let usage = "refs <vpk> <path> [--with <vpk>]...";
     let p = positional(args);
-    let vp = Path::new(p.first().ok_or("refs <vpk> <path>")?);
-    let v = open(vp)?;
-    let path = &pak_path(&|x| v.find(x).is_some(), p.get(1).ok_or("refs <vpk> <path>")?);
+    let vp = Path::new(p.first().ok_or(usage)?);
+    let paks = given_paks(vp, args)?;
+    let held = |x: &str| paks.iter().find(|(_, v)| v.find(x).is_some());
+    let path = &pak_path(&|x| held(x).is_some(), p.get(1).ok_or(usage)?);
+    let (_, v) = held(path).ok_or_else(|| not_in(path, vp))?;
     let e = v.find(path).ok_or_else(|| not_in(path, vp))?;
     let data = v.read(e).map_err(|e| e.to_string())?;
     let r = resource::parse(&data).map_err(|e| e.to_string())?;
     let blocks: Vec<_> = r.blocks.iter().map(|b| b.tag_str()).collect();
-    say!("{path}\n  blocks: {}\n  references ({}):", blocks.join(" "), r.ext_refs.len());
-    for x in &r.ext_refs {
-        let t = x.compiled_path();
-        let mark = if v.find(&t).is_some() { "ok " } else { "-- " };
-        say!("  {mark}{t}");
+    let found = resolver(&paks, resolve::Resolver::game_table(args)?);
+    // as lint reads them: a name that is the engine's own (`_...`) is not a file
+    let targets = lint::ref_targets(&r);
+    say!("{path}\n  blocks: {}\n  references ({}):", blocks.join(" "), targets.len());
+    for t in &targets {
+        let at = found.find(t);
+        let mark = match at {
+            resolve::Where::Unknown => "??",
+            w if w.found() => "ok",
+            _ => "--",
+        };
+        say!("  {mark} {:<14} {t}", at.label());
+    }
+    if !found.has_game() {
+        say!("  (no game found, so only the pak(s) given were looked in: `magician doctor`)");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2030,10 +2062,12 @@ fn cmd_scan(args: &[String]) -> R {
     let p = positional(args);
     let vp = Path::new(p.first().ok_or("scan <vpk> [prefix]")?);
     let prefix = p.get(1).map(|s| s.as_str()).unwrap_or("");
-    let v = open(vp)?;
-    let base = load_base(args)?;
+    let paks = given_paks(vp, args)?;
+    let found = resolver(&paks, Some(load_base(args)?));
+    let v = &paks[0].1;
     let (mut ok, mut bad, mut refs) = (0usize, 0usize, 0usize);
-    let mut unresolved: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    // every distinct target, with the files that name it
+    let mut targets: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let mut parse_errors: std::collections::BTreeMap<String, usize> = Default::default();
     // Read in physical order (archive, offset). The game lives on a spinning disk here; path order
     // turns every read into a random seek across 26 GB of chunks (~14 ms each).
@@ -2048,17 +2082,27 @@ fn cmd_scan(args: &[String]) -> R {
             }
             Ok(r) => {
                 ok += 1;
-                for x in &r.ext_refs {
+                for t in lint::ref_targets(&r) {
                     refs += 1;
-                    let t = x.compiled_path();
-                    if !x.name.is_empty() && !x.name.starts_with('_') && !base.contains(&t) {
-                        unresolved.entry(t).or_default().push(e.path.clone());
-                    }
+                    targets.entry(t).or_default().push(e.path.clone());
                 }
             }
         }
     }
+    let mut at: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut unresolved: Vec<(&String, &Vec<String>)> = Vec::new();
+    for (t, from) in &targets {
+        let w = found.find(t);
+        if w.found() {
+            *at.entry(w.label()).or_default() += 1;
+        } else {
+            unresolved.push((t, from));
+        }
+    }
     say!("{ok} parsed, {bad} failed, {refs} references, {} unresolved targets", unresolved.len());
+    if !at.is_empty() {
+        say!("  found: {}", at.iter().map(|(w, n)| format!("{n} in {}", if *w == "game" { "the game" } else { w })).collect::<Vec<_>>().join(", "));
+    }
     for (k, n) in &parse_errors {
         say!("  parse error x{n}: {k}");
     }

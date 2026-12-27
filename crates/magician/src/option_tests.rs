@@ -36,6 +36,7 @@ const REAL_CALLS: &[(&str, &str)] = &[
     ("tools/bundle.py, qa", "ls VPK"),
     ("qa/detect", "ls VPK PREFIX"),
     ("qa/qa_profile.py", "refs VPK PATH"),
+    ("mcp/server.py", "refs VPK PATH --with W1 --with W2"),
     ("tools/bundle.py", "scene check PATCH"),
     ("tools/publish.py", "grade P1 P2 --mod MOD --json"),
     ("tools/make-release.ps1", "update --describe"),

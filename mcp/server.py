@@ -517,9 +517,9 @@ def t_refs(a):
         m = re.match(r"^\s+blocks: (.*)$", l)
         if m:
             out["blocks"] = m.group(1).split()
-        m = re.match(r"^\s+(ok|--) (\S.*)$", l)
+        m = re.match(r"^\s+(ok|--|\?\?) (\S+)\s+(\S.*)$", l)
         if m:
-            out["references"].append({"path": m.group(2).strip(), "resolves": m.group(1) == "ok"})
+            out["references"].append({"path": m.group(3).strip(), "resolves": m.group(1) == "ok", "found": m.group(2)})
     out["unresolved"] = sum(1 for x in out["references"] if not x["resolves"])
     return out
 

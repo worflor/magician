@@ -30,6 +30,9 @@ particles, sounds, animation and text.
 - `patchday` no longer says that a mod which isn't installed is proven.
 - `init`: two versions of a download (`skin_1.0.5.zip`, `skin_1.0.6.zip`) get two folders, and an init that is refused leaves
   nothing behind.
+- **`refs` and `scan` find a file where `lint` does:** in the paks given (`--with` adds more), then in the game, and
+  `refs` says where each one is. `scan` no longer calls a file in the pak unresolved, and `refs` no longer calls a file
+  of the game's missing.
 - **New: `magician headless`, Deadlock's own server with no window.** It runs from a private folder of hard links that is
   made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
   game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the
