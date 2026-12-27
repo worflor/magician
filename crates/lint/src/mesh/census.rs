@@ -385,6 +385,10 @@ impl Envelope {
         }
         area
     }
+    /// The name Valve's envelope has for our hitbox `name`: its own, or the one it is a numbered copy of.
+    fn valves_name<'a>(name: &'a str, valve: Option<&Envelope>) -> &'a str {
+        valve.and_then(|v| crate::deep::numbered_copy(name, |x| v.caps.iter().any(|c| c.0 == x))).unwrap_or(name)
+    }
     /// The overflow past `units` that Valve's model at the same path does not already have: region by region
     /// (regions are matched by hitbox name; hitboxes that share a name, Baba's bench, are one region), our area
     /// beyond `units` less Valve's there, never below zero. With no Valve envelope it is all of ours.
@@ -392,7 +396,7 @@ impl Envelope {
         let by_name = |e: &Envelope| -> std::collections::BTreeMap<String, f64> {
             let mut m = std::collections::BTreeMap::new();
             for (c, a) in e.caps.iter().zip(e.region_areas(units, visible_only)) {
-                *m.entry(c.0.clone()).or_insert(0.0) += a;
+                *m.entry(Self::valves_name(&c.0, valve).to_string()).or_insert(0.0) += a;
             }
             m
         };
@@ -409,7 +413,7 @@ impl Envelope {
         let mut best: Option<(f64, V3, String, f64)> = None;
         for (i, (name, _, _)) in self.caps.iter().enumerate() {
             let Some(&(d, p)) = self.visible_caps.get(i) else { continue };
-            let theirs = valve.map_or(f64::NEG_INFINITY, |v| worst_of(v, name));
+            let theirs = valve.map_or(f64::NEG_INFINITY, |v| worst_of(v, Self::valves_name(name, valve)));
             let shift = (theirs - line).max(0.0);
             let judged = d - shift;
             if d.is_finite() && d > theirs + slack && best.as_ref().is_none_or(|b| judged > b.0) {

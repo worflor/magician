@@ -27,6 +27,8 @@ particles, sounds, animation and text.
   that `check` and `grade` still count.
 - In-game scenarios can press all five mouse buttons (`@key mouse4`, `@down mouse5`): melee sits on a side button for some
   players. A button that doesn't exist is an error; it used to press the right one.
+- Two of Valve's hitboxes can share a name (Baba's bench), and the mod compiler numbers the second. The same hitbox under a
+  number no longer reads as one hitbox missing and another added (M062), or as cloth past the hitboxes (M129).
 - `patchday` no longer says that a mod which isn't installed is proven.
 - `init`: two versions of a download (`skin_1.0.5.zip`, `skin_1.0.6.zip`) get two folders, and an init that is refused leaves
   nothing behind.

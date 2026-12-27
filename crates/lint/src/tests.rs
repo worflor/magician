@@ -1118,6 +1118,12 @@ fn m062_hitboxes_that_share_a_name_are_compared_as_a_set() {
     // a model with more meshes repeats an unchanged one more often: copies are not a change
     let twice = c(&[("default/spine_1", "capsule r 10.35"), ("default/spine_1", "box 17 x 13 x 16"), ("default/head", "sphere r 5.4"), ("default/head", "sphere r 5.4")]);
     assert!(deep::contract_breaches(&twice, &valve).is_empty() && deep::contract_breaches(&valve, &twice).is_empty());
+    // Real case (Baba on 6965): the mod compiler numbers the second of two hitboxes that share a name. The same hitbox
+    // under a number is no change; one that is a hitbox of its own is still an added one, and Valve's still missing
+    let numbered = c(&[("default/spine_1", "capsule r 10.35"), ("default/spine_11", "box 17 x 13 x 16"), ("default/head1", "sphere r 5.4")]);
+    assert_eq!(deep::contract_breaches(&numbered, &valve), Vec::<String>::new());
+    let small = c(&[("default/spine_1", "capsule r 10.35"), ("default/spine_11", "box 2 x 2 x 2"), ("default/head", "sphere r 5.4")]);
+    assert_eq!(deep::contract_breaches(&small, &valve), vec!["hitbox 'default/spine_1' missing: Valve's model has another of that name, box 17 x 13 x 16", "hitbox 'default/spine_11' added"]);
 }
 
 #[test]

@@ -694,6 +694,30 @@ pub fn same_signature(a: &str, b: &str) -> bool {
         })
 }
 
+/// The name in Valve's model that `name` is a numbered copy of, when Valve's has no `name` itself. Two hitboxes may share a
+/// name in Valve's own files (Baba's two `bench_pitch`); a model compiler that keeps names apart writes the second as
+/// `bench_pitch1`.
+pub fn numbered_copy(name: &str, valve_has: impl Fn(&str) -> bool) -> Option<&str> {
+    if valve_has(name) {
+        return None;
+    }
+    // `spine_11` is the copy of `spine_1`, so the number comes off a digit at a time
+    let digits = name.bytes().rev().take_while(u8::is_ascii_digit).count();
+    (1..=digits).map(|k| &name[..name.len() - k]).find(|stem| valve_has(stem))
+}
+
+/// Our hitboxes, each numbered copy under Valve's name for it when it is Valve's hitbox in everything but the number: the
+/// same set, bone, shape, size and group.
+fn hitboxes_as_valve_names_them(ours: &[(String, String)], valve: &[(String, String)]) -> Vec<(String, String)> {
+    ours.iter()
+        .map(|(n, sig)| {
+            let stem = numbered_copy(n, |x| valve.iter().any(|(k, _)| k == x));
+            let same = stem.filter(|s| valve.iter().any(|(k, w)| k == s && same_signature(sig, w)));
+            (same.unwrap_or(n).to_string(), sig.clone())
+        })
+        .collect()
+}
+
 /// Contract breaches of `ours` against Valve's model (M062). Added bones are allowed (cloth chains, model-only
 /// bones; docs/reference/engine.md, the compiler); every Valve bone, attachment and hitbox must be there, unchanged; no hitbox may be added.
 pub fn contract_breaches(ours: &Contract, valve: &Contract) -> Vec<String> {
@@ -708,7 +732,8 @@ pub fn contract_breaches(ours: &Contract, valve: &Contract) -> Vec<String> {
             _ => {}
         }
     }
-    for (kind, mine, theirs) in [("attachment", &ours.attachments, &valve.attachments), ("hitbox", &ours.hitboxes, &valve.hitboxes)] {
+    let hitboxes = hitboxes_as_valve_names_them(&ours.hitboxes, &valve.hitboxes);
+    for (kind, mine, theirs) in [("attachment", &ours.attachments, &valve.attachments), ("hitbox", &hitboxes, &valve.hitboxes)] {
         let mut done = std::collections::BTreeSet::new();
         for (n, sig) in theirs.iter() {
             if !done.insert(n.clone()) {
