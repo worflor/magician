@@ -300,7 +300,10 @@ fn m020_crc_mismatch() {
     let g = game();
     let mut files = clean();
     files[0].stored_crc ^= 1;
-    assert_eq!(codes(&run(files, Some(&g), None)), BTreeSet::from(["M020"]));
+    let f = run(files, Some(&g), None);
+    assert_eq!(codes(&f), BTreeSet::from(["M020"]));
+    // bytes that are not the ones packed are never passed (`check` and `install` go by this)
+    assert!(f.iter().all(|x| x.severity == crate::Severity::Error));
 }
 
 #[test]

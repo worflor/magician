@@ -40,6 +40,10 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **A wrong checksum is an error again (M020).** `lint` passed, and `install` took, a pak whose files were not the bytes
+  it was packed with, while `check` called the same pak out. The game loads such a file (6916), so this is about damage
+  nothing else would report: `install` refuses it, and `--force` still overrides.
+
 - **New: `magician judge`, for people who run events.** Point it at a folder of downloads and every one is allowed, not
   allowed or undecided, with the rule, the file, the number and the limit behind it, on screen, as a sheet (`--csv`) or as
   JSON. Zips are taken as they came, two variants in one download are judged as two mods, and what a mod says about itself
