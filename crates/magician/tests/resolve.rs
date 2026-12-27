@@ -20,7 +20,7 @@ fn scratch(name: &str) -> (PathBuf, PathBuf) {
     for side in ["citadel", "core"] {
         std::fs::create_dir_all(game.join(side)).unwrap();
         let file = if side == "citadel" { IN_GAME } else { "materials/core.vtex_c" };
-        vpk::write(&game.join(side).join("pak01_dir.vpk"), &[(file.to_string(), b"valve".to_vec())]).unwrap();
+        vpk::write(game.join(side).join("pak01_dir.vpk"), &[(file.to_string(), b"valve".to_vec())]).unwrap();
     }
     std::fs::write(game.join("citadel").join("steam.inf"), "ClientVersion=1234\n").unwrap();
     let pak = d.join("pak10_dir.vpk");

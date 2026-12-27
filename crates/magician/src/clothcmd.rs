@@ -201,8 +201,8 @@ fn shapes_json(c: &Cloth) -> String {
     use crate::jsonout::{arr, Obj};
     arr(c.shapes.iter().map(|s| {
         let capsule = s.kind == ShapeKind::Capsule;
-        let o = Obj::new().str("node", c.name(s.node)).int("index", s.node as i64).str("kind", if capsule { "capsule" } else { "sphere" }).num("radius", s.ends[0][3].into()).str("layers", &cloth::layers(s.mask));
-        if capsule { o.num("end_radius", s.ends[1][3].into()).num("length", s.length().into()).build() } else { o.build() }
+        let o = Obj::new().str("node", c.name(s.node)).int("index", s.node as i64).str("kind", if capsule { "capsule" } else { "sphere" }).num("radius", s.ends[0][3]).str("layers", &cloth::layers(s.mask));
+        if capsule { o.num("end_radius", s.ends[1][3]).num("length", s.length()).build() } else { o.build() }
     }))
 }
 

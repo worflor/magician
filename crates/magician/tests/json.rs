@@ -69,7 +69,7 @@ fn scratch(name: &str) -> PathBuf {
     let game = d.join("game");
     for side in ["citadel", "core"] {
         std::fs::create_dir_all(game.join(side)).unwrap();
-        vpk::write(&game.join(side).join("pak01_dir.vpk"), &[(format!("materials/{side}.vtex_c"), b"valve".to_vec())]).unwrap();
+        vpk::write(game.join(side).join("pak01_dir.vpk"), &[(format!("materials/{side}.vtex_c"), b"valve".to_vec())]).unwrap();
     }
     std::fs::write(game.join("citadel").join("steam.inf"), "ClientVersion=1234\n").unwrap();
     d
@@ -112,10 +112,10 @@ fn every_outcome_is_one_document() {
         ("materials/m.vmat_c".to_string(), resource::synth_with(&["materials/core.vtex", "materials/lost.vtex"], &[])),
         ("models/c.vmdl_c".to_string(), model),
     ];
-    vpk::write(&d.join("pak10_dir.vpk"), &files).unwrap();
-    vpk::write(&d.join("pak11_dir.vpk"), &files[..2]).unwrap();
+    vpk::write(d.join("pak10_dir.vpk"), &files).unwrap();
+    vpk::write(d.join("pak11_dir.vpk"), &files[..2]).unwrap();
     // a second pak of the same mod, with a file of its own
-    vpk::write(&d.join("pak12_dir.vpk"), &[("materials/extra.txt".to_string(), b"extra".to_vec())]).unwrap();
+    vpk::write(d.join("pak12_dir.vpk"), &[("materials/extra.txt".to_string(), b"extra".to_vec())]).unwrap();
     let out = doc(&d, &["ls", "pak10_dir.vpk"], 0, "ls/1");
     assert!(out.contains("\"total\":3") && out.contains("materials/a \\\"quoted\\\".vtex_c"), "{out}");
     doc(&d, &["diff", "pak10_dir.vpk", "pak10_dir.vpk"], 0, "diff/1");
@@ -135,6 +135,8 @@ fn every_outcome_is_one_document() {
     let out = doc(&d, &["verify", "pak10_dir.vpk", "--key", "test"], 0, "verify/1");
     assert!(out.contains("\"textures\":1") && out.contains("\"payload\":null"), "{out}");
     doc(&d, &["policy"], 0, "policy/1");
+    let out = doc(&d, &["policy", "--template"], 0, "policy/1");
+    assert!(out.contains("\"template\""), "{out}");
     let out = doc(&d, &["rubric"], 0, "rubric/1");
     assert!(out.contains("\"rules_version\""), "{out}");
     let out = doc(&d, &["paths"], 0, "paths/1");
