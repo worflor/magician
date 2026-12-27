@@ -424,7 +424,8 @@ Every other command:
                                                 jumps and uses each ability. Does it load, do the hero's model and
                                                 animation graph resolve, what does the console complain of that it
                                                 doesn't without the mod, and does every action fall on the ticks it did.
-                                                Exit 1 when something differs, never on how it looks: a server can't see
+                                                Exit 1 when something differs, 4 when nothing does but the hitboxes could
+                                                not be judged, never on how it looks: a server can't see
   magician headless up [the options of run]     the same server, left running on its own: up when this returns, gone after
                                                 `down` or --limit; `send <seat> '<command>'... [--script FILE]` types into its
                                                 console, `status [--json]` lists what is running, `down [<seat> | --all]`

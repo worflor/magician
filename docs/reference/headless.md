@@ -71,6 +71,7 @@ A mod's animations move its hitboxes, under the same clip names as the game's. S
 
 - **With the game's animations playing**, a difference is the model's: a hitbox added, gone, resized or moved, or other bounds. That is `MOVED`, and exit 1.
 - **Only with the mod's clips in**, it is the mod's animation. It is told with its numbers (which boxes, how many rays, how far) and not judged. A skin that stands another way is hit another way, and whether that is fair is not for a ray to say.
+- **A box only one of the heroes has** is the model's whatever plays, since no animation takes one off: exit 1, and the box by name.
 
 What this is and isn't. In a match the server runs Valve's files, so **a client-side mod does not change what a real opponent can hit.** It changes what the player sees against what can be hit: a difference here is a visible hero that no longer matches the boxes. On a server that loads the mod (a custom server), it is the boxes themselves. A ray is also not a bullet: no bullet radius, penetration or lag compensation.
 
@@ -136,7 +137,7 @@ The server normally sleeps until its next tick is due. Here the sleep moves the 
 
 Nothing here holds an address or a byte pattern. The server is started, slowed, hooked and cut off through names the engine's DLLs export and import, and entities are found through the game's own class tables. Rays are the exception: the engine's trace function is found by the name of its class (`CNavPhysicsInterface`, from the C++ type information in `server.dll`), but its place in that class's table (slot 3) and the layout of what it is asked and answers are fixed numbers, checked on build 6965. So most updates change nothing. One that takes something away is said plainly:
 
-- **Rays can't be asked, or the answer makes no sense:** the check says the hitboxes weren't looked at and why, and compares everything else.
+- **Rays can't be asked, or the answer makes no sense:** the check says the hitboxes were not judged and why, and compares everything else. What wasn't looked at is no pass: with nothing broken elsewhere it is exit 4, and the game itself has to show it. The same goes for a run that failed when it was needed to tell the model from its animations.
 
 - **The update loop can't be hooked:** the server runs in real time and takes console commands, and `hook.txt` and the run say what is missing. A line with `@` fails.
 - **The entities can't be found, or a field is gone:** the record's first line has `"world":false` and why, or the line that named the field fails with its name.

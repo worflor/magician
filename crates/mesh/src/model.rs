@@ -206,12 +206,16 @@ fn block_kv(data: &[u8], r: &resource::Resource, i: usize) -> Option<Value> {
 }
 
 /// Parse a compiled model. Buffers that fail to decode are kept with their error; the model itself
-/// fails only when it has no readable `CTRL` block.
+/// fails when it has no readable `CTRL` block, or a `DATA` block that can't be read.
 pub fn parse(data: &[u8]) -> Result<Model, String> {
     let r = resource::parse(data).map_err(|e| e.to_string())?;
     let ctrl_i = r.blocks.iter().position(|b| &b.tag == b"CTRL").ok_or("no CTRL block (not a model with embedded meshes)")?;
     let ctrl = block_kv(data, &r, ctrl_i).ok_or("CTRL block is not KV3")?;
-    let model_data = r.blocks.iter().position(|b| &b.tag == b"DATA").and_then(|i| block_kv(data, &r, i));
+    let model_data = match r.blocks.iter().position(|b| &b.tag == b"DATA") {
+        // without it every LOD and mesh group would be taken for one body
+        Some(i) => Some(block_kv(data, &r, i).ok_or("the DATA block (skeleton, LODs, materials) can't be read")?),
+        None => None,
+    };
     let mut m = Model { default_group_mask: u64::MAX, ..Default::default() };
     let masks = |key: &str| -> Vec<u64> {
         model_data
@@ -255,7 +259,7 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                 .collect();
         }
     } else {
-        m.notes.push("model DATA block missing or unreadable: no skeleton, LOD masks or material groups".into());
+        m.notes.push("no model DATA block: no skeleton, LOD masks or material groups".into());
     }
 
     for em in ctrl.get("embedded_meshes").map(Value::as_array).unwrap_or(&[]) {

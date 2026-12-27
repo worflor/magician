@@ -186,6 +186,23 @@ pub fn compare(own: &Shot, with: &Shot) -> Difference {
     d
 }
 
+/// Boxes that only one of the heroes has: met at most moments of one's scene, and at none of the other's. No animation
+/// takes a box off a hero or puts one on, so this is the model's doing whatever clips played.
+pub fn only_one_has(own: &[Shot], with: &[Shot]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let met = |shots: &[Shot]| {
+        let mut m: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        for s in shots {
+            for b in s.hits.values().map(|h| &h.0).collect::<BTreeSet<_>>() {
+                m.entry(b.clone()).or_insert_with(|| (0, s.called.get(b).unwrap_or(b).clone())).0 += 1;
+            }
+        }
+        m
+    };
+    let (a, b) = (met(own), met(with));
+    let less = |x: &BTreeMap<String, (usize, String)>, n: usize, y: &BTreeMap<String, (usize, String)>| x.iter().filter(|(k, v)| v.0 * 2 > n && !y.contains_key(*k)).map(|(_, v)| v.1.clone()).collect();
+    (less(&a, own.len(), &b), less(&b, with.len(), &a))
+}
+
 /// A moment of the scene, compared.
 #[derive(Debug, Clone)]
 pub struct Moment {
@@ -274,6 +291,20 @@ mod tests {
         assert!(!compare(&a, &a).any() && compare(&a, &a).rays == 5);
         let m = &moments(&[a], &[b])[0];
         assert!(m.changed() && say(m).starts_with("shoot +0: 1 shots that hit the game's hero miss, 1 hit where"), "{}", say(m));
+    }
+
+    #[test]
+    fn a_box_only_one_hero_has_is_the_models_doing_whatever_played() {
+        // other clips in every moment, so nothing else could be laid to the model
+        let own = [shot("rest", "p", "1:0:10000"), shot("shoot", "p", "1:0:10000"), shot("jump", "p", "2:1:10000")];
+        let gone = [shot("rest", "q", "1:1:10000"), shot("shoot", "q", "9:1:9000"), shot("jump", "q", "2:1:10000")];
+        assert!(moments(&own, &gone).iter().all(|m| !m.changed()));
+        let of = |b: &str| BTreeSet::from([b.to_string()]);
+        assert_eq!(only_one_has(&own, &gone), (of("head"), BTreeSet::new()));
+        assert_eq!(only_one_has(&gone, &own), (BTreeSet::new(), of("head")));
+        // hidden at some moments, or met only once in the whole scene, is not gone
+        assert_eq!(only_one_has(&own, &own[..2]), Default::default());
+        assert_eq!(only_one_has(&[own[2].clone(), own[0].clone(), own[2].clone()], &[own[2].clone()]), Default::default());
     }
 
     #[test]

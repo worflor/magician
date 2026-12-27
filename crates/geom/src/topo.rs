@@ -1,19 +1,10 @@
 //! Topology of a triangle soup, welded by exact position: edges and their faces, shells, boundary
-//! loops, manifoldness, winding, Euler characteristic, genus and exact homology.
+//! loops, manifoldness, winding, Euler characteristic and genus.
 //!
 //! Compiled meshes split vertices wherever UVs, normals or materials change, so connectivity is
 //! recovered by welding vertices at **identical** float positions (scene3d's "exact-coordinate
 //! weld, an integer permutation", never a distance tolerance: a tolerance weld would close a real
 //! crack and hide it). Near-coincident unwelded vertices are a separate fact (`seams`).
-//!
-//! Homology (scene3d `kernel/homology.ts`): Betti numbers from the ranks of the boundary operators,
-//! b0 = |V| - rank d1, b1 = |E| - rank d1 - rank d2, b2 = |F| - rank d2. scene3d takes the ranks by
-//! dense rational elimination, which cannot run on a 100k-face shell; here they are taken
-//! structurally and stay exact: rank d1 = |V| - components (union-find); for d2, faces joined by
-//! two-face edges form patches whose 2-cycle coefficient is one scalar per orientable patch (zero
-//! for a non-orientable one), a one-face edge forces its patch's scalar to zero, and each edge with
-//! three or more faces is one integer equation over patch scalars, solved by exact fraction-free
-//! elimination (i128 with row gcd; a modular rank, flagged uncertified, only if that overflows).
 
 use crate::v3::{self, V3};
 use std::collections::HashMap;
@@ -38,15 +29,6 @@ pub struct Loop {
     pub normal: V3,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Homology {
-    pub b0: i64,
-    pub b1: i64,
-    pub b2: i64,
-    /// false when the d2 rank was taken modulo a prime after exact elimination overflowed.
-    pub certified: bool,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Shell {
     pub tris: Vec<u32>,
@@ -60,7 +42,6 @@ pub struct Shell {
     pub closed: bool,
     pub orientable: bool,
     pub loops: Vec<Loop>,
-    pub homology: Homology,
     pub area: f64,
     pub bounds: v3::Aabb,
 }
@@ -231,10 +212,6 @@ impl Topology {
         self.orientability();
         self.nonmanifold_vertices(&verts_of);
         self.loops();
-        let adj = self.adjacency();
-        for si in 0..ns {
-            self.shells[si].homology = self.homology(si, &edges_of[si], &adj);
-        }
     }
 
     /// Can each shell's faces be flipped into a consistent winding? (BFS parity over two-face edges.)
@@ -385,158 +362,10 @@ impl Topology {
         }
     }
 
-    fn homology(&self, si: usize, edges: &[u32], adj: &[Vec<(u32, bool)>]) -> Homology {
-        let sh = &self.shells[si];
-        let (v, e, f) = (sh.verts as i64, sh.edges as i64, sh.tris.len() as i64);
-        let rank_d1 = v - 1; // one component (shells are edge-connected)
-        let (b2, certified) = if sh.nonmanifold_edges == 0 {
-            (if sh.boundary_edges == 0 && sh.orientable { 1 } else { 0 }, true)
-        } else {
-            self.cycles(sh, edges, adj)
-        };
-        let rank_d2 = f - b2;
-        Homology { b0: 1, b1: e - rank_d1 - rank_d2, b2, certified }
-    }
-
-    /// dim ker d2 for a shell with non-manifold edges (see the module comment).
-    fn cycles(&self, sh: &Shell, edges: &[u32], adj: &[Vec<(u32, bool)>]) -> (i64, bool) {
-        // Patches: union over two-face edges; each face gets a sign relative to its patch root.
-        let local: HashMap<u32, usize> = sh.tris.iter().enumerate().map(|(i, t)| (*t, i)).collect();
-        let n = sh.tris.len();
-        let mut patch = vec![usize::MAX; n];
-        let mut sign = vec![0i64; n];
-        let mut patch_ok: Vec<bool> = Vec::new();
-        for i in 0..n {
-            if patch[i] != usize::MAX {
-                continue;
-            }
-            let p = patch_ok.len();
-            patch_ok.push(true);
-            patch[i] = p;
-            sign[i] = 1;
-            let mut q = vec![i];
-            while let Some(x) = q.pop() {
-                for &(o, same) in &adj[sh.tris[x] as usize] {
-                    let Some(&oi) = local.get(&o) else { continue };
-                    // A 2-chain is a cycle on this edge when the coefficients cancel: opposite
-                    // traversal needs equal signs, same traversal opposite signs.
-                    let want = if same { -sign[x] } else { sign[x] };
-                    if patch[oi] == usize::MAX {
-                        patch[oi] = p;
-                        sign[oi] = want;
-                        q.push(oi);
-                    } else if sign[oi] != want {
-                        patch_ok[p] = false;
-                    }
-                }
-            }
-        }
-        // Constraints over patch scalars: one row per edge with != 2 faces.
-        let np = patch_ok.len();
-        let mut rows: Vec<Vec<i128>> = Vec::new();
-        for (p, ok) in patch_ok.iter().enumerate() {
-            if !ok {
-                let mut r = vec![0i128; np];
-                r[p] = 1;
-                rows.push(r);
-            }
-        }
-        for &ei in edges {
-            let ed = &self.edges[ei as usize];
-            if ed.faces.len() == 2 {
-                continue;
-            }
-            let mut r = vec![0i128; np];
-            for &(t, fwd) in &ed.faces {
-                let i = local[&t];
-                r[patch[i]] += sign[i] as i128 * if fwd { 1 } else { -1 };
-            }
-            if r.iter().any(|x| *x != 0) {
-                rows.push(r);
-            }
-        }
-        match rank_exact(rows.clone(), np) {
-            Some(r) => ((np - r) as i64, true),
-            None => ((np - rank_mod(rows, np)) as i64, false),
-        }
-    }
-
     /// Triangles of a shell.
     pub fn shell_tris(&self, s: usize) -> &[u32] {
         &self.shells[s].tris
     }
-}
-
-fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
-}
-
-/// Exact rank by fraction-free elimination; None on overflow.
-fn rank_exact(mut rows: Vec<Vec<i128>>, cols: usize) -> Option<usize> {
-    let mut rank = 0;
-    for c in 0..cols {
-        let Some(p) = (rank..rows.len()).find(|&r| rows[r][c] != 0) else { continue };
-        rows.swap(rank, p);
-        let piv = rows[rank].clone();
-        for r in 0..rows.len() {
-            if r == rank || rows[r][c] == 0 {
-                continue;
-            }
-            let f = rows[r][c];
-            let mut g = 0i128;
-            for k in 0..cols {
-                let v = rows[r][k].checked_mul(piv[c])?.checked_sub(f.checked_mul(piv[k])?)?;
-                rows[r][k] = v;
-                g = gcd(g, v);
-            }
-            if g > 1 {
-                rows[r].iter_mut().for_each(|x| *x /= g);
-            }
-        }
-        rank += 1;
-    }
-    Some(rank)
-}
-
-fn rank_mod(rows: Vec<Vec<i128>>, cols: usize) -> usize {
-    const P: i128 = (1 << 61) - 1;
-    let mut m: Vec<Vec<i128>> = rows.into_iter().map(|r| r.into_iter().map(|x| x.rem_euclid(P)).collect()).collect();
-    let pow = |mut b: i128, mut e: i128| {
-        let mut r = 1i128;
-        b %= P;
-        while e > 0 {
-            if e & 1 == 1 {
-                r = r * b % P;
-            }
-            b = b * b % P;
-            e >>= 1;
-        }
-        r
-    };
-    let mut rank = 0;
-    for c in 0..cols {
-        let Some(p) = (rank..m.len()).find(|&r| m[r][c] != 0) else { continue };
-        m.swap(rank, p);
-        let inv = pow(m[rank][c], P - 2);
-        let piv: Vec<i128> = m[rank].iter().map(|x| x * inv % P).collect();
-        m[rank] = piv.clone();
-        for r in 0..m.len() {
-            if r != rank && m[r][c] != 0 {
-                let f = m[r][c];
-                for k in 0..cols {
-                    m[r][k] = (m[r][k] - f * piv[k] % P).rem_euclid(P);
-                }
-            }
-        }
-        rank += 1;
-    }
-    rank
 }
 
 #[cfg(test)]
@@ -564,7 +393,6 @@ pub mod tests {
         assert!(s.closed && s.orientable && s.winding_conflicts == 0);
         assert_eq!(s.euler, 2);
         assert_eq!(s.genus(), Some(0));
-        assert_eq!(s.homology, Homology { b0: 1, b1: 0, b2: 1, certified: true });
     }
 
     #[test]
@@ -588,7 +416,6 @@ pub mod tests {
         assert!((s.loops[0].area - 4.0).abs() < 1e-12 && (s.loops[0].perimeter - 8.0).abs() < 1e-12);
         // The removed face was the z=0 bottom (normal -z): the cap normal faces -z.
         assert!(s.loops[0].normal[2] < -0.99, "{:?}", s.loops[0].normal);
-        assert_eq!(s.homology, Homology { b0: 1, b1: 0, b2: 0, certified: true });
         assert_eq!(s.genus(), Some(0));
     }
 
@@ -600,7 +427,6 @@ pub mod tests {
         let s = &topo.shells[0];
         assert_eq!(s.winding_conflicts, 3);
         assert!(s.orientable);
-        assert_eq!(s.homology.b2, 1);
     }
 
     #[test]
@@ -626,11 +452,10 @@ pub mod tests {
         let s = &topo.shells[0];
         assert_eq!(s.euler, 0);
         assert_eq!(s.genus(), Some(1));
-        assert_eq!(s.homology, Homology { b0: 1, b1: 2, b2: 1, certified: true });
     }
 
     #[test]
-    fn two_cubes_on_an_edge_are_non_manifold_with_two_voids() {
+    fn two_cubes_on_an_edge_are_non_manifold() {
         let (p1, t1) = cube([0.0; 3], 1.0);
         let (p2, t2) = cube([1.0, 1.0, 0.0], 1.0);
         let mut p = p1.clone();
@@ -641,10 +466,6 @@ pub mod tests {
         assert_eq!(topo.shells.len(), 1, "they share the edge x=1,y=1");
         let s = &topo.shells[0];
         assert_eq!(s.nonmanifold_edges, 1);
-        assert_eq!(s.homology.b2, 2);
-        assert!(s.homology.certified);
-        // chi = b0 - b1 + b2
-        assert_eq!(s.euler, s.homology.b0 - s.homology.b1 + s.homology.b2);
     }
 
     #[test]
@@ -667,6 +488,5 @@ pub mod tests {
         }
         let topo = Topology::build(&p, &t);
         assert!(!topo.shells[0].orientable);
-        assert_eq!(topo.shells[0].homology.b2, 0);
     }
 }

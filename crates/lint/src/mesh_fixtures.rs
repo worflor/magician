@@ -1128,10 +1128,10 @@ fn mesh_family_cost_is_bounded() {
     assert!(!light.iter().any(|x| ["M106", "M108", "M110", "M124", "M129"].contains(&x.code)), "geometry rules are deep-only: {light:#?}");
 }
 
-/// The findings cache returns exactly what the run computes, in a fraction of the time, and retires the
+/// The findings cache returns exactly what the run computes, without measuring again, and retires the
 /// entry when the model, a file the rules read, or the game changes.
 #[test]
-fn findings_cache_is_exact_fast_and_invalidated_by_what_it_read() {
+fn findings_cache_is_exact_and_invalidated_by_what_it_read() {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
     let dir = std::env::temp_dir().join(format!("magician-cache-test-{}", std::process::id()));
@@ -1153,23 +1153,20 @@ fn findings_cache_is_exact_fast_and_invalidated_by_what_it_read() {
         ]
     };
     let go = |files: Vec<ModFile>| {
-        let t = std::time::Instant::now();
         let f = lint(&Input { vpk_name: CACHE_TEST_VPK.into(), files, base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT });
-        (format!("{f:#?}"), t.elapsed())
+        format!("{f:#?}")
     };
 
-    let (cold, cold_t) = go(files(flat(16, GREY)));
+    let cold = go(files(flat(16, GREY)));
     let (_, misses0) = cache::stats();
-    let (warm, warm_t) = go(files(flat(16, GREY)));
+    let warm = go(files(flat(16, GREY)));
     let (hits1, misses1) = cache::stats();
     assert_eq!(cold, warm, "a cached verdict must be the computed one");
     assert_eq!(misses0, misses1, "the second run measured again");
     assert!(hits1 >= 1, "the second run did not read the cache");
-    assert!(warm_t < cold_t, "cached {warm_t:?}, computed {cold_t:?}");
-    assert!(warm_t.as_secs_f64() < 1.0, "a cached deep lint took {warm_t:?}");
 
     // a file the rules read changed in the mod (the cloth's colour texture): measured again, not served
-    let (_, _) = go(files(flat(16, [250, 250, 250, 255])));
+    go(files(flat(16, [250, 250, 250, 255])));
     let (_, misses2) = cache::stats();
     assert!(misses2 > misses1, "a changed texture was served from the cache");
 

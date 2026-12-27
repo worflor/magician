@@ -537,7 +537,9 @@ mod here {
         }
         let mut animated = false;
         let separable = model.is_some();
-        if let Some(c) = model.transpose()?.filter(|c| c.trouble.is_none()) {
+        let model = model.transpose()?;
+        let failed = model.as_ref().and_then(|c| c.trouble.clone());
+        if let Some(c) = model.filter(|c| c.trouble.is_none()) {
             animated = true;
             let mut alone = hit::moments(&ra.shots, &hc::read(&text(&c, headless::TICKS))?.shots);
             if let Some(again) = &again_shots {
@@ -558,7 +560,14 @@ mod here {
         let graph = (ra.graphs != rb.graphs).then(|| format!("the heroes' animation graph is {:?} with the mod and {:?} without", list(&rb.graphs), list(&ra.graphs)));
         let changed = beside.iter().filter(|c| c.changed > 0).count();
         let moved = if separable && !animated { 0 } else { shots.iter().filter(|m| m.changed()).count() };
-        let ok = b.trouble.is_none() && new.is_empty() && model.is_none() && graph.is_none() && changed == 0 && moved == 0;
+        let (gone, added) = if ra.unscanned.is_none() && rb.unscanned.is_none() { hit::only_one_has(&ra.shots, &rb.shots) } else { Default::default() };
+        let broken = b.trouble.is_some() || !new.is_empty() || model.is_some() || graph.is_some() || changed > 0 || moved > 0 || !gone.is_empty() || !added.is_empty();
+        // without the run that separates a mod's animations from its model, a difference can't be laid to either
+        let unseparated = (separable && !animated).then(|| format!("the run without the mod's own animations failed ({}), so its model can't be told from them", failed.as_deref().unwrap_or("no reason given")));
+        // a game that can't be scanned, or a scan that met nothing, hasn't been looked at, whatever else is clean
+        let unscanned = ra.unscanned.clone().or_else(|| rb.unscanned.clone()).or_else(|| (!shots.iter().any(|m| m.found.rays > 0)).then(|| "no ray met a hitbox".to_string())).or(unseparated);
+        // what wasn't looked at is never a pass
+        let ok = !broken && unscanned.is_none();
 
         say!("{name} on build {}: {} on {}, {} ticks with the mod and without, in {:.1} s{}", own.build, hero.label(), own.map, ra.ticks, t0.elapsed().as_secs_f64(), if had_kept { " (the game's own scene is a kept one; --fresh plays it anew)" } else { "" });
         match &b.trouble {
@@ -586,16 +595,17 @@ mod here {
                 Some(f) => say!("  {:<34} CHANGED in {} places ({poses}), first {f}", c.cue, c.changed),
             }
         }
-        // a game that can't be scanned, or a scan that met nothing, hasn't been looked at, whatever else is clean
-        // without the run that separates a mod's animations from its model, a difference can't be laid to either
-        let unseparated = (separable && !animated).then(|| "the run without the mod's own animations failed, so its model can't be told from them".to_string());
-        let unscanned = ra.unscanned.clone().or_else(|| rb.unscanned.clone()).or_else(|| (!shots.iter().any(|m| m.found.rays > 0)).then(|| "no ray met a hitbox".to_string())).or(unseparated);
         let posed = shots.iter().filter(|m| !m.games_own && m.found.any() && !m.chance).count();
         let bounds = shots.iter().map(|m| m.found.bounds).fold(0.0, f64::max);
         match &unscanned {
-            Some(why) => say!("  hitboxes   not looked at: {why}"),
+            Some(why) => say!("  hitboxes   NOT JUDGED: {why}"),
             None if moved == 0 => say!("  hitboxes   where the game's own are at {} of {} moments{}", shots.iter().filter(|m| !m.found.any() || m.chance).count(), shots.len(), if posed > 0 { format!("; at {posed} the mod's own animation moves them") } else { String::new() }),
             None => say!("  hitboxes   MOVED at {moved} of {} moments, {}:", shots.len(), if animated { "with the mod's own animations left out" } else { "with the game's own animation playing" }),
+        }
+        for (boxes, what) in [(&gone, "the game's hero has and this one hasn't"), (&added, "this hero has and the game's hasn't")] {
+            if !boxes.is_empty() {
+                say!("  hitboxes   CHANGED: {what}: {}", list(boxes));
+            }
         }
         for m in shots.iter().filter(|m| m.changed()).take(8) {
             say!("             {}", hit::say(m));
@@ -617,9 +627,10 @@ mod here {
             let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
             let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).int("rim", m.found.rim as i64).build());
             let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
-            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
+            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).raw("hitboxes_gone", arr(gone.iter().map(|b| q(b)))).raw("hitboxes_added", arr(added.iter().map(|b| q(b)))).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
         }
-        Ok(ExitCode::from(if ok { 0 } else { crate::cli::BROKEN }))
+        // nothing broken was seen, but not everything was looked at: that is for the game itself to show
+        Ok(ExitCode::from(if ok { crate::cli::CLEAN } else if broken { crate::cli::BROKEN } else { crate::cli::REPROVE }))
     }
 
     /// The files of a run that a later check reads.

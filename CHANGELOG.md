@@ -21,7 +21,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **`headless check` compares hitboxes.** The first hero is shot at with rays through the server's own physics, at rest
   and during each action, from eighteen directions, which reach a head or an arm that a pose throws outside the box the
   engine keeps round a hero. A hitbox a mod's model adds, loses, resizes or moves fails the check; what the mod's own
-  animations move is told and not judged. Scripts can cast rays too (`@ray`, `@scan`).
+  animations move is told and not judged. If the hitboxes couldn't be judged, the check exits 4 and says why: that is
+  never a pass. Scripts can cast rays too (`@ray`, `@scan`).
   [docs/research/headless-roadmap.md](docs/research/headless-roadmap.md) says where this goes next.
 - **New: `magician camera`, which knows what a shot will show before the game is started.** Give it a take and your shot
   list and it says which shots won't show their subject, who stands in the way, when, and by how much, with a place to
@@ -42,6 +43,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   data (the ambient effect) and the clips the mod ships.
 - **M030 finds a missing ambient effect.** A model names it in its game data, which the compiler leaves out of the
   model's references, so a pak that forgot the effect passed. It is an error now.
+- **A damaged model can't take the machine down.** `lint --deep` on a model whose main block can't be read took every
+  gigabyte the machine had. Such a model is refused now, and the table that grew so large is gone.
 - **In-game sessions delete their raw frames after 3 days.** A pass films hundreds of full-size PNGs, and nothing ever
   removed them: on one machine they reached 100 GB. Now each session, as it ends, clears earlier ones over 3 days old:
   the burst and turntable frames and the lossless recordings whose contact sheets are cut, and the kept copies of paks
