@@ -31,6 +31,7 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
     "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths", "judge",
+    "changes",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
@@ -40,7 +41,7 @@ HEADLESS_CHECK = ["headless", "check"]  # the one form of `headless`: it ends wh
 DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "release": 1800, "build": 1800,
                    "ls": 60, "refs": 60, "dump": 60, "verify": 600, "rules": 30, "install_status": 30,
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
-                   "doctor": 60, "csdk": 60, "material": 300, "diff": 300, "init": 300, "heroes": 60,
+                   "doctor": 60, "csdk": 60, "material": 300, "changes": 300, "diff": 300, "init": 300, "heroes": 60,
                    "headless_check": 900, "paths": 60, "judge": 3600}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
@@ -505,8 +506,8 @@ def t_csdk(a):
     return data
 
 
-def material_arg(a, key, required=True):
-    """A material as the CLI names one: a file, <pak.vpk>:<path> or valve:<path>. A file, or a pak's own path, is made
+def file_arg(a, key, required=True):
+    """A material or another game file as the CLI names one: a file, <pak.vpk>:<path> or valve:<path>. A file, or a pak's own path, is made
     absolute (the binary runs in the repository); a path inside a pak or the game is passed as it is."""
     v = value(a, key, required)
     if v is None:
@@ -535,14 +536,25 @@ def t_material(a):
         if a.get("pak"):
             argv += ["--pak", existing_file(a, "pak")]
     else:
-        argv = ["material", action, material_arg(a, "material")]
+        argv = ["material", action, file_arg(a, "material")]
         if action == "diff":
             if a.get("against_valve"):
                 argv += ["--against", "valve"]
             else:
-                argv.append(material_arg(a, "other"))
+                argv.append(file_arg(a, "other"))
     r = run_magician("material", argv + ["--json"], a.get("timeout"), json_out=True)
     data = json_result(r, "material " + action)
+    data["ok"] = r["exit_code"] == 0
+    return data
+
+
+def t_changes(a):
+    """`changes --json`: what a mod changed in a file, or in every file of a pak it can read, against Valve's."""
+    argv = ["changes", file_arg(a, "file")]
+    if a.get("other"):
+        argv.append(file_arg(a, "other"))
+    r = run_magician("changes", argv + ["--json"], a.get("timeout"), json_out=True)
+    data = json_result(r, "changes")
     data["ok"] = r["exit_code"] == 0
     return data
 
@@ -789,6 +801,13 @@ TOOLS = [
              "addon": {"type": "string", "description": "verify: the addon's name, or its content folder."},
              "pak": {"type": "string", "description": "verify: the built pak to read the compiled side from."},
              "timeout": TIMEOUT_PROP}, ["action"]), t_material),
+    ("changes", "Read-only: what a mod changed in an effect, a sound, a sound event or stack file, an animation clip or a "
+                "game data file, against Valve's at the same path or against `other` (schema magician.changes/1): "
+                "every value that differs, by its path, with both, and for an effect what shows on each side. A pak "
+                "alone is every such file it replaces. ok when nothing differs.",
+     schema({"file": {"type": "string", "description": "<pak.vpk>:<path>, valve:<path>, a compiled file, or a pak."},
+             "other": {"type": "string", "description": "The file to compare with, instead of Valve's."},
+             "timeout": TIMEOUT_PROP}, ["file"]), t_changes),
     ("refs", "A compiled resource's block list and dependencies, each with where it was found: in a pak given, then in "
              "the installed game, as lint resolves (schema magician.refs/1).",
      schema({"vpk": VPK_PROP, "path": {"type": "string"}, "with": dict(STRINGS_PROP, description="More paks to look in."),

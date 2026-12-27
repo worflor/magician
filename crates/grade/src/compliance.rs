@@ -476,10 +476,10 @@ mod tests {
     #[test]
     fn a_check_that_could_not_run_is_unknown_never_pass() {
         // a replaced particle whose data did not decode (lint M144)
-        let u = f("M144", "particles/abilities/lash/lash_flog.vpcf_c", "the particle's data did not decode, so its energy and lights were not compared with Valve's (M081, M082)");
+        let u = f("M144", "particles/abilities/lash/lash_flog.vpcf_c", "the particle's data did not decode, so what it shows, its energy and its lights were not compared with Valve's (M081, M082, M174)");
         let r = judge(std::slice::from_ref(&u), &[], Depth::Deep, Applicable { particles: true, ..Default::default() }, &Policy::default());
         assert_eq!((r.state, r.state.mark()), (State::Unknown, Some("fair play not checked")));
-        assert_eq!(r.unknown[0].rules, vec!["M081", "M082"]);
+        assert_eq!(r.unknown[0].rules, vec!["M081", "M082", "M174"]);
         assert!(r.checks_run.is_empty());
         // an allowance cannot make an unknown known
         let a = allow("M144\t*\t*\twe looked at it in game and it is fine\n");

@@ -40,6 +40,7 @@ pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("scan", "parse every compiled resource and find unresolved references", &[0, 2]),
     ("mesh", "judge a compiled model against Valve's", &[0, 1, 2]),
     ("cloth", "read a compiled model's cloth", &[0, 2]),
+    ("changes", "say what a mod changed in a file against Valve's", &[0, 1, 2]),
     ("cache", "show or clear the findings cache", &[0, 2]),
     ("lint", "check paks against the rules", &[0, 1, 2]),
     ("witness", "read an in-game log against what the paks ship", &[0, 2]),

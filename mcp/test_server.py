@@ -16,7 +16,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
-            "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "diff", "init", "heroes",
+            "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "changes", "diff", "init", "heroes",
             "headless_check", "judge"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
@@ -125,6 +125,8 @@ def fake_game_tools():
 
     got = doc("diff", {"a": one, "b": two}, "magician.diff/1")
     check(got.get("ok") is False and got["counts"]["changed"] == 1, "diff: one file differs")
+    got = doc("changes", {"file": one}, "magician.changes/1")
+    check(got.get("ok") is True and got["files"] == [], "changes: a pak that replaces nothing it reads")
     got = doc("ls", {"vpk": one}, "magician.ls/1")
     check(got.get("total") == 1 and got["returned"] == 1, "ls: the counts")
     out = os.path.join(d, "made")
