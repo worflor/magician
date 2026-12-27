@@ -55,7 +55,7 @@ The installed build number is `ClientVersion` in `<game>/citadel/steam.inf`; eve
 
 A session has a few of its own, and they are the session's alone (`magician session`, `reprove`; 5 from `update --check` is not one of them): 9 (the seat or the game is no longer this session's: nothing was done), 8 (a frozen hero), 7 (the hero never loaded), 6 (the demo ended before the film did), 5 (a game this session did not start is running).
 
-`--json` on `check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `prove`, `release`, `rules`, `update`, `install --status`, `csdk`, `material` and `reprove` prints one JSON document (with a `schema` string) and nothing else; prefer it to reading text. Progress lines and colour appear only on a terminal, never in what you read.
+`--json` on `check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `prove`, `release`, `rules`, `update`, `install --status`, `csdk`, `material`, `changes` and `reprove` prints one JSON document (with a `schema` string) and nothing else; prefer it to reading text. Progress lines and colour appear only on a terminal, never in what you read.
 
 ## The loops
 
@@ -141,6 +141,13 @@ magician material export <material> --out setup.preset --images source/reference
 magician material apply setup.preset --to <content>/materials/<x>/new.vmat --images source/reference/x   # the setup and images for a new material
 magician material verify <addon>                                                   # after a build: every compiled material against its source, down to the packed channels' pixels
 ```
+
+**What a mod changed** (a player asks why their mod was called unfair, or an author what a file really does):
+```
+magician changes <pak.vpk> --json                     # every effect, sound, event file, clip and data file it replaces, against Valve's
+magician changes <pak.vpk>:<path> --verbose           # one of them, every value that differs, with both
+```
+For an effect, `a_shows` and `b_shows` say what a player reads from each side, and `shows_less` is why M174 spoke. Quote those before the list of values.
 `verify` exits 1 when a compiled material does not hold what its source asked for. A WARN for M150 is a name no Valve material of the shader sets: most likely a typo, a scene setting that does nothing, or a name a game update renamed (the finding names the nearest name Valve's materials set; on patch day drift lists the renames as material inputs the shader no longer reads); fix it in whatever generates the `.vmat`, never by hand in a compiled file. A preset from a compiled file guesses its inputs from the images it was compiled from and says so on each line; say that when you hand one over. `magician csdk` says which kit compiles (12 or 13) and what it cannot do; read it before blaming the mod for a compile that a kit gap explains.
 
 **Hero-page scenes:** `magician scene make | check | compose | install`. `check` is read-only and tells you whether the player's stock map still matches a patch after an update.

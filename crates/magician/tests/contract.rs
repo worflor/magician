@@ -1555,6 +1555,40 @@ fn update_check_exits_5_for_an_available_update_and_nothing_else_does() {
 }
 
 #[test]
+fn changes_says_what_differs_between_two_files_by_path_with_both_values() {
+    let d = scratch("changes");
+    let dir = d.join("scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.vdata_c"), dir.join("b.vdata_c"));
+    std::fs::write(&a, kv3_file("{ hero_lash = { m_stats = { EMaxMoveSpeed = 9.5 EMaxHealth = 1 } m_mine = \"x\" } }")).unwrap();
+    std::fs::write(&b, kv3_file("{ hero_lash = { m_stats = { EMaxMoveSpeed = 7.5 EMaxHealth = 1.0 } } }")).unwrap();
+    let (sa, sb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+    let o = magician(&d, &["changes", &sa, &sb]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("differs\thero_lash.m_stats.EMaxMoveSpeed\t9.5\t7.5") && text(&o).contains("only-a\thero_lash.m_mine\t\"x\"\t-") && text(&o).contains("2 value(s)"), "{}", text(&o));
+    let o = magician(&d, &["changes", &sa, &sb, "--json"]);
+    let j = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(j.starts_with("{\"schema\":\"magician.changes/1\"") && j.contains("\"state\":\"differs\"") && j.contains("\"b\":\"7.5\""), "{j}");
+    assert_eq!(magician(&d, &["changes", &sa, &sa]).status.code(), Some(0), "a file against itself");
+    // a kind it does not read is sent to what does, and a wrong call is a usage error
+    let mat = d.join("x.vmat_c");
+    std::fs::write(&mat, kv3_file("{ m_shaderName = \"pbr.vfx\" }")).unwrap();
+    let sm = mat.to_string_lossy().into_owned();
+    let o = magician(&d, &["changes", &sm, &sm]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("material diff"), "{}", text(&o));
+    assert_eq!(magician(&d, &["changes", &sa, &sb, "--against", "valve"]).status.code(), Some(2));
+    assert_eq!(magician(&d, &["changes", &sa, "--against", "valvee"]).status.code(), Some(2));
+    // an effect says what a player reads from each side
+    let fx = |n: i64| kv3_file(&format!("{{ _class = \"CParticleSystemDefinition\" m_nMaxParticles = 9 m_flConstantRadius = 20.0 m_flConstantLifespan = 1.0 m_Emitters = [ {{ _class = \"C_OP_InstantaneousEmitter\" m_nParticlesToEmit = {n} }} ] m_Operators = [ {{ _class = \"C_OP_Decay\" }} ] m_Renderers = [ {{ _class = \"C_OP_RenderSprites\" }} ] }}"));
+    let (p, q) = (d.join("p.vpcf_c"), d.join("q.vpcf_c"));
+    std::fs::write(&p, fx(0)).unwrap();
+    std::fs::write(&q, fx(5)).unwrap();
+    let o = magician(&d, &["changes", &p.to_string_lossy(), &q.to_string_lossy()]);
+    assert!(text(&o).contains("less\tit draws nothing") && text(&o).contains("m_Emitters[C_OP_InstantaneousEmitter].m_nParticlesToEmit\t0\t5"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn material_diff_holds_one_number_as_one_and_names_what_it_was_given() {
     // A float written without its decimal point compiles as an integer and draws the same (seen in game, 6877): a
     // community skin's material differed from Valve's in 15 such names of 16, and diff exited 1 over them.

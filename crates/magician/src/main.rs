@@ -43,6 +43,7 @@ macro_rules! errln {
 mod archive;
 mod build;
 mod cli;
+mod changescmd;
 mod checkcmd;
 mod diffcmd;
 mod clothcmd;
@@ -218,6 +219,13 @@ Every other command:
                                                 FeModel (PHYS): per chain static/free counts, goal and vertex attraction,
                                                 gravity, collision and stray radii, rods, shapes and their layers, beside
                                                 Valve's model at the same path
+  magician changes <a> [<b> | --against valve] [--verbose] [--json]
+                                                what a mod changed in an effect, a sound, a sound event file, an
+                                                animation clip or a game data file, against Valve's file at the same path
+                                                (or against b): every value that differs, by its path, with both, and
+                                                for an effect what a player reads from each (layers, reach, strength,
+                                                time). A file is <pak.vpk>:<path>, valve:<path> or a compiled file; a
+                                                pak alone is every such file it replaces. Exit 1 when they differ
   magician cache [stats|clear]                  the findings cache (MAGICIAN_CACHE, else the platform's cache folder;
                                                 `magician paths` shows it); any command takes --no-cache
   magician lint <mod.vpk>... [--baseline FILE] [--built-against FILE] [--allow FILE]... [--deep] [--timings]
@@ -518,7 +526,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "mesh", "cloth", "changes", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -685,6 +693,7 @@ fn dispatch(args: &[String]) -> R {
         Some("paths") => cmd_paths(&args[1..]),
         Some("csdk") => csdk::cmd_csdk(&args[1..]),
         Some("material") => materialcmd::cmd_material(&args[1..]),
+        Some("changes") => changescmd::cmd_changes(&args[1..]),
         Some("init") => initcmd::cmd_init(&args[1..]),
         Some("new") => newcmd::cmd_new(&args[1..]),
         Some("doctor") => doctor::cmd_doctor(&args[1..]),
@@ -800,7 +809,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
-    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "judge", "rubric",
+    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "changes", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "judge", "rubric",
     "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "sight", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "camera", "bundle", "source", "publish",
 ];
 
