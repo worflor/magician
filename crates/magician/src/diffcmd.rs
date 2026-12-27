@@ -73,6 +73,32 @@ pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk) -> Result<Vec<(String, Change)
     Ok(out)
 }
 
+/// `diff --json`: the two paks (path, sha256, file count), the counts the first text line says, and every path that is
+/// not the same bytes in both.
+fn diff_json(state: &str, paks: [(&Path, &str, usize); 2], same: usize, changes: &[(String, Change)]) -> String {
+    use crate::jsonout::{arr, Obj};
+    let pak = |(path, sha, files): (&Path, &str, usize)| Obj::new().str("vpk", &path.display().to_string()).str("sha256", sha).int("files", files as i64).build();
+    let count = |f: &dyn Fn(&Change) -> bool| changes.iter().filter(|(_, c)| f(c)).count() as i64;
+    let counts = Obj::new()
+        .int("same", same as i64)
+        .int("recompiled", count(&|c| *c == Change::Recompiled))
+        .int("changed", count(&|c| matches!(c, Change::Changed(_))))
+        .int("only_a", count(&|c| *c == Change::OnlyFirst))
+        .int("only_b", count(&|c| *c == Change::OnlySecond))
+        .build();
+    let items = arr(changes.iter().map(|(path, c)| {
+        let (what, why) = match c {
+            Change::OnlyFirst => ("only_a", None),
+            Change::OnlySecond => ("only_b", None),
+            Change::Recompiled => ("recompiled", None),
+            Change::Changed(why) => ("changed", Some(why.as_str())),
+        };
+        Obj::new().str("path", path).str("change", what).opt_str("why", why).build()
+    }));
+    let [a, b] = paks;
+    Obj::new().str("schema", "magician.diff/1").str("state", state).raw("a", pak(a)).raw("b", pak(b)).raw("counts", counts).raw("changes", items).build()
+}
+
 pub fn cmd_diff(args: &[String]) -> R {
     let p = positional(args);
     let (Some(pa), Some(pb)) = (p.first(), p.get(1)) else {
@@ -86,6 +112,9 @@ pub fn cmd_diff(args: &[String]) -> R {
     let (na, nb) = (label(pa), label(pb));
     if sa == sb {
         say!("the same file: {} files, sha256 {sa}", a.entries.len());
+        if json_mode() {
+            outln!("{}", diff_json("the same file", [(pa, &sa, a.entries.len()), (pb, &sb, b.entries.len())], a.entries.len(), &[]));
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let changes = compare(&a, &b)?;
@@ -121,6 +150,10 @@ pub fn cmd_diff(args: &[String]) -> R {
         }
     }
     say!("sha256 {sa}  {}\nsha256 {sb}  {}", pa.display(), pb.display());
+    if json_mode() {
+        let state = if differs { "different" } else { "the same files" };
+        outln!("{}", diff_json(state, [(pa, &sa, a.entries.len()), (pb, &sb, b.entries.len())], same, &changes));
+    }
     Ok(ExitCode::from(if differs { cli::BROKEN } else { cli::CLEAN }))
 }
 

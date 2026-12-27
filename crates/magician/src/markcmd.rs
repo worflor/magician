@@ -249,6 +249,18 @@ fn payload_text(d: &scheme::Decoded, extra: &[String]) -> String {
     )
 }
 
+/// `payload_text`'s values, one field each.
+fn payload_json(d: &scheme::Decoded, extra: &[String]) -> String {
+    crate::jsonout::Obj::new()
+        .str("mod", &mod_name_of(d.mod_id.value, extra))
+        .str("mod_id", &format!("{:04x}", d.mod_id.value))
+        .num("mod_z", d.mod_id.z)
+        .str("signed", &scheme::date_text(d.day.value))
+        .num("signed_z", d.day.z)
+        .num("wrong_decode_log10_p", d.log10_p())
+        .build()
+}
+
 /// Compare alpha and colour of the same texture in two compiled forms (signed vs unsigned sources).
 fn against(a: &[u8], b: &[u8]) -> Option<String> {
     let (ta, tb) = (resource::texture::info(a)?, resource::texture::info(b)?);
@@ -308,6 +320,7 @@ pub fn cmd_verify(args: &[String]) -> R {
     let prefix = flag(args, "--prefix").unwrap_or_default();
     let sample: usize = flag(args, "--sample").and_then(|s| s.parse().ok()).unwrap_or(0);
     let summary = args.iter().any(|a| a == "--summary");
+    let json = crate::json_mode();
     let extra = known_mods(ctx.as_ref(), &flags(args, "--mod"));
     let mut todo: Vec<&vpk::Entry> = v.entries.iter().filter(|e| e.path.starts_with(&prefix) && e.path.ends_with(".vtex_c")).collect();
     let total = todo.len();
@@ -318,7 +331,7 @@ pub fn cmd_verify(args: &[String]) -> R {
         todo = (0..sample).map(|i| todo[(i as f64 * step) as usize]).collect();
     }
     todo.sort_by_key(|e| (e.archive_index, e.offset));
-    outln!(
+    say!(
         "verify {}: key {key_name}{}, {} of {total} texture(s){}",
         vpath.display(),
         if secret.is_some() { format!(" + secondary key from {}", mark::SECRET_ENV) } else { String::new() },
@@ -337,12 +350,17 @@ pub fn cmd_verify(args: &[String]) -> R {
     let mut zs = Vec::new();
     let (mut signed, mut decoded) = (0usize, 0usize);
     if !summary {
-        outln!("{:>7} {:>9} {:<9} {:>5} {:>7} {:<15}  texture", "z", "size", "format", "scale", "p", "payload");
+        say!("{:>7} {:>9} {:<9} {:>5} {:>7} {:<15}  texture", "z", "size", "format", "scale", "p", "payload");
     }
+    let mut rows = Vec::new();
     for r in &res.results {
+        let row = || crate::jsonout::Obj::new().str("path", &r.path).int("width", r.w as i64).int("height", r.h as i64).str("format", r.format);
         let Some(f) = &r.found else {
             if !summary {
-                outln!("{:>7} {:>9} {:<9} {:>5} {:>7} {:<15}  {} ({})", "-", format!("{}x{}", r.w, r.h), r.format, "-", "-", "-", r.path, r.note.as_deref().unwrap_or(""));
+                if json {
+                    rows.push(row().bool("decoded", false).str("note", r.note.as_deref().unwrap_or("")).build());
+                }
+                say!("{:>7} {:>9} {:<9} {:>5} {:>7} {:<15}  {} ({})", "-", format!("{}x{}", r.w, r.h), r.format, "-", "-", "-", r.path, r.note.as_deref().unwrap_or(""));
             }
             continue;
         };
@@ -352,6 +370,14 @@ pub fn cmd_verify(args: &[String]) -> R {
             signed += 1;
         }
         if !summary {
+            if json {
+                let payload = f.payload.as_ref().map_or("null".into(), |d| payload_json(d, &extra));
+                let mut o = row().bool("decoded", true).bool("marked", r.signed()).num("z", f.z).num("log10_p", f.log10_p).raw("payload", payload);
+                if let Some(z) = f.secret_z {
+                    o = o.num("secondary_z", z);
+                }
+                rows.push(o.build());
+            }
             let pay = f.payload.as_ref().map(|d| format!("{} {}", mod_name_of(d.mod_id.value, &extra), scheme::date_text(d.day.value))).unwrap_or_else(|| "-".into());
             let sec = f.secret_z.map(|s| format!(", secondary z {s:.1}")).unwrap_or_default();
             let scale = match f.step {
@@ -360,17 +386,17 @@ pub fn cmd_verify(args: &[String]) -> R {
                 2 => "1/4",
                 _ => "2",
             };
-            outln!("{:>7.1} {:>9} {:<9} {:>5} {:>7} {:<15}  {}{}", f.z, format!("{}x{}", r.w, r.h), r.format, scale, if f.log10_p <= -3.0 { format!("1e{}", f.log10_p.ceil() as i64) } else { format!("{:.3}", 10f64.powf(f.log10_p)) }, pay, r.path, sec);
+            say!("{:>7.1} {:>9} {:<9} {:>5} {:>7} {:<15}  {}{}", f.z, format!("{}x{}", r.w, r.h), r.format, scale, if f.log10_p <= -3.0 { format!("1e{}", f.log10_p.ceil() as i64) } else { format!("{:.3}", 10f64.powf(f.log10_p)) }, pay, r.path, sec);
             if let (Some(o), Some(e)) = (&other, other.as_ref().and_then(|o| o.find(&r.path)).or_else(|| other_by_stem.get(&strip_hash(&r.path)).copied())) {
                 if let (Ok(a), Ok(b)) = (v.read(v.find(&r.path).unwrap()), o.read(e)) {
                     if let Some(t) = against(&a, &b) {
-                        outln!("{:>48}  {t}", "");
+                        say!("{:>48}  {t}", "");
                     }
                 }
             }
         }
     }
-    outln!(
+    say!(
         "{} texture(s) decoded in {:.1}s, {} carry the mark (p < 1e-9 each); {} not decodable or not colour",
         decoded,
         started.elapsed().as_secs_f64(),
@@ -382,23 +408,32 @@ pub fn cmd_verify(args: &[String]) -> R {
         let max = zs.iter().cloned().fold(f64::MIN, f64::max);
         let mean = zs.iter().sum::<f64>() / n;
         let sd = (zs.iter().map(|z| (z - mean).powi(2)).sum::<f64>() / n).sqrt();
-        outln!("z over textures: mean {mean:.2}, sd {sd:.2}, max {max:.2}");
+        say!("z over textures: mean {mean:.2}, sd {sd:.2}, max {max:.2}");
         for t in [3.0f64, 4.0, 5.0, 6.0] {
             let k = zs.iter().filter(|&&z| z >= t).count();
             let bound = (8.0 * (-t * t / 2.0).exp()).min(1.0);
-            outln!("  z >= {t}: {k} ({:.4}%; the Hoeffding bound over at most 8 tries allows {:.4}%)", 100.0 * k as f64 / n, 100.0 * bound);
+            say!("  z >= {t}: {k} ({:.4}%; the Hoeffding bound over at most 8 tries allows {:.4}%)", 100.0 * k as f64 / n, 100.0 * bound);
         }
     }
     let (zp, lp) = res.pool.presence(key);
-    outln!("combined over {} texture(s) on their marked grid: z {zp:.1}, {}", res.pool.textures, p_text(lp));
+    say!("combined over {} texture(s) on their marked grid: z {zp:.1}, {}", res.pool.textures, p_text(lp));
     if let Some(s) = secret {
         let (zs2, lp2) = res.pool.presence(s);
-        outln!("combined, secondary key: z {zs2:.1}, {}", p_text(lp2));
+        say!("combined, secondary key: z {zs2:.1}, {}", p_text(lp2));
     }
-    if zp >= scheme::DECODE_Z {
-        if let Some(d) = res.pool.payload(key) {
-            outln!("payload (pooled): {}", payload_text(&d, &extra));
+    let pooled_payload = if zp >= scheme::DECODE_Z { res.pool.payload(key) } else { None };
+    if let Some(d) = &pooled_payload {
+        say!("payload (pooled): {}", payload_text(d, &extra));
+    }
+    if json {
+        use crate::jsonout::{arr, Obj};
+        let pooled = Obj::new().int("textures", res.pool.textures as i64).num("z", zp).num("log10_p", lp).raw("payload", pooled_payload.map_or("null".into(), |d| payload_json(&d, &extra))).build();
+        let mut doc = Obj::new().str("schema", "magician.verify/1").str("vpk", &vpath.display().to_string()).str("prefix", &prefix).str("key", &key_name);
+        doc = doc.int("textures", total as i64).int("checked", res.results.len() as i64).int("decoded", decoded as i64).int("marked", signed as i64).raw("pooled", pooled);
+        if !summary {
+            doc = doc.raw("results", arr(rows));
         }
+        outln!("{}", doc.build());
     }
     Ok(ExitCode::SUCCESS)
 }

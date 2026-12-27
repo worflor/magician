@@ -27,7 +27,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
                 continue;
             }
             if a.starts_with("--") {
-                skip = !matches!(a.as_str(), "--no-png");
+                skip = !matches!(a.as_str(), "--no-png" | "--json");
                 continue;
             }
             out.push(a);
@@ -81,20 +81,20 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     let ours = ours?;
     let elapsed = t0.elapsed();
 
-    outln!("{path}  ({vp})");
+    say!("{path}  ({vp})");
     if let Some(glb) = flag("--glb") {
         let bytes = std::fs::read(&glb).map_err(|e| format!("{glb}: {e}"))?;
         let p = mesh::prove(&ours.model, &bytes)?;
-        outln!(
+        say!(
             "decode proof against {glb}: {} meshes, {} draw calls, {} vertices, {} triangles; max error position {:.2e} units, normal {:.2e}, uv {:.2e}, weight {:.2e}; {} joint mismatches: {}",
             p.meshes, p.draws, p.vertices, p.triangles, p.max_position_error, p.max_normal_error, p.max_uv_error, p.max_weight_error, p.joint_mismatches,
             if p.ok() { "PROVEN".to_string() } else { format!("FAILED: {}", p.failures.join("; ")) }
         );
     }
-    outln!("\nLODs              ours                         Valve's");
+    say!("\nLODs              ours                         Valve's");
     for (k, l) in ours.lods.iter().enumerate() {
         let v = valve.as_ref().and_then(|v| v.lods.get(k));
-        outln!(
+        say!(
             "  LOD{k}  {:>7} tris {:>7} verts {:>3} draws   {}",
             l.tris,
             l.verts,
@@ -102,7 +102,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
             v.map_or("-".into(), |v| format!("{:>7} tris {:>7} verts {:>3} draws", v.tris, v.verts, v.draws))
         );
     }
-    outln!(
+    say!(
         "  bones {}  shells {}  textures {} ({} MB){}",
         ours.model.skeleton.names.len(),
         ours.shells.len(),
@@ -112,7 +112,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     );
     let e = &ours.envelope;
     if e.area > 0.0 {
-        outln!(
+        say!(
             "  hitbox envelope: {:.1}% beyond 2 u, {:.1}% beyond {} u, {:.1}% beyond {} u, 99.9th percentile {:.1} u{}",
             100.0 * e.beyond(2.0) / e.area,
             100.0 * e.beyond(fp.hitbox_warn_units) / e.area,
@@ -125,15 +125,15 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     }
     let silhouettes = valve.as_ref().map(|v| views::silhouettes(&ours, v)).unwrap_or_default();
     if valve.is_some() {
-        outln!("\nfair-play silhouettes (in-game, 6 mm pixels, same frames)");
+        say!("\nfair-play silhouettes (in-game, 6 mm pixels, same frames)");
         for c in &silhouettes {
-            outln!("  {:<6} {:>6.1}% of Valve's   IoU {:.3}   ours adds {} px, loses {} px", c.view, 100.0 * c.ratio(), c.iou, c.added, c.lost);
+            say!("  {:<6} {:>6.1}% of Valve's   IoU {:.3}   ours adds {} px, loses {} px", c.view, 100.0 * c.ratio(), c.iou, c.added, c.lost);
         }
     }
     if let Some(s) = &ours.symmetry {
-        outln!("  symmetry about {} : mean {:.2} u, max {:.2} u{}", s.axis, s.mean_error, s.max_error, valve.as_ref().and_then(|v| v.symmetry.as_ref()).map_or(String::new(), |v| format!("   Valve's: mean {:.2} u, max {:.2} u", v.mean_error, v.max_error)));
+        say!("  symmetry about {} : mean {:.2} u, max {:.2} u{}", s.axis, s.mean_error, s.max_error, valve.as_ref().and_then(|v| v.symmetry.as_ref()).map_or(String::new(), |v| format!("   Valve's: mean {:.2} u, max {:.2} u", v.mean_error, v.max_error)));
     }
-    outln!("  shape families (identical wiring): {}   census {:.1} s ({})", ours.families.len(), elapsed.as_secs_f64(), ours.timings.iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", "));
+    say!("  shape families (identical wiring): {}   census {:.1} s ({})", ours.families.len(), elapsed.as_secs_f64(), ours.timings.iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", "));
 
     let mut findings = rules::judge(&ours, valve.as_ref(), fp);
     if let Some(v) = &valve {
@@ -155,10 +155,12 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
         Some(Severity::Warn) => "ATTENTION",
         _ => "PASS",
     };
-    outln!("\nverdict: {grade}  ({} findings over {} rules)", findings.len(), codes.len());
+    say!("\nverdict: {grade}  ({} findings over {} rules)", findings.len(), codes.len());
+    // `--json` prints and `--json-out` writes the same document
+    let flat: Vec<(&'static str, String)> = codes.iter().flat_map(|(c, ms)| ms.iter().map(move |m| (*c, m.clone()))).collect();
+    let document = crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &flat);
     if let Some(out) = flag("--json-out") {
-        let flat: Vec<(&'static str, String)> = codes.iter().flat_map(|(c, ms)| ms.iter().map(move |m| (*c, m.clone()))).collect();
-        crate::write_output("--json-out", &out, &crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &flat)).map_err(|e| e.text().to_string())?;
+        crate::write_output("--json-out", &out, &document).map_err(|e| e.text().to_string())?;
     }
     let mut marks = Vec::new();
     for (code, msgs) in &codes {
@@ -168,9 +170,9 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
             Severity::Warn => "warn",
             Severity::Info => "info",
         };
-        outln!("\n{code} {} ({sev}, {}): {}", r.name, msgs.len(), r.in_game);
+        say!("\n{code} {} ({sev}, {}): {}", r.name, msgs.len(), r.in_game);
         for m in msgs {
-            outln!("  - {m}");
+            say!("  - {m}");
         }
     }
     // the worst places to look at, marked on the sheet
@@ -186,7 +188,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
         let sheet = views::xray_sheet(&ours, valve.as_ref(), &path, &marks);
         let png = out.join("xray.png");
         std::fs::write(&png, sheet.png()).map_err(|e| format!("{}: {e}", png.display()))?;
-        outln!("\nx-ray sheet: {}  (grey both, orange ours adds, cyan ours loses, red back faces seen first)", png.display());
+        say!("\nx-ray sheet: {}  (grey both, orange ours adds, cyan ours loses, red back faces seen first)", png.display());
     }
     if let Some((name, view, unit)) = fairplay {
         let out = flag("--out").map(PathBuf::from).unwrap_or_else(|| reference.join("work").join("mesh").join(path.rsplit('/').next().unwrap_or("model").trim_end_matches(".vmdl_c")));
@@ -197,9 +199,9 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
         for (p, im) in [(&shaded, &v.shaded), (&test, &v.test)] {
             std::fs::write(p, im.png()).map_err(|e| format!("{}: {e}", p.display()))?;
         }
-        outln!("\nfair-play view, {name}, {} x {} px at {:.3} u a pixel, one camera for both", v.shaded.w, v.shaded.h, v.unit);
-        outln!("  shaded  {}  (ours, lit with its own colour maps{})", shaded.display(), if v.undecoded.is_empty() { String::new() } else { format!("; grey where a map did not decode: {}", v.undecoded.join(", ")) });
-        outln!(
+        say!("\nfair-play view, {name}, {} x {} px at {:.3} u a pixel, one camera for both", v.shaded.w, v.shaded.h, v.unit);
+        say!("  shaded  {}  (ours, lit with its own colour maps{})", shaded.display(), if v.undecoded.is_empty() { String::new() } else { format!("; grey where a map did not decode: {}", v.undecoded.join(", ")) });
+        say!(
             "  test    {}  ({} hitboxes; white our outline, dashed Valve's{}; our surface past every hitbox: {} px beyond {} u, {} beyond {} u, {} beyond {} u)",
             test.display(),
             v.hitboxes,
@@ -212,6 +214,10 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
             lines[2]
         );
     }
-    outln!("\n{}", views::ascii_front(&ours, valve.as_ref(), 48));
+    say!("\n{}", views::ascii_front(&ours, valve.as_ref(), 48));
+    // printed last, so a sheet that could not be written leaves the error as the only document
+    if crate::json_mode() {
+        out!("{document}");
+    }
     Ok(if worst == Some(Severity::Error) { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }

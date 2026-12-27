@@ -85,7 +85,10 @@ pub fn version() -> String {
 }
 
 /// The commands that print one JSON document on stdout with `--json` (and nothing else).
-pub const JSON_COMMANDS: &[&str] = &["lint", "grade", "judge", "drift", "patchday", "release", "rules", "check", "doctor", "prove", "update", "install", "csdk", "material", "project", "heroes", "inspect", "headless"];
+pub const JSON_COMMANDS: &[&str] = &[
+    "lint", "grade", "judge", "drift", "patchday", "release", "rules", "check", "doctor", "prove", "update", "install", "csdk", "material", "project", "heroes", "inspect", "headless", "diff", "policy", "rubric", "ls", "refs", "scan", "dump",
+    "cloth", "footprint", "paths", "textures", "verify", "init", "mesh",
+];
 
 /// Options every command takes, answered before any other check: help and the version (they run nothing), and
 /// `--json`, whose own check (`JSON_COMMANDS`) says where it is available.
@@ -407,7 +410,7 @@ pub fn command_first(args: &[String], shared: &[Shared]) -> Vec<String> {
 }
 
 /// Options the usage text marks repeatable (`[--with <addon>]...`), plus the expression bounds.
-fn repeatable(usage: &str) -> BTreeSet<String> {
+pub fn repeatable(usage: &str) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = ["--attr", "--cap"].iter().map(|s| s.to_string()).collect();
     for (i, _) in usage.match_indices("]...") {
         if let Some(open) = usage[..i].rfind('[') {
@@ -579,7 +582,7 @@ mod tests {
     #[test]
     fn json_only_where_a_command_has_one() {
         assert!(check_options(&a(&["lint", "x.vpk", "--json"]), &SPEC).is_ok());
-        assert_eq!(check_options(&a(&["ls", "x.vpk", "--json"]), &SPEC).unwrap_err(), format!("`magician ls` has no --json form; it is available on {}", JSON_COMMANDS.join(", ")));
+        assert_eq!(check_options(&a(&["sign", "x", "--json"]), &SPEC).unwrap_err(), format!("`magician sign` has no --json form; it is available on {}", JSON_COMMANDS.join(", ")));
         assert!(check_options(&a(&["pack", "x", "y", "--json"]), &SPEC).unwrap_err().contains("no --json"), "inherited options leave --json out");
     }
 

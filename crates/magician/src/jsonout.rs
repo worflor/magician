@@ -76,7 +76,7 @@ pub fn mesh_run(model: &str, vpk: &str, verdict: &str, silhouettes: &[lint::mesh
             format!("{{\"code\":{},\"name\":{},\"severity\":{},\"message\":{},\"in_game\":{}}}", s(c), s(r.name), s(severity(r.severity)), s(m), s(r.in_game))
         })
         .collect();
-    format!("{{\"model\":{},\"vpk\":{},\"verdict\":{},\"silhouettes\":[{}],\"findings\":[{}]}}\n", s(model), s(vpk), s(verdict), views.join(","), items.join(","))
+    format!("{{\"schema\":\"magician.mesh/1\",\"model\":{},\"vpk\":{},\"verdict\":{},\"silhouettes\":[{}],\"findings\":[{}]}}\n", s(model), s(vpk), s(verdict), views.join(","), items.join(","))
 }
 
 /// One pak's drift between two eras (`drift --json`, and each pak of `patchday --json`).
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn mesh_shape() {
         let j = mesh_run("m.vmdl_c", "p.vpk", "PASS", &[], &[]);
-        assert_eq!(j, "{\"model\":\"m.vmdl_c\",\"vpk\":\"p.vpk\",\"verdict\":\"PASS\",\"silhouettes\":[],\"findings\":[]}\n");
+        assert_eq!(j, "{\"schema\":\"magician.mesh/1\",\"model\":\"m.vmdl_c\",\"vpk\":\"p.vpk\",\"verdict\":\"PASS\",\"silhouettes\":[],\"findings\":[]}\n");
         // the silhouette the report prints (and M124 judges) is in the file too
         let front = lint::mesh::views::ViewCompare { view: "front", ours: 930, valve: 1000, iou: 0.9, added: 10, lost: 80 };
         let j = mesh_run("m.vmdl_c", "p.vpk", "FAIL", &[front], &[]);

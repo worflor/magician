@@ -33,6 +33,18 @@ particles, sounds, animation and text.
 - **`refs` and `scan` find a file where `lint` does:** in the paks given (`--with` adds more), then in the game, and
   `refs` says where each one is. `scan` no longer calls a file in the pak unresolved, and `refs` no longer calls a file
   of the game's missing.
+- **`--json` on `diff`, `policy`, `rubric`, `ls`, `refs`, `scan`, `dump`, `cloth`, `footprint`, `paths`, `textures`,
+  `verify`, `init` and `mesh`**, one document each, errors included. `mesh`'s document now starts with its `schema`.
+  [docs/reference/commands.md](docs/reference/commands.md) lists them.
+- **`magician help --json`:** every command with its usage, purpose, options and exit codes, from the same source as
+  the text. `magician help <command>` ends with the purpose and the exit codes.
+- **MCP:** new tools `diff`, `init`, `heroes` and `headless_check`; `release` and `build` take a `policy`; `lint` takes a
+  list of allow files; `check` takes a pak or a folder of paks; every tool with a JSON form reads it, none reads text.
+- **`material export --images <DIR>`** writes each input image of a material as a `.png` under the name the preset asks
+  for, cut back out of the compiled textures, and `material apply --images <DIR>` puts them in place for the new
+  material. The images go only where git will not take them, and nothing is written over.
+- **`check` with no proof to compare from** names the builds on record before the installed one and the
+  `drift --from` command to run.
 - **New: `magician headless`, Deadlock's own server with no window.** It runs from a private folder of hard links that is
   made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
   game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the
