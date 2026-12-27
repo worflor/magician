@@ -118,21 +118,24 @@ fn printable(s: &str) -> String {
 /// Elsewhere (a map's `ivy_leaf` material) only a whole folder or file name counts.
 pub fn touched(heroes: &Heroes, paths: &[&str]) -> Vec<Touched> {
     const THEIRS: [&str; 8] = ["models/heroes", "models/weapons", "particles/", "soundevents/", "sounds/", "panorama/images/hero", "panorama/images/hud", "resource/"];
-    let known: Vec<_> = heroes.list.iter().filter(|h| h.playable).map(|h| (h, h.model_dir(), h.tokens())).collect();
+    // A hero the game's data keeps out of matches for now counts too when the model folder is nobody else's: the file is
+    // the game's own, so its name in the path is no chance.
+    let alone = |h: &crate::heroes::Hero| !h.model.is_empty() && !heroes.list.iter().any(|o| o.key != h.key && o.model_dir() == h.model_dir());
+    let known: Vec<_> = heroes.list.iter().filter(|h| h.playable || alone(h)).map(|h| (h, h.model_dir(), h.tokens())).collect();
     let mut out: BTreeMap<String, Touched> = BTreeMap::new();
     for path in paths {
         let p = path.to_ascii_lowercase();
         let theirs = THEIRS.iter().any(|r| p.starts_with(r));
         // where in the path it says whose it is: a model folder is the plainest word there is
-        let says = |dir: &str, tokens: &[String]| -> Option<usize> {
+        let says = |h: &crate::heroes::Hero, dir: &str, tokens: &[String]| -> Option<usize> {
             if !dir.is_empty() && p.starts_with(dir) {
                 return Some(0);
             }
-            let whole = p.split('/').scan(0, |at, part| Some((std::mem::replace(at, *at + part.len() + 1), part))).find(|(_, part)| tokens.iter().any(|t| part.split('.').next() == Some(t.as_str()))).map(|(at, _)| at + 1);
+            let whole = (h.playable || theirs).then(|| p.split('/').scan(0, |at, part| Some((std::mem::replace(at, *at + part.len() + 1), part))).find(|(_, part)| tokens.iter().any(|t| part.split('.').next() == Some(t.as_str()))).map(|(at, _)| at + 1)).flatten();
             let word = theirs.then(|| tokens.iter().filter(|t| grade::footprint::has_token(&p, t)).filter_map(|t| p.find(t.as_str())).min()).flatten().map(|at| at + 1);
             whole.into_iter().chain(word).min()
         };
-        if let Some((h, _)) = known.iter().filter_map(|(h, dir, tokens)| says(dir, tokens).map(|at| (h, at))).min_by_key(|(_, at)| *at) {
+        if let Some((h, _)) = known.iter().filter_map(|(h, dir, tokens)| says(h, dir, tokens).map(|at| (h, at))).min_by_key(|(_, at)| *at) {
             out.entry(h.name.clone()).or_insert_with(|| Touched { names: vec![h.name.clone(), h.key.clone()], example: path.to_string() });
         }
     }
@@ -639,4 +642,29 @@ pub fn cmd_judge(args: &[String]) -> R {
         }
     }
     Ok(if no > 0 { ExitCode::from(1) } else if open_ > 0 { ExitCode::from(4) } else { ExitCode::SUCCESS })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heroes::Hero;
+
+    #[test]
+    fn a_hero_out_of_matches_for_now_is_named_when_the_model_folder_is_nobody_elses() {
+        let hero = |key: &str, name: &str, model: &str, playable| Hero { key: key.into(), name: name.into(), model: model.into(), playable, id: 1, weapon: String::new(), melee: String::new(), abilities: vec![] };
+        let heroes = Heroes {
+            list: vec![
+                hero("hero_lash", "Lash", "models/heroes_wip/lash/lash.vmdl", true),
+                hero("hero_baba", "Baba", "models/heroes_wip/baba/baba.vmdl", false),
+                hero("hero_rutger", "Rutger", "models/heroes_wip/gen_man/gen_man.vmdl", false),
+                hero("hero_opera", "Opera", "models/heroes_wip/gen_man/gen_man.vmdl", false),
+            ],
+        };
+        let named = |p: &str| touched(&heroes, &[p]).into_iter().map(|t| t.names[0].clone()).collect::<Vec<_>>();
+        assert_eq!(named("sounds/weapons/baba/fire_01.vsnd_c"), ["Baba"]);
+        assert_eq!(named("models/heroes_wip/baba/baba.vmdl_c"), ["Baba"]);
+        assert_eq!(named("particles/abilities/lash/ghost_trail.vpcf_c"), ["Lash"]);
+        // a stand-in body several share is no one's, and a word outside the heroes' own folders is chance
+        assert!(named("models/heroes_wip/gen_man/gen_man.vmdl_c").is_empty() && named("materials/props/baba/cloth.vmat_c").is_empty());
+    }
 }

@@ -222,7 +222,7 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M082" if message.contains("x the luminous output") => one("times_valves_light", before(message, "x the luminous output"), f.light_output_ratio, "fair_play.light_output_ratio"),
         "M082" if message.contains(": range ") => one("times_valves_range", times(after(message, ": range "), valves), f.light_range_ratio, "fair_play.light_range_ratio"),
         "M130" => one("wide_share", lint::mesh::rules::wide_measure(message), f.hitbox_warn_share, "fair_play.hitbox_warn_share"),
-        "M140" => measures(code, message, p).unwrap_or_default(),
+        "M140" => one("worst_units", lint::mesh::rules::envelope_measures(message).map(|(worst, _)| worst), f.hitbox_taste_units, "fair_play.hitbox_taste_units"),
         _ => Vec::new(),
     }
 }
@@ -464,6 +464,9 @@ mod tests {
             assert!(Policy::default().entries().iter().any(|(k, _, _)| k == m[0].key), "{:?}", m[0]);
         }
         assert!(measured("M063", "Lash.Flog: event removed", &Policy::default()).is_empty() && measured("M062", "hitbox 'x' is gone", &Policy::default()).is_empty());
+        // past the taste line with nobody's reason for it: the line it crossed, and not the one an allowance would have
+        let r = judge(&[m140(11.27, 1.2)], &[], Depth::Deep, MODELS, &Policy::default());
+        assert_eq!(r.violations[0].measures.iter().map(|m| (m.value, m.limit, m.key)).collect::<Vec<_>>(), vec![(11.27, 10.0, "fair_play.hitbox_taste_units")]);
         let r = judge(&[f("M124", MODEL, "front view: our in-game silhouette is 93.1% of Valve's (1 vs 2 px at 6 mm, 1 px lost)")], &[], Depth::Deep, MODELS, &Policy::default());
         assert_eq!(r.violations[0].measures[0].says(), format!("silhouette_share_of_valves 0.931, limit {}", crate::json::num(Policy::default().fair_play.silhouette_min)));
     }
