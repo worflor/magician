@@ -193,6 +193,13 @@ class HeldButtons(Focus):
         self.assertFalse(C.HELD)
         with self.assertRaises(ValueError):
             C.press("mouse9", False)
+        with self.assertRaises(ValueError):
+            C.mouse("mouse9", 0)
+
+    def test_the_side_buttons_are_buttons_of_their_own(self):
+        C.mouse("mouse4", 0)
+        C.press("mouse5", False)
+        self.assertEqual(self.d.sent, [("button4", False), ("button4", True), ("button5", False)])
 
 
 class Clean(unittest.TestCase):

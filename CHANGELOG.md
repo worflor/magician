@@ -25,6 +25,8 @@ particles, sounds, animation and text.
 - `check` repeats what `headless check` found for the same bytes on the same build, counts the fair-play findings a mod's own
   `magician.allow` accepts, and sends a zip or a pak to `judge` or `init`. `lint` says when an accepted finding is an error
   that `check` and `grade` still count.
+- In-game scenarios can press all five mouse buttons (`@key mouse4`, `@down mouse5`): melee sits on a side button for some
+  players. A button that doesn't exist is an error; it used to press the right one.
 - `patchday` no longer says that a mod which isn't installed is proven.
 - `init`: two versions of a download (`skin_1.0.5.zip`, `skin_1.0.6.zip`) get two folders, and an init that is refused leaves
   nothing behind.

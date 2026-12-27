@@ -19,7 +19,7 @@ Scenario lines: a console command, or a directive:
     @burst <name> <frames> <fps> [full]   (full: full resolution, for judging detail)
     @key <name> [hold_s]       press a game key outside the console (w, space, q, e, r, f, mouse1, ...; `console`
                                is the console key, so a scenario can open the console without knowing its bind)
-    @down <key[+key]>          game keys (mouse1, mouse2 too) down and left down (release with @up): motion or a held
+    @down <key[+key]>          game keys (mouse1 to mouse5 too) down and left down (release with @up): motion or a held
                                trigger for a screen recording
     @up <key[+key]>
     @hold, @mouse, @wheel, @entity, @turntable, @orbit: see ingame/README.md
@@ -96,7 +96,7 @@ class FocusLost(RuntimeError):
 _FRONT = {"hwnd": 0}
 
 
-BUTTONS = {"mouse1": 1, "mouse2": 2}
+BUTTONS = {"mouse1": 1, "mouse2": 2, "mouse3": 3, "mouse4": 4, "mouse5": 5}   # left, right, middle, back, forward (gameos.py)
 
 
 def press(name, up):
@@ -119,7 +119,9 @@ def tap(name, hold=0.03):
 
 
 def mouse(button, hold=0.05):
-    n = BUTTONS.get(button, 2)
+    if button not in BUTTONS:
+        raise ValueError(f"no mouse button named {button!r}")
+    n = BUTTONS[button]
     D().button(n, False)
     time.sleep(hold)
     D().button(n, True)
