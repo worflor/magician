@@ -63,6 +63,10 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);line-
 .aim::before{content:"";position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;box-shadow:0 0 0 1.5px var(--game),inset 0 0 0 1.5px rgb(0 0 0/.6)}
 .aim::after{content:"";position:absolute;width:4px;height:4px;margin:-2px;border-radius:50%;background:var(--ink)}
 .hit[hidden],#up[hidden],.aim[hidden]{display:none}
+.hit button,#up{touch-action:manipulation}
+/* under a finger that rested on a drawing, which is now its to play with */
+.ring{position:fixed;z-index:5;width:3.5rem;height:3.5rem;margin:-1.75rem 0 0 -1.75rem;border-radius:50%;box-shadow:0 0 0 2px var(--game);pointer-events:none;animation:ring .2s ease-out both}
+@keyframes ring{from{opacity:0;transform:scale(1.35)}}
 .hero::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.78) 24%,transparent 62%),linear-gradient(to right,rgb(10 10 10/.62),transparent 58%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}
 @media(max-width:44rem){.hero::after{background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.86) 38%,rgb(10 10 10/.62) 56%,transparent 76%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}}
 .hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;transition:opacity .8s;background:radial-gradient(75rem 44rem at 0 82%,rgb(10 10 10/.8),rgb(10 10 10/.55) 45%,transparent 75%)}
@@ -94,6 +98,7 @@ figcaption{margin-top:.8rem}
 .stage{position:relative;background:#000;border:1px solid var(--line);border-radius:10px;overflow:clip}
 .stage canvas{width:100%;height:clamp(22rem,64vw,35rem);cursor:grab;touch-action:pan-y}
 .stage canvas:active{cursor:grabbing}
+.stage canvas:focus-visible{outline-offset:-3px}
 .stage .still{width:100%;height:clamp(22rem,64vw,35rem);object-fit:contain}
 .tip{position:absolute;left:0;top:0;pointer-events:none;font:500 .82rem/1.3 var(--mono);background:rgb(0 0 0/.8);padding:.2rem .45rem;border-radius:4px;opacity:0;white-space:nowrap}
 .count{position:absolute;left:1rem;top:.85rem;right:1rem;margin:0;font-size:.95rem;line-height:1.4;color:var(--ink);pointer-events:none;font-variant-numeric:tabular-nums;max-width:25em;min-height:2.8em}
@@ -161,13 +166,13 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 @media(max-width:36rem){.ask .bar{gap:.35rem}.ask .bar button{padding:.5rem .46rem;font-size:.84rem;min-height:2.75rem}.slips{gap:.4rem}.slips li{height:6.2rem}.slip b{font-size:.8rem;left:.5rem;right:.35rem;bottom:.45rem}.slip em{font-size:.7rem;left:.4rem;top:.4rem;padding:.32rem .38rem}.slip code{font-size:.62rem;left:.5rem;top:1.75rem}.slip code span+span{display:none}.tally{font-size:.95rem;min-height:4.35em}}
 /* the event ends */
 /* two pictures, one line between them */
-.wipe{position:relative;overflow:clip;border-radius:10px;background:#000;--x:50%}
+.wipe{position:relative;overflow:clip;border-radius:10px;background:#000;--x:50%;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .wipe>picture{display:block}
 .wipe>picture:nth-child(2){position:absolute;inset:0;clip-path:inset(0 0 0 var(--x))}
 .wipe img{width:100%;height:auto}
 .wipe::before{content:"";position:absolute;z-index:1;top:0;bottom:0;left:calc(var(--x) - 1px);width:2px;background:#fff;pointer-events:none}
 .wipe::after{content:"";position:absolute;z-index:1;left:var(--x);top:50%;width:2.5rem;height:2.5rem;translate:-50% -50%;border-radius:50%;pointer-events:none;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230a0a0a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7l-5 5 5 5M15 7l5 5-5 5'/%3E%3C/svg%3E") center/1.3rem no-repeat}
-.wipe input{position:absolute;inset:0;height:100%;opacity:0;cursor:ew-resize;touch-action:pan-y;z-index:2}
+.wipe input{position:absolute;inset:0;height:100%;opacity:0;pointer-events:none;z-index:2}
 .wipe:has(input:focus-visible){outline:2px solid var(--game);outline-offset:3px}
 .wipe b{position:absolute;z-index:1;bottom:.7rem;font-size:.85rem;font-weight:560;background:rgb(0 0 0/.72);padding:.2rem .55rem;border-radius:4px;pointer-events:none}
 .wipe b:nth-of-type(1){left:.7rem}.wipe b:nth-of-type(2){right:.7rem}
@@ -198,6 +203,7 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 /* the bytes */
 .bytes{font:500 clamp(.72rem,.45rem + 1.12vw,1.02rem)/1 var(--mono);display:grid;grid-template-columns:repeat(16,1fr);max-width:46rem;user-select:none;-webkit-user-select:none;cursor:crosshair;color:var(--dim);touch-action:manipulation}
 .bytes span{padding:.55em 0;text-align:center;border-radius:3px}
+.bytes span:focus-visible{outline-offset:-2px}
 .bytes span:hover{background:rgb(245 245 245/.14);color:var(--ink)}
 .bytes .word{color:var(--ink)}
 .bytes .hit{background:var(--mod);color:#0a0a0a;font-weight:700}
@@ -632,9 +638,24 @@ const program = (gl, vs, fs) => {
 const norm = v => { const l = Math.hypot(...v); return v.map(x => x / l); };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-// eye, target, field of view (down the screen), aspect, and where on the screen the target sits -> a column-major matrix, z up
+// Quaternions [x, y, z, w] for the way an eye faces: x ahead, y left, z up.
+const turned = (yaw, pitch, roll = 0) => {
+  const a = Math.cos(yaw / 2), b = Math.sin(yaw / 2), c = Math.cos(-pitch / 2), d = Math.sin(-pitch / 2), e = Math.cos(roll / 2), f = Math.sin(roll / 2);
+  return [a * c * f - b * d * e, a * d * e + b * c * f, b * c * e - a * d * f, a * c * e + b * d * f];
+};
+const spun = (q, v) => { const t = cross(q, v).map((x, i) => x + q[3] * v[i]), u = cross(q, t); return v.map((x, i) => x + 2 * u[i]); };
+const after = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];  // turn b, then turn a
+const turning = v => { const l = Math.hypot(...v), k = l > 1e-6 ? Math.sin(l / 2) / l : .5; return [v[0] * k, v[1] * k, v[2] * k, Math.cos(l / 2)]; };  // by a rotation vector
+const slerp = (a, b, t, settled) => {  // along the short way, unless which way has been settled already
+  let d = a.reduce((s, x, i) => s + x * b[i], 0);
+  const sign = d < 0 && !settled ? -1 : 1; d *= sign;
+  const o = Math.acos(clamp(d, -1, 1)), near = d > .9995, p = near ? 1 - t : Math.sin((1 - t) * o) / Math.sin(o), k = sign * (near ? t : Math.sin(t * o) / Math.sin(o));
+  const q = a.map((x, i) => p * x + k * b[i]), l = Math.hypot(...q);
+  return q.map(x => x / l);
+};
+// eye, a target or a facing, field of view (down the screen), aspect, and where on the screen the middle sits -> a column-major matrix, z up
 const lens = (eye, at, fov, aspect, sx = 0, sy = 0) => {
-  const f = norm(at.map((x, i) => x - eye[i])), r = norm(cross(f, [0, 0, 1])), u = cross(r, f), k = 1 / Math.tan(fov / 2), n = 4, z = 4000;
+  const q = at.length === 4, f = q ? spun(at, [1, 0, 0]) : norm(at.map((x, i) => x - eye[i])), r = q ? spun(at, [0, -1, 0]) : norm(cross(f, [0, 0, 1])), u = cross(r, f), k = 1 / Math.tan(fov / 2), n = 4, z = 4000;
   const V = [[...r, -dot(r, eye)], [...u, -dot(u, eye)], [-f[0], -f[1], -f[2], dot(f, eye)]], A = (n + z) / (n - z), B = 2 * n * z / (n - z), m = new Float32Array(16);
   for (let c = 0; c < 4; c++) {
     const w = -V[2][c];
@@ -657,6 +678,137 @@ const onscreen = (el, frame) => {
   return wake;
 };
 
+// ---- hands on a drawing. A finger may mean to play with it or to scroll past it, and one judge tells the two apart. It
+// listens to touch events because only a touchmove that is cancelled keeps the page still, and iOS listens to none after
+// the scroll has begun: the choice falls on the first move past the slop. A pen plays at once. Mice are left alone.
+// `on` hears start(p), move(p), end(p, tap, heldFor) and drop(id); deep() says any slow stroke is play; pinch(d) takes
+// two fingers, spread(mid) or close().
+const HANDS = { slop: 8, rest: 140, coyote: 1000, gliding: 250, wobble: 12, flick: .5 /* px a ms */, palm: 500, spread: 1.35, close: .74, twice: 350, apart: 32 };
+let scrolled = -1e9;
+addEventListener('scroll', () => { scrolled = performance.now(); }, { passive: true });
+const judge = (el, on) => {
+  let f = null, pen = null, two = null, penAt = -1e9, ended = -1e9, out = false;  // out: this gesture isn't ours any more
+  const at = (e, id, isPen) => ({ id, x: e.clientX, y: e.clientY, t: performance.now(), pen: isPen, pressure: e.pressure ?? (e.force || .5), tiltX: e.tiltX || 0, tiltY: e.tiltY || 0 });
+  const far = (h, p) => h.far = Math.max(h.far, Math.hypot(p.x - h.p.x, p.y - h.p.y));
+  const flick = (h, p) => { const dx = Math.abs(p.x - h.p.x), dy = Math.abs(p.y - h.p.y); return dy > dx * 1.5 && Math.hypot(dx, dy) / Math.max(8, p.t - h.still) > HANDS.flick; };
+  const hand = p => ({ id: p.id, p, pts: [p], far: 0, still: p.t, coyote: p.t - ended < HANDS.coyote, play: false, scroll: false });
+  let ring = null;
+  const bare = () => { ring?.remove(); ring = null; };
+  const take = (h, rested) => {  // it's ours: the stroke starts where the finger landed
+    h.play = true; clearTimeout(h.timer);
+    if (rested && !still.matches) {
+      ring = document.body.appendChild(document.createElement('i')); ring.className = 'ring'; ring.style.cssText = `left:${h.p.x}px;top:${h.p.y}px`;
+      if (navigator.userActivation?.hasBeenActive ?? true) navigator.vibrate?.(8);
+    }
+    on.start(h.p);
+    for (const p of h.pts.slice(1)) on.move(p);
+  };
+  const finish = (h, p) => {
+    clearTimeout(h.timer); bare();
+    if (h.dead || h.glide) return;
+    const tap = h.far <= HANDS.wobble && scrolled < h.p.t;
+    if (!h.play) { if (!tap) return; on.start(h.p); }
+    ended = performance.now(); on.end(p, tap, ended - h.p.t);
+  };
+  const drop = h => { if (!h) return; clearTimeout(h.timer); bare(); if (h.play) on.drop(h.id); h.play = false; h.scroll = h.dead = true; };
+  const release = () => { drop(f); drop(pen); f = pen = two = null; };
+
+  const fingers = e => [...e.targetTouches].filter(t => t.touchType !== 'stylus');
+  const gap = ([a, b]) => ({ d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+  el.addEventListener('touchstart', e => {
+    const now = performance.now();
+    if (pen || now - penAt < HANDS.palm) return;  // the pen's own touch, or the palm under it
+    const all = fingers(e);
+    if (all.length > 1) {
+      drop(f); f = null; out = true;
+      two = all.length === 2 && on.pinch ? { from: gap(all), mode: '', done: false } : null;
+      return;
+    }
+    const t = all[0];
+    if (!t || all.length !== e.targetTouches.length) return;
+    out = false;
+    const h = f = hand(at(t, t.identifier, false));
+    h.glide = now - scrolled < HANDS.gliding;  // it's there to stop the page
+    if (!h.glide) h.timer = setTimeout(() => { if (f === h && !h.play && !h.scroll && h.far < HANDS.slop) take(h, true); }, HANDS.rest);
+  }, { passive: true });
+  el.addEventListener('touchmove', e => {
+    const now = performance.now(), stop = () => { if (e.cancelable) e.preventDefault(); };
+    if (pen) { if (!pen.scroll && (pen.decided || pen.coyote)) stop(); return; }  // under the slop nothing is said either way
+    if (now - penAt < HANDS.palm) return stop();
+    if (two) {
+      const all = fingers(e);
+      if (all.length !== 2) return;
+      const g = gap(all), wider = Math.abs(g.d - two.from.d), along = Math.hypot(g.x - two.from.x, g.y - two.from.y);
+      if (!two.mode && (wider || along)) two.mode = wider > along ? 'pinch' : 'scroll';  // said on the first move: a later one is too late
+      if (two.mode !== 'pinch') return;
+      stop();
+      const k = g.d / Math.max(1, two.from.d);
+      if (!two.done && (k > HANDS.spread || k < HANDS.close)) { two.done = true; k > 1 ? on.pinch.spread({ x: two.from.x, y: two.from.y }) : on.pinch.close(); }
+      return;
+    }
+    const t = [...e.changedTouches].find(t => t.identifier === f?.id);
+    if (!t || f.glide) return;
+    const p = at(t, t.identifier, false), h = f, d = far(h, p);
+    if (h.scroll) return;
+    if (!h.play) {
+      h.pts.push(p);
+      if (d < HANDS.slop) { if (Math.hypot(p.x - h.p.x, p.y - h.p.y) < 3) h.still = now; return; }
+      const sideways = Math.abs(p.x - h.p.x) > Math.abs(p.y - h.p.y);
+      const ours = e.cancelable && (h.coyote || on.deep?.() ? !flick(h, p) : h.still - h.p.t >= HANDS.rest || sideways);
+      if (!ours) { h.scroll = true; clearTimeout(h.timer); return; }
+      take(h, false); return stop();
+    }
+    if (!e.cancelable) return drop(h);  // the page is already on its way
+    stop(); bare(); on.move(p);
+  }, { passive: false });
+  const lifted = (e, cancelled) => {
+    if (two && !fingers(e).length) two = null;
+    const t = [...e.changedTouches].find(t => t.identifier === f?.id);
+    if (!t || out) return;
+    cancelled ? drop(f) : finish(f, at(t, t.identifier, false));
+    f = null;
+  };
+  el.addEventListener('touchend', e => lifted(e, false), { passive: true });
+  el.addEventListener('touchcancel', e => lifted(e, true), { passive: true });
+
+  // the pen, by its pointer: tip or eraser, whatever button is held
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'pen' || pen || e.button === 1 || !(e.buttons & 33)) return;
+    drop(f); f = null; out = true;
+    pen = hand(at(e, e.pointerId, true)); pen.play = true;
+    try { el.setPointerCapture(e.pointerId); } catch {}
+    on.start(pen.p);
+  });
+  el.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'pen' || e.pointerId !== pen?.id || pen.scroll) return;
+    const p = at(e, e.pointerId, true), h = pen;
+    far(h, p);
+    if (h.decided) return on.move(p);
+    h.pts.push(p);
+    if (h.far < HANDS.slop) return;
+    h.decided = true;
+    if (!h.coyote && flick(h, p)) return drop(h);
+    for (const q of h.pts.slice(1)) on.move(q);
+  });
+  const up = e => {
+    if (e.pointerType !== 'pen') return;
+    penAt = performance.now();
+    if (e.pointerId !== pen?.id) return;
+    if (!pen.scroll) { const tap = pen.far <= HANDS.wobble; ended = penAt; on.end(at(e, e.pointerId, true), tap, penAt - pen.p.t); }
+    pen = null;
+  };
+  el.addEventListener('pointerup', up);
+  const lost = e => { if (e.pointerType === 'pen' && e.pointerId === pen?.id) { penAt = performance.now(); drop(pen); pen = null; } };
+  el.addEventListener('pointercancel', lost);
+  el.addEventListener('lostpointercapture', lost);
+  el.addEventListener('contextmenu', e => { if (pen || f?.play) e.preventDefault(); });
+  el.addEventListener('mousedown', e => { if (e.detail > 1) e.preventDefault(); });  // twice is for going there, not for selecting words
+  addEventListener('blur', release);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
+  new IntersectionObserver(([e]) => { if (!e.isIntersecting) release(); }).observe(el);
+  return { release };
+};
+
 // ---- the city: data/city.avif is a height a pixel, one for each ray dropped on the map. It is a thing you can touch:
 // buildings lean from a hand that passes, a click casts a ray into the real heights, and what it strikes sends a wave
 // down the streets. The wave is worked out on the same grid, and hardly crosses a step in height: the map shapes it.
@@ -670,11 +822,12 @@ const city = async () => {
   const small = Math.min(innerWidth, innerHeight) < 700, top = $('#top');
 
   // T: the heights. W: the wave (how high, how fast, how bright). B: how far each spot is pushed over, and how fast.
-  const common = `uniform sampler2D T,W,B;uniform mat4 M;uniform float scan,low;uniform vec3 spot;uniform int S,g;
+  const common = `uniform sampler2D T,W,B;uniform mat4 M;uniform float scan,low;uniform vec3 spot,eye;uniform int S,g;
     const vec2 MID=vec2(250.,292.);
     float up(ivec2 c){return texelFetch(T,c,0).r;}
     vec3 at(ivec2 c,float v){return vec3(float(c.x)-256.,288.-float(c.y),(v*2500.-400.)/40.);}
-    vec3 moved(ivec2 c,vec3 w,vec4 s){vec2 b=texelFetch(B,c/g,0).xy;float k=clamp((w.z-1.)/26.,0.,1.7);w.xy+=vec2(b.x,-b.y)*k;w.z+=s.x-dot(b,b)*k*.035;return w;}
+    vec3 moved(ivec2 c,vec3 w,vec4 s){vec2 b=texelFetch(B,c/g,0).xy;float k=clamp((w.z-1.)/26.,0.,1.7),m=mix(1.,smoothstep(8.,30.,distance(w.xy,eye.xy)),low);w.xy+=vec2(b.x,-b.y)*k*m;w.z+=(s.x-dot(b,b)*k*.035)*m;return w;}  // the ground under the eye lies still
+    float close(float w){return mix(1.,smoothstep(3.,14.,w),low);}
     float edge(vec2 c){vec2 d=abs(c-MID)/vec2(246.,296.);return 1.-smoothstep(.62,1.,pow(pow(d.x,3.)+pow(d.y,3.),1./3.));}
     float haze(float w){return mix(1.,exp(-w*.0075),low);}
     float lit(vec2 c){return spot.z*exp(-dot(c-spot.xy,c-spot.xy)/420.);}`;
@@ -698,7 +851,7 @@ const city = async () => {
       vec4 q=texelFetch(W,i/g,0);vec3 w=moved(i,at(i,v),q);
       gl_Position=M*vec4(w+vec3(0.,0.,.25),1.);float h=clamp(w.z/50.,0.,1.),s=lit(c)+exp(-(scan-c.y)*.12)*.8+min(q.z,1.4)*.9+(S>1?.45:.85)*(smoothstep(.06,1.,q.x)+.65*smoothstep(-.06,-1.,q.x)),cold=smoothstep(-.05,-.8,q.x);
       gl_PointSize=clamp(px*float(S)*(1.+.7*min(s,1.6))/gl_Position.w,1.,most);
-      a=vec4(mix(mix(vec3(.42,.72,.80),vec3(1.),h*.8+.3*min(s,1.)),vec3(1.,.34,.34),cold*.85),e*min(1.,.15+.42*h+.75*s)*haze(gl_Position.w)*(1.+.7*low));}`,
+      a=vec4(mix(mix(vec3(.42,.72,.80),vec3(1.),h*.8+.3*min(s,1.)),vec3(1.,.34,.34),cold*.85),e*min(1.,.15+.42*h+.75*s)*haze(gl_Position.w)*close(gl_Position.w)*(1.+.7*low));}`,
   `in vec4 a;out vec4 o;void main(){o=a;}`);
   const rain = program(gl, common + `uniform int from;out float a;
     void main(){int k=gl_VertexID/2;ivec2 i;float b;
@@ -706,7 +859,7 @@ const city = async () => {
       else{i=ivec2((k%256)*2,from-k/256);b=.42;}
       i=clamp(i,ivec2(0),ivec2(511,575));if(S>1)i=i/S*S;
       float v=up(i);vec3 w=moved(i,at(i,v),texelFetch(W,i/g,0));bool top=(gl_VertexID&1)==0;if(top)w.z=52.5;
-      a=v<.02?0.:b*edge(vec2(i))*(top?.12:1.);gl_Position=M*vec4(w,1.);a*=haze(gl_Position.w);}`,
+      a=v<.02?0.:b*edge(vec2(i))*(top?.12:1.);gl_Position=M*vec4(w,1.);a*=haze(gl_Position.w)*close(gl_Position.w);}`,
   `in float a;out vec4 o;void main(){o=vec4(vec3(.1,.95,1.)*a,1.);}`);
   const beam = program(gl, `uniform mat4 M;uniform vec3 from,to;uniform vec4 t;out vec2 f;
     void main(){f=vec2(gl_VertexID>>1,(gl_VertexID&1)*2-1);vec4 a=M*vec4(mix(from,to,t.x),1.),b=M*vec4(mix(from,to,t.y),1.),p=f.x<.5?a:b;
@@ -830,10 +983,11 @@ const city = async () => {
   const h1 = $('h1'), card = $('#hit'), said = $('span', card), away = $('button', card), up = $('#up'), aim = $('#aim');
   let begun = 0, before = 0, slow = 0, tired = false, sharp = small ? 2 : 1.5, frames = 0, cost = [];
   let near = [250, 300, 0], turn = 0, eye = null, over = null, rest = 1, touched = performance.now(), played = false, nudge = 1.2;
-  let apart = 0, tug = 0, hits = [], keys = new Set(), cross = [0, 0], keyed = false;
-  let down = 0, low = 0, feet = null, view = null, stand = null, pace = 0, wide = true;  // down: where it's headed, low: how far it has got
+  let apart = 0, tug = 0, hits = [], keys = new Set(), cross = [0, 0], keyed = false, tapped = null;
+  let down = 0, low = 0, feet = null, wide = true;  // down: where it's headed, low: how far it has got
+  let trip = null, cam = { p: null, v: [0, 0, 0], q: null, aimed: null, spin: [0, 0, 0], lv: 0 };  // the way from there to here, and how the eye moves now
   const hands = new Map();
-  const mix = (a, b, t) => a + (b - a) * t, smooth = t => t * t * (3 - 2 * t), blend = (a, b, t) => a.map((x, i) => mix(x, b[i], t));
+  const mix = (a, b, t) => a + (b - a) * t, smooth = t => t * t * (3 - 2 * t);
   const calmly = () => still.matches || tired;
 
   const ndc = (x, y) => { const b = cv.getBoundingClientRect(); return [(x - b.left) / b.width * 2 - 1, 1 - (y - b.top) / b.height * 2]; };
@@ -887,41 +1041,91 @@ const city = async () => {
     if (!best) return;
     let yaw = 0;
     for (let a = 0; a < 6.28; a += .1) { const d = open(best.x, best.y, best.z + EYE, a) + (Math.cos(a) * -best.x + Math.sin(a) * -best.y) * .12; if (d > far) { far = d; yaw = a; } }
-    const from = low > .5 && feet ? { p: eye.eye.slice(), f: eye.f.slice() } : null;
-    feet = { x: best.x, y: best.y, z: clear(best.x, best.y, yaw), yaw, pitch: wide ? -.13 : -.22, spin: 0, from, t: from ? 0 : 1 };
-    down = 1; pace = 0; played = true; card.hidden = true; up.hidden = false; touched = performance.now();
-    if (calmly()) low = 1;
+    const hop = down && low > .5;
+    feet = { x: best.x, y: best.y, z: 0, vz: 0, yaw, pitch: wide ? -.13 : -.22, spin: 0, pace: 0, push: 0, bank: 0, way: 0, ahead: 44, owed: 0, was: null };
+    feet.z = need(best.x, best.y, yaw); feet.was = [feet.x, feet.y, feet.z, feet.yaw, feet.bank];
+    down = 1; played = true; card.hidden = true; up.hidden = false; touched = performance.now();
+    depart(hop ? 1.5 : 2.3, hop);
     if (document.activeElement === away) cv.focus({ preventScroll: true });
     wake();
   };
-  const EYE = 13, clear = (x, y, a) => {  // how high is high enough here, for whatever is near and next
-    let z = Math.max(-10, height(x, y)) + EYE;
-    for (let s = -3; s <= 15; s += 1.5) for (const o of [-3, 0, 3]) z = Math.max(z, height(x + Math.cos(a) * s - Math.sin(a) * o, y + Math.sin(a) * s + Math.cos(a) * o) + 4);
+  // The eye flies over a smoothed copy of the heights: the highest of what's near, then blurred, so that no edge of a
+  // cell or a roof is felt as a step. The highest reaches further than the blur, so it is never under what's drawn.
+  const EYE = 13;
+  let air = null;
+  const smoothed = () => {
+    if (air) return air;
+    const base = H.map(h => Math.max(-10, h));
+    // across then down: the highest within three cells, or a tent two wide
+    const along = (a, rows) => {
+      const out = new Float32Array(a.length), N = a.length, w = COLS;
+      for (let i = 0; i < N; i++) {
+        const c = i % w, from = c < 3 ? -c : -3, to = c > w - 4 ? w - 1 - c : 3;
+        if (rows) { let v = a[i + from]; for (let k = from + 1; k <= to; k++) if (a[i + k] > v) v = a[i + k]; out[i] = v; }
+        else { const l = c > 0 ? i - 1 : i, r = c < w - 1 ? i + 1 : i; out[i] = (a[c > 1 ? i - 2 : i - c] + 2 * a[l] + 3 * a[i] + 2 * a[r] + a[c < w - 2 ? i + 2 : i - c + w - 1]) / 9; }
+      }
+      for (let i = 0; i < N; i++) {
+        if (rows) { let v = out[i]; for (let k = -3; k <= 3; k++) { const j = i + k * w; if (j >= 0 && j < N && out[j] > v) v = out[j]; } a[i] = v; }
+        else { const u = i >= w ? i - w : i, d = i < N - w ? i + w : i; a[i] = (out[i >= 2 * w ? i - 2 * w : u] + 2 * out[u] + 3 * out[i] + 2 * out[d] + out[i < N - 2 * w ? i + 2 * w : d]) / 9; }
+      }
+      return a;
+    };
+    return air = { ground: along(base.slice(), false), roof: along(along(base, true), false) };
+  };
+  setTimeout(smoothed, 3600);  // once the city has drawn itself in, or sooner if somebody goes down first
+  const sample = (a, x, y) => {
+    const c = clamp(x + 256, 0, COLS - 1.001), r = clamp(288 - y, 0, ROWS - 1.001), i = c | 0, j = r | 0, u = c - i, v = r - j, k = j * COLS + i;
+    return (a[k] * (1 - u) + a[k + 1] * u) * (1 - v) + (a[k + COLS] * (1 - u) + a[k + COLS + 1] * u) * v;
+  };
+  const need = (x, y, a) => {  // how high is high enough here, for whatever is near and next
+    const { ground, roof } = smoothed();
+    let z = sample(ground, x, y) + EYE;
+    for (let s = 0; s <= 15; s += 5) z = Math.max(z, sample(roof, x + Math.cos(a) * s, y + Math.sin(a) * s) + 4);
     return z;
   };
+  // never under this, and it is felt before it is reached
+  const floored = p => { const f = sample(smoothed().roof, p[0], p[1]) + 1.5; return [p[0], p[1], (p[2] + f + Math.hypot(p[2] - f, 2)) / 2]; };
   const open = (x, y, z, a) => { let s = 1; for (; s < 170; s += 1) { const h = height(x + Math.cos(a) * s, y + Math.sin(a) * s); if (h === HOLE || h > z - .8) break; } return s; };
-  const back = () => { if (!down) return; down = 0; up.hidden = true; card.hidden = true; touched = performance.now(); if (calmly()) low = 0; if (document.activeElement === up) cv.focus({ preventScroll: true }); wake(); };
+  // a change of place starts from where the eye is and how it is moving, whatever it was doing
+  const depart = (dur, hop) => { trip = calmly() || !cam.p ? null : { t: 0, dur, hop, p: cam.p, v: cam.v, q: cam.aimed, spin: cam.spin, low, lv: cam.lv, off: null, lift: 0 }; if (!trip) { low = down; cam.p = null; } };
+  const back = () => { if (!down) return; down = 0; up.hidden = true; card.hidden = true; touched = performance.now(); depart(1.9); if (document.activeElement === up) cv.focus({ preventScroll: true }); wake(); };
 
-  const walk = dt => {
-    const f = feet, turnKey = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0), go = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
-    f.spin += (turnKey * 1.7 - f.spin) * (1 - Math.exp(-dt * (turnKey ? 9 : 3.2)));
-    f.yaw += f.spin * dt;
-    const held = [...hands.values()].some(h => h.down);
+  const TICK = 1 / 240;
+  const step = () => {
+    const f = feet, turnKey = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0), go = keys.has('Shift') ? 0 : (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
+    const held = [...hands.values()].some(h => h.down), ease = rate => 1 - Math.exp(-TICK * rate);
+    f.was = [f.x, f.y, f.z, f.yaw, f.bank];
+    // a flick glides on; a hand that's still there does the turning itself
+    if (!held) { f.spin += (turnKey * 1.7 - f.spin) * ease(turnKey ? 9 : 3.2); f.yaw += f.spin * TICK; }
     // by itself it drifts, and turns from walls towards the longer view
     let want = calmly() ? 0 : go ? go * 30 : held ? 4 : 11 * rest;
-    const dir = want < 0 ? Math.PI : 0, look = a => open(f.x, f.y, f.z, f.yaw + dir + a), ahead = Math.min(look(0), look(.12) + 3, look(-.12) + 3);
-    if (ahead < 44 && want && !held && !go && !turnKey) {
-      const l = look(.5) + look(.9) + look(1.4), r = look(-.5) + look(-.9) + look(-1.4);
-      f.way = f.way && Math.abs(l - r) < 30 ? f.way : l > r ? 1 : -1; f.spin += (f.way * mix(1., .2, clamp(ahead / 44, 0, 1)) - f.spin) * (1 - Math.exp(-dt * 2.2));
+    const a = f.yaw + (want < 0 ? Math.PI : 0), cos = Math.cos(a), sin = Math.sin(a);
+    const look = turn => open(f.x, f.y, f.z, a + turn), edge = Math.min(cos > 0 ? (220 - f.x) / cos : cos < 0 ? (-225 - f.x) / cos : 999, sin > 0 ? (270 - f.y) / sin : sin < 0 ? (-270 - f.y) / sin : 999);
+    f.ahead += (Math.min(look(0), look(.12) + 3, look(-.12) + 3, edge * 4) - f.ahead) * ease(5);
+    if (want && !held && !go && !turnKey) {
+      // it picks a side and keeps to it until the way ahead is well clear
+      if (!f.way && f.ahead < 44) f.way = look(.5) + look(.9) + look(1.4) > look(-.5) + look(-.9) + look(-1.4) ? 1 : -1;
+      else if (f.ahead > 62) f.way = 0;
     } else f.way = 0;
+    if (f.way) f.spin += (f.way * mix(1., .2, clamp(f.ahead / 44, 0, 1)) - f.spin) * ease(2.2);
     // where there's no way round it goes over, and never through
-    const need = clear(f.x, f.y, f.yaw + dir);
-    want *= clamp(1 - (need - f.z - 1) / 5, 0, 1);
-    pace += (want - pace) * (1 - Math.exp(-dt * (want ? 2.5 : 7)));
-    f.x = clamp(f.x + Math.cos(f.yaw) * pace * dt, -225, 220); f.y = clamp(f.y + Math.sin(f.yaw) * pace * dt, -270, 270);
-    f.z += (need - f.z) * (1 - Math.exp(-dt * (need > f.z ? 2.6 : .9)));
-    f.t = Math.min(1, f.t + dt / 1.5);
+    const high = need(f.x, f.y, a);
+    want *= clamp(1 - (high - f.z - 1) / 5, 0, 1) * clamp((f.z - sample(smoothed().roof, f.x + cos * 4, f.y + sin * 4) - 1) / 2, 0, 1) * clamp(edge / 12, 0, 1);
+    // two critically damped springs: they keep their speed, and come to rest without passing
+    const spring = (at, speed, to, w) => speed + (w * w * (to - at) - 2 * w * speed) * TICK;
+    f.push = spring(f.pace, f.push, want, want ? 3 : 7); f.pace += f.push * TICK;
+    f.vz = spring(f.z, f.vz, high, high > f.z ? 3.6 : 1.5); f.z += f.vz * TICK;
+    f.x = clamp(f.x + Math.cos(f.yaw) * f.pace * TICK, -225, 220); f.y = clamp(f.y + Math.sin(f.yaw) * f.pace * TICK, -270, 270);
+    f.bank += (clamp(f.spin * -.035, -.05, .05) - f.bank) * ease(4);
   };
+  // the same path at any frame rate: whole steps, and the eye drawn between the last two
+  const walk = dt => {
+    const f = feet; f.owed += dt;
+    while (f.owed >= TICK) { f.owed -= TICK; step(); }
+    const now = [f.x, f.y, f.z, f.yaw, f.bank];
+    return f.was.map((x, i) => mix(x, now[i], f.owed / TICK));
+  };
+  const turnBy = (yaw, pitch) => { feet.yaw += yaw; feet.was[3] += yaw; feet.pitch = clamp(feet.pitch + pitch, -.5, .7); };
 
   const frame = (t, dt) => {
     if (gl.isContextLost()) return false;
@@ -944,20 +1148,60 @@ const city = async () => {
 
     fit(cv, sharp); const a = cv.width / cv.height; wide = a > 1;
     top.classList.toggle('in', low > .4);
-    if (down !== low) low = calm ? down : down ? Math.min(1, low + dt / 2.3) : Math.max(0, low - dt / 1.9);
-    if (scrollY > cv.clientHeight * .7) { if (down) back(); if (low) low = Math.max(0, low - dt); }
+    if (calm) { trip = null; low = down; }
+    if (scrollY > cv.clientHeight * .7 && down) back();
     // stand south of the city and look north across it, a little to one side; further back the narrower the screen
     const swing = calm ? .3 : .3 + Math.sin(turn * .05) * .22, far = wide ? 470 : 690, lean = scrollY / cv.clientHeight;
     const pitch = (wide ? .66 : .82) + clamp(lean, 0, 1) * .5, at = [-8, wide ? 8 : -6, 0], sx = wide ? .24 : 0, sy = wide ? .12 : .3;
     const sky = [at[0] + Math.sin(swing) * Math.cos(pitch) * far, at[1] - Math.cos(swing) * Math.cos(pitch) * far, Math.sin(pitch) * far];
-    if (low > 0 && feet) {
-      if (low > .6 || !down) walk(low > .98 ? dt : dt * .4);
-      let e = [feet.x, feet.y, feet.z], f = [Math.cos(feet.yaw) * Math.cos(feet.pitch), Math.sin(feet.yaw) * Math.cos(feet.pitch), Math.sin(feet.pitch)];
-      if (feet.from && feet.t < 1) { const q = smooth(feet.t), d = Math.hypot(e[0] - feet.from.p[0], e[1] - feet.from.p[1]); e = blend(feet.from.p, e, q); e[2] += Math.sin(q * Math.PI) * Math.min(60, d * .45); f = norm(blend(feet.from.f, f, q)); }
-      // fall towards the spot first, and level out at the end of it
-      const q = smooth(low), g = q * q * (3 - 2 * q), dive = norm(at.map((x, i) => x - sky[i])), pos = blend(sky, e, 1 - (1 - q) ** 1.7);
-      eye = lens(pos, pos.map((x, i) => x + mix(dive[i], f[i], g)), mix(wide ? .72 : .8, wide ? .98 : 1.15, q), a, mix(sx, wide ? .2 : 0, q), mix(sy, wide ? .16 : .56, q), mix(4, .3, q));
-    } else eye = lens(sky, at, wide ? .72 : .8, a, sx, sy);
+    const high = wide ? .72 : .8, facing = d => turned(Math.atan2(d[1], d[0]), Math.asin(d[2]));
+    // where the eye is headed: the sky, or the walker
+    let goal = sky, face = facing(norm(at.map((x, i) => x - sky[i])));
+    if (down && feet) {
+      const go = trip ? smooth(clamp((trip.t / trip.dur - .6) / .4, 0, 1)) : 1, [x, y, z, yaw, bank] = walk(dt * go);
+      goal = [x, y, z]; face = turned(yaw, feet.pitch, bank);
+    }
+    let pos = goal, q = face, v = low;
+    if (trip) {
+      // eased from how it was: no jump in speed at either end. Downwards it gets over the spot first and then falls.
+      trip.off ||= trip.p.map((x, i) => x - goal[i]);
+      const flat = down && !trip.hop ? 2 : 1, rise = !down && !trip.hop ? 2 : 1;
+      const where = s => {
+        const P = 1 - s * s * s * (10 - s * (15 - 6 * s)), V = s - s * s * s * (6 - s * (8 - 3 * s)), e = 1 - P;
+        return { e, P, bump: 1 - (2 * e - 1) ** 4, p: goal.map((g, i) => g + trip.off[i] * P ** (i < 2 ? flat : rise) + trip.v[i] * trip.dur * V), V };
+      };
+      if (!trip.t) {  // it rises as far as it must to clear all that lies on the way, so the floor never has to catch it
+        let lift = trip.hop ? Math.min(60, Math.hypot(trip.off[0], trip.off[1]) * .45) : 0;
+        for (let i = 1; i < 240; i++) { const w = where(i / 240); lift = Math.max(lift, Math.min(260, (sample(smoothed().roof, w.p[0], w.p[1]) + 5 - w.p[2]) / Math.max(.12, w.bump))); }
+        trip.lift = lift;
+      }
+      trip.t = Math.min(trip.dur, trip.t + dt);
+      const w = where(trip.t / trip.dur), e = w.e;
+      pos = w.p; pos[2] += trip.lift * w.bump;
+      // the short way round is picked as it sets off and kept, and it sets off turning as it was, which dies away
+      if (!trip.sided) { trip.sided = true; if (trip.q.reduce((s, x, i) => s + x * face[i], 0) < 0) trip.q = trip.q.map(x => -x); }
+      q = after(turning(trip.spin.map(x => x * trip.dur * w.V)), slerp(trip.q, face, down && !trip.hop ? smooth(e) : e, true));
+      v = low = clamp(down + (trip.low - down) * w.P + trip.lv * trip.dur * w.V, 0, 1);
+      if (trip.t >= trip.dur) { trip = null; low = down; }
+    } else if (!down) low = v = 0;
+    if (low > 0 || trip) {
+      pos = floored(pos);
+    }
+    const aimed = q;
+    // the facing follows close behind the hand: about a twentieth of a second. It is worked out as if what it follows had
+    // moved evenly through the frame, so that uneven frames don't shake it.
+    if ((low > 0 || trip) && cam.q && !calm) {
+      const lag = .045, k = 1 - Math.exp(-dt / lag);
+      q = dt ? slerp(cam.q, slerp(cam.aimed, aimed, (1 - lag * k / dt) / k), k) : cam.q;
+    }
+    if (dt) { cam.v = cam.p ? pos.map((x, i) => (x - cam.p[i]) / dt) : [0, 0, 0]; cam.lv = cam.p ? (v - (cam.low ?? v)) / dt : 0; }
+    if (dt && cam.aimed) {
+      const d = after(aimed, [-cam.aimed[0], -cam.aimed[1], -cam.aimed[2], cam.aimed[3]]);
+      cam.spin = d.slice(0, 3).map(x => x * (d[3] < 0 ? -2 : 2) / dt);
+    }
+    cam.p = pos; cam.q = q; cam.aimed = aimed; cam.low = v;
+    const s = smooth(low);
+    eye = lens(pos, q, mix(high, wide ? .98 : 1.15, s), a, mix(sx, wide ? .2 : 0, s), mix(sy, wide ? .16 : .56, s));
 
     hands.forEach((h, id) => {
       if (h.at && (h.down || !h.touch)) {
@@ -997,7 +1241,7 @@ const city = async () => {
     gl.clearColor(10 / 255, 10 / 255, 10 / 255, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     bind();
-    const use = q => { gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.M, false, eye.m); gl.uniform1i(q.u.T, 0); gl.uniform1i(q.u.W, 1); gl.uniform1i(q.u.B, 2); gl.uniform1i(q.u.g, sim ? sim.g : 1024); gl.uniform1f(q.u.scan, scan); gl.uniform1f(q.u.low, smooth(low)); gl.uniform3f(q.u.spot, ...near); gl.uniform1i(q.u.S, S); };
+    const use = q => { gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.M, false, eye.m); gl.uniform1i(q.u.T, 0); gl.uniform1i(q.u.W, 1); gl.uniform1i(q.u.B, 2); gl.uniform1i(q.u.g, sim ? sim.g : 1024); gl.uniform1f(q.u.scan, scan); gl.uniform1f(q.u.low, smooth(low)); gl.uniform3f(q.u.spot, ...near); gl.uniform3f(q.u.eye, ...eye.eye); gl.uniform1i(q.u.S, S); };
     gl.disable(gl.BLEND);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
     use(land); gl.uniform1f(land.u.fine, 1.7 * sharp); gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
@@ -1021,11 +1265,13 @@ const city = async () => {
     if (!card.hidden) {
       const p = card.at.at, q = onto(low ? p : [p[0], p[1], card.at.top]), over = card.matches(':hover,:focus-within');
       if (over) card.till = Math.max(card.till, now + 1500);
-      if (now > card.till || (low > 0 && low < 1)) card.hidden = true;
-      else if (q) { const w = cv.clientWidth, h = cv.clientHeight, x = clamp((q[0] + 1) / 2 * w - card.offsetWidth / 2, 10, w - card.offsetWidth - 10), y = clamp((1 - q[1]) / 2 * h - card.offsetHeight - 26, 12, h - card.offsetHeight - 12); card.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; card.style.opacity = clamp((card.till - now) / 500, 0, 1); }
+      if (now > card.till || trip) card.hidden = true;
+      else if (q) {  // inside what can be seen of the city, over the spot, or under it where there's no room over
+        const w = cv.clientWidth, h = cv.clientHeight, seen = cv.getBoundingClientRect().top, first = Math.max(12, 12 - seen), last = Math.max(first, Math.min(h, innerHeight - seen) - card.offsetHeight - 12);
+        const x = clamp((q[0] + 1) / 2 * w - card.offsetWidth / 2, 10, w - card.offsetWidth - 10), py = (1 - q[1]) / 2 * h, above = py - card.offsetHeight - 26, y = clamp(above < first ? py + 36 : above, first, last); card.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; card.style.opacity = clamp((card.till - now) / 500, 0, 1); }
     }
     if (calm) { before = 0; return keys.size > 0 || !card.hidden; }
-    return !(idle && rest === 0 && now - stir > 7000 && down === low && !hits.length);
+    return !(idle && rest === 0 && now - stir > 7000 && !trip && !hits.length);
   };
   const shed = () => {
     if (sharp > 1) sharp = 1;
@@ -1052,43 +1298,100 @@ const city = async () => {
     stir = performance.now();
   };
   const mine = e => !e.target.closest?.('a,button,p,h1');
-  const weigh = e => e.pointerType === 'pen' ? e.buttons ? .4 + 1.5 * e.pressure : .35 : e.pointerType === 'touch' ? .75 + .5 * (e.pressure || .5) : e.buttons ? 1 : .55;
-  const slant = e => e.pointerType === 'pen' ? [(e.tiltX || 0) / 60, (e.tiltY || 0) / 60] : [0, 0];
+  const weigh = e => e.pen || e.pointerType === 'pen' ? e.buttons === 0 ? .35 : .4 + 1.5 * e.pressure : e.pointerType ? e.buttons ? 1 : .55 : .75 + .5 * (e.pressure || .5);
+  const slant = e => e.pen || e.pointerType === 'pen' ? [(e.tiltX || 0) / 60, (e.tiltY || 0) / 60] : [0, 0];
   const nudged = () => { touched = performance.now(); keyed = false; aim.hidden = true; hands.delete('keys'); };
+  // a ray where it was asked for; asked twice in the same spot, go there
+  const tap = (q, x, y, force) => {
+    const now = performance.now(), again = tapped && now - tapped.t < HANDS.twice && Math.hypot(x - tapped.x, y - tapped.y) < HANDS.apart;
+    tapped = again ? null : { t: now, x, y };
+    const h = again && look(q);
+    h ? go(h) : fire(q, force);
+  };
+  const grab = (id, x, y, t, more) => hands.set(id, { at: ndc(x, y), cell: null, last: null, down: true, since: performance.now(), x0: x, y0: y, x, y, t, far: 0, ...more });
+  const drag = (h, x, y, t) => {
+    h.far = Math.max(h.far, Math.hypot(x - h.x0, y - h.y0));
+    if (low > .5 && h.far > 5) {  // down there a drag looks round
+      const b = cv.clientHeight, dx = (x - h.x) / b * 1.6;
+      turnBy(dx, (y - h.y) / b * 1.2);
+      feet.spin = clamp(dx / Math.max(.008, (t - h.t) / 1000), -4, 4);
+    }
+    Object.assign(h, { x, y, t });
+  };
+  const let_go = h => { if (feet && performance.now() - h.t > 90) feet.spin = 0; };  // held still before it was let go
+
+  // fingers and the pen, as the judge gives them
+  judge(cv, {
+    start: p => {
+      if (!eye) return;
+      nudged(); played = true;
+      grab(p.id, p.x, p.y, p.t, { since: p.t, touch: !p.pen, weight: weigh(p), tilt: slant(p) });
+      if (low <= .5) brush(p.id, ndc(p.x, p.y), weigh(p));
+      wake();
+    },
+    move: p => {
+      const h = hands.get(p.id);
+      if (!h) return;
+      nudged();
+      drag(h, p.x, p.y, p.t); Object.assign(h, { weight: weigh(p), tilt: slant(p) });
+      if (low <= .5) brush(p.id, ndc(p.x, p.y), h.weight);
+      wake();
+    },
+    end: (p, quick, held) => {
+      const h = hands.get(p.id);
+      if (!h) return;
+      hands.delete(p.id);
+      if (quick) tap(ndc(p.x, p.y), p.x, p.y, (p.pen ? .55 + h.weight / 3 : 1) + Math.min(.8, held / 1500)); else let_go(h);
+      touched = performance.now(); wake();
+    },
+    drop: id => { hands.delete(id); if (feet) feet.spin = 0; wake(); },
+    deep: () => low > .5,
+    pinch: {
+      spread: m => { const h = eye && look(ndc(m.x, m.y)); if (h) { nudged(); go(h); } },
+      close: () => { nudged(); back(); },
+    },
+  });
+
+  // a mouse, and a pen that only hovers
+  const hovers = e => e.pointerType !== 'touch' && !(e.pointerType === 'pen' && e.buttons & 33);
   top.addEventListener('pointermove', e => {
-    if (!eye) return;
+    if (!eye || !hovers(e)) return;
     nudged();
     const h = hands.get(e.pointerId);
-    if (h?.down) {
-      h.far = Math.max(h.far, Math.hypot(e.clientX - h.x0, e.clientY - h.y0));
-      if (low > .5) {  // down there a drag looks round
-        const b = cv.clientHeight, dx = (e.clientX - h.x) / b, dy = (e.clientY - h.y) / b;
-        if (h.far > 5) { feet.yaw += dx * 1.6; feet.spin = clamp(dx * 1.6 / Math.max(.008, (e.timeStamp - h.t) / 1000), -4, 4); if (!h.touch) feet.pitch = clamp(feet.pitch + dy * 1.2, -.5, .7); }
-      }
-      Object.assign(h, { x: e.clientX, y: e.clientY, t: e.timeStamp, weight: weigh(e), tilt: slant(e) });
-    }
+    if (h?.down) drag(h, e.clientX, e.clientY, e.timeStamp);
     if (!(low > .5 && h?.down)) brush(e.pointerId, ndc(e.clientX, e.clientY), weigh(e));
-    const l = hands.get(e.pointerId); if (l) { l.tilt = slant(e); l.weight = weigh(e); l.touch = e.pointerType === 'touch'; }
+    const l = hands.get(e.pointerId); if (l) { l.tilt = slant(e); l.weight = weigh(e); l.touch = false; }
     wake();
   });
   top.addEventListener('pointerdown', e => {
-    if (!eye || !mine(e) || e.button) return;
+    if (!eye || !mine(e) || e.button || e.pointerType === 'touch' || e.pointerType === 'pen') return;
     nudged(); played = true;
-    const q = ndc(e.clientX, e.clientY), touch = e.pointerType === 'touch';
-    hands.set(e.pointerId, { at: q, cell: null, last: null, down: true, touch, since: performance.now(), x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0, weight: weigh(e), tilt: slant(e) });
-    if (!touch) try { cv.setPointerCapture(e.pointerId); } catch {}  // it may be gone already
-    // a finger may be about to scroll, and down in the streets a press may be a look round: those fire as they let go
-    if (!touch && low < .5) { hands.get(e.pointerId).fired = true; fire(q, e.pointerType === 'pen' ? .55 + e.pressure : 1); }
+    grab(e.pointerId, e.clientX, e.clientY, e.timeStamp, { touch: false, weight: weigh(e), tilt: [0, 0] });
+    try { cv.setPointerCapture(e.pointerId); } catch {}  // it may be gone already
+    // down in the streets a press may be a look round: that one fires as it lets go
+    if (low < .5) { hands.get(e.pointerId).fired = true; tap(ndc(e.clientX, e.clientY), e.clientX, e.clientY, 1); }
     wake();
   });
   top.addEventListener('pointerup', e => {
     const h = hands.get(e.pointerId);
-    if (h?.down) { h.down = false; if (!h.fired && h.far < 12) fire(h.at, 1 + Math.min(.8, (performance.now() - h.since) / 1500)); }
-    if (e.pointerType === 'touch') hands.delete(e.pointerId);
+    if (e.pointerType === 'touch' || e.pointerType === 'pen' || !h?.down) return;
+    h.down = false; let_go(h);
+    if (!h.fired && h.far < HANDS.wobble) tap(h.at || ndc(e.clientX, e.clientY), e.clientX, e.clientY, 1 + Math.min(.8, (performance.now() - h.since) / 1500));
     touched = performance.now(); wake();
   });
-  top.addEventListener('pointercancel', e => { hands.delete(e.pointerId); wake(); });
-  top.addEventListener('pointerleave', e => { if (!hands.get(e.pointerId)?.down) hands.delete(e.pointerId); wake(); });
+  const unhand = e => { if (e.pointerType === 'touch') return; const h = hands.get(e.pointerId); if (h?.down) { h.down = false; if (feet) feet.spin = 0; } wake(); };
+  top.addEventListener('pointercancel', e => { unhand(e); if (e.pointerType !== 'touch') hands.delete(e.pointerId); });
+  cv.addEventListener('lostpointercapture', unhand);
+  top.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch' && !hands.get(e.pointerId)?.down) hands.delete(e.pointerId); wake(); });
+  const all_up = () => { keys.clear(); hands.clear(); if (feet) feet.spin = 0; wake(); };
+  addEventListener('blur', all_up);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) all_up(); });
+  // a finger on its way to the card gets more time
+  addEventListener('pointerdown', e => {
+    if (card.hidden) return;
+    const b = card.getBoundingClientRect();
+    if (Math.hypot(Math.max(b.left - e.clientX, 0, e.clientX - b.right), Math.max(b.top - e.clientY, 0, e.clientY - b.bottom)) < 56) card.till = Math.max(card.till, performance.now() + 4000);
+  }, true);
 
   cv.tabIndex = 0;
   cv.addEventListener('keydown', e => {
@@ -1098,11 +1401,13 @@ const city = async () => {
     if (e.key === 'Escape') { if (!down) return; back(); e.preventDefault(); return; }
     e.preventDefault(); touched = performance.now(); played = true;
     if (!keyed) { keyed = true; aim.hidden = false; const h = [...hands.values()].findLast(h => h.at); cross = h ? h.at : [eye.sx, eye.sy]; }
-    if (arrow) { keys.add(e.key); if (calmly() && !low) cross = [clamp(cross[0] + (e.key === 'ArrowRight') * .06 - (e.key === 'ArrowLeft') * .06, -.98, .98), clamp(cross[1] + (e.key === 'ArrowUp') * .08 - (e.key === 'ArrowDown') * .08, -.98, .98)]; }
+    if (arrow) { if (e.shiftKey) keys.add('Shift'); else keys.delete('Shift');
+      if (e.shiftKey && down && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) turnBy(0, e.key === 'ArrowUp' ? .08 : -.08);
+      keys.add(e.key); if (calmly() && !low) cross = [clamp(cross[0] + (e.key === 'ArrowRight') * .06 - (e.key === 'ArrowLeft') * .06, -.98, .98), clamp(cross[1] + (e.key === 'ArrowUp') * .08 - (e.key === 'ArrowDown') * .08, -.98, .98)]; }
     else if (!e.repeat) fire(low > .5 ? [eye.sx, eye.sy] : cross);
     wake();
   });
-  cv.addEventListener('keyup', e => { keys.delete(e.key); touched = performance.now(); });
+  cv.addEventListener('keyup', e => { keys.delete(e.key); if (e.key === 'Shift') keys.delete('Shift'); touched = performance.now(); });
   cv.addEventListener('focus', () => { if (cv.matches(':focus-visible')) { keyed = true; aim.hidden = false; cross = eye ? [eye.sx, eye.sy] : [0, 0]; touched = performance.now(); wake(); } });
   cv.addEventListener('blur', () => { keys.clear(); keyed = false; aim.hidden = true; hands.delete('keys'); });
   away.onclick = () => go(card.at);
@@ -1278,29 +1583,38 @@ const body = async () => {
     wake();
   };
   $('#which [aria-pressed=true]').click();  // the one picked while he was on his way
-  const spot = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  const spot = p => { const b = cv.getBoundingClientRect(); return [p.x - b.left, p.y - b.top]; };
+  const seen = e => ({ id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, pen: e.pointerType === 'pen', pressure: e.pressure });
+  const take = p => { held = { id: p.id, x: p.x, y: p.y, t: p.t, far: 0 }; spin = 0; mouse = spot(p); weight = p.pen ? .5 + p.pressure : 1; wake(); };
+  const drag = p => {
+    if (held?.id !== p.id) return;
+    mouse = spot(p); weight = p.pen ? .5 + p.pressure : 1;
+    const dx = (p.x - held.x) * -.008, s = Math.max(.008, (p.t - held.t) / 1000);
+    held.far += Math.abs(p.x - held.x) + Math.abs(p.y - held.y);
+    if (held.far > 5) { yaw += dx; spin = clamp(spin * .6 + dx / s * .4, -7, 7); pitch = clamp(pitch + (p.y - held.y) * .006, -.15, 1.35); }
+    Object.assign(held, { x: p.x, y: p.y, t: p.t });
+    wake();
+  };
+  const loose = (p, tap, touch) => {
+    if (held?.id !== p.id) return;
+    if (tap) { spin = 0; shoot(spot(p)); } else if (still.matches || p.t - held.t > 90) spin = 0;  // it was let go of standing still
+    held = null; if (touch) mouse = null; wake();
+  };
+  const drop = id => { if (held?.id === id) { held = null; mouse = null; spin = 0; wake(); } };
+  judge(cv, { start: take, move: drag, end: (p, tap) => loose(p, tap, true), drop });
   cv.addEventListener('pointerdown', e => {
-    if (held || e.button) return;
-    held = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0 }; spin = 0; mouse = spot(e); weight = e.pointerType === 'pen' ? .5 + e.pressure : 1; try { cv.setPointerCapture(e.pointerId); } catch {} wake();
+    if (held || e.button || e.pointerType !== 'mouse') return;
+    take(seen(e)); try { cv.setPointerCapture(e.pointerId); } catch {}
   });
   cv.addEventListener('pointermove', e => {
-    if (held && held.id !== e.pointerId) return;
-    mouse = spot(e); weight = e.pointerType === 'pen' ? .5 + e.pressure : 1;
-    if (held) {
-      const dx = (e.clientX - held.x) * -.008, s = Math.max(.008, (e.timeStamp - held.t) / 1000);
-      held.far += Math.abs(e.clientX - held.x) + Math.abs(e.clientY - held.y);
-      if (held.far > 5) { yaw += dx; spin = clamp(spin * .6 + dx / s * .4, -7, 7); if (e.pointerType !== 'touch') pitch = clamp(pitch + (e.clientY - held.y) * .006, -.15, 1.35); }
-      Object.assign(held, { x: e.clientX, y: e.clientY, t: e.timeStamp });
-    }
-    wake();
+    if (e.pointerType === 'touch' || (e.pointerType === 'pen' && e.buttons & 33)) return;
+    if (held) return drag(seen(e));
+    mouse = spot(seen(e)); weight = e.pointerType === 'pen' ? .5 + e.pressure : 1; wake();
   });
-  cv.addEventListener('pointerup', e => {
-    if (held?.id !== e.pointerId) return;
-    if (held.far <= 8) { spin = 0; shoot(spot(e)); } else if (still.matches || e.timeStamp - held.t > 90) spin = 0;  // it was let go of standing still
-    held = null; if (e.pointerType === 'touch') mouse = null; wake();
-  });
-  cv.addEventListener('pointercancel', e => { if (held?.id === e.pointerId) { held = null; mouse = null; spin = 0; wake(); } });
+  cv.addEventListener('pointerup', e => { if (e.pointerType === 'mouse') loose(seen(e), held?.far <= 8, false); });
+  for (const type of ['pointercancel', 'lostpointercapture']) cv.addEventListener(type, e => { if (e.pointerType === 'mouse') drop(e.pointerId); });
   cv.addEventListener('pointerleave', () => { if (!held) { mouse = null; wake(); } });
+  addEventListener('blur', () => { if (held) drop(held.id); });
   cv.tabIndex = 0; cv.setAttribute('role', 'application'); cv.setAttribute('aria-label', cv.getAttribute('aria-label') + '. The arrow keys walk round him, Enter fires a ray');
   cv.addEventListener('keydown', e => {
     const k = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1] }[e.key];
@@ -1426,7 +1740,35 @@ const event = async () => {
 };
 near($('#event'), () => event().catch(e => { console.info(`Magician: the event's answers in words (${e.message})`); $('#event .nojs').classList.remove('nojs'); $$('#event .needs').forEach(x => x.remove()); }));
 
-for (const w of $$('.wipe')) { const r = $('input', w); r.oninput = () => w.style.setProperty('--x', r.value + '%'); }
+// The line between two pictures. A mouse or a pen takes it anywhere; a finger drags it sideways or taps, and a stroke up
+// or down scrolls past without moving it. The range underneath is for the keyboard.
+for (const w of $$('.wipe')) {
+  const r = $('input', w), put = x => { r.value = x; w.style.setProperty('--x', r.value + '%'); };
+  r.oninput = () => w.style.setProperty('--x', r.value + '%');
+  const set = e => { const b = w.getBoundingClientRect(); put(clamp((e.clientX - b.left) / b.width * 100, 0, 100)); r.oninput(); };
+  let h = null;
+  w.addEventListener('pointerdown', e => {
+    const finger = e.pointerType === 'touch';
+    if (h || e.button || !e.isPrimary || (finger && performance.now() - scrolled < 250)) return;
+    h = { id: e.pointerId, x: e.clientX, y: e.clientY, on: !finger, far: 0, was: r.value };
+    if (!finger) { e.preventDefault(); set(e); r.focus({ preventScroll: true }); try { w.setPointerCapture(e.pointerId); } catch {} }
+  });
+  w.addEventListener('pointermove', e => {
+    if (h?.id !== e.pointerId) return;
+    const dx = Math.abs(e.clientX - h.x), dy = Math.abs(e.clientY - h.y);
+    h.far = Math.max(h.far, dx, dy);
+    if (!h.on && dx > 8 && dx > dy) h.on = true;
+    if (h.on) set(e);
+  });
+  w.addEventListener('pointerup', e => { if (h?.id !== e.pointerId) return; if (!h.on && h.far <= 12) set(e); h = null; });
+  w.addEventListener('pointercancel', e => { if (h?.id !== e.pointerId) return; if (h.on) put(h.was); h = null; });
+}
+// a finger that set out to scroll from a slider leaves it as it was
+{
+  let was = null;
+  addEventListener('pointerdown', e => { was = e.target.type === 'range' ? [e.target, e.target.value] : null; }, true);
+  addEventListener('pointercancel', e => { if (was && e.target === was[0] && was[0].value !== was[1]) { was[0].value = was[1]; was[0].dispatchEvent(new Event('input')); } was = null; }, true);
+}
 {
   // 16 moments of the shot, in frames of a 32nd of a second: a picture from the film and the one worked out for that instant
   const AT = [8, 24, 50, 54, 58, 61, 67, 75, 84, 91, 100, 108, 124, 129, 137, 158], sheet = $('#sheet'), shot = $('#shot'), play = $('#camplay'), said = $('#verdict');
@@ -1465,7 +1807,19 @@ for (const w of $$('.wipe')) { const r = $('input', w); r.oninput = () => w.styl
     $$('#ledger b').forEach(b => text(b, same ? 'seen working' : 'not these bytes')); $('#back').disabled = same;
   };
   const change = i => { now[i] = now[i] === was[i] ? was[i] ^ (1 << (Math.random() * 8 | 0)) : was[i]; show(); };
-  box.onclick = e => { const i = e.target.dataset.i; if (i) change(+i); };
+  box.onclick = e => { const i = e.target.dataset.i; if (i) { here(+i); change(+i); } };
+  // one stop for Tab; the arrows walk the bytes, Enter changes one
+  let at = 0;
+  const here = i => { cells[at].tabIndex = -1; at = i; cells[at].tabIndex = 0; };
+  box.setAttribute('role', 'group');
+  for (const s of cells) { s.tabIndex = -1; s.setAttribute('role', 'button'); }
+  here(0);
+  box.onkeydown = e => {
+    const across = cells.findIndex(s => s.offsetTop > cells[0].offsetTop), to = { ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - across, ArrowDown: at + across, Home: 0, End: cells.length - 1 }[e.key];
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) change(at); }
+    else if (to !== undefined) { e.preventDefault(); if (to >= 0 && to < cells.length) { here(to); cells[at].focus(); } }
+  };
   $('#flip').onclick = () => { let i; do i = Math.random() * was.length | 0; while (now[i] !== was[i]); change(i); };
   $('#back').onclick = () => { now.set(was); show(); };
   show();
