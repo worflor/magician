@@ -103,7 +103,7 @@ To start a new skin, `magician new lash` lays out the folder from the game's own
      <img src="site/img/sil-viscous.png" alt="Lööps Viscous's silhouette over stock Viscous, front and side: almost unchanged" height="200">
    </p>
 
-4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from six sides, so a hitbox that a mod's model moved, resized or lost is found and named. The server runs on Windows, and it has no textures, effects or sound, which is what the next step is for.
+4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from eighteen directions, so a hitbox that a mod's model moved, resized or lost is found and named. The server runs on Windows, and it has no textures, effects or sound, which is what the next step is for.
 5. **Look at it in the game.** A clean check is not the end. Magician launches the real game, plays the mod's own scenarios, and cuts each take into a contact sheet for a person, or an agent that reads images, to look at. This is what the look caught under Maid Lash's petticoat, before and after the fix:
 
    <p>
