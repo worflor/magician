@@ -176,28 +176,64 @@ pub struct Installed {
 
 pub const UNKNOWN_OWNER: &str = "?";
 
-pub fn read_installed(p: &Path) -> Vec<Installed> {
-    parse_installed(&std::fs::read_to_string(p).unwrap_or_default())
+/// What an install is about to put in place, beside the ledger until the ledger says so.
+const PENDING: &str = ".magician-pending.tsv";
+
+/// The ledger's rows. No file is no installs; a file that is there and doesn't read is an error, never an empty list:
+/// the paks it names would be forgotten, and the next write would rewrite it without them.
+///
+/// An install that was killed between putting its pak in place and writing the ledger left a note of the row: it
+/// counts when the file holds exactly the noted bytes, and the next ledger write makes it part of the ledger.
+pub fn read_installed(p: &Path) -> Result<Vec<Installed>, String> {
+    let mut rows = rows_of(p)?;
+    for new in rows_of(&p.with_file_name(PENDING))? {
+        if is_install_name(&new.name) && crc_of(&p.with_file_name(&new.name)).as_ref() == Some(&new.crc) {
+            rows.retain(|r| r.name != new.name);
+            rows.push(new);
+        }
+    }
+    Ok(rows)
+}
+
+fn rows_of(p: &Path) -> Result<Vec<Installed>, String> {
+    let kept = |why: String| format!("{}: {why}. It says which paks are Magician's, so nothing is done with it and it is left as it is: put back a good copy, or move it away to start an empty one (the paks in addons are then nobody's to uninstall)", p.display());
+    match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(kept(format!("can't be read ({e})"))),
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| "is not UTF-8 text (saved by another program, or damaged)".to_string()).and_then(|t| parse_installed(&t)).map_err(kept),
+    }
 }
 
 /// The ledger's rows from its text: name, crc, owner, tab-separated.
-pub fn parse_installed(text: &str) -> Vec<Installed> {
-    text.lines()
-        .filter_map(|l| {
+pub fn parse_installed(text: &str) -> Result<Vec<Installed>, String> {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
             let mut f = l.split('\t');
-            let name = f.next().filter(|n| !n.is_empty())?;
-            let crc = f.next()?;
-            Some(Installed { name: name.into(), crc: crc.into(), owner: f.next().filter(|o| !o.is_empty()).unwrap_or(UNKNOWN_OWNER).into() })
+            match (f.next(), f.next()) {
+                (Some(name), Some(crc)) if !name.is_empty() && crc.len() == 8 && crc.bytes().all(|b| b.is_ascii_hexdigit()) && !l.chars().any(|c| c.is_control() && c != '\t') => {
+                    Ok(Installed { name: name.into(), crc: crc.into(), owner: f.next().filter(|o| !o.is_empty()).unwrap_or(UNKNOWN_OWNER).into() })
+                }
+                _ => Err(format!("line {} is not a ledger row (name, crc and owner, separated by tabs)", i + 1)),
+            }
         })
         .collect()
 }
 
+fn ledger_line(r: &Installed) -> String {
+    format!("{}\t{}\t{}\n", r.name, r.crc, r.owner)
+}
+
+/// Rewrite the ledger with `rows` (as [`read_installed`] gave them, so a noted install is among them).
 pub fn write_installed(p: &Path, rows: &[Installed]) -> std::io::Result<()> {
-    let mut s = String::new();
-    for r in rows {
-        s.push_str(&format!("{}\t{}\t{}\n", r.name, r.crc, r.owner));
+    write_atomic(p, rows.iter().map(ledger_line).collect::<String>().as_bytes())?;
+    match std::fs::remove_file(p.with_file_name(PENDING)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    write_atomic(p, s.as_bytes())
 }
 
 /// The ledger's lock file, in `addons/`, held for one install's or uninstall's read, change and rewrite of the ledger.
@@ -215,8 +251,7 @@ fn lock_ledger(ip: &Paths) -> Result<crate::lock::BuildLock, Stop> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!("{name}.magician-partial"));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -461,7 +496,7 @@ pub struct Done {
 /// A slot that belongs to another mod, or a file Magician did not install, is a refusal (`Stop::Refused`, exit 3).
 pub fn install_vpk(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &str, force: bool) -> Result<Done, Stop> {
     let _held = lock_ledger(ip)?;
-    install_locked(ip, build, src, route, owner, force)
+    all_or_nothing(ip, build, &[route], || install_locked(ip, build, src, route, owner, force))
 }
 
 /// A split project is installed under one ledger lock. Roll back the slots and metadata if any write fails.
@@ -474,7 +509,14 @@ pub fn install_group(ip: &Paths, build: &str, plan: &[(PathBuf, Route, String)],
             return Err(Stop::Usage(format!("two archives target the same installed slot {}", route.rel())));
         }
     }
-    destinations.extend([ip.gameinfo(), ip.ledger(), ip.backup(build)]);
+    let routes: Vec<&Route> = plan.iter().map(|(_, route, _)| route).collect();
+    all_or_nothing(ip, build, &routes, || plan.iter().map(|(src, route, owner)| install_locked(ip, build, src, route, owner, force)).collect())
+}
+
+/// Run an install under the ledger's lock, and put back every file it may write if it fails.
+fn all_or_nothing<T>(ip: &Paths, build: &str, routes: &[&Route], install: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
+    let mut destinations: std::collections::BTreeSet<PathBuf> = routes.iter().map(|r| ip.addons().join(r.rel())).collect();
+    destinations.extend([ip.gameinfo(), ip.ledger(), ip.ledger().with_file_name(PENDING), ip.backup(build)]);
     let before = destinations.into_iter().map(|p| {
         match std::fs::read(&p) {
             Ok(data) => Ok((p, Some(data))),
@@ -482,7 +524,7 @@ pub fn install_group(ip: &Paths, build: &str, plan: &[(PathBuf, Route, String)],
             Err(e) => Err(format!("{}: {e}", p.display())),
         }
     }).collect::<Result<Vec<_>, _>>()?;
-    let result: Result<Vec<_>, _> = plan.iter().map(|(src, route, owner)| install_locked(ip, build, src, route, owner, force)).collect();
+    let result = install();
     if result.is_err() {
         let mut failures = Vec::new();
         for (path, data) in before {
@@ -527,7 +569,7 @@ fn install_locked(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &st
     };
     let new_crc = format!("{:08x}", vpk::crc32(&bytes));
     let dst = ip.addons().join(&rel);
-    let mut ledger = read_installed(&ip.ledger());
+    let mut ledger = read_installed(&ip.ledger()).map_err(Stop::Refused)?;
     let moved = reconcile(&mut ledger, &ip.addons());
     for (old, new) in &moved {
         notes.push(format!("ledger: {old} is now {new} (the same bytes, renamed by another tool)"));
@@ -594,12 +636,19 @@ fn install_locked(ip: &Paths, build: &str, src: &Path, route: &Route, owner: &st
     if let Some(d) = dst.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
+    // Note the row before the pak goes in, so a kill between the two leaves a pak that is still known as Magician's.
+    let row = Installed { name: rel.clone(), crc: new_crc.clone(), owner: owner.to_string() };
+    let pending = ip.ledger().with_file_name(PENDING);
+    if pending.exists() {
+        write_installed(&ip.ledger(), &ledger).map_err(|e| e.to_string())?;
+    }
+    write_atomic(&pending, ledger_line(&row).as_bytes()).map_err(|e| format!("{}: {e}", pending.display()))?;
     if on_disk.as_deref() != Some(new_crc.as_str()) || std::fs::read(&dst).map_err(|e| format!("{}: {e}", dst.display()))? != bytes {
         write_atomic(&dst, &bytes).map_err(|e| format!("copy to {}: {e}", dst.display()))?;
     }
     ledger.retain(|r| r.name != rel);
-    ledger.push(Installed { name: rel, crc: new_crc.clone(), owner: owner.to_string() });
-    write_installed(&ip.ledger(), &ledger).map_err(|e| e.to_string())?;
+    ledger.push(row);
+    write_installed(&ip.ledger(), &ledger).map_err(|e| format!("{}: {e}", ip.ledger().display()))?;
     Ok(Done { dst, crc: new_crc, notes })
 }
 
@@ -626,7 +675,7 @@ pub fn uninstall_matching(ip: &Paths, owner: Option<&str>, force: bool) -> Resul
 /// any file goes. `none` is the refusal when nothing matches (empty: no refusal, an empty list).
 fn remove_rows(ip: &Paths, force: bool, pick: &mut dyn FnMut(&Installed, Option<&str>) -> bool, none: &str) -> Result<Vec<PathBuf>, Stop> {
     let _held = lock_ledger(ip)?;
-    let mut ledger = read_installed(&ip.ledger());
+    let mut ledger = read_installed(&ip.ledger()).map_err(Stop::Refused)?;
     let moved = reconcile(&mut ledger, &ip.addons());
     let mut chosen: Vec<usize> = (0..ledger.len()).filter(|&i| {
         let from = moved.iter().find(|(_, new)| *new == ledger[i].name).map(|(old, _)| old.as_str());
@@ -664,13 +713,22 @@ fn remove_rows(ip: &Paths, force: bool, pick: &mut dyn FnMut(&Installed, Option<
     if !problems.is_empty() {
         return Err(Stop::Refused(format!("not removing anything: {} (--force removes a changed file anyway; a row that is not an install name is never acted on)", problems.join("; "))));
     }
-    let mut removed = Vec::new();
-    for &i in &chosen {
-        let dst = ip.addons().join(&ledger[i].name);
-        if dst.exists() {
-            std::fs::remove_file(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    // Set the files aside first, rewrite the ledger, delete last: whatever fails before that, everything goes back.
+    let aside = |p: &Path| p.with_file_name(format!("{}.magician-removing", p.file_name().unwrap_or_default().to_string_lossy()));
+    let removed: Vec<PathBuf> = chosen.iter().map(|&i| ip.addons().join(&ledger[i].name)).collect();
+    let mut set_aside: Vec<&PathBuf> = Vec::new();
+    let put_back = |set_aside: &[&PathBuf], why: String| {
+        let stuck: Vec<String> = set_aside.iter().filter_map(|p| std::fs::rename(aside(p), p).err().map(|e| format!("{}: {e}", p.display()))).collect();
+        match stuck.is_empty() {
+            true => Stop::Usage(format!("{why}; nothing removed")),
+            false => Stop::Broken(format!("{why}; and putting back failed: {}", stuck.join("; "))),
         }
-        removed.push(dst);
+    };
+    for dst in removed.iter().filter(|p| p.exists()) {
+        if let Err(e) = std::fs::rename(dst, aside(dst)) {
+            return Err(put_back(&set_aside, format!("{}: {e}", dst.display())));
+        }
+        set_aside.push(dst);
     }
     let mut i = 0;
     ledger.retain(|_| {
@@ -678,7 +736,15 @@ fn remove_rows(ip: &Paths, force: bool, pick: &mut dyn FnMut(&Installed, Option<
         i += 1;
         keep
     });
-    write_installed(&ip.ledger(), &ledger).map_err(|e| e.to_string())?;
+    if let Err(e) = write_installed(&ip.ledger(), &ledger) {
+        return Err(put_back(&set_aside, format!("{}: {e}", ip.ledger().display())));
+    }
+    // (an uninstall that was killed left one of these behind: it goes now too)
+    for p in removed.iter().map(|p| aside(p)).filter(|p| p.exists()) {
+        if let Err(e) = std::fs::remove_file(&p) {
+            say!("{}: could not be deleted ({e}); the game does not load it", p.display());
+        }
+    }
     Ok(removed)
 }
 
@@ -1135,13 +1201,13 @@ mod tests {
         let e = install_vpk(&ip, "6864", &faz, &route(&faz, None), &owner_for(&faz, None), false).err().unwrap();
         assert!(e.contains("maid_lash") && e.contains("example_skin") && e.contains("--as pak11_dir.vpk") && e.contains("Not overwriting"), "{e}");
         assert_eq!(std::fs::read(ip.addons().join("pak10_dir.vpk")).unwrap(), installed);
-        assert_eq!(read_installed(&ip.ledger()).len(), 1);
+        assert_eq!(read_installed(&ip.ledger()).unwrap().len(), 1);
 
         // under its own slot it installs beside the first
         let second = install_vpk(&ip, "6864", &faz, &route(&faz, Some("pak11_dir.vpk")), "example_skin", false).unwrap();
         assert!(second.dst.ends_with("pak11_dir.vpk"));
         assert!(second.notes.iter().any(|n| n.contains("already present")), "the search path is idempotent: {:?}", second.notes);
-        let led = read_installed(&ip.ledger());
+        let led = read_installed(&ip.ledger()).unwrap();
         assert_eq!(led.iter().map(|r| (r.name.as_str(), r.owner.as_str())).collect::<Vec<_>>(), vec![("pak10_dir.vpk", "maid_lash"), ("pak11_dir.vpk", "example_skin")]);
 
         // an updated build of the same mod replaces its own install; the same bytes again is a no-op
@@ -1154,7 +1220,7 @@ mod tests {
         // --force replaces it and says so
         let forced = install_vpk(&ip, "6864", &faz, &route(&faz, None), "example_skin", true).unwrap();
         assert!(forced.notes.iter().any(|n| n.contains("WARNING") && n.contains("maid_lash")), "{:?}", forced.notes);
-        assert_eq!(read_installed(&ip.ledger()).iter().find(|r| r.name == "pak10_dir.vpk").unwrap().owner, "example_skin");
+        assert_eq!(read_installed(&ip.ledger()).unwrap().iter().find(|r| r.name == "pak10_dir.vpk").unwrap().owner, "example_skin");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1172,7 +1238,7 @@ mod tests {
         assert_eq!(uninstall_matching(&ip, None, false).unwrap().len(), 1);
         assert!(!ip.addons().join("pak11_dir.vpk").exists());
         assert!(ip.addons().join("pak20_dir.vpk").exists(), "a file we did not install stays");
-        assert!(read_installed(&ip.ledger()).is_empty());
+        assert!(read_installed(&ip.ledger()).unwrap().is_empty());
         assert!(uninstall_matching(&ip, None, false).unwrap().is_empty(), "nothing left to remove is not an error");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1209,7 +1275,7 @@ mod tests {
         assert_eq!(std::fs::read(ip.gameinfo()).unwrap(), STOCK.as_bytes());
         // a ledger row from before owners were kept reads as an unknown owner
         std::fs::write(ip.ledger(), format!("pak10_dir.vpk\t{:08x}\n", vpk::crc32(b"another manager pak"))).unwrap();
-        assert_eq!(read_installed(&ip.ledger())[0].owner, UNKNOWN_OWNER);
+        assert_eq!(read_installed(&ip.ledger()).unwrap()[0].owner, UNKNOWN_OWNER);
         let e = install_vpk(&ip, "6864", &m, &Route::Pak("pak10_dir.vpk".into()), "mod_a", false).err().unwrap();
         assert!(e.contains("another mod (?"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
@@ -1240,7 +1306,7 @@ mod tests {
         assert_eq!(done.dst, ip.addons().join("maps").join("ui").join("hero_prefabs").join("lash.vpk"));
         assert_eq!(std::fs::read(&done.dst).unwrap(), std::fs::read(&s).unwrap());
         assert!(ip.backup("6864").is_file(), "gameinfo.gi backed up as for a pak");
-        let led = read_installed(&ip.ledger());
+        let led = read_installed(&ip.ledger()).unwrap();
         assert_eq!(led[0].name, "maps/ui/hero_prefabs/lash.vpk");
         assert_eq!(led[0].owner, "scenes");
         // another mod's scene for the same hero is refused; the same mod's update goes in
@@ -1250,7 +1316,7 @@ mod tests {
         install_vpk(&ip, "6864", &other, &route_for(&other, None).unwrap(), "scenes", false).unwrap();
         // uninstall by the ledger name (either slash)
         let gone = uninstall(&ip, r"maps\ui\hero_prefabs\lash.vpk", false).unwrap();
-        assert!(!gone.exists() && read_installed(&ip.ledger()).is_empty());
+        assert!(!gone.exists() && read_installed(&ip.ledger()).unwrap().is_empty());
         assert!(uninstall(&ip, "maps/ui/hero_prefabs/lash.vpk", false).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1290,7 +1356,7 @@ mod ledger_tests {
     }
 
     fn names(ip: &Paths) -> Vec<(String, String)> {
-        read_installed(&ip.ledger()).into_iter().map(|r| (r.name, r.owner)).collect()
+        read_installed(&ip.ledger()).unwrap().into_iter().map(|r| (r.name, r.owner)).collect()
     }
 
     #[test]
@@ -1374,8 +1440,82 @@ mod ledger_tests {
                 s.spawn(move || install_vpk(&ip, "6864", p, &route_for(p, None).unwrap(), &owner_for(p, None), false).unwrap());
             }
         });
-        assert_eq!(read_installed(&ip.ledger()).len(), srcs.len());
+        assert_eq!(read_installed(&ip.ledger()).unwrap().len(), srcs.len());
         assert!(!ip.addons().join(LEDGER_LOCK).exists(), "the lock goes with the last install");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every file under `citadel` that Magician writes, with its bytes.
+    fn state(ip: &Paths) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(ip.addons()).unwrap().flatten()
+            .filter(|e| e.path().is_file() && e.file_name() != LEDGER_LOCK)
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap()))
+            .collect();
+        out.sort();
+        out.push(("gameinfo.gi".into(), std::fs::read(ip.gameinfo()).unwrap()));
+        out
+    }
+
+    #[test]
+    fn a_ledger_that_does_not_read_stops_everything_and_stays_as_it_is() {
+        let (d, ip) = scratch("unread");
+        let one = pak(&d, "one", "pak10_dir.vpk", "one");
+        let two = pak(&d, "two", "pak11_dir.vpk", "two");
+        install_vpk(&ip, "6864", &one, &route_for(&one, None).unwrap(), "one", false).unwrap();
+        let good = std::fs::read_to_string(ip.ledger()).unwrap();
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(good.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bad in [utf16, b"pak10_dir.vpk\t\xff\n".to_vec(), format!("{good}half a li").into_bytes()] {
+            std::fs::write(ip.ledger(), &bad).unwrap();
+            let before = state(&ip);
+            assert!(read_installed(&ip.ledger()).unwrap_err().contains("left as it is"));
+            assert!(matches!(install_vpk(&ip, "6864", &two, &route_for(&two, None).unwrap(), "two", true), Err(Stop::Refused(_))));
+            assert!(matches!(uninstall_matching(&ip, None, true), Err(Stop::Refused(_))));
+            assert_eq!(state(&ip), before);
+        }
+        // a byte-order mark an editor added is not damage
+        std::fs::write(ip.ledger(), format!("\u{feff}{good}")).unwrap();
+        assert_eq!(names(&ip), vec![("pak10_dir.vpk".to_string(), "one".to_string())]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_failed_install_or_uninstall_puts_everything_back() {
+        let (d, ip) = scratch("failed");
+        let one = pak(&d, "one", "pak10_dir.vpk", "one");
+        let two = pak(&d, "two", "pak11_dir.vpk", "two");
+        install_vpk(&ip, "6864", &one, &route_for(&one, None).unwrap(), "one", false).unwrap();
+        // the ledger can't be rewritten: its temporary file's name is taken
+        std::fs::create_dir(ip.addons().join(".magician-installed.tsv.magician-partial")).unwrap();
+        let before = state(&ip);
+        assert!(install_vpk(&ip, "6864", &two, &route_for(&two, None).unwrap(), "two", false).is_err());
+        assert_eq!(state(&ip), before, "no pak, no note, the gameinfo as it was");
+        assert!(uninstall_matching(&ip, None, false).is_err());
+        assert_eq!(state(&ip), before, "the pak is back under its name");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn what_a_kill_leaves_is_read_right() {
+        let (d, ip) = scratch("killed");
+        let one = pak(&d, "one", "pak10_dir.vpk", "one");
+        let two = pak(&d, "two", "pak11_dir.vpk", "two");
+        install_vpk(&ip, "6864", &one, &route_for(&one, None).unwrap(), "one", false).unwrap();
+        // killed after the note, before the pak: the note counts for nothing
+        let row = |p: &Path, name: &str, owner: &str| Installed { name: name.into(), crc: crc_of(p).unwrap(), owner: owner.into() };
+        let pending = ip.addons().join(PENDING);
+        std::fs::write(&pending, ledger_line(&row(&two, "pak11_dir.vpk", "two"))).unwrap();
+        assert_eq!(names(&ip).len(), 1);
+        // killed after the pak, before the ledger: it is still Magician's, and can be uninstalled
+        std::fs::copy(&two, ip.addons().join("pak11_dir.vpk")).unwrap();
+        assert_eq!(names(&ip).len(), 2);
+        assert_eq!(uninstall_matching(&ip, Some("two"), false).unwrap(), vec![ip.addons().join("pak11_dir.vpk")]);
+        assert!(!pending.exists());
+        assert_eq!(names(&ip), vec![("pak10_dir.vpk".to_string(), "one".to_string())]);
+        // an uninstall killed after it set the pak aside: asked again, it finishes
+        let aside = ip.addons().join("pak10_dir.vpk.magician-removing");
+        std::fs::rename(ip.addons().join("pak10_dir.vpk"), &aside).unwrap();
+        uninstall_matching(&ip, None, false).unwrap();
+        assert!(!aside.exists() && names(&ip).is_empty());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

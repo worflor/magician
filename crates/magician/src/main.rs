@@ -719,7 +719,7 @@ fn orientation() -> String {
     }
     let ctx = modctx::ModCtx::discover();
     let game = paths::game(None).ok().map(|g| g.path);
-    let no_pak = ctx.as_ref().is_some_and(|m| m.paks(game.as_deref()).is_empty());
+    let no_pak = ctx.as_ref().is_some_and(|m| m.paks(game.as_deref()).is_ok_and(|p| p.is_empty()));
     match &ctx {
         Some(m) if no_pak => o += &format!("  mod   {}, {} ({}); no pak yet\n", m.label(), m.toml.display(), m.found),
         Some(m) => o += &format!("  mod   {}, {} ({})\n", m.label(), m.toml.display(), m.found),
@@ -969,7 +969,7 @@ fn cmd_paths(args: &[String]) -> R {
             None => Location::none("hero", "none named ([mod] hero)"),
         });
         let game = paths::game(flag(args, "--game")).ok().map(|f| f.path);
-        let paks: Vec<Location> = m.paks(game.as_deref()).iter().map(|p| Location::found("pak", &p.path, p.source.clone())).collect();
+        let paks: Vec<Location> = m.paks(game.as_deref())?.iter().map(|p| Location::found("pak", &p.path, p.source.clone())).collect();
         let csdk = paths::csdk(flag(args, "--csdk")).ok().map(|f| f.path);
         let addon = m.addon(csdk.as_deref()).map(|a| Location::found("addon", &a.path, a.source));
         let (found, looked) = paths::mod_allowances(&m.toml, &m.text, csdk.as_deref());
@@ -2772,7 +2772,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
                 errln!("magician: note: {}: {problem} (the line counts for nothing)", ledger.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
             }
             let ctx = modctx::ModCtx::load(p, "--mod")?;
-            let ids = paks.iter().map(|path| proofs::named(path, &ctx.owner_for(path, Some(&game))))
+            let ids = paks.iter().map(|path| proofs::named(path, &ctx.owner_for(path, Some(&game))?))
                 .collect::<Result<Vec<_>, _>>()?;
             let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks, Some(&game), Some(&hero))).transpose()?;
             let b = proofs::Binding::for_effective(&ledger, &grade::manifest::proven(t), &ids, effective.as_deref());
@@ -3656,7 +3656,7 @@ fn cmd_install(args: &[String]) -> R {
     if args.iter().any(|a| a == "--status") {
         let has = install::add_addons_search_path(&gi_text)?.is_none();
         if json_mode() {
-            let mut ledger = install::read_installed(&ip.ledger());
+            let mut ledger = install::read_installed(&ip.ledger())?;
             let moved = install::reconcile(&mut ledger, &ip.addons());
             let rows: Vec<String> = ledger
                 .iter()
@@ -3702,7 +3702,7 @@ fn cmd_install(args: &[String]) -> R {
         }
         say!("build {build}: addons search path {}", if has { "present" } else { "MISSING (Steam reset gameinfo.gi?)" });
         say!("backup: {}", if ip.backup(&build).exists() { ip.backup(&build).display().to_string() } else { "none for this build".into() });
-        let mut ledger = install::read_installed(&ip.ledger());
+        let mut ledger = install::read_installed(&ip.ledger())?;
         let moved = install::reconcile(&mut ledger, &ip.addons());
         for r in ledger {
             let present = ip.addons().join(&r.name).exists();
@@ -3710,7 +3710,7 @@ fn cmd_install(args: &[String]) -> R {
             say!("  {}  crc {}  for {}  {}{was}", r.name, r.crc, r.owner, if present { "installed" } else { "missing" });
         }
         // what the installed paks hold in common: the game reads each path from the lowest pak number
-        let ledger = install::read_installed(&ip.ledger());
+        let ledger = install::read_installed(&ip.ledger())?;
         let who = |p: &str| ledger.iter().find(|r| r.name == p).map_or("not installed by magician".to_string(), |r| format!("for {}", r.owner));
         let (shared, unread) = install::collisions(&ip.addons());
         if shared.is_empty() {
@@ -3741,8 +3741,10 @@ fn cmd_install(args: &[String]) -> R {
         let paks: Vec<_> = p.iter().map(PathBuf::from).collect();
         let plan = paks.iter().map(|src| {
             let route = install::route_for(src, None)?;
-            let owner = owner.clone().or_else(|| project.as_ref().map(|ctx| ctx.owner_for(src, Some(&game))))
-                .unwrap_or_else(|| install::owner_for(src, None));
+            let owner = match owner.clone() {
+                Some(owner) => owner,
+                None => project.as_ref().map(|ctx| ctx.owner_for(src, Some(&game))).transpose()?.unwrap_or_else(|| install::owner_for(src, None)),
+            };
             Ok::<_, String>((src.clone(), route, owner))
         }).collect::<Result<Vec<_>, _>>()?;
         game_seat(args)?;
@@ -3770,7 +3772,7 @@ fn cmd_install(args: &[String]) -> R {
     game_seat(args)?;
     let route = install::route_for(&src, flag(args, "--as").as_deref())?;
     let project_owner = flag(args, "--project").map(|path| modctx::ModCtx::load(Path::new(&path), "--project"))
-        .transpose()?.map(|ctx| ctx.owner_for(&src, Some(&game)));
+        .transpose()?.map(|ctx| ctx.owner_for(&src, Some(&game))).transpose()?;
     let owner = install::owner_for(&src, flag(args, "--mod").or(project_owner).as_deref());
 
     // 1. Lint first: nothing with errors goes into the game. A UI scene map is a map archive, not a pak of

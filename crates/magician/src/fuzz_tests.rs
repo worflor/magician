@@ -60,7 +60,7 @@ fn ledgers_locks_manifests_and_lists() {
     let config = "# where things are\ngame = C:\\old\n reference=\"D:\\ref\"\nGAME = C:\\new\n";
     let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n}\n";
     fuzz::run_text("cli-text", fuzz::DEFAULT_CASES * 4, &[ledger, game_lock, build_lock, toml, rig, exclude, config, vdf], |t| {
-        let rows = install::parse_installed(t);
+        let rows = install::parse_installed(t).unwrap_or_default();
         let mut path = std::path::PathBuf::new();
         for r in &rows {
             assert!(!r.name.is_empty() && !r.name.contains('\t') && !r.crc.contains('\t'));
@@ -122,7 +122,7 @@ fn mod_manifests_as_discovery_and_init_read_and_write_them() {
         let Ok(paks) = grade::manifest::string_list(t, "mod", "paks") else { return };
         let ctx = ModCtx { toml: nowhere.join("mod.toml"), dir: nowhere.clone(), text: t.to_string(), found: "fuzz".into(), paks };
         let _ = (ctx.label(), ctx.hero(), ctx.owners(), ctx.proven(), ctx.with_addons(), ctx.addon(None), ctx.unclaimed_kin(None));
-        for f in ctx.own_paks().into_iter().chain(ctx.scenes()).chain(ctx.paks(None)) {
+        for f in ctx.own_paks().into_iter().chain(ctx.scenes()).chain(ctx.paks(None).unwrap_or_default()) {
             assert!(!f.source.is_empty());
         }
         // and what init writes reads back as it was drafted, whatever the folder and names were

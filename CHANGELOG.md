@@ -40,6 +40,12 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **A ledger that doesn't read stops everything.** An install ledger saved as UTF-16 or damaged read as empty:
+  `patchday` said all clear, and the next install rewrote it without the other paks. Now nothing acts on it or rewrites
+  it, and the message says what to do.
+- **`install` and `uninstall` finish or put everything back.** One that failed part-way left a pak the ledger didn't
+  know, or removed a pak the ledger still listed. One that is killed leaves what the next command reads right.
+
 - **`unpack` no longer loses files.** A pak with `A.txt` and `a.txt` unpacked as "2 files" with one on disk. Paths a
   folder can't hold apart, and names it can't take at all, are now refused before anything is written (exit 1).
 

@@ -54,7 +54,7 @@ impl Case {
         let hero = table.resolve(ctx.hero().as_deref().ok_or("set [mod] hero in the mod.toml")?)?;
         if hero.model.is_empty() { return Err(format!("{} has no installed model", hero.name)); }
         let model = compiled(&hero.model);
-        let mut paks: Vec<_> = ctx.paks(Some(game)).into_iter().map(|p| p.path).collect();
+        let mut paks: Vec<_> = ctx.paks(Some(game))?.into_iter().map(|p| p.path).collect();
         if paks.is_empty() { return Err(format!("{} has no archives to inspect", ctx.label())); }
         if extra != "stock" {
             let path = Path::new(extra);
@@ -62,7 +62,7 @@ impl Case {
                 paks.push(path.to_path_buf());
             } else {
                 let over = ModCtx::load(path, "--over")?;
-                let overlay = over.paks(Some(game));
+                let overlay = over.paks(Some(game))?;
                 if overlay.is_empty() { return Err(format!("{} has no archives to mount", over.label())); }
                 paks.extend(overlay.into_iter().map(|p| p.path));
             }

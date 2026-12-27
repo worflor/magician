@@ -128,7 +128,7 @@ pub fn cmd_check(args: &[String]) -> R {
     let verbose = args.iter().any(|a| a == "--verbose");
     let game = paths::game(flag(args, "--game"))?;
     let build = game_build(&game.path)?;
-    let paks = ctx.paks(Some(&game.path));
+    let paks = ctx.paks(Some(&game.path))?;
     if paks.is_empty() {
         // A mod that was proven has had paks: say which bytes its last proof holds, so the copy can be found (a release
         // folder, a download), rather than ask for a first build of a mod with seven proven builds (Maid Lash, 6909).
@@ -436,7 +436,7 @@ pub fn cmd_check(args: &[String]) -> R {
         let quiet_patch = items.iter().any(|i| i.what == "drift" && i.state == "ok");
         next.push(format!("{}on build {build}, {pass}", if quiet_patch { "nothing under it changed since its last proven build, so a quick look: " } else { "" }));
     }
-    let kin = ctx.unclaimed_kin(Some(&game.path));
+    let kin = ctx.unclaimed_kin(Some(&game.path))?;
     if !kin.is_empty() {
         next.push(format!(
             "the install ledger also holds files for {}, which this mod.toml does not claim; if they are its paks, add owners = [{}] under [mod] so they are graded and drift-checked with it",

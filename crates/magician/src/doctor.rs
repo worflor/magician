@@ -296,7 +296,10 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                 },
                 (Some(h), None) => out.push(c("hero", State::Ok, format!("{h} (not checked: no hero table without the game)"), None)),
             }
-            let paks = m.paks(game.as_ref().ok().map(|g| g.path.as_path()));
+            let paks = m.paks(game.as_ref().ok().map(|g| g.path.as_path())).unwrap_or_else(|e| {
+                out.push(c("ledger", State::Fail, e, None));
+                Vec::new()
+            });
             if paks.is_empty() {
                 out.push(c("paks", State::Todo, "none found: not in [mod] paks, not beside the mod.toml, not installed", Some("add paks = [\"pak33_dir.vpk\"] under [mod], or `magician release` / `install` it".into())));
             }
@@ -304,7 +307,7 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                 let state = if p.path.is_file() { State::Ok } else { State::Fail };
                 out.push(c("pak", state, format!("{} ({}){}", p.path.display(), p.source, if state == State::Fail { ": not there" } else { "" }), None));
             }
-            let kin = m.unclaimed_kin(game.as_ref().ok().map(|g| g.path.as_path()));
+            let kin = m.unclaimed_kin(game.as_ref().ok().map(|g| g.path.as_path())).unwrap_or_default();
             if !kin.is_empty() {
                 out.push(c("owners", State::Todo, format!("the install ledger holds files for {} too, which this mod.toml does not claim", kin.join(", ")), Some(format!("if they are this mod's: owners = [{}] under [mod]", kin.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")))));
             }
@@ -324,7 +327,7 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                 (Err(e), _) => out.push(c("proven", State::Fail, e, Some(format!("fix or remove {}", crate::proofs::FILE)))),
                 (_, Err(e)) => out.push(c("proven", State::Todo, format!("the installed files can't be held to a proof: {e}"), Some("magician install --status; reinstall the mod".into()))),
                 (Ok(l), Ok(files)) => {
-                    let paks: Vec<_> = m.paks(game_path).into_iter().map(|p| p.path).collect();
+                    let paks: Vec<_> = m.paks(game_path).unwrap_or_default().into_iter().map(|p| p.path).collect();
                     let effective = l.has_effective().then(|| crate::proofs::effective_for_paths(&paks, game_path, m.hero().as_deref()).ok()).flatten();
                     let b = crate::proofs::Binding::for_effective(&l, &m.proven(), &files, effective.as_deref());
                     let note = b.unbound_note();

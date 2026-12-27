@@ -220,7 +220,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     say!("  backup for build {installed}: {}", if bak.exists() { bak.display().to_string() } else { "none yet (the first install on this build takes it)".into() });
     // A pak another tool renamed (Deadlock Mod Manager renumbers them) is followed by its crc, read only here: it is
     // where the game loads it from, so its drift is checked under the name it has now.
-    let mut ledger = install::read_installed(&ip.ledger());
+    let mut ledger = install::read_installed(&ip.ledger()).map_err(Stop::Refused)?;
     let moved = install::reconcile(&mut ledger, &ip.addons());
     for (old, new) in &moved {
         say!("  {old} is now {new} (the same bytes; renamed by another tool, so the ledger's name is out of date until the next install or uninstall)");
@@ -631,7 +631,7 @@ pub fn cmd_prove(args: &[String]) -> R {
         let mut v = Vec::new();
         for n in &named {
             let path = Path::new(n);
-            v.push(proofs::named(path, &ctx.owner_for(path, game.as_deref().ok())).map_err(|e| Stop::Usage(format!("--pak {e}")))?);
+            v.push(proofs::named(path, &ctx.owner_for(path, game.as_deref().ok()).map_err(Stop::Usage)?).map_err(|e| Stop::Usage(format!("--pak {e}")))?);
             pak_paths.push(path.to_path_buf());
         }
         v

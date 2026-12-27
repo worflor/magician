@@ -425,7 +425,7 @@ mod here {
         };
         let heroes = crate::heroes::Heroes::from_game(game)?;
         if let (Some(c), true) = (&ctx, paks.is_empty()) {
-            paks = c.paks(Some(game)).into_iter().map(|f| f.path).collect();
+            paks = c.paks(Some(game))?.into_iter().map(|f| f.path).collect();
             if paks.is_empty() {
                 return Err(Stop::Usage(format!("{} has no pak beside its mod.toml and none installed: give one (`magician headless check <pak>`)", c.label())));
             }

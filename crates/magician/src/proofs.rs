@@ -450,7 +450,7 @@ pub fn differences(ledger: &Ledger, build: &str, files: &[FileId]) -> Vec<String
 /// it (the bytes in the game are then not the bytes anyone could prove).
 pub fn installed(game: &Path, owners: &[String]) -> Result<Vec<FileId>, String> {
     let ip = crate::install::Paths { citadel: game.join("citadel") };
-    let mut ledger = crate::install::read_installed(&ip.ledger());
+    let mut ledger = crate::install::read_installed(&ip.ledger())?;
     crate::install::reconcile(&mut ledger, &ip.addons());
     let mut out = Vec::new();
     for r in ledger.iter().filter(|r| owners.contains(&r.owner)) {
@@ -482,7 +482,7 @@ pub fn named(path: &Path, owner: &str) -> Result<FileId, String> {
 pub fn mod_bytes(ctx: &crate::modctx::ModCtx, game: Option<&Path>) -> Result<Vec<FileId>, String> {
     let own = ctx.own_paks();
     if !own.is_empty() {
-        return own.iter().map(|f| named(&f.path, &ctx.owner_for(&f.path, game))).collect();
+        return own.iter().map(|f| named(&f.path, &ctx.owner_for(&f.path, game)?)).collect();
     }
     match game {
         Some(g) => installed(g, &ctx.owners()),
