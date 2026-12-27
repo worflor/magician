@@ -103,7 +103,7 @@ To start a new skin, `magician new lash` lays out the folder from the game's own
      <img src="site/img/sil-viscous.png" alt="Lööps Viscous's silhouette over stock Viscous, front and side: almost unchanged" height="200">
    </p>
 
-4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from eighteen directions, so a hitbox that a mod's model moved, resized or lost is found and named. It runs on Windows, and on Linux through Wine. It has no textures, effects or sound, which is what the next step is for. It's in the source here but not in a release yet (the latest is 0.10.1).
+4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from eighteen directions, so a hitbox that a mod's model moved, resized or lost is found and named. It runs on Windows, and on Linux through Wine. It has no textures, effects or sound, which is what the next step is for.
 5. **Look at it in the game.** A clean check is not the end. Magician launches the real game, plays the mod's own scenarios, and cuts each take into a contact sheet for a person, or an agent that reads images, to look at. This is what the look caught under Maid Lash's petticoat, before and after the fix:
 
    <p>
@@ -149,8 +149,6 @@ Players want to bring their skins, and somebody has to say which ones are fine. 
 magician policy --template > cup.toml        # every rule you can set, explained
 magician judge entries --policy cup.toml --csv answers.csv
 ```
-
-Like the headless server, `magician judge` is in the source here and comes with the next release.
 
 Each one is allowed, not allowed or undecided, with the rule, the file, the number and the limit, so you can tell the player exactly why. The rules are yours: which heroes, which kinds of file, how much of the silhouette has to stay. A mod can't vouch for itself. One that shows through walls, or shrinks an effect people need to see, is refused. One that hides a config or a script is undecided until you say otherwise, with the file named, and so is anything else no fair-play rule can read. That's never a pass. The answer carries the hash of every pak, so you can check that the skin on the day is the skin you approved.
 
