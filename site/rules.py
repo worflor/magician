@@ -6,11 +6,13 @@ Run it whenever a rule's words, name, severity or fair-play standing change, bef
     python site/rules.py --check                                  exit 1 if the page is not what the catalogue says
 
 It runs `magician rules --json` (the binary on PATH unless --magician names one) and replaces two things in the page,
-nothing else: the JSON inside <script id="rules-data"> (one [code, name, severity, what it costs in game, fair play]
-row per rule, which the page's script draws as the rules map) and the count in <summary id="rules-count">.
+nothing else: what stands between <!-- rules --> and <!-- /rules -->, one <details> a rule under what it looks at, and
+every count in a <span data-rules>. A rule that GROUPS doesn't name goes under "Everything else", so a new one is on
+the page before anyone has filed it.
 """
 
 import argparse
+import html as H
 import json
 import re
 import subprocess
@@ -18,7 +20,26 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LETTER = {"error": "e", "warn": "w", "info": "i"}
+KIND = {"error": "breaks", "warn": "warns", "info": "notes"}
+SAYS = {"error": "Breaks the mod", "warn": "Warning", "info": "Worth knowing"}
+
+
+def span(a, b):
+    return [f"M{n:03d}" for n in range(a, b + 1)]
+
+
+OPEN = "M021"  # the one that stands open, to show what the names do
+
+GROUPS = [
+    ("Fair play", None),  # whatever the catalogue calls fair play, wherever its number is
+    ("Files and paks", span(1, 29) + span(50, 52) + ["M155", "M170"]),
+    ("What a file asks for", span(30, 33) + ["M042", "M060", "M061", "M062", "M070", "M071", "M156", "M157"]),
+    ("What Valve changed, and who else sees it", ["M040", "M041"] + span(90, 92)),
+    ("The model", span(100, 125) + span(127, 128) + ["M145", "M146"]),
+    ("How it moves", ["M141", "M160", "M171", "M172", "M173"]),
+    ("Materials and textures", ["M072", "M073", "M074", "M126"] + span(132, 139) + ["M142", "M143"] + span(147, 154)),
+    ("Effects and sound", span(63, 65) + span(80, 89) + ["M158"]),
+]
 
 
 def catalogue(magician):
@@ -28,21 +49,39 @@ def catalogue(magician):
     doc = json.loads(p.stdout)
     if doc.get("schema") != "magician.rules/1":
         sys.exit(f"magician rules --json: schema {doc.get('schema')!r}, expected magician.rules/1")
-    rules = doc["rules"]
-    if any("fair_play" not in r for r in rules):
+    if any("fair_play" not in r for r in doc["rules"]):
         sys.exit("magician rules --json gives no fair_play: the binary is older than this script")
-    return [[r["code"], r["name"], LETTER[r["severity"]], r["in_game"], 1 if r["fair_play"] else 0] for r in rules]
+    return doc["rules"]
 
 
-def render(html, rows):
-    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
-    html, n = re.subn(r'(<script id="rules-data" type="application/json">).*?(</script>)', lambda m: m.group(1) + text + m.group(2), html, count=1, flags=re.S)
+def words(s):
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", H.escape(s, False))
+
+
+def section(rules):
+    left = list(rules)
+    out = []
+    for title, codes in GROUPS + [("Everything else", [])]:
+        mine = [r for r in left if (r["fair_play"] if codes is None else r["code"] in codes or title == "Everything else")]
+        left = [r for r in left if r not in mine]
+        if not mine:
+            continue
+        out.append(f"<h3>{title}</h3>\n<div class=\"set\">")
+        for r in mine:
+            sev = r["severity"]
+            out.append(f'<details name="rule" class="{KIND[sev]}"{" open" * (r["code"] == OPEN)}><summary>{H.escape(r["name"], False)}</summary><p><b>{SAYS[sev]}, {r["code"]}.</b> {words(r["in_game"])}</p></details>')
+        out.append("</div>")
+    return "\n".join(out)
+
+
+def render(page, rules):
+    page, n = re.subn(r"(<!-- rules -->\n).*?(<!-- /rules -->)", lambda m: m[1] + section(rules) + "\n" + m[2], page, count=1, flags=re.S)
     if n != 1:
-        sys.exit('index.html: no <script id="rules-data"> to fill')
-    html, n = re.subn(r'(<summary id="rules-count">).*?(</summary>)', lambda m: f"{m.group(1)}All {len(rows)} rules{m.group(2)}", html, count=1, flags=re.S)
-    if n != 1:
-        sys.exit('index.html: no <summary id="rules-count"> to fill')
-    return html
+        sys.exit("index.html: no <!-- rules --> to fill")
+    page, n = re.subn(r"(<span data-rules>)\d*(</span>)", lambda m: f"{m[1]}{len(rules)}{m[2]}", page)
+    if not n:
+        sys.exit("index.html: no <span data-rules> to fill")
+    return page
 
 
 def main():
@@ -53,15 +92,15 @@ def main():
     a = ap.parse_args()
     page = Path(a.page)
     html = page.read_bytes().decode("utf-8")
-    rows = catalogue(a.magician)
-    new = render(html, rows)
+    rules = catalogue(a.magician)
+    new = render(html, rules)
     if a.check:
         if new != html:
             sys.exit(f"{page.name}: the rules section is not what `magician rules --json` says; run python site/rules.py")
-        print(f"{page.name}: the rules section matches the catalogue ({len(rows)} rules)")
+        print(f"{page.name}: the rules section matches the catalogue ({len(rules)} rules)")
         return
     page.write_bytes(new.encode("utf-8"))
-    print(f"{page.name}: {len(rows)} rules, {sum(r[4] for r in rows)} of them fair play" + ("" if new != html else " (unchanged)"))
+    print(f"{page.name}: {len(rules)} rules, {sum(bool(r['fair_play']) for r in rules)} of them fair play" + ("" if new != html else " (unchanged)"))
 
 
 if __name__ == "__main__":
