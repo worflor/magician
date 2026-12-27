@@ -40,6 +40,9 @@ animation and text.
 - **M081 reads colours set by a gradient** (they were taken for black, so a brighter one passed), and **M082 reads the
   strength of the plain lights** most of Valve's effects use. Mods that were quiet on these can have a finding now.
 
+- **Deeply nested data is an error, not a crash.** A KV3 array nested 20,000 deep, in a pak under 200 KB, ran `lint`,
+  `dump` and `sight` off the end of the stack. Every parser of nested data now stops at a depth no real file comes near.
+
 - **`--help` is help wherever it stands** for `bundle`, `source`, `publish`, `session`, `reprove` and `camera`:
   `magician reprove accept --help` took `--help` as the pass folder.
 

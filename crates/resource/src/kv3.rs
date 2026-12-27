@@ -286,6 +286,8 @@ struct Ctx<'a> {
     /// Elements typed arrays may still hold. A typed array of constants (null, true, 0, 1.0) costs no bytes per
     /// element, so its length, a number in the file, is bounded by this instead.
     budget: usize,
+    /// How many objects and arrays the value being read is inside.
+    depth: usize,
     /// The specifier of the value being read, and what was seen of them so far.
     mark: Option<u8>,
     marks: Marks,
@@ -353,6 +355,20 @@ impl<'a> Ctx<'a> {
         self.typed(t)
     }
     fn typed(&mut self, t: u8) -> Result<Value, String> {
+        let container = matches!(t, 8 | 9 | 10 | 24 | 25);
+        if container {
+            if self.depth == MAX_DEPTH {
+                return Err(too_deep());
+            }
+            self.depth += 1;
+        }
+        let v = self.read_typed(t);
+        if container {
+            self.depth -= 1;
+        }
+        v
+    }
+    fn read_typed(&mut self, t: u8) -> Result<Value, String> {
         Ok(match t {
             1 => Value::Null,
             2 => Value::Bool(self.cur().bytes.u8()? == 1),
@@ -441,6 +457,14 @@ impl<'a> Ctx<'a> {
         }
         Ok(Value::Array(a))
     }
+}
+
+/// How deep objects and arrays may nest, in either form. Valve's own files stay far below it; a file built to nest
+/// without end would otherwise run a parser (and everything that walks what it made) off the end of the stack.
+pub const MAX_DEPTH: usize = 128;
+
+fn too_deep() -> String {
+    format!("kv3: nested more than {MAX_DEPTH} deep")
 }
 
 /// Decode a binary KV3 blob (a block's bytes, starting at the magic).
@@ -600,7 +624,7 @@ fn decode_v5(b: &[u8]) -> Result<(Value, Marks), String> {
         Some((sizes, data, 0))
     };
     let budget = element_budget(buf0.len() + buf1.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget, mark: None, marks: Marks::default() };
+    let mut c = Ctx { strings, b0, b1, counts: Some(counts), types, tp: 0, blobs, use_b0: false, single: false, budget, depth: 0, mark: None, marks: Marks::default() };
     let v = c.value()?;
     Ok((v, c.marks))
 }
@@ -670,7 +694,7 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     };
     let empty = Streams { bytes: Stream::new(&[]), shorts: Stream::new(&[]), ints: Stream::new(&[]), doubles: Stream::new(&[]) };
     let budget = element_budget(buf.len() + blobs.as_ref().map_or(0, |b| b.1.len()));
-    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget, mark: None, marks: Marks::default() };
+    let mut c = Ctx { strings, b0: empty, b1: st, counts: None, types, tp: 0, blobs, use_b0: false, single: true, budget, depth: 0, mark: None, marks: Marks::default() };
     let v = c.value()?;
     Ok((v, c.marks))
 }
@@ -936,7 +960,7 @@ fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
 /// Parse KV3 text (Source 2 Viewer's decompiled form, or a hand-written fixture). The `<!-- kv3 ... -->`
 /// header is optional. Flags (`resource_name:"..."`, `soundevent:"..."`) are dropped; the value is kept.
 pub fn parse_text(src: &str) -> Result<Value, String> {
-    let mut p = TextParser { s: src.as_bytes(), i: 0 };
+    let mut p = TextParser { s: src.as_bytes(), i: 0, depth: 0 };
     p.ws();
     if p.s[p.i..].starts_with(b"<!--") {
         let end = p.s[p.i..].windows(3).position(|w| w == b"-->").ok_or("kv3 text: unterminated header")?;
@@ -951,6 +975,7 @@ pub fn parse_text(src: &str) -> Result<Value, String> {
 struct TextParser<'a> {
     s: &'a [u8],
     i: usize,
+    depth: usize,
 }
 
 impl<'a> TextParser<'a> {
@@ -1023,6 +1048,15 @@ impl<'a> TextParser<'a> {
     }
     fn value(&mut self) -> Result<Value, String> {
         self.ws();
+        if self.depth > MAX_DEPTH || (self.depth == MAX_DEPTH && matches!(self.peek(), b'{' | b'[')) {
+            return Err(too_deep());
+        }
+        self.depth += 1;
+        let v = self.read_value();
+        self.depth -= 1;
+        v
+    }
+    fn read_value(&mut self) -> Result<Value, String> {
         match self.peek() {
             b'{' => {
                 self.i += 1;
@@ -1281,6 +1315,19 @@ mod tests {
     fn text_round_trip() {
         let v = parse_text(TEXT).unwrap();
         assert_eq!(parse_text(&v.to_text()).unwrap(), v);
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_an_error_not_a_stack_overflow() {
+        let nest = |n: usize| (0..n).fold(Value::Int(3), |v, _| Value::Array(vec![v]));
+        assert!(decode(&encode(&nest(MAX_DEPTH))).is_ok());
+        assert!(decode(&encode(&nest(MAX_DEPTH + 1))).unwrap_err().contains("nested more than"));
+        let text = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        assert!(parse_text(&text(MAX_DEPTH)).is_ok());
+        for n in [MAX_DEPTH + 1, 2_000_000] {
+            assert!(parse_text(&text(n)).unwrap_err().contains("nested more than"), "{n}");
+        }
+        assert!(parse_text(&"{ a = ".repeat(1_000_000)).unwrap_err().contains("nested more than"));
     }
 
     #[test]

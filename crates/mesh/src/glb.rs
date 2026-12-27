@@ -50,7 +50,7 @@ impl Json {
 pub fn parse_json(s: &str) -> Result<Json, String> {
     let b = s.as_bytes();
     let mut p = 0;
-    let v = value(b, &mut p)?;
+    let v = value(b, &mut p, 0)?;
     ws(b, &mut p);
     if p != b.len() {
         return Err(format!("trailing JSON at byte {p}"));
@@ -64,9 +64,15 @@ fn ws(b: &[u8], p: &mut usize) {
     }
 }
 
-fn value(b: &[u8], p: &mut usize) -> Result<Json, String> {
+/// How deep objects and arrays may nest: far past any glTF or report, and short of the stack's end.
+pub const MAX_JSON_DEPTH: usize = 128;
+
+fn value(b: &[u8], p: &mut usize, depth: usize) -> Result<Json, String> {
     ws(b, p);
     let c = *b.get(*p).ok_or("JSON ended early")?;
+    if depth == MAX_JSON_DEPTH && matches!(c, b'{' | b'[') {
+        return Err(format!("JSON nested more than {MAX_JSON_DEPTH} deep"));
+    }
     match c {
         b'{' => {
             *p += 1;
@@ -78,7 +84,7 @@ fn value(b: &[u8], p: &mut usize) -> Result<Json, String> {
             }
             loop {
                 ws(b, p);
-                let k = match value(b, p)? {
+                let k = match value(b, p, depth + 1)? {
                     Json::Str(s) => s,
                     _ => return Err("object key is not a string".into()),
                 };
@@ -87,7 +93,7 @@ fn value(b: &[u8], p: &mut usize) -> Result<Json, String> {
                     return Err(format!("expected ':' at {p}"));
                 }
                 *p += 1;
-                let v = value(b, p)?;
+                let v = value(b, p, depth + 1)?;
                 m.insert(k, v);
                 ws(b, p);
                 match b.get(*p) {
@@ -109,7 +115,7 @@ fn value(b: &[u8], p: &mut usize) -> Result<Json, String> {
                 return Ok(Json::Arr(a));
             }
             loop {
-                a.push(value(b, p)?);
+                a.push(value(b, p, depth + 1)?);
                 ws(b, p);
                 match b.get(*p) {
                     Some(b',') => *p += 1,
@@ -269,5 +275,20 @@ impl Glb {
     /// Accessor indices as u32 (index buffers).
     pub fn indices(&self, i: usize) -> Result<Vec<u32>, String> {
         Ok(self.accessor(i)?.1.into_iter().map(|x| x as u32).collect())
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+
+    #[test]
+    fn nesting_past_the_limit_is_an_error_not_a_stack_overflow() {
+        let text = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        assert!(parse_json(&text(MAX_JSON_DEPTH)).is_ok());
+        for n in [MAX_JSON_DEPTH + 1, 2_000_000] {
+            assert!(parse_json(&text(n)).err().is_some_and(|e| e.contains("nested more than")), "{n}");
+        }
+        assert!(parse_json(&"{\"a\":".repeat(1_000_000)).is_err());
     }
 }

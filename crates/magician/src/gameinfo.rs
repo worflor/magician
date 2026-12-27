@@ -72,11 +72,15 @@ pub fn parse(text: &str) -> Vec<Node> {
         }
     }
     let mut at = 0;
-    nodes(&toks, &mut at)
+    nodes(&toks, &mut at, 0)
 }
 
-fn nodes(t: &[String], at: &mut usize) -> Vec<Node> {
+fn nodes(t: &[String], at: &mut usize, depth: usize) -> Vec<Node> {
     let mut out = Vec::new();
+    // the game's own nests a few deep; a file that nests without end is read no further
+    if depth == 64 {
+        *at = t.len();
+    }
     while *at < t.len() {
         let tok = &t[*at];
         if tok == "}" {
@@ -86,7 +90,7 @@ fn nodes(t: &[String], at: &mut usize) -> Vec<Node> {
         if tok == "{" {
             // a block with no key: read through it
             *at += 1;
-            out.extend(nodes(t, at));
+            out.extend(nodes(t, at, depth + 1));
             continue;
         }
         let key = tok.trim_start_matches('"').to_string();
@@ -94,7 +98,7 @@ fn nodes(t: &[String], at: &mut usize) -> Vec<Node> {
         match t.get(*at).map(String::as_str) {
             Some("{") => {
                 *at += 1;
-                out.push(Node::Block(key, nodes(t, at)));
+                out.push(Node::Block(key, nodes(t, at, depth + 1)));
             }
             Some(v) if v != "}" => {
                 *at += 1;
