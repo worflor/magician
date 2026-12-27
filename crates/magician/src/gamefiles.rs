@@ -284,7 +284,7 @@ pub fn effect_files(game: &GameFiles, dir: &Path, cache: &Path, build: &str) -> 
             }
             // how it plays what it draws is in its own data: no child and no picture has to be read for it
             if let Some(Ok(system)) = resource::kv3_block(&d, b"DATA") {
-                for (texture, how) in lint::cue::measure(&e.path, &system, &lint::cue::Files { system: &|_| None, bytes: &|_| None, pictures: &measured }).plays {
+                for (texture, how) in lint::cue::measure(&e.path, &system, &lint::cue::Files { system: &|_| None, bytes: &|_| None, pictures: &measured, shine: lint::cue::brightest }).plays {
                     plays.entry(texture).or_default().insert(how);
                 }
             }

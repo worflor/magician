@@ -151,7 +151,7 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             let measure = |l: &Loaded, v: &Value| {
                 let read = |p: &str| bytes(l, p);
                 let system = |p: &str| read(p).and_then(|d| resource::kv3_block(&d, b"DATA")).and_then(Result::ok);
-                cue::measure(&l.path, v, &cue::Files { system: &system, bytes: &read, pictures: &cue::Measured::default() })
+                cue::measure(&l.path, v, &cue::Files { system: &system, bytes: &read, pictures: &cue::Measured::default(), shine: cue::brightest })
             };
             let (m, n) = (measure(a, &x), measure(b, &y));
             let v = cue::compare(&m, &n, &fp);

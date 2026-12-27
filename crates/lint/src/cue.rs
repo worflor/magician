@@ -62,11 +62,24 @@ pub fn picture(data: &[u8]) -> Option<Picture> {
 }
 
 /// Where an effect's files come from: a system's data and a texture's or model's bytes, as one side has them.
+#[derive(Clone, Copy)]
 pub struct Files<'a> {
     pub system: &'a dyn Fn(&str) -> Option<Value>,
     pub bytes: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     /// Pictures and models already measured, by path: one texture is drawn by many systems.
     pub pictures: &'a Measured,
+    /// How bright a colour is taken for, 0 to 1: `brightest` or `luminous`.
+    pub shine: fn([f64; 3]) -> f64,
+}
+
+/// A colour (0 to 255) by its brightest channel: a blue cue is no less of a cue than a white one.
+pub fn brightest(c: [f64; 3]) -> f64 {
+    c.into_iter().fold(0.0, f64::max) / 255.0
+}
+
+/// A colour by the light it gives off, on the same scale: two hues that shine alike come out alike.
+pub fn luminous(c: [f64; 3]) -> f64 {
+    crate::deep::luminance(c).powf(1.0 / 2.2)
 }
 
 /// What a side's files were measured to be.
@@ -264,11 +277,12 @@ fn length(v: Option<&Value>) -> Option<f64> {
     })
 }
 
-/// The brightest channel of a colour, 0 to 1. A colour the file does not hold (one the game hands over) is said with
+/// How bright a colour is, 0 to 1, by `shine`. A colour the file does not hold (one the game hands over) is said with
 /// why. One that runs through a gradient is as bright as the gradient is on the way, or where a fixed number stops it.
-fn bright(v: &Value) -> Result<f64, String> {
+fn bright(v: &Value, shine: fn([f64; 3]) -> f64) -> Result<f64, String> {
+    let rgb = |c: &Value| c.numbers().get(..3).map(|n| shine([n[0], n[1], n[2]]));
     if v.get("m_nType").and_then(Value::as_str) == Some("PVEC_TYPE_FLOAT_INTERP_GRADIENT") {
-        let mut pts: Vec<(f64, f64)> = v.at("m_Gradient.m_Stops").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|s| Some((s.get("m_flPosition")?.as_f64()?, s.get("m_Color")?.numbers().into_iter().take(3).reduce(f64::max)? / 255.0))).collect();
+        let mut pts: Vec<(f64, f64)> = v.at("m_Gradient.m_Stops").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|s| Some((s.get("m_flPosition")?.as_f64()?, rgb(s.get("m_Color")?)?))).collect();
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let at = v.get("m_FloatInterp").and_then(ledger::range).filter(|(a, b)| a == b).map(|(x, _)| x);
         let f = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
@@ -285,7 +299,7 @@ fn bright(v: &Value) -> Result<f64, String> {
         }
     }
     match crate::deep::color(Some(v)) {
-        Some(c) => Ok(c.iter().cloned().fold(0.0, f64::max) / 255.0),
+        Some(c) => Ok(shine(c)),
         None => Err(format!("a colour read from {}{}", v.get("m_nType").and_then(Value::as_str).map_or("what this does not know".into(), plain), mark(v))),
     }
 }
@@ -833,7 +847,7 @@ fn layers(path: &str, v: &Value, files: &Files, above: &Above, cue: &mut Cue) ->
     let mut radius = fixed(v.get("m_flConstantRadius").and_then(Value::as_f64).unwrap_or(5.0));
     let mut alpha = fixed(base.get(3).copied().unwrap_or(255.0) / 255.0);
     let mut alpha2 = fixed(1.0);
-    let mut light: Result<f64, String> = Ok(if base.len() >= 3 { base[0].max(base[1]).max(base[2]) / 255.0 } else { 1.0 });
+    let mut light: Result<f64, String> = Ok(if base.len() >= 3 { (files.shine)([base[0], base[1], base[2]]) } else { 1.0 });
     // how far from the origin, and at what speed, a particle is born
     let (mut reach, mut speed) = (Num::of(0.0), Num::of(0.0));
     // how far every particle of it is put, and pushed each second, one way; how near to its place the nearest is born,
@@ -883,7 +897,7 @@ fn layers(path: &str, v: &Value, files: &Files, above: &Above, cue: &mut Cue) ->
             }
             "InitVec" if field_or(op, TINT) == TINT => {
                 if let Some(x) = op.get("m_InputValue") {
-                    light = bright(x);
+                    light = bright(x, files.shine);
                 }
             }
             "InitVec" if matches!(field_or(op, TINT), 0 | 2) => movers.push((op, c.to_string())),
@@ -891,7 +905,7 @@ fn layers(path: &str, v: &Value, files: &Files, above: &Above, cue: &mut Cue) ->
             // a colour it keeps beside its own, for what reads it
             "RandomColor" if field_or(op, TINT) != TINT => aside(op, field_or(op, TINT), &renderers, &mut unsure),
             "RandomColor" => {
-                let (a, b) = (op.get("m_ColorMin").map(bright).unwrap_or(Ok(1.0)), op.get("m_ColorMax").map(bright).unwrap_or(Ok(1.0)));
+                let (a, b) = (op.get("m_ColorMin").map(|x| bright(x, files.shine)).unwrap_or(Ok(1.0)), op.get("m_ColorMax").map(|x| bright(x, files.shine)).unwrap_or(Ok(1.0)));
                 light = a.and_then(|a| b.map(|b| (a + b) / 2.0));
             }
             "RandomRadius" => radius.value = num(op.get("m_flRadiusMax"), 1.0, true),
@@ -967,10 +981,10 @@ fn layers(path: &str, v: &Value, files: &Files, above: &Above, cue: &mut Cue) ->
             }
             "SetVec" if field_or(op, TINT) == TINT => {
                 if let (Some(x), false) = (op.get("m_InputValue"), op.get("m_nSetMethod").and_then(Value::as_str).is_some_and(|s| s.contains("SCALE"))) {
-                    light = bright(x);
+                    light = bright(x, files.shine);
                 } else if let Some(x) = op.get("m_InputValue") {
                     // a colour times another: never brighter than either
-                    light = light.and_then(|l| bright(x).map(|b| l * b));
+                    light = light.and_then(|l| bright(x, files.shine).map(|b| l * b));
                 }
             }
             "SetVec" if matches!(field_or(op, TINT), 0 | 2) => movers.push((op, c.to_string())),
@@ -1005,7 +1019,7 @@ fn layers(path: &str, v: &Value, files: &Files, above: &Above, cue: &mut Cue) ->
                 faded *= (part(a, b, first, 1.0) + part(b, x, 1.0, 1.0) + part(x, y, 1.0, last)).clamp(0.0, 1.0);
             }
             "ColorInterpolate" => {
-                if let (Some(to), Ok(from)) = (op.get("m_ColorFade").map(bright), &light) {
+                if let (Some(to), Ok(from)) = (op.get("m_ColorFade").map(|x| bright(x, files.shine)), &light) {
                     light = to.map(|t| (t + from) / 2.0);
                 }
             }
@@ -1192,7 +1206,7 @@ fn renderer(path: &str, r: &Value, files: &Files, s: &Seen, sized_by: &BTreeSet<
         }
     };
     if let Some(x) = r.get("m_vecColorScale") {
-        match bright(x) {
+        match bright(x, files.shine) {
             Ok(b) => light *= b,
             Err(w) => {
                 unsure.insert(format!("its colour ({w})"));
@@ -1204,7 +1218,7 @@ fn renderer(path: &str, r: &Value, files: &Files, s: &Seen, sized_by: &BTreeSet<
     let (mut screen, mut is_light, mut away, mut count) = (f64::INFINITY, false, s.away, s.count);
     // the two ends of a rope or trail: what is at one and nothing at the other shows as half
     let ends = |a: &str, b: &str| (num(r.get(a), 1.0, false).mean + num(r.get(b), 1.0, false).mean) / 2.0;
-    let shade = |k: &str| r.get(k).map_or(1.0, |x| bright(x).unwrap_or(1.0));
+    let shade = |k: &str| r.get(k).map_or(1.0, |x| bright(x, files.shine).unwrap_or(1.0));
     match c.as_str() {
         "Sprites" | "Ropes" | "Trails" | "Cables" => {
             let blend = r.get("m_nOutputBlendMode").and_then(Value::as_str).unwrap_or("");
@@ -1326,9 +1340,9 @@ fn renderer(path: &str, r: &Value, files: &Files, s: &Seen, sized_by: &BTreeSet<
     });
 }
 
-/// How bright the dimmest and the brightest stop of a gradient are, 0 to 1.
-pub(crate) fn gradient(g: Option<&Value>) -> Option<(f64, f64)> {
-    let stops = g?.get("m_Stops")?.as_array().iter().filter_map(|s| s.get("m_Color")).filter_map(|c| c.numbers().into_iter().take(3).reduce(f64::max)).map(|x| (x / 255.0).clamp(0.0, 1.0));
+/// How bright the dimmest and the brightest stop of a gradient are, 0 to 1, by `shine`.
+pub(crate) fn gradient(g: Option<&Value>, shine: fn([f64; 3]) -> f64) -> Option<(f64, f64)> {
+    let stops = g?.get("m_Stops")?.as_array().iter().filter_map(|s| s.get("m_Color")).filter_map(|c| c.numbers().get(..3).map(|n| shine([n[0], n[1], n[2]]).clamp(0.0, 1.0)));
     stops.fold(None, |m: Option<(f64, f64)>, x| Some(m.map_or((x, x), |(a, b)| (a.min(x), b.max(x)))))
 }
 
@@ -1357,7 +1371,7 @@ fn drawn(r: &Value, files: &Files, s: &Seen, adds: bool, along: Option<String>, 
         // a colour lookup gives a layer that adds its light no more of it than its brightest colour
         if kind.ends_with("_COLOR_LOOKUP") {
             if adds && t.get("m_bReplaceTextureWithGradient").and_then(Value::as_bool) == Some(true) {
-                if let Some((_, most)) = gradient(t.get("m_Gradient")) {
+                if let Some((_, most)) = gradient(t.get("m_Gradient"), files.shine) {
                     rest *= most;
                 }
             } else if let (true, Some(path)) = (adds, t.get("m_hTexture").and_then(Value::as_str).filter(|p| !p.is_empty())) {

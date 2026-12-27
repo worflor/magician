@@ -547,7 +547,7 @@ fn single(v: &Value, parts: &mut BTreeSet<(i64, i64)>) {
                 parts.insert((n("m_nControlPoint"), n("m_nVectorComponent")));
             }
             // a number that only chooses between colours as bright as each other changes nothing of how much shows
-            let colours = v.get("m_nType").and_then(Value::as_str) == Some("PVEC_TYPE_FLOAT_INTERP_GRADIENT") && crate::cue::gradient(v.get("m_Gradient")).is_some_and(|(least, most)| least >= most * 0.25);
+            let colours = v.get("m_nType").and_then(Value::as_str) == Some("PVEC_TYPE_FLOAT_INTERP_GRADIENT") && crate::cue::gradient(v.get("m_Gradient"), crate::cue::brightest).is_some_and(|(least, most)| least >= most * 0.25);
             m.iter().filter(|(k, _)| k != "m_controlPointConfigurations" && !(colours && k == "m_FloatInterp")).for_each(|(_, x)| single(x, parts));
         }
         Value::Array(a) => a.iter().for_each(|x| single(x, parts)),

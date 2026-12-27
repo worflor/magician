@@ -275,7 +275,7 @@ mod tests {
         let sys = |radius: f64| {
             resource::kv3::parse_text(&format!(r#"{{ m_nMaxParticles = 9 m_flConstantRadius = {radius} m_flConstantLifespan = 1.0 m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 5 }} ] m_Operators = [ {{ _class = "C_OP_Decay" }} ] m_Renderers = [ {{ _class = "C_OP_RenderSprites" }} ] }}"#)).unwrap()
         };
-        let files = Files { system: &|_| None, bytes: &|_| None, pictures: &Default::default() };
+        let files = Files { system: &|_| None, bytes: &|_| None, pictures: &Default::default(), shine: crate::cue::brightest };
         let cue = |p: &str, r: f64| (p.to_string(), measure(p, &sys(r), &files));
         let cues = vec![cue("particles/abilities/a/slam.vpcf_c", 100.0), cue("particles/abilities/a/slam_v2.vpcf_c", 10.0)];
         let c = cue_calibrations(&cues, 50);

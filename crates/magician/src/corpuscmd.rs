@@ -22,7 +22,7 @@ fn effects(gf: &GameFiles, baseline: &lint::Baseline) -> Vec<corpus::Calibration
     let read = |p: &str| gf.read(p);
     let system = |p: &str| gf.read(p).and_then(|d| resource::kv3_block(&d, b"DATA")).and_then(Result::ok);
     let (paths, pictures) = (of(".vpcf_c"), Default::default());
-    let files = lint::cue::Files { system: &system, bytes: &read, pictures: &pictures };
+    let files = lint::cue::Files { system: &system, bytes: &read, pictures: &pictures, shine: lint::cue::brightest };
     let (mut cues, mut over) = (Vec::new(), Vec::new());
     for p in paths {
         let Some(v) = system(p) else { continue };

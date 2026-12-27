@@ -1271,9 +1271,19 @@ fn over_walls(input: &Input, by_path: &HashMap<&str, &ModFile>, ours: &cue::File
         let (Some(a), Some(b)) = ((ours.system)(root), (valve.system)(root)) else { continue };
         let screen = |v: &resource::kv3::Value| v.get("m_bScreenSpaceEffect").and_then(resource::kv3::Value::as_bool) == Some(true);
         let both = screen(&a) && screen(&b);
-        let (a, b) = (cue::measure(root, &a, ours), cue::measure(root, &b, valve));
+        // a colour is held to the brightest channel and to the light it gives off, and is more only if it is by both: a
+        // recolour that shines like Valve's has another brightest channel
+        let by = |shine| (cue::measure(root, &a, &cue::Files { shine, ..*ours }), cue::measure(root, &b, &cue::Files { shine, ..*valve }));
+        let (seen, lit) = (by(cue::brightest), std::cell::OnceCell::new());
         for p in here {
-            let v = cue::over_walls(&a, &b, both && p == root, &|l| l.system == *p);
+            let held = |(a, b): &(cue::Cue, cue::Cue)| cue::over_walls(a, b, both && p == root, &|l| l.system == *p);
+            let mut v = held(&seen);
+            if !v.lost.is_empty() {
+                let other = held(lit.get_or_init(|| by(cue::luminous)));
+                if other.lost.is_empty() {
+                    v = other;
+                }
+            }
             let had = out.entry(p.clone()).or_default();
             had.lost.extend(v.lost);
             had.unjudged.extend(v.unjudged);
@@ -1443,8 +1453,8 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         let mut open: Option<(cue::Verdict, String)> = None;
         for e in drawn.effects.iter().filter(|e| !by_path.contains_key(e.as_str())) {
             let Some(root) = valve_kv(e) else { continue };
-            let mine = cue::measure(e, &root, &cue::Files { system: &valve_kv, bytes: &ours_bytes, pictures: &our_pictures });
-            let theirs = cue::measure(e, &root, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures });
+            let mine = cue::measure(e, &root, &cue::Files { system: &valve_kv, bytes: &ours_bytes, pictures: &our_pictures, shine: cue::brightest });
+            let theirs = cue::measure(e, &root, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures, shine: cue::brightest });
             let judged = cue::compare(&mine, &theirs, fp);
             let whose = format!("in {e}, which draws it: ");
             if !judged.lost.is_empty() {
@@ -1518,7 +1528,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 let valve_here = if replaces(p) { valve_kv(p) } else { None };
                 if !replaces(p) || valve_here.is_some() {
                     let beside = || {
-                        let all = walls.get_or_init(|| over_walls(input, &by_path, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures }, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures }));
+                        let all = walls.get_or_init(|| over_walls(input, &by_path, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures, shine: cue::brightest }, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures, shine: cue::brightest }));
                         all.get(p).cloned()
                     };
                     out.extend(effect_through_walls(p, &kv, valve_here.as_ref(), &|c| by_path.contains_key(c), &beside, &played_by, &valve_kv, fp));
@@ -1553,8 +1563,8 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 for m in deep::particle_energy(&prof, &vprof, fp) {
                     out.push(finding("M081", Some(p), m));
                 }
-                let mine = cue::measure(p, &kv, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures });
-                let theirs = cue::measure(p, &vk, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures });
+                let mine = cue::measure(p, &kv, &cue::Files { system: &ours_kv, bytes: &ours_bytes, pictures: &our_pictures, shine: cue::brightest });
+                let theirs = cue::measure(p, &vk, &cue::Files { system: &valve_kv, bytes: &game_read, pictures: &valve_pictures, shine: cue::brightest });
                 let judged = cue::compare(&mine, &theirs, fp);
                 if !judged.lost.is_empty() {
                     out.push(finding("M174", Some(p), judged.lost.join("; ")));

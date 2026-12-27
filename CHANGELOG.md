@@ -35,7 +35,8 @@ animation and text.
   on the triangles. One with an empty skin, or all but a speck of it clear, is caught.
 - **Particle snapshots are read**, by lint and by `magician changes`.
 - **Seeing through walls is a fair-play finding: M175 for materials, M176 for effects (errors).** A mod's material or effect
-  that is drawn over whatever is in front of it, where Valve's at the same path isn't. No allowance waives these two. It
+  that is drawn over whatever is in front of it, where Valve's at the same path isn't. A recolour of one
+  of Valve's see-through effects passes, as long as it gives off no more light. No allowance waives these two. It
   is the first fair-play check materials have.
 - **Changed game data is listed value by value: M177 (warning) and M178 (note).** A replaced `heroes.vdata_c` with
   other numbers in it was called a copy that plays today. Now each value that isn't Valve's is named by its path, with

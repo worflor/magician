@@ -197,6 +197,32 @@ fn m176_a_see_through_layer_is_excused_only_by_one_of_valves_as_large() {
     assert!(of(&f, "M176").iter().any(|x| x.path.as_deref() == Some(EFFECT)), "{f:?}");
 }
 
+#[test]
+fn m176_a_recolour_that_shines_like_valves_is_no_more_of_it() {
+    let glow = |c: [i64; 3], radius: f64| data(kv(&format!(
+        r#"{{ _class = "CParticleSystemDefinition" m_nMaxParticles = 1 m_ConstantColor = [ {}, {}, {}, 255 ] m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 1 }} ]
+            m_Initializers = [ {{ _class = "C_INIT_InitFloat" m_InputValue = {radius:.1} }}, {{ _class = "C_INIT_InitFloat" m_InputValue = 1.0 m_nOutputField = 1 }} ] m_Operators = [ {{ _class = "C_OP_Decay" }} ]
+            m_Renderers = [ {{ _class = "C_OP_RenderSprites" m_bDisableZBuffering = true m_nOutputBlendMode = "PARTICLE_OUTPUT_BLEND_MODE_ADD" m_vecTexturesInput = [ {{ m_hTexture = "materials/effects/flare.vtex" }} ] }} ] }}"#, c[0], c[1], c[2])));
+    let teal = [96, 213, 213];
+    let run = |c: [i64; 3], radius: f64| judged(&[(EFFECT, glow(teal, 300.0)), (FLARE, white())], &[(EFFECT, glow(c, radius))], None);
+    // a gold as bright as Valve's teal, whose red is above any channel of it; and a blue no brighter in any channel
+    for c in [[227, 191, 113], [20, 60, 213]] {
+        assert!(of(&run(c, 300.0), "M176").is_empty(), "{c:?} {:?}", run(c, 300.0));
+    }
+    // the same through a picture's own ramp of colour
+    let ramp = |c: [i64; 3]| data(kv(&format!(
+        r#"{{ _class = "CParticleSystemDefinition" m_nMaxParticles = 1 m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 1 }} ]
+            m_Initializers = [ {{ _class = "C_INIT_InitFloat" m_InputValue = 300.0 }}, {{ _class = "C_INIT_InitFloat" m_InputValue = 1.0 m_nOutputField = 1 }} ] m_Operators = [ {{ _class = "C_OP_Decay" }} ]
+            m_Renderers = [ {{ _class = "C_OP_RenderSprites" m_bDisableZBuffering = true m_nOutputBlendMode = "PARTICLE_OUTPUT_BLEND_MODE_ADD" m_vecTexturesInput = [ {{ m_hTexture = "materials/effects/flare.vtex" }},
+                {{ m_nTextureType = "SPRITECARD_TEXTURE_1D_COLOR_LOOKUP" m_bReplaceTextureWithGradient = true m_Gradient = {{ m_Stops = [ {{ m_flPosition = 0.0 m_Color = [ 0, 0, 0 ] }}, {{ m_flPosition = 1.0 m_Color = [ {}, {}, {} ] }} ] }} }} ] }} ] }}"#, c[0], c[1], c[2])));
+    let ramped = |c| judged(&[(EFFECT, ramp(teal)), (FLARE, white())], &[(EFFECT, ramp(c))], None);
+    assert!(of(&ramped([227, 191, 113]), "M176").is_empty(), "{:?}", ramped([227, 191, 113]));
+    assert!(!of(&ramped([255, 255, 255]), "M176").is_empty());
+    // brighter by both, and the same gold drawn larger
+    assert!(!of(&run([255, 255, 255], 300.0), "M176").is_empty());
+    assert!(!of(&run([227, 191, 113], 400.0), "M176").is_empty());
+}
+
 /// A compiled sound of `seconds` of a 440 Hz tone at `level`, silent for its first `quiet` seconds, that says of itself
 /// what is in it.
 pub(crate) fn tone(seconds: f64, level: f64, quiet: f64) -> Vec<u8> {
