@@ -290,14 +290,14 @@ mod tests {
     #[test]
     fn a_waiter_says_so_then_takes_the_lock_when_it_is_released() {
         let d = scratch("wait");
-        let first = acquire(&d, "build a", &quick(), &mut |_| {}).unwrap();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            drop(first);
-        });
+        let mut first = Some(acquire(&d, "build a", &quick(), &mut |_| {}).unwrap());
         let mut said = Vec::new();
-        let got = acquire(&d, "build b", &quick(), &mut |m| said.push(m.to_string())).unwrap();
-        t.join().unwrap();
+        // the holder lets go once the waiter has said it is waiting, however slow the machine is
+        let got = acquire(&d, "build b", &quick(), &mut |m| {
+            said.push(m.to_string());
+            drop(first.take());
+        })
+        .unwrap();
         assert!(said.iter().any(|m| m.contains("waiting for it to finish") && m.contains("build a")), "{said:?}");
         drop(got);
         let _ = std::fs::remove_dir_all(&d);
