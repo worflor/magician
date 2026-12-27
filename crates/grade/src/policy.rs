@@ -564,6 +564,8 @@ pub fn parse(text: &str, name: &str) -> Result<Policy, String> {
         s.dedup();
         s
     };
+    // Notepad and PowerShell put a mark in front of the first line
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (n, raw) in text.lines().enumerate() {
         let at = format!("{name} line {}", n + 1);
         let line = strip_comment(raw).trim();

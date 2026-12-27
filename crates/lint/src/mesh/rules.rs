@@ -799,7 +799,7 @@ pub fn envelope_verdict(e: &Envelope, valve: Option<&Envelope>, fp: &FairPlay) -
             out.push((
                 "M140",
                 format!(
-                    "{facts}{theirs}, under the {egregious} u / {}% line: tasteful overflow needs a written reason, so accept with a reason in magician.allow if the silhouette piece earns it. Regions: {}",
+                    "{facts}{theirs}, under the {egregious} u / {}% line: an overflow this size is accepted with a written reason (magician.allow). Regions: {}",
                     pct(fp.hitbox_egregious_share),
                     regions.join("; ")
                 ),

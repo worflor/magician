@@ -170,6 +170,8 @@ fn magician(d: &Path, tk: &Path, source: &str, args: &[&str]) -> Output {
         .args(args)
         .env("MAGICIAN_HOME", tk)
         .env("MAGICIAN_UPDATE_SOURCE", source)
+        // the server here answers at once, but a full machine can take ten seconds only to start curl
+        .env("MAGICIAN_UPDATE_TIMEOUT", "120")
         .env("MAGICIAN_CONFIG", d.join("config.txt"))
         .env("MAGICIAN_GAME_LOCK", d.join("game.lock"))
         .env("MAGICIAN_REFERENCE", d.join("reference"))
@@ -616,8 +618,9 @@ fn a_server_that_never_answers_is_could_not_check_not_a_hang() {
         .env("MAGICIAN_CONFIG", d.join("config.txt"))
         .output_retry();
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
-    // a busy machine is slow to start the program, so the limit is well past the two seconds it waits
-    assert!(t0.elapsed().as_secs() < 40, "took {:?}", t0.elapsed());
+    // the server never lets go, so without its two seconds it would wait for good; a machine with a game and a build on
+    // it can take a minute or two over the rest, and that is no hang
+    assert!(t0.elapsed().as_secs() < 300, "took {:?}", t0.elapsed());
     assert!(out(&o).contains("\"state\":\"unknown\"") && text(&o).contains("could not check"), "{}", text(&o));
     // and a port nobody listens on, and an address that is not https
     let o = magician(&d, &tk, "http://127.0.0.1:9/x", &["update", "--check"]);

@@ -73,27 +73,29 @@ An event, a league or a server that lets players bring mods has to answer the sa
 magician judge entries --policy cup.toml --csv answers.csv
 ```
 
-Every zip, pak or folder in `entries` is one entry and gets one of three answers:
+Everything in `entries` that a player could install is one entry, a zip, a pak or a folder, and gets one of three answers:
 
 | Answer | Meaning |
 |---|---|
 | ALLOWED | Nothing in it fails to load, it is inside every fair-play limit, and it meets your own rules. |
 | NOT ALLOWED | One of those fails. |
-| UNDECIDED | Something in it couldn't be judged: a kind of file no rule reads, an archive that doesn't open, a check that didn't finish. A person has to look. It is never counted as a pass. |
+| UNDECIDED | Something in it couldn't be judged: a kind of file no rule reads, a file lying beside the paks, an archive that doesn't open, a check that didn't finish. A person has to look. It is never counted as a pass. |
 
-Under each answer is the reason, with the rule, the file, what was measured, the limit, and whose limit it is:
+Under each answer is the reason. First one plain sentence, for the player who sent it, and then what it rests on: the rule, the file, what was measured, the limit, and whose limit it is.
 
 ```
 NOT ALLOWED  invisible-hat.zip  (Lash)
-  models/heroes_wip/lash/lash.vmdl_c: below view: our in-game silhouette is 79.9% of Valve's (...) [M124; silhouette_share_of_valves 0.799, limit 0.97; fair_play.silhouette_min, the default]
+  From below, only 79.9% of the hero's outline is left, and at least 97% has to stay.
+    models/heroes_wip/lash/lash.vmdl_c: below view: our in-game silhouette is 79.9% of Valve's (...) [M124; silhouette_share_of_valves 0.799, limit 0.97; fair_play.silhouette_min, the default]
   changes Ivy (soundevents/hero/ivy.vsndevts_c), and the heroes taken are Lash, Venator [accept.heroes, cup.toml line 4]
 ```
 
-`--json` has every reason (`magician.judge/1`) and `--csv` is a sheet with a row per entry. Both carry the build, the policy's fingerprint and the SHA-256 of every pak, so the file that was judged can be told from the file that is played. Two entries with the same bytes are pointed out. The exit code is 0 when everything is allowed, 1 when something isn't, 4 when the rest is undecided.
+`--json` has every reason (`magician.judge/1`) and `--csv` is a sheet with a row per entry: the plain sentences in one column, every reason in full in the next. Both carry the build, the policy's fingerprint and the SHA-256 of every pak, so the file that was judged can be told from the file that is played. Two entries with the same bytes are pointed out. The exit code is 0 when everything is allowed, 1 when something isn't, 4 when the rest is undecided.
 
 What it does with a stranger's file:
 
-- **A mod's own word isn't read.** A `magician.allow`, a cleared right or a recorded proof in the entry counts for nothing. An exception is yours to write, in a file you pass with `--allow`.
+- **Everything in it is answered for.** A `cfg` or an effect lying beside the paks can be copied into the game by hand, and nothing here judges it there, so it leaves the entry undecided, by name. A readme, a preview picture or a licence doesn't.
+- **A mod's own word isn't read.** A `magician.allow`, a cleared right or a recorded proof in the entry counts for nothing. An exception is yours to write, in a file you pass with `--allow`, and an entry it let something through for says so, with your reason.
 - **Fair play is enforced** unless your policy file says `[fair_play] enforce = false`.
 - **Variants are judged one by one.** When an entry holds two paks that change the same file, each is judged as the one a player installs.
 - **Each entry is judged in a process of its own**, with a time limit (`--timeout`, 900 seconds). One that breaks its check is undecided, and the others go on. Nothing in an archive is ever run.
@@ -114,6 +116,8 @@ unchecked = ["ui"]                       # take these without a check
 [fair_play]
 silhouette_min = 0.9
 ```
+
+A hero is called by name or by key, and one the game doesn't have is an error with its line.
 
 The kinds of file are `models`, `materials`, `textures`, `particles`, `sounds`, `animation`, `text`, `ui`, `scripts`, `data`, `config`, `stacks`, `mix`, `post`, `maps` and `other`. Fair play has rules for models, materials, particles, sounds and sound stacks. How a mod looks, moves and reads is its own business, so textures, animation and text pass and are listed as what no rule has a say on. No rule decides the rest (for `data` one speaks when a number is changed, and nothing says that an unchanged one is fine), so a mod that ships one of them is undecided until `unchecked` names it.
 

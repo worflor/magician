@@ -54,6 +54,27 @@ fn is_mac_note(name: &str) -> bool {
     base(name).starts_with("._") || name.split(['/', '\\']).any(|p| p == "__MACOSX")
 }
 
+/// Whether a file beside a pak is only something to read or look at (a readme, a preview, a licence, what an operating
+/// system leaves behind), by its name. The game takes nothing from one, so it needs nobody's judgement. Text under `cfg/`
+/// or `scripts/` is the game's settings whatever it is called.
+pub fn is_document(name: &str) -> bool {
+    const DOCUMENTS: [&str; 24] = [
+        "txt", "md", "rst", "rtf", "pdf", "docx", "odt", "nfo", "html", "htm", "png", "jpg", "jpeg", "webp", "gif", "avif", "bmp", "svg", "mp4", "webm", "json", "toml", "csv", "sha256",
+    ];
+    let lower = name.to_ascii_lowercase().replace('\\', "/");
+    if is_mac_note(name) {
+        return true;
+    }
+    if lower.split('/').rev().skip(1).any(|dir| matches!(dir, "cfg" | "scripts")) {
+        return false;
+    }
+    let file = base(&lower);
+    match file.rsplit_once('.') {
+        Some((_, ext)) => DOCUMENTS.contains(&ext) || matches!(file, ".ds_store" | "thumbs.db" | "desktop.ini"),
+        None => matches!(file, "license" | "licence" | "readme" | "credits" | "changelog" | "notice" | "copying"),
+    }
+}
+
 /// What to say of an entry that is not a pak, by its name.
 fn note(name: &str) -> Option<String> {
     let lower = base(name).to_ascii_lowercase();

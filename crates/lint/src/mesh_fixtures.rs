@@ -819,7 +819,7 @@ fn m140_hitbox_taste_tier() {
     // a small piece 12 units out on about 0.5% of the area: taste warning only, naming region, point and share
     let f = run_ours(&with(vec![boxd([25.5, -1.5, 20.0], [26.5, 1.5, 23.0], CLOTH, 1)]));
     let m = f.iter().find(|x| x.code == "M140").unwrap_or_else(|| panic!("{f:#?}"));
-    assert!(m.message.contains("capsule") && m.message.contains("worst point") && m.message.contains("accept with a reason in magician.allow if the silhouette piece earns it"), "{}", m.message);
+    assert!(m.message.contains("capsule") && m.message.contains("worst point") && m.message.contains("accepted with a written reason (magician.allow)"), "{}", m.message);
     assert!(m.message.contains("worst point 12.50 u") && m.message.contains("(0.53% of it)") && m.message.contains("under the 18 u / 3.5% line"), "{}", m.message);
     assert!(!has(&f, "M129", ""), "{f:#?}");
 }

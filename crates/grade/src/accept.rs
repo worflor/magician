@@ -36,11 +36,22 @@ pub struct Mod<'a> {
     pub findings: &'a [Finding],
 }
 
-/// Whether `path` is under `pattern`: a prefix, or a pattern whose `*` stands for any run of characters.
+/// Whether two names are one hero's: by name or key, however they are spelt (`Mo & Krill`, `mo_krill`, `hero_krill`).
+pub fn same_hero(a: &str, b: &str) -> bool {
+    let flat = |s: &str| s.trim().to_lowercase().trim_start_matches("hero_").replace([' ', '_', '&', '-'], "");
+    flat(a) == flat(b)
+}
+
+/// Whether `path` is under `pattern`: a prefix, or a pattern whose `*` stands for any run of characters. Either slash
+/// parts folders, and a slash in front, one too many or a space at an end changes nothing about what was meant.
 fn under(path: &str, pattern: &str) -> bool {
-    let (path, pattern) = (path.to_ascii_lowercase(), pattern.to_ascii_lowercase().replace('\\', "/"));
+    let mut pattern = pattern.trim().to_ascii_lowercase().replace('\\', "/");
+    while pattern.contains("//") {
+        pattern = pattern.replace("//", "/");
+    }
+    let (path, pattern) = (path.to_ascii_lowercase(), pattern.trim_start_matches('/'));
     if !pattern.contains('*') {
-        return path.starts_with(&pattern);
+        return path.starts_with(pattern);
     }
     let parts: Vec<&str> = pattern.split('*').collect();
     let (first, last) = (parts[0], parts[parts.len() - 1]);
@@ -72,15 +83,11 @@ pub fn refusals(m: &Mod, p: &Policy) -> Vec<Refusal> {
     }
     // a mod with nothing of its own in it changes no hero
     if !p.accept.heroes.is_empty() && !m.paths.is_empty() {
-        let same = |a: &str, b: &str| {
-            let flat = |s: &str| s.trim().to_lowercase().trim_start_matches("hero_").replace([' ', '_', '&', '-'], "");
-            flat(a) == flat(b)
-        };
         let taken = p.accept.heroes.join(", ");
         if m.heroes.is_empty() {
             refuse("accept.heroes", None, None, format!("is for no hero that can be told from its files, and the heroes taken are {taken}"));
         }
-        for t in m.heroes.iter().filter(|t| !t.names.iter().any(|n| p.accept.heroes.iter().any(|h| same(n, h)))) {
+        for t in m.heroes.iter().filter(|t| !t.names.iter().any(|n| p.accept.heroes.iter().any(|h| same_hero(n, h)))) {
             refuse("accept.heroes", Some(t.example.clone()), None, format!("changes {} ({}), and the heroes taken are {taken}", t.names.first().map_or("a hero", String::as_str), t.example));
         }
     }
@@ -115,6 +122,10 @@ mod tests {
         assert_eq!(r[0].why, "ships models (models/a.vmdl_c and 1 more), and the kinds taken are materials, textures");
         let r = ask("[accept]\nnot_paths = [\"sounds/vo/\", \"*/banner_*.vtex_c\"]\n", &["Sounds/VO/lash/a.vsnd_c", "panorama/banner_x.vtex_c", "panorama/x.vtex_c"], &[], 0);
         assert_eq!(r.iter().map(|x| x.path.as_deref().unwrap()).collect::<Vec<_>>(), vec!["Sounds/VO/lash/a.vsnd_c", "panorama/banner_x.vtex_c"]);
+        // however the folder was typed, it is the folder
+        for typed in ["cfg/", "/cfg/", "CFG\\", "cfg\\\\", " cfg/", "*.cfg "] {
+            assert_eq!(ask(&format!("[accept]\nnot_paths = [\"{typed}\"]\n"), &["cfg/autoexec.cfg"], &[], 0).len(), 1, "{typed:?}");
+        }
         assert!(ask("[accept]\nmax_mb = 10\n", &[], &[], 10_000_000).is_empty());
         assert_eq!(ask("[accept]\nmax_mb = 10\n", &[], &[], 10_100_000)[0].why, "is 10.1 MB, and the limit is 10 MB");
     }

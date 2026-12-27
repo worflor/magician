@@ -86,7 +86,8 @@ animation and text.
 - **New: `magician judge`, for people who run events.** Point it at a folder of downloads and every one is allowed, not
   allowed or undecided, with the rule, the file, the number and the limit behind it, on screen, as a sheet (`--csv`) or as
   JSON. Zips are taken as they came, two variants in one download are judged as two mods, and what a mod says about itself
-  isn't read. What no rule can read is undecided, never a pass
+  isn't read. What no rule can read is undecided, never a pass, and so is a file lying beside the paks that a player
+  could copy in by hand. Every reason starts with one plain sentence for the player who sent the mod
   ([Judging other people's mods](docs/reference/judging.md#judging-other-peoples-mods)).
 - **New: your own rules in a policy.** `[accept]` says which kinds of file a mod may ship, for which heroes, how large, which
   paths are off limits, and which warnings refuse it; `[gate] proof = false` is for judging mods nobody has proven.

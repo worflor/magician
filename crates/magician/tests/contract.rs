@@ -843,6 +843,9 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     std::fs::write(cup.join("cut.zip"), &zip(&[("pak10_dir.vpk", &looks)])[..60]).unwrap();
     std::fs::write(cup.join("=looks_again.zip"), zip(&[("pak44_dir.vpk", &looks)])).unwrap();
     std::fs::write(cup.join("notes.txt"), "not a mod").unwrap();
+    // what a player would copy in by hand is nobody's to pass over: beside a good pak, or on its own
+    std::fs::write(cup.join("loose.zip"), zip(&[("readme.txt", b"hello"), ("pak10_dir.vpk", &looks), ("cfg/autoexec.cfg", b"bind x"), ("cfg/more.txt", b"bind y")])).unwrap();
+    std::fs::write(cup.join("gameinfo.gi"), "GameInfo {}").unwrap();
     let (g, c) = (game.to_string_lossy().into_owned(), cup.to_string_lossy().into_owned());
     let sheet = d.join("sheet.csv");
     let run = |more: &[&str]| {
@@ -852,13 +855,23 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
 
     let (code, out, all) = run(&["--csv", &sheet.to_string_lossy()]);
     assert_eq!(code, Some(1), "{all}");
-    for says in ["ALLOWED  looks.zip  the same paks as =looks_again.zip", "ALLOWED  =looks_again.zip", "NOT ALLOWED  quiet", "NOT ALLOWED  two.zip", "UNDECIDED  config_dir.vpk", "UNDECIDED  cut.zip", "2 allowed, 2 not allowed, 2 undecided", "passed over, no pak or archive: notes.txt"] {
+    for says in ["ALLOWED  looks.zip  the same paks as =looks_again.zip", "ALLOWED  =looks_again.zip", "NOT ALLOWED  quiet", "NOT ALLOWED  two.zip", "UNDECIDED  config_dir.vpk", "UNDECIDED  cut.zip", "UNDECIDED  loose.zip", "Magician can't judge cfg/autoexec.cfg and 1 more beside its paks", "UNDECIDED  gameinfo.gi", "2 allowed, 2 not allowed, 4 undecided", "passed over, nothing in them to judge: notes.txt"] {
         assert!(out.contains(says), "{says}: {all}");
     }
     assert!(out.contains("volume -4 dB, Valve's 3 [M063; db_quieter 7, limit 0.05; fair_play.sound_volume_slack_db, the default]"), "{all}");
     assert!(out.contains("with 2/pak10_dir.vpk on top"), "{all}");
     let csv = std::fs::read_to_string(&sheet).unwrap();
-    assert!(csv.lines().count() == 7 && csv.contains("\"'=looks_again.zip\",\"allowed\""), "a file name is never a formula: {csv}");
+    assert!(csv.starts_with('\u{feff}') && csv.lines().count() == 9 && csv.contains("\"'=looks_again.zip\",\"allowed\""), "a file name is never a formula: {csv}");
+
+    assert!(csv.contains("\"A sound people listen for is quieter, shorter or gone.\"") && out.contains("  A sound people listen for is quieter, shorter or gone.\n    "), "{csv}{all}");
+    // the sheet is never written over a submission or into one, nor found to be unwritable after the work
+    let before = std::fs::read(cup.join("looks.zip")).unwrap();
+    for at in [cup.join("looks.zip"), cup.join("quiet").join("answers.csv"), cup.join("new_dir.vpk"), d.join("no").join("answers.csv")] {
+        let (code, _, all) = run(&["--csv", &at.to_string_lossy()]);
+        assert!(code == Some(2) && all.contains("--csv"), "{}: {all}", at.display());
+    }
+    assert_eq!(std::fs::read(cup.join("looks.zip")).unwrap(), before);
+    assert!(!cup.join("quiet").join("answers.csv").exists() && !cup.join("new_dir.vpk").exists());
 
     // the organiser's own rules, each named with its line; and a kind of file they take as it comes
     let rules = d.join("cup.toml");
@@ -866,7 +879,7 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     let r = rules.to_string_lossy().into_owned();
     let (code, out, all) = run(&["--policy", &r, "--json"]);
     assert_eq!((code, out.lines().count()), (Some(1), 1), "{all}");
-    assert!(out.starts_with("{\"schema\":\"magician.judge/1\",\"build\":\"6864\"") && out.contains("\"counts\":{\"allowed\":1,\"not_allowed\":4,\"undecided\":1}"), "{all}");
+    assert!(out.starts_with("{\"schema\":\"magician.judge/1\",\"build\":\"6864\"") && out.contains("\"counts\":{\"allowed\":1,\"not_allowed\":5,\"undecided\":2}"), "{all}");
     assert!(out.contains("\"policy_key\":\"accept.not_paths\",\"set_by\":\"cup.toml line 4\"") && out.contains("taken without a check: a config file (cfg/autoexec.cfg)"), "{all}");
     // an allowance the organiser wrote counts, and a policy that says so leaves fair play alone
     let allow = d.join("cup.allow");
@@ -880,6 +893,8 @@ fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
     assert_eq!(one(&["--allow", &allow.to_string_lossy()]), Some(1), "M063 is never allowable by default");
     std::fs::write(&rules, "[compliance]\nnever_allowable = []\n").unwrap();
     assert_eq!(one(&["--allow", &allow.to_string_lossy(), "--policy", &r]), Some(0));
+    let o = magician(&d, &["judge", &cup.join("quiet").to_string_lossy(), "--game", &g, "--allow", &allow.to_string_lossy(), "--policy", &r]);
+    assert!(text(&o).contains(&format!("let through by your --allow file: M063 on {EVTS} (the joke is fine here)")), "{}", text(&o));
     assert_eq!(magician(&d, &["judge", "--game", &g]).status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&d);
 }

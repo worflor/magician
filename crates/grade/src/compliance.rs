@@ -296,7 +296,7 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     let taken = |s: &Shipped| p.accept.unchecked.iter().any(|k| Kind::parse(k) == Some(s.kind));
     let (taken_unchecked, not_examined): (Vec<Shipped>, Vec<Shipped>) = of(Reads::Unread).partition(taken);
     for s in &not_examined {
-        unknown.push(Unknown { rules: Vec::new(), path: Some(s.example.clone()), why: format!("{}: no fair-play rule reads this kind of file, so a person has to", s.says()) });
+        unknown.push(Unknown { rules: Vec::new(), path: Some(s.example.clone()), why: format!("{}: no fair-play rule reads this kind of file, so a person has to look", s.says()) });
     }
     let not_run: Vec<&String> = unknown.iter().flat_map(|u| u.rules.iter()).collect();
     let checks_run: Vec<&'static str> = wanted.iter().map(|(c, _)| *c).filter(|c| !not_run.iter().any(|n| n.as_str() == *c)).collect();

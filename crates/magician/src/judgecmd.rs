@@ -8,6 +8,10 @@
 //! - UNDECIDED: something in it could not be judged (a kind of file no rule reads, an archive that doesn't open, a
 //!   check that didn't finish). It is never counted as a pass: a person has to look.
 //!
+//! Everything in a submission is answered for. What a player would copy into the game by hand (a loose `cfg`, an effect
+//! beside the pak) is judged by nothing here, so it leaves the submission undecided; only what is there to be read or
+//! looked at (`archive::is_document`) is passed by.
+//!
 //! What a mod says about itself is not read: no `magician.allow` in it counts, only the organiser's own `--allow FILE`.
 //! Fair play is enforced here unless the policy file itself says `enforce = false`. Every submission is judged in a
 //! process of its own, with a time limit, so one that breaks its check costs the others nothing.
@@ -28,14 +32,21 @@ use crate::jsonout::{arr, Obj};
 
 /// Set on the process that judges one submission; its value is where it may unpack.
 const ONE: &str = "MAGICIAN_JUDGE_ONE";
+/// Set beside it when the caller named the submission itself: a link they typed is followed, and a mod's own working folder
+/// (it has a `mod.toml`) holds its sources, which are no download.
+const NAMED: &str = "MAGICIAN_JUDGE_NAMED";
 /// The longest one submission may take, in seconds, unless `--timeout` says otherwise. The largest skins take one.
 const TIMEOUT: u64 = 900;
 /// How many are judged at once: each check uses every core for most of its run, and holds the mod in memory.
 const AT_ONCE: usize = 2;
 /// The most ways of installing one submission that are judged (two paks that share files are two mods).
 const WAYS: usize = 16;
-/// The reasons shown for one submission; `--json` has every one.
+/// The reasons shown for one submission; `--json` and `--csv` have every one.
 const SHOWN: usize = 8;
+/// The longest a finding is written on the screen, before its rule, number and limit.
+const LINE: usize = 420;
+/// A spreadsheet's cell holds 32,767 characters.
+const CELL: usize = 32_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Answer {
@@ -81,6 +92,41 @@ impl Reason {
     fn undecided(kind: &'static str, path: Option<String>, why: impl Into<String>) -> Reason {
         Reason { kind, rule: None, path, why: why.into(), measures: Vec::new(), key: None, set_by: None, with: None }
     }
+    /// The reason as an organiser would tell it to the player who sent the mod, for a rule that has one plain meaning.
+    fn plain(&self) -> Option<String> {
+        if self.kind == "broken" {
+            return Some("Part of it is broken: the game won't load or play it.".into());
+        }
+        let measured = |name: &str| self.measures.iter().find(|m| m.name == name).map(|m| (m.value, m.limit));
+        let units = |what: &str| match measured("worst_units") {
+            Some((v, limit)) => format!("{what} up to {v:.1} units past what a bullet can hit, and the limit is {}.", grade::json::num(limit)),
+            None => format!("{what} too far past what a bullet can hit."),
+        };
+        Some(match self.rule.as_deref()? {
+            "M124" => {
+                let from: String = match self.why.split(" view").next()? {
+                    "top" => "From above".into(),
+                    "below" => "From below".into(),
+                    "back" => "From behind".into(),
+                    "front" => "From the front".into(),
+                    _ => "From the side".into(),
+                };
+                let (share, limit) = measured("silhouette_share_of_valves")?;
+                format!("{from}, only {:.1}% of the hero's outline is left, and at least {}% has to stay.", share * 100.0, grade::json::num(limit * 100.0))
+            }
+            "M129" | "M140" => units("The costume reaches"),
+            "M152" => "The hero is harder to read in a fight than Valve's, because of a material.".into(),
+            "M063" => "A sound people listen for is quieter, shorter or gone.".into(),
+            "M081" => "An effect is much brighter or bigger than Valve's.".into(),
+            "M082" => "An effect lights the scene harder than Valve's.".into(),
+            "M174" => "An effect people need to see is gone, or shows much less than Valve's.".into(),
+            "M175" => "It has a material that shows through walls.".into(),
+            "M176" => "It has an effect that shows through walls.".into(),
+            "M177" => "It changes numbers in the game's own rules.".into(),
+            "M180" => "It changes how the game mixes its sounds.".into(),
+            _ => return None,
+        })
+    }
     fn refuses(&self) -> bool {
         !matches!(self.kind, "unchecked" | "unreadable")
     }
@@ -89,6 +135,7 @@ impl Reason {
             .str("kind", self.kind)
             .opt_str("rule", self.rule.as_deref())
             .opt_str("path", self.path.as_deref())
+            .opt_str("plain", self.plain().as_deref())
             .str("why", &self.why)
             .raw("measures", arr(self.measures.iter().map(|m| Obj::new().str("name", m.name).num("value", m.value).num("limit", m.limit).str("policy_key", m.key).build())))
             .opt_str("policy_key", self.key.as_deref())
@@ -106,10 +153,13 @@ fn answer(reasons: &[Reason]) -> Answer {
     }
 }
 
-/// A name out of a stranger's archive, fit to print: no control characters (a terminal acts on them), and not endless.
+/// A name out of a stranger's archive, fit to print: no control characters (a terminal acts on them).
 fn printable(s: &str) -> String {
-    let t: String = s.chars().map(|c| if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '?' } else { c }).collect();
-    if t.chars().count() > 700 { t.chars().take(700).collect::<String>() + "..." } else { t }
+    s.chars().map(|c| if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '?' } else { c }).collect()
+}
+
+fn cut(s: &str, most: usize) -> String {
+    if s.chars().count() > most { s.chars().take(most).collect::<String>() + "..." } else { s.into() }
 }
 
 /// The heroes these files change, asked of the ones that replace a file of the game's (`paths`): a new file changes
@@ -142,6 +192,18 @@ pub fn touched(heroes: &Heroes, paths: &[&str]) -> Vec<Touched> {
     out.into_values().collect()
 }
 
+/// A hero the policy takes has to be one: a misspelt name would refuse every honest mod for the hero that was meant.
+fn known_heroes(policy: &grade::Policy, heroes: &Heroes) -> Result<(), Stop> {
+    for h in &policy.accept.heroes {
+        if !heroes.list.iter().any(|x| accept::same_hero(h, &x.name) || accept::same_hero(h, &x.key)) {
+            let at = policy.set_by.get("accept.heroes").map(|l| format!("{l}: ")).unwrap_or_default();
+            let names: Vec<&str> = heroes.list.iter().filter(|x| x.playable).map(|x| x.name.as_str()).collect();
+            return Err(Stop::Usage(format!("{at}accept.heroes: no hero is called {h:?}{}; `magician heroes` lists them", cli::did_you_mean(h, &names, |n| format!("{n:?}")))));
+        }
+    }
+    Ok(())
+}
+
 /// The game's side of every judgement, read once.
 struct Bench {
     policy: grade::Policy,
@@ -160,6 +222,9 @@ impl Bench {
         let base = load_base(args)?;
         let gf = game_files(args, &base.build)?;
         let heroes = Heroes::from_game(&game_dir(args)?).ok();
+        if let Some(t) = &heroes {
+            known_heroes(&policy, t)?;
+        }
         let allowances = load_allowances(args, Vec::new())?;
         Ok(Bench { policy, enforce, base, gf, heroes, allowances })
     }
@@ -179,7 +244,20 @@ impl Bench {
         let mut findings: Vec<lint::Finding> = view.archives.iter().flat_map(|a| a.diagnostics.iter().cloned()).collect();
         findings.extend(lint::lint_resources(&Input { vpk_name: name, files, base: Some(&self.base), built_against: None, original_refs: &originals, game: Some(&self.gf), deep: true, fair_play: &self.policy.fair_play }));
         let fair = compliance::judge(&findings, &self.allowances, Depth::Deep, applicable, &self.policy);
-        let kept = lint::allow::apply(findings, &self.allowances, true, None).kept;
+        let applied = lint::allow::apply(findings, &self.allowances, true, None);
+        // what the organiser's own exceptions let through is said: a row can cover more than its writer thought of
+        let mut let_through: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for (f, why) in &applied.allowed {
+            let_through.entry((f.code.to_string(), why.clone())).or_default().extend(f.path.clone());
+        }
+        let let_through = let_through
+            .into_iter()
+            .map(|((code, why), at)| {
+                let first = at.first().map(|p| format!(" on {p}{}", if at.len() > 1 { format!(" and {} more", at.len() - 1) } else { String::new() })).unwrap_or_default();
+                format!("let through by your --allow file: {code}{first} ({why})")
+            })
+            .collect();
+        let kept = applied.kept;
         let mut reasons = Vec::new();
         for f in kept.iter().filter(|f| f.severity == Severity::Error && !grade::rubric::is_compliance(f.code, &f.message)) {
             reasons.push(Reason { kind: "broken", rule: Some(f.code.into()), path: f.path.clone(), why: f.message.clone(), measures: Vec::new(), key: None, set_by: None, with: None });
@@ -209,6 +287,7 @@ impl Bench {
             warnings,
             fair_play: fair.state.id(),
             unchecked: fair.taken_unchecked.iter().map(|s| s.says()).collect(),
+            let_through,
         })
     }
 }
@@ -220,23 +299,34 @@ struct Judged {
     warnings: usize,
     fair_play: &'static str,
     unchecked: Vec<String>,
+    let_through: Vec<String>,
 }
 
-/// Every pak and archive under `dir`, each in path order.
-fn found_in(dir: &Path, paks: &mut Vec<PathBuf>, archives: &mut Vec<PathBuf>) -> Result<(), String> {
+/// What a folder holds: its paks, its archives, and by its path in the folder everything else that is no document.
+#[derive(Default)]
+struct Found {
+    paks: Vec<PathBuf>,
+    archives: Vec<PathBuf>,
+    others: Vec<String>,
+}
+
+/// Everything under `dir`, each list in path order.
+fn found_in(top: &Path, dir: &Path, found: &mut Found) -> Result<(), String> {
     let mut at: Vec<PathBuf> = std::fs::read_dir(dir).and_then(|r| r.map(|e| e.map(|e| e.path())).collect()).map_err(|e| format!("{}: {e}", dir.display()))?;
     at.sort();
     for p in at {
-        // a link could lead anywhere, or back here
+        let named = p.strip_prefix(top).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         if p.is_symlink() {
-            continue;
-        }
-        if p.is_dir() {
-            found_in(&p, paks, archives)?;
+            // it could lead anywhere, or back here
+            found.others.push(format!("{named} (a link, which is not followed)"));
+        } else if p.is_dir() {
+            found_in(top, &p, found)?;
         } else if archive::is_archive(&p) {
-            archives.push(p);
+            found.archives.push(p);
         } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
-            paks.push(p);
+            found.paks.push(p);
+        } else if !archive::is_document(&named) {
+            found.others.push(named);
         }
     }
     Ok(())
@@ -278,14 +368,20 @@ fn called(p: &Path, all: &[PathBuf]) -> String {
 fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
     let mut notes: Vec<String> = Vec::new();
     let mut reasons: Vec<Reason> = Vec::new();
-    let (mut paks, mut archives) = (Vec::new(), Vec::new());
-    if path.is_dir() {
-        found_in(path, &mut paks, &mut archives)?;
+    let mut found = Found::default();
+    let named = std::env::var_os(NAMED).is_some();
+    if path.is_symlink() && !named {
+        found.others.push(format!("{} (a link, which is not followed)", name_for_json(path)));
+    } else if path.is_dir() {
+        found_in(path, path, &mut found)?;
     } else if archive::is_archive(path) {
-        archives.push(path.to_path_buf());
+        found.archives.push(path.to_path_buf());
+    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
+        found.paks.push(path.to_path_buf());
     } else {
-        paks.push(path.to_path_buf());
+        found.others.push(name_for_json(path));
     }
+    let Found { mut paks, archives, mut others } = found;
     for (i, a) in archives.iter().enumerate() {
         let into = scratch.join(i.to_string());
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
@@ -296,9 +392,19 @@ fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
                 for l in u.left.iter().filter(|l| archive::is_archive(Path::new(l))) {
                     reasons.push(Reason::undecided("unchecked", Some(l.clone()), format!("{l} is an archive inside the archive, which was not opened")));
                 }
+                others.extend(u.left.into_iter().filter(|l| !l.ends_with('/') && !archive::is_archive(Path::new(l)) && !archive::is_document(l)));
                 notes.extend(u.notes);
             }
             Err(e) => reasons.push(Reason::undecided("unreadable", None, e.replace(&*a.to_string_lossy(), &name_for_json(a)))),
+        }
+    }
+    if let Some(first) = others.first() {
+        let more = if others.len() > 1 { format!(" and {} more", others.len() - 1) } else { String::new() };
+        if named && path.join(modctx::MANIFEST).is_file() {
+            notes.push(format!("only the paks were judged; {first}{more} in this folder is taken for the mod's source"));
+        } else {
+            let paks = if paks.is_empty() { "" } else { " beside its paks" };
+            reasons.push(Reason::undecided("unchecked", Some(first.clone()), format!("Magician can't judge {first}{more}{paks}, and a player could still put it in the game by hand")));
         }
     }
     let every = paks.clone();
@@ -340,8 +446,7 @@ fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
                 _ => "pass",
             };
             heroes.extend(j.heroes);
-            for s in j.unchecked {
-                let n = format!("taken without a check: {s}");
+            for n in j.unchecked.iter().map(|s| format!("taken without a check: {s}")).chain(j.let_through) {
                 if !notes.contains(&n) {
                     notes.push(n);
                 }
@@ -371,7 +476,8 @@ fn one(path: &Path, scratch: &Path, args: &[String]) -> Result<String, Stop> {
 }
 
 /// The submissions in what was named: a folder's own mods (a folder with a `mod.toml` is one), an archive, a pak. What
-/// in a folder is none of these is listed as passed over.
+/// in a folder is none of these is a submission all the same, one nobody can judge, unless it is only there to be read
+/// (the organiser's own sheet and rules lie there too): then it is listed as passed over.
 fn submissions(named: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<String>), Stop> {
     let (mut subs, mut passed_over) = (Vec::new(), Vec::new());
     let is_mod = |p: &Path| archive::is_archive(p) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk"));
@@ -391,20 +497,19 @@ fn submissions(named: &[PathBuf]) -> Result<(Vec<PathBuf>, Vec<String>), Stop> {
         at.sort();
         let files: Vec<PathBuf> = at.iter().filter(|p| p.is_file()).cloned().collect();
         for p in at {
-            if p.is_dir() && !p.is_symlink() {
-                let (mut paks, mut archives) = (Vec::new(), Vec::new());
-                found_in(&p, &mut paks, &mut archives)?;
-                if paks.is_empty() && archives.is_empty() {
-                    passed_over.push(name_for_json(&p));
-                } else {
-                    subs.push(p);
-                }
-            } else if p.is_file() && is_mod(&p) {
-                if !initcmd::is_chunk(&p, &files) {
-                    subs.push(p);
-                }
+            let nothing = if p.is_symlink() {
+                false
+            } else if p.is_dir() {
+                let mut f = Found::default();
+                found_in(&p, &p, &mut f)?;
+                f.paks.is_empty() && f.archives.is_empty() && f.others.is_empty()
             } else {
-                passed_over.push(name_for_json(&p));
+                archive::is_document(&name_for_json(&p)) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("allow"))
+            };
+            match () {
+                _ if nothing => passed_over.push(name_for_json(&p)),
+                _ if is_mod(&p) && initcmd::is_chunk(&p, &files) => {}
+                _ => subs.push(p),
             }
         }
     }
@@ -446,7 +551,21 @@ impl Said {
     }
     /// Each reason in one line: what, then the rule, the number, the limit and whose limit it is.
     fn reasons(&self) -> Vec<String> {
-        list_of(&self.v, "reasons").iter().map(reason_line).collect()
+        list_of(&self.v, "reasons").iter().map(|r| reason_line(r, usize::MAX)).collect()
+    }
+    /// The same in plain words, each once.
+    fn in_short(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in list_of(&self.v, "reasons") {
+            let s = match text_of(r, "plain") {
+                "" => cut(text_of(r, "why"), 200),
+                p => p.into(),
+            };
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
     }
     /// The bytes it is, whatever its files are called.
     fn bytes(&self) -> Vec<&str> {
@@ -456,7 +575,7 @@ impl Said {
     }
 }
 
-fn reason_line(r: &Json) -> String {
+fn reason_line(r: &Json, most: usize) -> String {
     let mut tail: Vec<String> = Vec::new();
     let some = |k: &str| r.get(k).and_then(Json::str).map(String::from);
     tail.extend(some("rule"));
@@ -474,7 +593,7 @@ fn reason_line(r: &Json) -> String {
         });
     }
     tail.extend(some("with").map(|w| format!("with {w}")));
-    let (why, path) = (some("why").unwrap_or_default(), some("path"));
+    let (why, path) = (cut(&some("why").unwrap_or_default(), most), some("path"));
     let at = path.filter(|p| !why.contains(p.as_str())).map(|p| format!("{p}: ")).unwrap_or_default();
     printable(&format!("{at}{why}{}", if tail.is_empty() { String::new() } else { format!(" [{}]", tail.join("; ")) }))
 }
@@ -484,36 +603,68 @@ fn reason_line(r: &Json) -> String {
 fn shown(v: &Json) -> (Vec<String>, usize) {
     let all = list_of(v, "reasons");
     let kin = |a: &Json, b: &Json| ["kind", "rule", "path", "with"].iter().all(|k| text_of(a, k) == text_of(b, k)) && !text_of(a, "rule").is_empty();
-    let (mut lines, mut told) = (Vec::new(), 0);
+    let (mut lines, mut told, mut reasons) = (Vec::new(), 0, 0);
     for (i, r) in all.iter().enumerate() {
         let before = all[..i].iter().filter(|o| kin(o, r)).count();
         if before >= 2 {
             continue;
         }
-        if lines.len() >= SHOWN {
+        if reasons >= SHOWN {
             break;
         }
         let same = all.iter().filter(|o| kin(o, r)).count();
-        lines.push(format!("{}{}", reason_line(r), if before == 1 && same > 2 { format!(" and {} more like it", same - 2) } else { String::new() }));
+        // the plain sentence once, and under it where it comes from
+        let plain = text_of(r, "plain");
+        if !plain.is_empty() && !all[..i].iter().any(|o| text_of(o, "plain") == plain) {
+            lines.push(plain.to_string());
+        }
+        let under = if plain.is_empty() { "" } else { "  " };
+        reasons += 1;
+        lines.push(format!("{under}{}{}", reason_line(r, LINE), if before == 1 && same > 2 { format!(" and {} more like it", same - 2) } else { String::new() }));
         told += if before == 1 { same.max(2) - 1 } else { 1 };
     }
     (lines, all.len() - told)
 }
 
-/// A cell of the CSV: quoted, and never a formula (a file name can start with `=`, and a spreadsheet would run it).
+/// A cell of the CSV: quoted, and never a formula (a file name can start with `=`, and a spreadsheet would run it). Where
+/// a list is written with semicolons a spreadsheet can part a cell at one, so what follows one is held to the same.
 fn cell(s: &str) -> String {
-    let s = printable(s);
-    let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s };
+    let formula = |s: &str| s.trim_start().starts_with(['=', '+', '-', '@']);
+    let s = cut(&printable(s), CELL).split(';').map(|part| if formula(part) { format!("'{part}") } else { part.into() }).collect::<Vec<_>>().join(";");
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
 fn csv(said: &[Said], build: &str, policy: &str, fingerprint: &str) -> String {
-    let mut out = String::from("submission,answer,heroes,reasons,build,policy,policy_fingerprint,paks_sha256\r\n");
+    // the mark in front is what tells Excel the names are UTF-8
+    let mut out = String::from("\u{feff}submission,answer,heroes,in_short,reasons,build,policy,policy_fingerprint,paks_sha256\r\n");
     for s in said {
-        out.push_str(&[s.name.clone(), s.answer().words().to_ascii_lowercase(), s.heroes(), s.reasons().join(" | "), build.into(), policy.into(), fingerprint.into(), s.bytes().join(" ")].map(|c| cell(&c)).join(","));
+        out.push_str(&[s.name.clone(), s.answer().words().to_ascii_lowercase(), s.heroes(), s.in_short().join(" "), s.reasons().join(" | "), build.into(), policy.into(), fingerprint.into(), s.bytes().join(" ")].map(|c| cell(&c)).join(","));
         out.push_str("\r\n");
     }
     out
+}
+
+/// Whether the sheet can be written where it was asked for, asked before the first mod is judged: never over something
+/// that is judged, nor into it, and not where another program holds the file.
+fn sheet(csv: &str, subs: &[PathBuf]) -> Result<(), Stop> {
+    let whole = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let path = Path::new(csv);
+    let at = match (path.exists(), path.parent().filter(|d| !d.as_os_str().is_empty()), path.file_name()) {
+        (false, Some(dir), Some(name)) => whole(dir).join(name),
+        _ => whole(path),
+    };
+    if let Some(s) = subs.iter().find(|s| at.starts_with(whole(s))) {
+        return Err(Stop::Usage(format!("--csv {csv}: that is part of {}, which is to be judged", s.display())));
+    }
+    if archive::is_archive(path) || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vpk")) {
+        return Err(Stop::Usage(format!("--csv {csv}: that is a mod's name, not a sheet's (answers.csv)")));
+    }
+    let new = !path.exists();
+    std::fs::OpenOptions::new().append(true).create(true).open(path).map_err(|e| Stop::Usage(format!("--csv {csv}: it can't be written there ({e}); is it open in another program?")))?;
+    if new {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
 }
 
 pub fn cmd_judge(args: &[String]) -> R {
@@ -540,6 +691,9 @@ pub fn cmd_judge(args: &[String]) -> R {
     let (subs, passed_over) = submissions(&named)?;
     if subs.is_empty() {
         return Err(Stop::Usage(format!("no pak or archive in {}", named.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))));
+    }
+    if let Some(f) = flag(args, "--csv") {
+        sheet(&f, &subs)?;
     }
     let policy_name = paths::policy(flag(args, "--policy")).map(|f| name_for_json(&f.path)).unwrap_or_else(|| "built-in".into());
     let rest: Vec<String> = {
@@ -573,13 +727,16 @@ pub fn cmd_judge(args: &[String]) -> R {
                 let _ = std::fs::create_dir_all(&scratch);
                 let mut c = std::process::Command::new(&me);
                 c.arg("judge").arg(path).args(&rest).env(ONE, &scratch);
+                if named.contains(path) {
+                    c.env(NAMED, "1");
+                }
                 let said = match updateapply::run(&mut c, Some(secs)) {
                     Err(e) => Said::undecided(name, &format!("its check did not finish: {e}")),
                     Ok(r) => match r.out.lines().last().filter(|_| r.ok).map(|l| (l.to_string(), mesh::glb::parse_json(l))) {
                         Some((json, Ok(v))) => Said { name, json, v },
                         _ => {
                             let last = r.err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it ended without a word");
-                            Said::undecided(name, &format!("its check failed: {}", printable(last.trim_start_matches("magician: "))))
+                            Said::undecided(name, &format!("its check failed: {}", cut(&printable(last.trim_start_matches("magician: ")), 700)))
                         }
                     },
                 };
@@ -601,9 +758,7 @@ pub fn cmd_judge(args: &[String]) -> R {
     let count = |a: Answer| said.iter().filter(|s| s.answer() == a).count();
     let (yes, no, open_) = (count(Answer::Allowed), count(Answer::NotAllowed), count(Answer::Undecided));
     let (build, fingerprint) = (bench.base.build.clone(), bench.policy.fingerprint());
-    if let Some(f) = flag(args, "--csv") {
-        write_output("--csv", &f, &csv(&said, &build, &policy_name, &fingerprint))?;
-    }
+    let sheet = flag(args, "--csv").map(|f| (f, csv(&said, &build, &policy_name, &fingerprint)));
     if json_mode() {
         let items = said.iter().zip(&twins).map(|(s, twin)| format!("{},{}", Obj::new().str("submission", &s.name).opt_str("same_paks_as", twin.as_deref()).build().trim_end_matches('}'), &s.json[1..]));
         outln!(
@@ -633,13 +788,17 @@ pub fn cmd_judge(args: &[String]) -> R {
                 say!("  and {left} more (--json lists every one)");
             }
             for n in list_of(&s.v, "notes").iter().filter_map(Json::str) {
-                say!("  note: {}", printable(n));
+                say!("  note: {}", cut(&printable(n), 700));
             }
         }
         say!("\n{yes} allowed, {no} not allowed, {open_} undecided{}", if open_ > 0 { " (a person has to look at those)" } else { "" });
         if !passed_over.is_empty() {
-            say!("passed over, no pak or archive: {}", printable(&passed_over.join(", ")));
+            say!("passed over, nothing in them to judge: {}", printable(&passed_over.join(", ")));
         }
+    }
+    // the answers are out by now, whatever becomes of the sheet
+    if let Some((f, text)) = sheet {
+        write_output("--csv", &f, &text)?;
     }
     Ok(if no > 0 { ExitCode::from(1) } else if open_ > 0 { ExitCode::from(4) } else { ExitCode::SUCCESS })
 }

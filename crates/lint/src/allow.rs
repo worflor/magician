@@ -8,7 +8,7 @@
 //! M061     particles/abilities/lash/lash_flog_whip.vpcf_c   whip_sparks.vpcf_c    plumes replace sparks (MOTIFS: feather duster)
 //! ```
 //!
-//! - `code` is a rule code; `path` is the exact file the finding is on (`*` = the VPK itself);
+//! - `code` is a rule code; `path` is the exact file the finding is on (`*` = any file, and the VPK itself);
 //!   `match` is a substring the finding's message must contain (`*` = any).
 //! - **The reason is mandatory.** An allowance without one is rejected.
 //! - Allowed findings are still reported, with their reason, so evidence shows what was accepted and why.
@@ -28,6 +28,7 @@ pub struct Allowance {
 
 pub fn parse(text: &str) -> Result<Vec<Allowance>, String> {
     let mut out = Vec::new();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (n, raw) in text.lines().enumerate() {
         let line = raw.trim_end();
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
