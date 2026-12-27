@@ -10,6 +10,34 @@ use lint::Game;
 use std::path::Path;
 use std::process::ExitCode;
 
+/// M174, M175 and M176 over every effect and material Valve ships.
+fn effects(gf: &GameFiles, baseline: &lint::Baseline) -> Vec<corpus::Calibration> {
+    let _hint = crate::progress::start("measuring Valve's effects and materials for M174 to M176");
+    let of = |ext: &str| {
+        let mut v: Vec<&String> = baseline.files.keys().filter(|p| p.ends_with(ext)).collect();
+        v.sort();
+        v
+    };
+    let read = |p: &str| gf.read(p);
+    let system = |p: &str| gf.read(p).and_then(|d| resource::kv3_block(&d, b"DATA")).and_then(Result::ok);
+    let (paths, pictures) = (of(".vpcf_c"), Default::default());
+    let files = lint::cue::Files { system: &system, bytes: &read, pictures: &pictures };
+    let (mut cues, mut over) = (Vec::new(), Vec::new());
+    for p in paths {
+        let Some(v) = system(p) else { continue };
+        over.extend(lint::throughwalls::system(&v).into_iter().next().map(|w| (p.clone(), w)));
+        cues.push((p.clone(), lint::cue::measure(p, &v, &files)));
+    }
+    let mats: Vec<(String, lint::throughwalls::Depth)> = of(".vmat_c").into_iter().filter_map(|p| Some((p.clone(), lint::throughwalls::material(&resource::material::from_compiled(&gf.read(p)?).ok()?)))).collect();
+    let through: Vec<(String, String)> = mats.iter().filter_map(|(p, d)| if let lint::throughwalls::Depth::Through(f) = d { Some((p.clone(), f.to_string())) } else { None }).collect();
+    let mut out = corpus::cue_calibrations(&cues, 20_000);
+    out.push(corpus::through_calibration("M175", "materials drawn over what is in front of them", &through, mats.len()));
+    let unknown: Vec<(String, String)> = mats.iter().filter_map(|(p, d)| if let lint::throughwalls::Depth::Unknown(w) = d { Some((p.clone(), w.clone())) } else { None }).collect();
+    out.push(corpus::Calibration { reading: format!("{} of {} are drawn by a shader whose depth test is not known: a mod's own material on one is not judged (M144)", unknown.len(), mats.len()), ..corpus::through_calibration("M175", "materials whose depth test is not known", &unknown, mats.len()) });
+    out.push(corpus::through_calibration("M176", "effects drawn over what is in front of them", &over, cues.len()));
+    out
+}
+
 pub fn run(game: &Path, build: &str, out: &Path, baseline: &lint::Baseline) -> Result<ExitCode, String> {
     let heroes = crate::heroes::Heroes::from_game(game)?;
     let gf = GameFiles::open(game, None);
@@ -58,7 +86,7 @@ pub fn run(game: &Path, build: &str, out: &Path, baseline: &lint::Baseline) -> R
     drop(hint);
     let fold = corpus::line_calibration("M109", "visible fold line in units of the hero's size", &folds, rules::FOLD_RATE_VALVE);
     let cross = corpus::line_calibration("M110", "visible crossing line in units of the hero's size", &crossings, rules::CROSS_RATE_VALVE);
-    let c = Corpus { build: build.to_string(), calibrations: vec![cloth, voice, census, reach, fold, cross], attachments, models: models.iter().map(|(p, _)| p.clone()).collect(), cloth: cloth_rows };
+    let c = Corpus { build: build.to_string(), calibrations: [vec![cloth, voice, census, reach, fold, cross], effects(&gf, baseline)].concat(), attachments, models: models.iter().map(|(p, _)| p.clone()).collect(), cloth: cloth_rows };
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

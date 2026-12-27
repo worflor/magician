@@ -19,6 +19,11 @@
 //!   a moved attachment is more than a cosmetic move: none of Valve's may be over it.
 //! - **folds and crossings** (M109, M110): each hero's visible fold and crossing line in units of its size, against
 //!   the line the rule draws at the most any Valve hero has: none of Valve's heroes may be over it.
+//! - **what an effect shows** (M174): every one of Valve's effects in its own place (none may be over a line), Valve's
+//!   variants of one effect in each other's places (what the rule makes of a restyle by Valve's own hand), and
+//!   unrelated ability effects in each other's places (what it catches).
+//! - **through walls** (M175, M176): how many of Valve's own materials and effects draw over what is in front of them.
+//!   Not false alarms, since the rules compare against Valve's at the same path: how common the thing is.
 
 use crate::cloth;
 use std::collections::BTreeMap;
@@ -178,6 +183,53 @@ fn file_name(p: &str) -> &str {
 }
 
 /// `corpus.tsv`: one `calibration` row per rule, then `attachment` rows (name, models carrying it).
+/// The name an effect's variants share: its file name without a version or a side.
+fn variant_of(path: &str) -> String {
+    let mut s = file_name(path).trim_end_matches(".vpcf_c").to_string();
+    for x in ["_enemy", "_friendly", "_ally", "_v1", "_v2", "_v3", "_v4"] {
+        s = s.replace(x, "");
+    }
+    s
+}
+
+/// M174 on Valve's effects (path, what a player reads from it): each in its own place, variants in each other's, and
+/// `swaps` pairs of unrelated ability effects, drawn from a fixed sequence so a build always gives the same answer.
+pub fn cue_calibrations(cues: &[(String, crate::cue::Cue)], swaps: usize) -> Vec<Calibration> {
+    let fp = crate::policy::DEFAULT;
+    let lost = |ours: usize, valve: usize| cues.get(ours).zip(cues.get(valve)).is_some_and(|(a, b)| !crate::cue::compare(&a.1, &b.1, &fp).lost.is_empty());
+    let row = |measure: &'static str, pairs: &[(usize, usize)], said: &dyn Fn(usize, usize) -> String| {
+        let hits: Vec<&(usize, usize)> = pairs.iter().filter(|(a, b)| lost(*a, *b)).collect();
+        let at = hits.first().and_then(|(a, b)| Some(format!("{} for {}", file_name(&cues.get(*a)?.0), file_name(&cues.get(*b)?.0)))).unwrap_or_default();
+        Calibration { rule: "M174", measure, fires: hits.len(), of: pairs.len(), worst: 100.0 * hits.len() as f64 / pairs.len().max(1) as f64, worst_at: at, reading: said(hits.len(), pairs.len()) }
+    };
+    let own: Vec<(usize, usize)> = (0..cues.len()).map(|i| (i, i)).collect();
+    let mut by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, (p, _)) in cues.iter().enumerate().filter(|(_, x)| x.1.draws()) {
+        by.entry(variant_of(p)).or_default().push(i);
+    }
+    let variants: Vec<(usize, usize)> = by.values().filter(|v| (2..8).contains(&v.len())).flat_map(|v| v.iter().flat_map(|a| v.iter().filter(move |b| *b != a).map(move |b| (*a, *b)))).collect();
+    let abilities: Vec<usize> = cues.iter().enumerate().filter(|(_, (p, c))| p.contains("/abilities/") && c.draws()).map(|(i, _)| i).collect();
+    let mut s = 12345u64;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        abilities.get((s % abilities.len().max(1) as u64) as usize).copied()
+    };
+    let random: Vec<(usize, usize)> = (0..swaps).filter_map(|_| Some((next()?, next()?))).collect();
+    vec![
+        row("effects in their own place", &own, &|n, _| if n == 0 { "none of Valve's effects shows less than itself".into() } else { format!("{n} of Valve's effects read as showing less than themselves: the measure is wrong on this build") }),
+        row("Valve's variants of one effect in each other's place", &variants, &|n, of| format!("{n} of {of} pairs: one of Valve's own versions of an effect does reach less far, last less long or show less than another")),
+        row("unrelated ability effects in each other's place", &random, &|n, of| format!("{:.0}% of effects put in another's place show less than it; the rest are as large, as solid and as long", 100.0 * n as f64 / of.max(1) as f64)),
+    ]
+}
+
+/// How many of Valve's own files draw over what is in front of them: (path, what does it) for those that do.
+pub fn through_calibration(rule: &'static str, measure: &'static str, over: &[(String, String)], of: usize) -> Calibration {
+    let first = over.first().map(|(p, w)| format!("{}: {w}", file_name(p))).unwrap_or_default();
+    Calibration { rule, measure, fires: over.len(), of, worst: over.len() as f64, worst_at: first, reading: format!("{} of {of} of Valve's own do it on purpose: the rule speaks where Valve's file at the same path does not", over.len()) }
+}
+
 pub fn to_tsv(c: &Corpus) -> String {
     let mut t = format!("# magician corpus build={} models={}\n", c.build, c.models.len());
     for k in &c.calibrations {
@@ -205,6 +257,22 @@ pub fn read_calibrations(text: &str) -> Vec<(String, usize, usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effects_are_held_to_themselves_and_their_variants() {
+        use crate::cue::{measure, Files};
+        let sys = |radius: f64| {
+            resource::kv3::parse_text(&format!(r#"{{ m_nMaxParticles = 9 m_flConstantRadius = {radius} m_flConstantLifespan = 1.0 m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 5 }} ] m_Operators = [ {{ _class = "C_OP_Decay" }} ] m_Renderers = [ {{ _class = "C_OP_RenderSprites" }} ] }}"#)).unwrap()
+        };
+        let files = Files { system: &|_| None, bytes: &|_| None, pictures: &Default::default() };
+        let cue = |p: &str, r: f64| (p.to_string(), measure(p, &sys(r), &files));
+        let cues = vec![cue("particles/abilities/a/slam.vpcf_c", 100.0), cue("particles/abilities/a/slam_v2.vpcf_c", 10.0)];
+        let c = cue_calibrations(&cues, 50);
+        assert_eq!((c[0].fires, c[0].of), (0, 2), "{c:?}");
+        assert_eq!((c[1].fires, c[1].of), (1, 2), "the small one for the large one: {c:?}");
+        assert!(c[2].of == 50 && c[2].fires > 0 && c == cue_calibrations(&cues, 50), "{c:?}");
+        assert_eq!(through_calibration("M176", "x", &[("particles/a.vpcf_c".into(), "y".into())], 9).fires, 1);
+    }
 
     #[test]
     fn a_voice_line_is_named_without_its_hero() {
