@@ -1,13 +1,16 @@
 //! Extended binary BCH `eBCH(128, 50)` (`26-bit ID + 24-bit role-bound BLAKE3 MAC`, designed
-//! distance `d_des = 28`), Full Order-2 + Order-3(16) Ordered Statistics Decoding (OSD),
-//! one-sided non-MRB parity Z-score gate (`z_par`), and `GF(2^8)` Reed-Solomon `RS(m, k)`
-//! pack-level distributed MAC for commercial recipient fingerprinting.
+//! distance `d_des = 28`), cached via `OnceLock`, Full Order-2 + Order-3(16) OSD (`1,836`
+//! candidates with fast differential `dot_par`), one-sided non-MRB `z_par` gate, and `GF(2^8)`
+//! Reed-Solomon `RS(m, k)` pack-level distributed MAC with full extra-share consistency checking.
 
-use crate::v2::crypto::{payload_mac24, KEY_LEN, MAX_MOD_ID_26};
+use std::sync::OnceLock;
+
+use crate::v2::crypto::{payload_mac24, KEY_LEN, MAX_MOD_ID_26, SALT_PALETTE_SIZE};
 
 pub const CODE_N: usize = 128;
 pub const CODE_K: usize = 50;
 pub const CODE_PARITY: usize = CODE_N - CODE_K; // 78 non-MRB parity positions
+pub const OSD3_WINDOW: usize = 16;
 
 /// Fast-path one-sided non-MRB parity Z-score floor (`P(Z>=5.50) = 1.90e-8`; combined with
 /// 24-bit MAC across 32 salts and 1,836 OSD candidates, union bound `~ 6.6e-11 << 1e-7`).
@@ -15,11 +18,6 @@ pub const Z_PAR_FAST_GATE: f64 = 5.50;
 
 /// Bounded forensic-path one-sided non-MRB parity Z-score floor.
 pub const Z_PAR_FORENSIC_GATE: f64 = 6.40;
-
-// ---------------------------------------------------------------------------
-// GF(2^7) arithmetic for BCH(127, 50, t = 13) -> extended eBCH(128, 50, d >= 28)
-// Primitive polynomial: x^7 + x^3 + 1 (0x89)
-// ---------------------------------------------------------------------------
 
 const GF128_POLY: u16 = 0x89;
 
@@ -65,7 +63,6 @@ impl Gf128 {
     }
 }
 
-/// Multiply two binary polynomials represented as LSB-first `Vec<u8>` (0/1 coefficients).
 fn poly_mul_gf2(a: &[u8], b: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; a.len() + b.len() - 1];
     for (i, &ca) in a.iter().enumerate() {
@@ -79,16 +76,13 @@ fn poly_mul_gf2(a: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Compute minimal polynomial over GF(2) of `alpha^i` in GF(2^7).
 fn minimal_poly_gf2(gf: &Gf128, exp_i: usize) -> Vec<u8> {
-    // Cyclotomic coset of exp_i mod 127
     let mut coset = Vec::new();
     let mut cur = exp_i % 127;
     while !coset.contains(&cur) {
         coset.push(cur);
         cur = (cur * 2) % 127;
     }
-    // Multiply (x + alpha^c) in GF(2^7)[x]
     let mut poly = vec![1u8];
     for &c in &coset {
         let root = gf.pow(2, c);
@@ -99,15 +93,9 @@ fn minimal_poly_gf2(gf: &Gf128, exp_i: usize) -> Vec<u8> {
         }
         poly = next;
     }
-    // All coefficients are in GF(2) ({0, 1})
-    for c in &poly {
-        debug_assert!(*c <= 1);
-    }
     poly
 }
 
-/// Compute BCH(127, 50, t=13) generator polynomial of degree `127 - 50 = 77`
-/// (product of distinct minimal polynomials of `alpha^1 .. alpha^26`).
 fn bch127_50_generator() -> Vec<u8> {
     let gf = Gf128::new();
     let mut seen = [false; 127];
@@ -128,21 +116,24 @@ fn bch127_50_generator() -> Vec<u8> {
     g
 }
 
-/// Systematic generator matrix for `eBCH(128, 50)`: `rows[i]` is a 128-bit codeword (as `u128`)
-/// with systematic bit `i` set at bit position `i` (`0..50`), parity bits at `50..127`,
-/// and overall even-parity bit at position `127`.
+static EBCH_GLOBAL: OnceLock<Ebch128_50> = OnceLock::new();
+
 #[derive(Debug, Clone)]
 pub struct Ebch128_50 {
     pub gen_rows: [u128; CODE_K],
 }
 
 impl Ebch128_50 {
+    /// Return a globally cached `&'static Ebch128_50` instance (zero per-call reconstruction cost).
+    pub fn global() -> &'static Self {
+        EBCH_GLOBAL.get_or_init(Self::new)
+    }
+
     pub fn new() -> Self {
         let g = bch127_50_generator();
-        let deg = g.len() - 1; // 77
+        let deg = g.len() - 1;
         let mut gen_rows = [0u128; CODE_K];
         for i in 0..CODE_K {
-            // Systematic encoding of unit message x^(deg + i): divide x^(deg + i) by g(x)
             let mut rem = vec![0u8; deg + i + 1];
             rem[deg + i] = 1;
             for pos in (deg..rem.len()).rev() {
@@ -152,7 +143,6 @@ impl Ebch128_50 {
                     }
                 }
             }
-            // Bit layout: [0..50] = message bits, [50..127] = parity bits, [127] = overall parity
             let mut row: u128 = 1u128 << i;
             for j in 0..deg {
                 if rem[j] == 1 {
@@ -167,7 +157,6 @@ impl Ebch128_50 {
         Self { gen_rows }
     }
 
-    /// Encode a 50-bit message (`u64`, low 50 bits used) into a 128-bit codeword (`u128`).
     pub fn encode_bits(&self, msg50: u64) -> u128 {
         let mut cw = 0u128;
         for i in 0..CODE_K {
@@ -178,7 +167,6 @@ impl Ebch128_50 {
         cw
     }
 
-    /// Pack `(mod_id_26, mac_24)` into a 50-bit message and encode to 128 bits.
     pub fn encode_payload(
         &self,
         k_author: &[u8; KEY_LEN],
@@ -191,7 +179,6 @@ impl Ebch128_50 {
         Ok(self.encode_bits(msg50))
     }
 
-    /// Unpack a 50-bit message into `(mod_id_26, mac_24)`.
     #[inline]
     pub fn unpack_msg50(msg50: u64) -> (u32, u32) {
         let mod_id = (msg50 as u32) & MAX_MOD_ID_26;
@@ -199,13 +186,10 @@ impl Ebch128_50 {
         (mod_id, mac)
     }
 
-    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(top 16)
-    /// (`1 + 50 + C(50,2) + C(16,3) = 1 + 50 + 1225 + 560 = 1,836` candidates).
+    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(16) (`1,836` candidates).
     ///
-    /// Enforces:
-    /// 1. `n_valid_llr >= 50` (aborts immediately on rank-deficient/flat/tiny textures).
-    /// 2. Keyed 24-bit BLAKE3 MAC check bound to `(mod_id_26, role, salt)`.
-    /// 3. One-sided non-MRB parity Z-score gate (`z_par >= z_gate`).
+    /// Uses differential non-MRB parity correlation (iterating only over set bits of the parity
+    /// mask difference via `trailing_zeros`) and rejects non-finite LLRs / invalid salts up front.
     pub fn decode_osd(
         &self,
         llrs: &[f64; CODE_N],
@@ -214,7 +198,9 @@ impl Ebch128_50 {
         salt: u8,
         z_gate: f64,
     ) -> Option<OsdDecodeResult> {
-        // 1. Reject non-finite LLRs immediately (prevents NaN/Inf gate bypass) and enforce valid-LLR floor
+        if salt >= SALT_PALETTE_SIZE || !z_gate.is_finite() {
+            return None;
+        }
         if llrs.iter().any(|v| !v.is_finite()) {
             return None;
         }
@@ -223,14 +209,12 @@ impl Ebch128_50 {
             return None;
         }
 
-        // 2. Sort bit positions by descending |LLR|
         let mut order: [usize; CODE_N] = [0; CODE_N];
         for i in 0..CODE_N {
             order[i] = i;
         }
         order.sort_by(|&a, &b| llrs[b].abs().total_cmp(&llrs[a].abs()));
 
-        // 3. Permute generator matrix columns into `order` and row-reduce to find MRB (50 pivots)
         let mut mat = [0u128; CODE_K];
         for r in 0..CODE_K {
             let mut permuted = 0u128;
@@ -248,10 +232,8 @@ impl Ebch128_50 {
             if pivot_row == CODE_K {
                 break;
             }
-            // Find row >= pivot_row with bit `col` set
             if let Some(found) = (pivot_row..CODE_K).find(|&r| (mat[r] >> col) & 1 == 1) {
                 mat.swap(pivot_row, found);
-                // Swap column `col` with column `pivot_row` if needed so MRB is in 0..CODE_K
                 if col != pivot_row {
                     col_perm.swap(pivot_row, col);
                     for row in mat.iter_mut() {
@@ -262,7 +244,6 @@ impl Ebch128_50 {
                         }
                     }
                 }
-                // Eliminate all other rows in column `pivot_row`
                 let piv_val = mat[pivot_row];
                 for r in 0..CODE_K {
                     if r != pivot_row && ((mat[r] >> pivot_row) & 1 == 1) {
@@ -276,30 +257,12 @@ impl Ebch128_50 {
             return None;
         }
 
-        // Permuted LLRs and hard decisions in MRB order
         let mut p_llr = [0.0f64; CODE_N];
         for i in 0..CODE_N {
             p_llr[i] = llrs[col_perm[i]];
         }
-        let mut hard_mrb = 0u64;
-        for i in 0..CODE_K {
-            if p_llr[i] < 0.0 {
-                // Convention: bit 0 -> +1.0, bit 1 -> -1.0
-                hard_mrb |= 1u64 << i;
-            }
-        }
-
-        // Base codeword for order-0 (MRB hard decision)
-        let mut base_cw = 0u128;
-        for i in 0..CODE_K {
-            if (hard_mrb >> i) & 1 == 1 {
-                base_cw ^= mat[i];
-            }
-        }
-
-        // Scale LLRs by global max_abs so huge finite LLRs (>1e154) cannot overflow to Inf
         let max_abs = p_llr.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
-        if max_abs <= 1e-18 || !max_abs.is_finite() {
+        if !max_abs.is_finite() || max_abs <= 1e-18 {
             return None;
         }
         let mut s_llr = [0.0f64; CODE_N];
@@ -307,31 +270,58 @@ impl Ebch128_50 {
             s_llr[i] = p_llr[i] / max_abs;
         }
 
-        // Precompute non-MRB LLR normalization denominator for exact one-sided z_par
+        let mut hard_mrb = 0u64;
+        for i in 0..CODE_K {
+            if s_llr[i] < 0.0 {
+                hard_mrb |= 1u64 << i;
+            }
+        }
+
+        let mut base_cw = 0u128;
+        for i in 0..CODE_K {
+            if (hard_mrb >> i) & 1 == 1 {
+                base_cw ^= mat[i];
+            }
+        }
+
         let mut non_mrb_sq = 0.0f64;
-        for j in CODE_K..CODE_N {
+        let mut base_dot_par = 0.0f64;
+        let mut base_signed_par = [0.0f64; CODE_PARITY];
+        for k in 0..CODE_PARITY {
+            let j = CODE_K + k;
             non_mrb_sq += s_llr[j] * s_llr[j];
+            let signed = if (base_cw >> j) & 1 == 0 {
+                s_llr[j]
+            } else {
+                -s_llr[j]
+            };
+            base_signed_par[k] = signed;
+            base_dot_par += signed;
         }
         if !non_mrb_sq.is_finite() || non_mrb_sq <= 1e-18 {
             return None;
         }
         let non_mrb_norm = non_mrb_sq.sqrt();
+        let dot_par_gate = z_gate * non_mrb_norm;
 
         let mut best: Option<OsdDecodeResult> = None;
 
-        // Helper to evaluate a permuted codeword candidate
+        // Fast differential candidate evaluator: flips only set bits of `(perm_cw ^ base_cw) >> CODE_K`
         let mut eval_candidate = |perm_cw: u128| {
-            // Compute non-MRB parity correlation z_par first (fast NaN-safe filter)
-            let mut dot_par = 0.0f64;
-            for j in CODE_K..CODE_N {
-                let sign = if (perm_cw >> j) & 1 == 0 { 1.0 } else { -1.0 };
-                dot_par += sign * s_llr[j];
+            let mut diff_par = (perm_cw ^ base_cw) >> CODE_K;
+            let mut dot_par = base_dot_par;
+            while diff_par != 0 {
+                let tz = diff_par.trailing_zeros() as usize;
+                dot_par -= 2.0 * base_signed_par[tz];
+                diff_par &= diff_par - 1;
+            }
+            if !dot_par.is_finite() || dot_par < dot_par_gate {
+                return;
             }
             let z_par = dot_par / non_mrb_norm;
             if !z_par.is_finite() || z_par < z_gate {
                 return;
             }
-            // Full soft correlation for ranking among passing candidates
             let mut full_score = dot_par;
             for j in 0..CODE_K {
                 let sign = if (perm_cw >> j) & 1 == 0 { 1.0 } else { -1.0 };
@@ -340,7 +330,6 @@ impl Ebch128_50 {
             if !full_score.is_finite() {
                 return;
             }
-            // Unpermute to original bit order to read systematic message bits 0..50
             let mut orig_msg50 = 0u64;
             for (new_col, &old_col) in col_perm.iter().enumerate() {
                 if old_col < CODE_K && ((perm_cw >> new_col) & 1 == 1) {
@@ -366,24 +355,21 @@ impl Ebch128_50 {
             }
         };
 
-        // Order-0 (1 candidate)
+        // Order-0 (1)
         eval_candidate(base_cw);
-
-        // Order-1 (50 candidates)
+        // Order-1 (50)
         for i in 0..CODE_K {
             eval_candidate(base_cw ^ mat[i]);
         }
-
-        // Order-2 (1,225 candidates)
+        // Order-2 (1,225)
         for i in 0..CODE_K {
             let cw_i = base_cw ^ mat[i];
             for j in (i + 1)..CODE_K {
                 eval_candidate(cw_i ^ mat[j]);
             }
         }
-
-        // Order-3 on the 16 least-reliable MRB positions (`CODE_K - 16 .. CODE_K`, 560 candidates)
-        let o3_start = CODE_K - 16;
+        // Order-3 on 16 least-reliable MRB positions (560)
+        let o3_start = CODE_K - OSD3_WINDOW;
         for i in o3_start..CODE_K {
             let cw_i = base_cw ^ mat[i];
             for j in (i + 1)..CODE_K {
@@ -413,11 +399,11 @@ pub struct OsdDecodeResult {
 }
 
 // ---------------------------------------------------------------------------
-// GF(2^8) Reed-Solomon RS(m, k) Pack-Level Distributed MAC (Commercial Mode)
-// Primitive polynomial: x^8 + x^4 + x^3 + x^2 + 1 (0x11D)
+// GF(2^8) Reed-Solomon RS(m, k) Pack-Level Distributed MAC (cached via OnceLock)
 // ---------------------------------------------------------------------------
 
 const GF256_POLY: u16 = 0x11D;
+static GF256_GLOBAL: OnceLock<Gf256> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct Gf256 {
@@ -426,6 +412,10 @@ pub struct Gf256 {
 }
 
 impl Gf256 {
+    pub fn global() -> &'static Self {
+        GF256_GLOBAL.get_or_init(Self::new)
+    }
+
     pub fn new() -> Self {
         let mut exp = [0u8; 512];
         let mut log = [0u8; 256];
@@ -466,8 +456,6 @@ impl Default for Gf256 {
     }
 }
 
-/// Evaluate a 16-bit share (2 bytes) of a 64-bit (`k=4`) or 128-bit (`k=8`) pack MAC
-/// at deterministic evaluation point `slot_idx` (`1..=255`).
 pub fn rs_pack_share(mac_bytes: &[u8], slot_idx: u8) -> Result<[u8; 2], String> {
     if slot_idx == 0 {
         return Err("RS evaluation slot_idx must be in 1..=255".into());
@@ -475,11 +463,10 @@ pub fn rs_pack_share(mac_bytes: &[u8], slot_idx: u8) -> Result<[u8; 2], String> 
     if mac_bytes.len() != 8 && mac_bytes.len() != 16 {
         return Err("pack MAC must be 8 bytes (64-bit) or 16 bytes (128-bit)".into());
     }
-    let gf = Gf256::new();
-    let k = mac_bytes.len() / 2; // 4 or 8
+    let gf = Gf256::global();
+    let k = mac_bytes.len() / 2;
     let mut out = [0u8; 2];
     for lane in 0..2 {
-        // Horner evaluation of polynomial sum_{j=0..k-1} c_j * x^j
         let mut acc = 0u8;
         for j in (0..k).rev() {
             acc = gf.mul(acc, slot_idx) ^ mac_bytes[j * 2 + lane];
@@ -489,8 +476,8 @@ pub fn rs_pack_share(mac_bytes: &[u8], slot_idx: u8) -> Result<[u8; 2], String> 
     Ok(out)
 }
 
-/// Reconstruct a 64-bit (`k=4`) or 128-bit (`k=8`) pack MAC from any `k` distinct
-/// `(slot_idx, [u8; 2])` shares via exact Lagrange interpolation over `GF(2^8)`.
+/// Reconstruct a 64-bit (`k=4`) or 128-bit (`k=8`) pack MAC from `>= k` distinct shares.
+/// Validates **all** provided shares (rejecting `slot_idx == 0`, duplicates, or inconsistent extra shares).
 pub fn rs_pack_reconstruct(shares: &[(u8, [u8; 2])], k: usize) -> Result<Vec<u8>, String> {
     if k != 4 && k != 8 {
         return Err("k must be 4 (64-bit) or 8 (128-bit)".into());
@@ -498,21 +485,22 @@ pub fn rs_pack_reconstruct(shares: &[(u8, [u8; 2])], k: usize) -> Result<Vec<u8>
     if shares.len() < k {
         return Err(format!("need at least {k} shares, got {}", shares.len()));
     }
-    let pts = &shares[..k];
-    for i in 0..k {
-        if pts[i].0 == 0 {
+    // Validate ALL shares for slot_idx != 0 and uniqueness
+    let mut seen = [false; 256];
+    for &(slot, _) in shares {
+        if slot == 0 {
             return Err("invalid slot_idx 0".into());
         }
-        for j in (i + 1)..k {
-            if pts[i].0 == pts[j].0 {
-                return Err("duplicate slot_idx in shares".into());
-            }
+        if seen[slot as usize] {
+            return Err(format!("duplicate slot_idx {slot} in shares"));
         }
+        seen[slot as usize] = true;
     }
-    let gf = Gf256::new();
+
+    let pts = &shares[..k];
+    let gf = Gf256::global();
     let mut mac = vec![0u8; k * 2];
 
-    // Solve k×k Vandermonde system via Gaussian elimination over GF(2^8)
     for lane in 0..2 {
         let mut aug = vec![vec![0u8; k + 1]; k];
         for r in 0..k {
@@ -547,5 +535,14 @@ pub fn rs_pack_reconstruct(shares: &[(u8, [u8; 2])], k: usize) -> Result<Vec<u8>
             mac[j * 2 + lane] = aug[j][k];
         }
     }
+
+    // Verify any extra shares `shares[k..]` match the reconstructed polynomial
+    for &(slot, expected) in &shares[k..] {
+        let check = rs_pack_share(&mac, slot)?;
+        if check != expected {
+            return Err(format!("inconsistent extra share at slot_idx {slot}"));
+        }
+    }
+
     Ok(mac)
 }

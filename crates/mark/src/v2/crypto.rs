@@ -1,8 +1,11 @@
-//! Pure-Rust BLAKE3-256 (standard, keyed, derive-key, and XOF modes — verified against all 35
-//! official BLAKE3 Known-Answer Test vectors), per-mod salt palette (`S = 32`), 24-bit role-bound
-//! keyed payload MAC, and coordinate-keyed delta-only Bernoulli rounding PRNG.
+//! Pure-Rust BLAKE3-256 (standard, keyed, derive-key, and XOF modes — verified against official
+//! BLAKE3 Known-Answer Test vectors across hash, keyed_hash, and derive_key modes), per-mod salt
+//! palette (`S = 32`), 24-bit role-bound keyed payload MAC, and coordinate-keyed delta-only
+//! Bernoulli rounding dither.
 //!
 //! Zero third-party dependencies, `#![forbid(unsafe_code)]`.
+
+use std::hint::black_box;
 
 pub const OUT_LEN: usize = 32;
 pub const KEY_LEN: usize = 32;
@@ -10,11 +13,6 @@ const BLOCK_LEN: usize = 64;
 const CHUNK_LEN: usize = 1024;
 
 /// Number of salts in the per-mod salt palette (`S = 32`).
-///
-/// Under blind cross-texture averaging of `N` textures, a uniform salt palette attenuates
-/// coherent carrier power by `20 * log10(1/32) = -30.1 dB`. Under clustering across `N = 50`
-/// textures, `E[max bucket] = 4.63 / 50` (`-10.3 dB` power relative to an un-salted 50-copy
-/// average, or `+6.7 dB` vs a single texture).
 pub const SALT_PALETTE_SIZE: u8 = 32;
 
 /// Maximum 26-bit payload identifier (`0 .. 2^26 - 1`, 67,108,864 IDs per author key).
@@ -262,12 +260,28 @@ fn parent_cv(
 }
 
 /// Incremental BLAKE3 hasher supporting standard, keyed, and derive-key modes plus XOF output.
+///
+/// Implements best-effort pure-safe zeroization on `Drop` via `std::hint::black_box`
+/// (under `#![forbid(unsafe_code)]`, LLVM may still retain temporary stack copies).
 pub struct Blake3 {
     chunk_state: ChunkState,
     key_words: [u32; 8],
     cv_stack: [[u32; 8]; 54],
     cv_stack_len: usize,
     flags: u32,
+}
+
+impl Drop for Blake3 {
+    fn drop(&mut self) {
+        self.key_words.fill(0);
+        self.chunk_state.chaining_value.fill(0);
+        self.chunk_state.block.fill(0);
+        for cv in &mut self.cv_stack {
+            cv.fill(0);
+        }
+        black_box(&self.key_words);
+        black_box(&self.chunk_state.block);
+    }
 }
 
 impl Blake3 {
@@ -357,34 +371,26 @@ impl Default for Blake3 {
     }
 }
 
-/// Standard unkeyed BLAKE3-256 hash.
 pub fn blake3_hash(data: &[u8]) -> [u8; OUT_LEN] {
     let mut h = Blake3::new();
     h.update(data);
     h.finalize()
 }
 
-/// Keyed BLAKE3-256 MAC/PRF.
 pub fn blake3_keyed(key: &[u8; KEY_LEN], data: &[u8]) -> [u8; OUT_LEN] {
     let mut h = Blake3::new_keyed(key);
     h.update(data);
     h.finalize()
 }
 
-/// Derive a 32-byte author master key `K_author` from a high-entropy secret string
-/// (e.g. `MAGICIAN_MARK_SECRET`). Note: this is a fast KDF (not Argon2id); callers must
-/// supply a high-entropy secret (>= 128 bits), not a weak passphrase.
+/// Derive a 32-byte author master key `K_author` from a high-entropy secret string (`>= 128` bits).
 pub fn derive_author_key(secret: &str) -> [u8; KEY_LEN] {
-    let mut h = Blake3::new_derive_key("magician mark v2 rc9.1 author key");
+    let mut h = Blake3::new_derive_key("magician mark v2 rc10 author key");
     h.update(secret.as_bytes());
     h.finalize()
 }
 
-/// Derive a per-salt subkey using the per-mod salt palette `S = 32`:
-/// `K_tex = BLAKE3_keyed(K_author, "tex\0" || role || "\0" || salt)`
-///
-/// Notice `K_tex` does NOT depend on `mod_id`, enabling blind detection of `mod_id` from
-/// the `eBCH(128, 50)` payload while maintaining independent keys across `(role, salt)`.
+/// Derive a per-salt subkey `K_tex = BLAKE3_keyed(K_author, "tex\0" || role || "\0" || salt)`.
 pub fn derive_texture_key(
     k_author: &[u8; KEY_LEN],
     role: &str,
@@ -400,30 +406,23 @@ pub fn derive_texture_key(
     Ok(h.finalize())
 }
 
-/// Derive an independent sync-pilot subkey disjoint from the payload key for sample-split sync.
 pub fn derive_sync_key(k_tex: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
     blake3_keyed(k_tex, b"sync-pilot-v2\0")
 }
 
-/// Derive an independent payload subkey disjoint from the sync-pilot key.
 pub fn derive_payload_key(k_tex: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
     blake3_keyed(k_tex, b"payload-carrier-v2\0")
 }
 
-/// Deterministically pick a salt index in `0..32` for a texture path/name under `K_author`.
 pub fn select_salt(k_author: &[u8; KEY_LEN], mod_id: u32, texture_name: &str) -> u8 {
     let mut h = Blake3::new_keyed(k_author);
     h.update(b"salt-select\0");
     h.update(&mod_id.to_le_bytes());
     h.update(texture_name.as_bytes());
-    let digest = h.finalize();
-    digest[0] % SALT_PALETTE_SIZE
+    h.finalize()[0] % SALT_PALETTE_SIZE
 }
 
-/// Derive a 24-bit keyed BLAKE3 MAC over a 26-bit `mod_id`, `role`, and `salt`.
-///
-/// Bound to `role` to prevent cross-role copy attacks. Rejects out-of-range `mod_id` or `salt`
-/// explicitly rather than silently truncating.
+/// Derive a 24-bit keyed BLAKE3 MAC over `(mod_id_26, role, salt)`.
 pub fn payload_mac24(
     k_author: &[u8; KEY_LEN],
     mod_id_26: u32,
@@ -445,8 +444,6 @@ pub fn payload_mac24(
     Ok(u32::from_le_bytes([d[0], d[1], d[2], 0]))
 }
 
-/// Derive a full 128-bit pack-level BLAKE3 MAC for commercial recipient fingerprinting
-/// (distributed across a mod's textures via `GF(2^8)` Reed-Solomon shares).
 pub fn pack_mac128(k_author: &[u8; KEY_LEN], mod_id_26: u32, recipient_tag: &[u8]) -> [u8; 16] {
     let mut h = Blake3::new_keyed(k_author);
     h.update(b"pack-mac128\0");
@@ -458,12 +455,21 @@ pub fn pack_mac128(k_author: &[u8; KEY_LEN], mod_id_26: u32, recipient_tag: &[u8
     out
 }
 
-/// Deterministic BLAKE3-XOF PRNG for carrier signs, band selection, and shuffling.
+/// Deterministic BLAKE3-XOF PRNG with best-effort pure-safe zeroization on `Drop`.
 pub struct KeyedRng {
     buf: [u8; 256],
     pos: usize,
     key: [u8; KEY_LEN],
     counter: u64,
+}
+
+impl Drop for KeyedRng {
+    fn drop(&mut self) {
+        self.buf.fill(0);
+        self.key.fill(0);
+        black_box(&self.key);
+        black_box(&self.buf);
+    }
 }
 
 impl KeyedRng {
@@ -507,18 +513,6 @@ impl KeyedRng {
         v
     }
 
-    /// Uniform float in `[0.0, 1.0)`.
-    pub fn next_f64(&mut self) -> f64 {
-        let top53 = self.next_u64() >> 11;
-        (top53 as f64) * (1.0 / ((1u64 << 53) as f64))
-    }
-
-    /// Rademacher sign in `{-1.0, +1.0}`.
-    pub fn next_sign(&mut self) -> f64 {
-        if self.next_u64() & 1 == 0 { 1.0 } else { -1.0 }
-    }
-
-    /// Uniform integer in `0..bound`.
     pub fn next_usize(&mut self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;
@@ -534,11 +528,7 @@ impl KeyedRng {
     }
 }
 
-/// Fast coordinate-keyed SplitMix64 dither for delta-only Bernoulli rounding.
-///
-/// Note: SplitMix64 is a non-cryptographic mixing function used solely to break periodic Bayer
-/// artifacts (`SPAM KL = 0.0862 nats` vs `0.19` for static Bayer). When `delta == 0.0`, the
-/// pixel is untouched (`0 px` drift on re-embedding).
+/// Fast coordinate-keyed SplitMix64 dither for delta-only Bernoulli rounding (non-cryptographic).
 #[inline]
 pub fn bernoulli_round_u8(orig: u8, delta: f64, seed: u64, x: usize, y: usize, ch: usize) -> u8 {
     if delta == 0.0 || !delta.is_finite() {
@@ -568,7 +558,6 @@ pub fn bernoulli_round_u8(orig: u8, delta: f64, seed: u64, x: usize, y: usize, c
     }
 }
 
-/// Extract a 64-bit rounding seed from `k_tex`.
 pub fn rounding_seed(k_tex: &[u8; KEY_LEN]) -> u64 {
     let d = blake3_keyed(k_tex, b"bernoulli-round-seed\0");
     u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])

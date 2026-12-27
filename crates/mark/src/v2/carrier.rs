@@ -1,32 +1,46 @@
-//! Pillar 1: Adaptive Overlapping Raised-Cosine Spatial Carrier in Oklab (`90% L / 10% a,b`).
+//! Pillar 1: Coordinate-Keyed Periodic Macro-Tile (`16×16` cells) Overlapping Raised-Cosine
+//! Spatial Carrier in Oklab (`90% L / 10% a,b`).
 //!
-//! - Uses a symmetric 16-entry `Q15` fixed-point raised-cosine LUT (`beta = 1`, zero periodic
-//!   delta-comb FFT spikes, `99.8%` energy `<= 0.06 cyc/px` at `P=16`).
-//! - **Adaptive period selection** (validated on unseen Deadlock small/narrow/sparse holdout):
-//!   - `P = 16` when `min(W, H) >= 512` and `opaque_pixels >= 131_072` (`>= 15` payload cells/bit).
-//!   - `P = 8` automatically for medium/narrow/sparse textures (`256x256`, `128x512`, alpha cutouts).
-//! - **Single-pass feature extraction**: Oklab conversion and raised-cosine cell pooling run
-//!   **once** per image, allowing `S = 32` salt scans via fast dot products.
-//! - **Alpha preservation**: `max|dA_src| = 0` strictly guaranteed in the embedder (post-BC7
-//!   alpha drift is a separate codec property, mitigated by alpha-edge damping).
+//! - **100% crop-invariant cell addressing:** Every cell `(cx, cy)` maps to `(cx mod 16, cy mod 16)`
+//!   with zero dependence on image dimensions `(W, H)`. Each `16×16` macro-tile has **exact**
+//!   `128` payload cells (1-to-1 bijection onto `0..128` bits) and `128` sample-split sync cells.
+//! - **Adaptive 3-tier period selection (`P=16 / P=8 / P=4`):**
+//!   - `P = 16` (`stride = 8`, `T = 128 px`) when `min(W, H) >= 512` and `opaque_px >= 131_072`.
+//!   - `P = 4` (`stride = 2`, `T = 32 px`) when `min(W, H) < 128` or `opaque_px < 24_576`
+//!     (pushes verified single-texture payload capacity down to `~3,962–4,096` opaque pixels).
+//!   - `P = 8` (`stride = 4`, `T = 64 px`) otherwise.
+//! - **Pilot-synced iterative Kaczmarz (`5` continuous `f64` passes)** on pooled cell residuals.
+//! - **Conditional `4×4` BC-block alpha-edge guard:** When uniform opaque `4×4` blocks provide
+//!   `>= 4,096` pixels, zeroes RGB deltas on mixed-alpha `4×4` blocks (`0.0000%` BC7 cutout flips,
+//!   `max|dA_bc7| <= 1`), while preserving embeddability on soft-alpha VFX sprites.
 
 use crate::v2::crypto::{
-    bernoulli_round_u8, derive_payload_key, derive_sync_key, rounding_seed, KeyedRng, KEY_LEN,
+    bernoulli_round_u8, blake3_keyed, derive_payload_key, derive_sync_key, rounding_seed,
+    KeyedRng, KEY_LEN,
 };
 use crate::v2::ecc::CODE_N;
 use crate::v2::oklab::{
     dark_luminance_gain, linear_to_srgb_f64, oklab_to_linear_srgb, OklabImage,
 };
 
-/// Exact symmetric 16-entry Q15 fixed-point raised-cosine window:
-/// `round(32767 * 0.5 * (1 - cos(2*pi*(i + 0.5) / 16)))` for `i = 0..16`.
-pub const Q15_RAISED_COSINE_16: [u16; 16] = [
+/// Macro-tile side in cells (even, so checkerboard parity `(tx + ty) % 2` is invariant mod `16`,
+/// giving exact `128` payload cells and `128` sync pilot cells per tile).
+pub const TILE_CELLS: usize = 16;
+
+const Q15_RAISED_COSINE_4: [u16; 4] = [4799, 27968, 27968, 4799];
+const Q15_RAISED_COSINE_16: [u16; 16] = [
     315, 2761, 7281, 13187, 19580, 25486, 30006, 32452,
     32452, 30006, 25486, 19580, 13187, 7281, 2761, 315,
 ];
 
 /// Symmetric Q15-quantized raised-cosine window `0.5 * (1 - cos(2*pi*(i+0.5)/period))`.
 pub fn raised_cosine_lut(period: usize) -> Vec<f64> {
+    if period == 4 {
+        return Q15_RAISED_COSINE_4
+            .iter()
+            .map(|&q| (q as f64) / 32767.0)
+            .collect();
+    }
     if period == 16 {
         return Q15_RAISED_COSINE_16
             .iter()
@@ -61,17 +75,20 @@ impl MarkProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CarrierMode {
-    /// `P = 16` overlapping raised-cosine (stride 8) — default for `>= 512x512` & `>= 131,072` opaque px.
-    RaisedCosine16,
-    /// `P = 8` overlapping raised-cosine (stride 4) — automatic fallback for medium/narrow/sparse textures.
+    /// `P = 4` (`stride = 2`, `T = 32 px`) — tiny sprites, narrow strips, sparse cutouts.
+    RaisedCosine4,
+    /// `P = 8` (`stride = 4`, `T = 64 px`) — medium textures & narrow decals (`256²`, `128×512`).
     RaisedCosine8,
-    /// `P = 24` overlapping raised-cosine (stride 12) — optional high-codec-stress mode for large hero textures.
+    /// `P = 16` (`stride = 8`, `T = 128 px`) — default for hero textures (`>= 512²`, `>= 131,072` opq px).
+    RaisedCosine16,
+    /// `P = 24` (`stride = 12`, `T = 192 px`) — optional high-codec-stress mode for large hero textures.
     RaisedCosine24,
 }
 
 impl CarrierMode {
     pub fn period(self) -> usize {
         match self {
+            CarrierMode::RaisedCosine4 => 4,
             CarrierMode::RaisedCosine8 => 8,
             CarrierMode::RaisedCosine16 => 16,
             CarrierMode::RaisedCosine24 => 24,
@@ -82,138 +99,283 @@ impl CarrierMode {
         self.period() / 2
     }
 
+    /// Periodic macro-tile size in pixels (`TILE_CELLS * stride`).
+    pub fn tile_px(self) -> usize {
+        TILE_CELLS * self.stride()
+    }
+
     /// Select adaptive carrier mode from image dimensions and opaque-pixel count (`alpha >= 16`).
     pub fn select_adaptive(w: usize, h: usize, rgba: &[u8]) -> Self {
         let opaque_px = rgba.chunks_exact(4).filter(|p| p[3] >= 16).count();
-        if w.min(h) >= 512 && opaque_px >= 131_072 {
+        if w.min(h) <= 128 || opaque_px < 24_576 {
+            CarrierMode::RaisedCosine4
+        } else if w.min(h) >= 512 && opaque_px >= 131_072 {
             CarrierMode::RaisedCosine16
         } else {
             CarrierMode::RaisedCosine8
         }
     }
 
-    /// Alternate mode to probe on minor crops crossing the adaptive threshold.
-    pub fn alternate(self) -> Self {
+    /// Alternate modes to probe on crops crossing an adaptive boundary.
+    pub fn fallback_modes(self) -> &'static [CarrierMode] {
         match self {
-            CarrierMode::RaisedCosine16 => CarrierMode::RaisedCosine8,
-            CarrierMode::RaisedCosine8 => CarrierMode::RaisedCosine16,
-            CarrierMode::RaisedCosine24 => CarrierMode::RaisedCosine16,
+            CarrierMode::RaisedCosine16 => &[CarrierMode::RaisedCosine8],
+            CarrierMode::RaisedCosine8 => &[CarrierMode::RaisedCosine16, CarrierMode::RaisedCosine4],
+            CarrierMode::RaisedCosine4 => &[CarrierMode::RaisedCosine8],
+            CarrierMode::RaisedCosine24 => &[CarrierMode::RaisedCosine16],
         }
     }
 }
 
-/// Generate a balanced keyed bit-index schedule of length `n_cells` cycling through
-/// independently shuffled permutations of `0..CODE_N` (prevents bit starvation on small/medium grids).
-fn balanced_bit_schedule(rng: &mut KeyedRng, n_cells: usize) -> Vec<usize> {
-    let mut out = Vec::with_capacity(n_cells);
-    let mut perm: [usize; CODE_N] = [0; CODE_N];
-    while out.len() < n_cells {
-        for i in 0..CODE_N {
-            perm[i] = i;
+/// Dimension-independent `16×16` macro-tile parameters keyed strictly by `(k_pay, k_sync)`.
+pub struct TileParams {
+    pub sign_pay: [[f64; TILE_CELLS]; TILE_CELLS],
+    pub sign_sync: [[f64; TILE_CELLS]; TILE_CELLS],
+    pub bit_idx: [[u8; TILE_CELLS]; TILE_CELLS],
+}
+
+impl TileParams {
+    pub fn new(k_tex: &[u8; KEY_LEN]) -> Self {
+        let k_pay = derive_payload_key(k_tex);
+        let k_sync = derive_sync_key(k_tex);
+
+        let mut sign_pay = [[0.0f64; TILE_CELLS]; TILE_CELLS];
+        let mut sign_sync = [[0.0f64; TILE_CELLS]; TILE_CELLS];
+
+        for ty in 0..TILE_CELLS {
+            for tx in 0..TILE_CELLS {
+                let mut msg = [0u8; 5];
+                msg[0] = b'c';
+                msg[1] = b'p';
+                msg[2] = 0;
+                msg[3] = tx as u8;
+                msg[4] = ty as u8;
+                sign_pay[ty][tx] = if blake3_keyed(&k_pay, &msg)[0] & 1 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                msg[1] = b's';
+                sign_sync[ty][tx] = if blake3_keyed(&k_sync, &msg)[0] & 1 == 0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+            }
         }
+
+        // Exact 1-to-1 keyed permutation of 0..128 mapped onto the 128 even-parity payload cells
+        let mut perm = [0u8; CODE_N];
+        for i in 0..CODE_N {
+            perm[i] = i as u8;
+        }
+        let mut rng = KeyedRng::new(&k_pay, b"tile-bit-perm-128\0");
         for i in (1..CODE_N).rev() {
             let j = rng.next_usize(i + 1);
             perm.swap(i, j);
         }
-        let take = (n_cells - out.len()).min(CODE_N);
-        out.extend_from_slice(&perm[..take]);
+
+        let mut bit_idx = [[0u8; TILE_CELLS]; TILE_CELLS];
+        for ty in 0..TILE_CELLS {
+            for tx in 0..TILE_CELLS {
+                if (tx + ty).is_multiple_of(2) {
+                    let p_idx = ty * (TILE_CELLS / 2) + (tx / 2);
+                    bit_idx[ty][tx] = perm[p_idx];
+                }
+            }
+        }
+
+        Self {
+            sign_pay,
+            sign_sync,
+            bit_idx,
+        }
     }
-    out
 }
 
-/// Precomputed raised-cosine cell residuals for a single image, reusable across all `S = 32` salts.
+/// Separable O(W*H) sliding-window local mean subtraction (zero 1 GB integral-image allocation,
+/// zero catastrophic floating-point cancellation on large images).
+pub fn separable_highpass(
+    w: usize,
+    h: usize,
+    chan: &[f64],
+    rgba: &[u8],
+    radius: usize,
+) -> Vec<f64> {
+    let mut row_v = vec![0.0f64; w * h];
+    let mut row_c = vec![0.0f64; w * h];
+
+    // Horizontal pass
+    for y in 0..h {
+        let base = y * w;
+        let mut sv = 0.0;
+        let mut sc = 0.0;
+        let init_end = (radius + 1).min(w);
+        for x in 0..init_end {
+            let idx = base + x;
+            if rgba[idx * 4 + 3] >= 16 {
+                sv += chan[idx];
+                sc += 1.0;
+            }
+        }
+        for x in 0..w {
+            row_v[base + x] = sv;
+            row_c[base + x] = sc;
+            let add_x = x + radius + 1;
+            if add_x < w {
+                let idx = base + add_x;
+                if rgba[idx * 4 + 3] >= 16 {
+                    sv += chan[idx];
+                    sc += 1.0;
+                }
+            }
+            if x >= radius {
+                let rem_x = x - radius;
+                let idx = base + rem_x;
+                if rgba[idx * 4 + 3] >= 16 {
+                    sv -= chan[idx];
+                    sc -= 1.0;
+                }
+            }
+        }
+    }
+
+    // Vertical pass
+    let mut hp = vec![0.0f64; w * h];
+    for x in 0..w {
+        let mut sv = 0.0;
+        let mut sc = 0.0;
+        let init_end = (radius + 1).min(h);
+        for y in 0..init_end {
+            let idx = y * w + x;
+            sv += row_v[idx];
+            sc += row_c[idx];
+        }
+        for y in 0..h {
+            let idx = y * w + x;
+            if rgba[idx * 4 + 3] >= 16 {
+                let bg = if sc > 0.0 { sv / sc } else { chan[idx] };
+                hp[idx] = chan[idx] - bg;
+            }
+            let add_y = y + radius + 1;
+            if add_y < h {
+                let aidx = add_y * w + x;
+                sv += row_v[aidx];
+                sc += row_c[aidx];
+            }
+            if y >= radius {
+                let rem_y = y - radius;
+                let ridx = rem_y * w + x;
+                sv -= row_v[ridx];
+                sc -= row_c[ridx];
+            }
+        }
+    }
+    hp
+}
+
+/// Precomputed raised-cosine cell residuals at a specific crop phase `(sx, sy)`, reusable
+/// across all `S = 32` salts.
 pub struct PooledCells {
     pub mode: CarrierMode,
     pub nx: usize,
     pub ny: usize,
-    /// High-pass cell residual in Oklab `0.90 L + 0.05 a + 0.05 b`.
+    pub cx0: usize,
+    pub cy0: usize,
     pub residuals: Vec<f64>,
-    /// Per-cell validity flag (true if sufficient opaque pixels and non-zero local variance).
     pub valid: Vec<bool>,
-    /// Per-cell local variance (enforces flat-cell gating `var > 1e-8`).
     pub variance: Vec<f64>,
     pub valid_count: usize,
 }
 
 impl PooledCells {
-    /// Extract overlapping raised-cosine cell residuals once for an RGBA8 image.
+    /// Extract cell residuals at origin `(0, 0)` from an RGBA8 buffer.
     pub fn extract(w: usize, h: usize, rgba: &[u8], mode: CarrierMode) -> Result<Self, String> {
         let ok = OklabImage::from_rgba8(w, h, rgba)?;
+        Ok(Self::extract_from_oklab(&ok, rgba, mode, 0, 0))
+    }
+
+    /// Extract cell residuals from a precomputed [`OklabImage`] at arbitrary crop phase `(sx, sy)`
+    /// (`0 <= sx, sy < mode.tile_px()`), with zero `roll_rgba` copy and zero wrap seam.
+    pub fn extract_from_oklab(
+        ok: &OklabImage,
+        rgba: &[u8],
+        mode: CarrierMode,
+        sx: usize,
+        sy: usize,
+    ) -> Self {
+        let w = ok.w;
+        let h = ok.h;
         let p = mode.period();
         let stride = mode.stride();
-        if w < p || h < p {
-            return Ok(Self {
+        let ox = (stride - (sx % stride)) % stride;
+        let oy = (stride - (sy % stride)) % stride;
+        let cx0 = ((sx + ox) / stride) % TILE_CELLS;
+        let cy0 = ((sy + oy) / stride) % TILE_CELLS;
+
+        if w < ox + p || h < oy + p {
+            return Self {
                 mode,
                 nx: 0,
                 ny: 0,
+                cx0,
+                cy0,
                 residuals: Vec::new(),
                 valid: Vec::new(),
                 variance: Vec::new(),
                 valid_count: 0,
-            });
+            };
         }
-        let nx = (w - p) / stride + 1;
-        let ny = (h - p) / stride + 1;
-        let lut = raised_cosine_lut(p);
 
-        // Weighted Oklab scalar channel: 90% L + 5% a + 5% b, with O(1) integral-image
-        // smooth local mean removal (radius = P) so slow shading is removed without 4-neighbor
-        // cross-bit self-interference.
         let mut chan = vec![0.0f64; w * h];
         for i in 0..(w * h) {
             chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
         }
-        let iw = w + 1;
-        let mut sat_val = vec![0.0f64; (h + 1) * iw];
-        let mut sat_cnt = vec![0.0f64; (h + 1) * iw];
-        for y in 0..h {
-            let mut row_v = 0.0;
-            let mut row_c = 0.0;
-            for x in 0..w {
-                let idx = y * w + x;
-                if rgba[idx * 4 + 3] >= 16 {
-                    row_v += chan[idx];
-                    row_c += 1.0;
-                }
-                let up = y * iw + (x + 1);
-                let cur = (y + 1) * iw + (x + 1);
-                sat_val[cur] = sat_val[up] + row_v;
-                sat_cnt[cur] = sat_cnt[up] + row_c;
-            }
+        let hp = separable_highpass(w, h, &chan, rgba, p);
+        Self::pool_from_highpass(w, h, &hp, rgba, mode, ox, oy, cx0, cy0)
+    }
+
+    /// Extract cell residuals directly from a precomputed high-pass Oklab scalar channel `hp`.
+    pub fn pool_from_highpass(
+        w: usize,
+        h: usize,
+        hp: &[f64],
+        rgba: &[u8],
+        mode: CarrierMode,
+        ox: usize,
+        oy: usize,
+        cx0: usize,
+        cy0: usize,
+    ) -> Self {
+        let p = mode.period();
+        let stride = mode.stride();
+        if w < ox + p || h < oy + p {
+            return Self {
+                mode,
+                nx: 0,
+                ny: 0,
+                cx0,
+                cy0,
+                residuals: Vec::new(),
+                valid: Vec::new(),
+                variance: Vec::new(),
+                valid_count: 0,
+            };
         }
-        let mut hp = vec![0.0f64; w * h];
-        for y in 0..h {
-            let y0 = y.saturating_sub(p);
-            let y1 = (y + p + 1).min(h);
-            for x in 0..w {
-                let idx = y * w + x;
-                if rgba[idx * 4 + 3] < 16 {
-                    continue;
-                }
-                let x0 = x.saturating_sub(p);
-                let x1 = (x + p + 1).min(w);
-                let sum_v = sat_val[y1 * iw + x1]
-                    - sat_val[y0 * iw + x1]
-                    - sat_val[y1 * iw + x0]
-                    + sat_val[y0 * iw + x0];
-                let sum_c = sat_cnt[y1 * iw + x1]
-                    - sat_cnt[y0 * iw + x1]
-                    - sat_cnt[y1 * iw + x0]
-                    + sat_cnt[y0 * iw + x0];
-                let bg = if sum_c > 0.0 { sum_v / sum_c } else { chan[idx] };
-                hp[idx] = chan[idx] - bg;
-            }
-        }
+        let nx = (w - ox - p) / stride + 1;
+        let ny = (h - oy - p) / stride + 1;
+        let lut = raised_cosine_lut(p);
 
         let mut residuals = vec![0.0f64; nx * ny];
         let mut variance = vec![0.0f64; nx * ny];
         let mut valid = vec![false; nx * ny];
         let mut valid_count = 0usize;
+        let min_opq = ((p * p) / 4).max(1);
 
         for cy in 0..ny {
-            let y0 = cy * stride;
+            let y0 = oy + cy * stride;
             for cx in 0..nx {
-                let x0 = cx * stride;
+                let x0 = ox + cx * stride;
                 let mut w_sum = 0.0;
                 let mut val_sum = 0.0;
                 let mut sq_sum = 0.0;
@@ -236,12 +398,11 @@ impl PooledCells {
                     }
                 }
                 let cell_idx = cy * nx + cx;
-                if opq >= (p * p) / 4 && w_sum > 1e-9 {
+                if opq >= min_opq && w_sum > 1e-9 {
                     let m = val_sum / w_sum;
                     let var = (sq_sum / w_sum - m * m).max(0.0);
                     residuals[cell_idx] = m;
                     variance[cell_idx] = var;
-                    // Enforce flat-cell variance floor: completely uniform cells contribute 0
                     if var > 1e-8 {
                         valid[cell_idx] = true;
                         valid_count += 1;
@@ -250,38 +411,32 @@ impl PooledCells {
             }
         }
 
-        Ok(Self {
+        Self {
             mode,
             nx,
             ny,
+            cx0,
+            cy0,
             residuals,
             valid,
             variance,
             valid_count,
-        })
+        }
     }
 
-    /// Extract 128 soft LLRs and presence pilot Z-score for a given `k_tex` using strictly
-    /// sample-split cells: even parity `(cx + cy) % 2 == 0` for payload, odd parity for sync pilot.
+    /// Extract 128 soft LLRs and sample-split presence pilot Z-score for `k_tex`.
     pub fn extract_llrs_and_pilot(&self, k_tex: &[u8; KEY_LEN]) -> ([f64; CODE_N], f64, usize) {
+        let tile = TileParams::new(k_tex);
+        self.extract_llrs_with_tile(&tile)
+    }
+
+    pub fn extract_llrs_with_tile(&self, tile: &TileParams) -> ([f64; CODE_N], f64, usize) {
         let mut llrs = [0.0f64; CODE_N];
         let mut bit_counts = [0usize; CODE_N];
         let mut bit_sq = [0.0f64; CODE_N];
-
-        let k_pay = derive_payload_key(k_tex);
-        let k_sync = derive_sync_key(k_tex);
-        let mut rng_pay = KeyedRng::new(&k_pay, b"cell-payload-map\0");
-        let mut rng_sync = KeyedRng::new(&k_sync, b"cell-sync-pilot\0");
-        let mut rng_sched = KeyedRng::new(&k_pay, b"cell-bit-schedule\0");
-        let n_pay_cells = (self.nx * self.ny).div_ceil(2);
-        let bit_sched = balanced_bit_schedule(&mut rng_sched, n_pay_cells);
-        let mut pay_cursor = 0usize;
-
         let mut pilot_dot = 0.0f64;
         let mut pilot_sq = 0.0f64;
 
-        // Robust Huber-like residual clipping at 3.5× median |residual| (prevents UV island edges
-        // from swamping bit LLRs on real game textures like `loops_gun_color` & `ribbon_rouge`).
         let mut abs_res: Vec<f64> = self
             .residuals
             .iter()
@@ -291,37 +446,28 @@ impl PooledCells {
         let clip = if abs_res.is_empty() {
             1.0
         } else {
-            abs_res.sort_by(|a, b| a.total_cmp(b));
-            let med = abs_res[abs_res.len() / 2];
-            (med * 3.5).max(1e-4)
+            let mid = abs_res.len() / 2;
+            let (_, med, _) = abs_res.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            (*med * 3.5).max(1e-4)
         };
 
         for cy in 0..self.ny {
+            let ty = (self.cy0 + cy) % TILE_CELLS;
             for cx in 0..self.nx {
                 let idx = cy * self.nx + cx;
-                let sign_pay = rng_pay.next_sign();
-                let sign_sync = rng_sync.next_sign();
-                let is_pay = (cx + cy) % 2 == 0;
-                let bit_idx = if is_pay {
-                    let b = bit_sched[pay_cursor];
-                    pay_cursor += 1;
-                    b
-                } else {
-                    0
-                };
-
                 if !self.valid[idx] {
                     continue;
                 }
-                // Inverse-variance soft weighting damps high-contrast UV edges naturally
+                let tx = (self.cx0 + cx) % TILE_CELLS;
                 let w_cell = 1.0 / (1.0 + (self.variance[idx] / 1e-3).min(9.0));
                 let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
-                if is_pay {
-                    llrs[bit_idx] += sign_pay * r;
+                if (tx + ty).is_multiple_of(2) {
+                    let bit_idx = tile.bit_idx[ty][tx] as usize;
+                    llrs[bit_idx] += tile.sign_pay[ty][tx] * r;
                     bit_sq[bit_idx] += r * r;
                     bit_counts[bit_idx] += 1;
                 } else {
-                    pilot_dot += sign_sync * r;
+                    pilot_dot += tile.sign_sync[ty][tx] * r;
                     pilot_sq += r * r;
                 }
             }
@@ -342,174 +488,250 @@ impl PooledCells {
         } else {
             0.0
         };
-
         (llrs, pilot_z, n_valid_llr)
     }
 }
 
-/// Embed a 128-bit `eBCH(128, 50)` codeword + sample-split sync pilot into an RGBA8 image.
+/// Compute per-pixel perceptual + conditional `4×4` BC-block alpha-edge mask.
 ///
-/// - Preserves source alpha strictly (`max|dA_src| == 0`).
-/// - Applies dark-luminance JND damping (`L < 0.16`) to avoid near-black `ΔE_ok` spikes.
-/// - Performs informed per-bit Kaczmarz host-interference cancellation before continuous `float64`
-///   RMS calibration so high-contrast real game textures (`loops_gun`, `ribbon_rouge`, cutouts)
-///   decode reliably on Pass 1 at `~42 dB PSNR`.
-pub fn embed_spatial_carrier(
-    w: usize,
-    h: usize,
+/// Only enables the strict `min_a != max_a` `4×4` BC7 alpha-edge guard when uniform opaque
+/// `4×4` blocks contain `>= 4,096` pixels (eliminating BC7 cutout flips on solid-interior
+/// cutouts like `lace_doily_rgba` & `rose_petal_seq0` without zeroing soft-alpha VFX sprites).
+fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8]) -> Vec<f64> {
+    let w = ok.w;
+    let h = ok.h;
+    let bx_cnt = w.div_ceil(4);
+    let by_cnt = h.div_ceil(4);
+    let mut block_mixed = vec![false; bx_cnt * by_cnt];
+    let mut uniform_opq_px = 0usize;
+
+    for by in 0..by_cnt {
+        let y0 = by * 4;
+        let y1 = (y0 + 4).min(h);
+        for bx in 0..bx_cnt {
+            let x0 = bx * 4;
+            let x1 = (x0 + 4).min(w);
+            let mut min_a = 255u8;
+            let mut max_a = 0u8;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let a = rgba[(y * w + x) * 4 + 3];
+                    min_a = min_a.min(a);
+                    max_a = max_a.max(a);
+                }
+            }
+            if min_a != max_a {
+                block_mixed[by * bx_cnt + bx] = true;
+            } else if min_a >= 16 {
+                uniform_opq_px += (y1 - y0) * (x1 - x0);
+            }
+        }
+    }
+
+    let use_bc_guard = uniform_opq_px >= 4_096;
+    let mut mask = vec![0.0f64; w * h];
+    for y in 0..h {
+        let by = y / 4;
+        for x in 0..w {
+            let i = y * w + x;
+            let a = rgba[i * 4 + 3];
+            if a < 16 {
+                continue;
+            }
+            if use_bc_guard && block_mixed[by * bx_cnt + (x / 4)] {
+                continue;
+            }
+            let alpha_gain = if a >= 240 {
+                1.0
+            } else {
+                ((a - 16) as f64) / 224.0
+            };
+            mask[i] = alpha_gain * dark_luminance_gain(ok.l[i]);
+        }
+    }
+    mask
+}
+
+/// Build the wrapped `T × T` periodic modulation tile from per-bit gains and pilot amplitude.
+fn build_wrapped_tile(
+    tile: &TileParams,
+    codeword: u128,
+    bit_gain: &[f64; CODE_N],
+    pilot_amp: f64,
+    mode: CarrierMode,
+) -> Vec<f64> {
+    let p = mode.period();
+    let stride = mode.stride();
+    let t_px = mode.tile_px();
+    let lut = raised_cosine_lut(p);
+    let mut tile_m = vec![0.0f64; t_px * t_px];
+
+    for ty in 0..TILE_CELLS {
+        let y0 = ty * stride;
+        for tx in 0..TILE_CELLS {
+            let x0 = tx * stride;
+            let amp = if (tx + ty).is_multiple_of(2) {
+                let b = tile.bit_idx[ty][tx] as usize;
+                let bit_sign = if (codeword >> b) & 1 == 0 { 1.0 } else { -1.0 };
+                tile.sign_pay[ty][tx] * bit_sign * bit_gain[b]
+            } else {
+                tile.sign_sync[ty][tx] * pilot_amp
+            };
+            for dy in 0..p {
+                let yy = (y0 + dy) % t_px;
+                let wy = lut[dy] * amp;
+                let row = yy * t_px;
+                for dx in 0..p {
+                    let xx = (x0 + dx) % t_px;
+                    tile_m[row + xx] += wy * lut[dx];
+                }
+            }
+        }
+    }
+    tile_m
+}
+
+/// Embed a 128-bit `eBCH(128, 50)` codeword + sample-split periodic sync pilot into `rgba`
+/// using a precomputed [`OklabImage`] (avoiding redundant Oklab passes) and 5-iteration
+/// pilot-synced Kaczmarz host-interference cancellation.
+pub fn embed_spatial_carrier_from_oklab(
+    ok: &OklabImage,
     rgba: &[u8],
     k_tex: &[u8; KEY_LEN],
     codeword: u128,
     mode: CarrierMode,
     profile: MarkProfile,
 ) -> Result<Vec<u8>, String> {
-    let ok = OklabImage::from_rgba8(w, h, rgba)?;
+    let w = ok.w;
+    let h = ok.h;
     let p = mode.period();
-    let stride = mode.stride();
     if w < p || h < p {
         return Ok(rgba.to_vec());
     }
-    let nx = (w - p) / stride + 1;
-    let ny = (h - p) / stride + 1;
-    let lut = raised_cosine_lut(p);
 
-    let k_pay = derive_payload_key(k_tex);
-    let k_sync = derive_sync_key(k_tex);
-    let mut rng_pay = KeyedRng::new(&k_pay, b"cell-payload-map\0");
-    let mut rng_sync = KeyedRng::new(&k_sync, b"cell-sync-pilot\0");
-    let mut rng_sched = KeyedRng::new(&k_pay, b"cell-bit-schedule\0");
-    let n_pay_cells = (nx * ny).div_ceil(2);
-    let bit_sched = balanced_bit_schedule(&mut rng_sched, n_pay_cells);
-
-    // Precompute host cell residuals for informed Kaczmarz host-interference cancellation
-    let host_cells = PooledCells::extract(w, h, rgba, mode)?;
-    let mut abs_res: Vec<f64> = host_cells
-        .residuals
-        .iter()
-        .zip(host_cells.valid.iter())
-        .filter_map(|(&r, &v)| if v { Some(r.abs()) } else { None })
-        .collect();
-    let host_clip = if abs_res.is_empty() {
-        0.01
-    } else {
-        abs_res.sort_by(|a, b| a.total_cmp(b));
-        (abs_res[abs_res.len() / 2] * 3.5).max(1e-4)
-    };
-
-    let mut bit_host_proj = [0.0f64; CODE_N];
-    let mut bit_weight_sum = [0.0f64; CODE_N];
-    let mut cell_signs = vec![0.0f64; nx * ny];
-    let mut cell_bits = vec![0usize; nx * ny];
-    let mut pay_cursor = 0usize;
-
-    for cy in 0..ny {
-        for cx in 0..nx {
-            let idx = cy * nx + cx;
-            let sign_pay = rng_pay.next_sign();
-            let sign_sync = rng_sync.next_sign();
-            if (cx + cy) % 2 == 0 {
-                let bit_idx = bit_sched[pay_cursor];
-                pay_cursor += 1;
-                cell_bits[idx] = bit_idx;
-                let bit_sign = if (codeword >> bit_idx) & 1 == 0 { 1.0 } else { -1.0 };
-                let desired = sign_pay * bit_sign;
-                cell_signs[idx] = desired;
-                if host_cells.valid[idx] {
-                    let w_cell = 1.0 / (1.0 + (host_cells.variance[idx] / 1e-3).min(9.0));
-                    let r = host_cells.residuals[idx].clamp(-host_clip, host_clip) * w_cell;
-                    bit_host_proj[bit_idx] += desired * r;
-                    bit_weight_sum[bit_idx] += w_cell;
-                }
-            } else {
-                cell_signs[idx] = sign_sync;
-            }
-        }
-    }
-
-    // Per-bit Kaczmarz gain: counteracts opposing host residual without blowing up local distortion
-    let est_mark_ok = profile.target_rms_u8() * 0.0038;
-    let mut bit_gain = [1.0f64; CODE_N];
-    for b in 0..CODE_N {
-        if bit_weight_sum[b] > 1e-9 && bit_host_proj[b] < 0.0 {
-            let mean_oppose = -bit_host_proj[b] / bit_weight_sum[b];
-            bit_gain[b] = (1.0 + 1.35 * (mean_oppose / est_mark_ok.max(1e-4))).clamp(1.0, 2.8);
-        }
-    }
-
-    // Accumulate raised-cosine modulation field `m[y, x]`
-    let mut field = vec![0.0f64; w * h];
-    for cy in 0..ny {
-        let y0 = cy * stride;
-        for cx in 0..nx {
-            let x0 = cx * stride;
-            let idx = cy * nx + cx;
-            let cell_amp = if (cx + cy) % 2 == 0 {
-                cell_signs[idx] * bit_gain[cell_bits[idx]]
-            } else {
-                // Slightly smaller sync pilot share so payload gets strong margin
-                cell_signs[idx] * 0.85
-            };
-
-            for dy in 0..p {
-                let wy = lut[dy] * cell_amp;
-                let row = (y0 + dy) * w;
-                for dx in 0..p {
-                    field[row + x0 + dx] += wy * lut[dx];
-                }
-            }
-        }
-    }
-
-    // Apply alpha mask + dark-luminance JND clamp
-    let mut active_sq = 0.0f64;
-    let mut active_cnt = 0usize;
-    for i in 0..(w * h) {
-        let a = rgba[i * 4 + 3];
-        if a < 16 {
-            field[i] = 0.0;
-            continue;
-        }
-        let alpha_gain = if a >= 240 { 1.0 } else { ((a - 16) as f64) / 224.0 };
-        let dark_gain = dark_luminance_gain(ok.l[i]);
-        let g = alpha_gain * dark_gain;
-        field[i] *= g;
-        if g > 0.0 {
-            active_sq += field[i] * field[i];
-            active_cnt += 1;
-        }
-    }
-
-    if active_cnt == 0 || active_sq <= 1e-12 {
+    let mask = build_pixel_gain_mask(ok, rgba);
+    let active_cnt = mask.iter().filter(|&&g| g > 0.0).count();
+    if active_cnt == 0 {
         return Ok(rgba.to_vec());
     }
 
+    let tile = TileParams::new(k_tex);
+    let t_px = mode.tile_px();
     let target_rms = profile.target_rms_u8();
+    let base_ok_scale = target_rms * 0.0038;
+
+    // Precompute host Oklab scalar channel once for fast Kaczmarz residual checks
+    let mut host_chan = vec![0.0f64; w * h];
+    for i in 0..(w * h) {
+        host_chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
+    }
+
+    // Pilot-synced iterative Kaczmarz (5 continuous float64 passes on actual pooled bit LLRs)
+    let mut bit_gain = [1.0f64; CODE_N];
+    let target_bit_llr = 1.25f64;
+    let mut cand_chan = vec![0.0f64; w * h];
+
+    for _iter in 0..5 {
+        let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
+        let pilot_amp = 0.85 * mean_bg;
+        let tile_m = build_wrapped_tile(&tile, codeword, &bit_gain, pilot_amp, mode);
+
+        let mut active_sq = 0.0f64;
+        for y in 0..h {
+            let trow = (y % t_px) * t_px;
+            let row = y * w;
+            for x in 0..w {
+                let g = mask[row + x];
+                if g > 0.0 {
+                    let f = tile_m[trow + (x % t_px)] * g;
+                    active_sq += f * f;
+                }
+            }
+        }
+        let field_rms = (active_sq / (active_cnt as f64)).sqrt().max(1e-9);
+        let alpha_est = base_ok_scale / field_rms;
+
+        // Evaluate actual pooled LLRs on `host_chan + alpha_est * field`
+        for y in 0..h {
+            let trow = (y % t_px) * t_px;
+            let row = y * w;
+            for x in 0..w {
+                let i = row + x;
+                cand_chan[i] = host_chan[i] + alpha_est * tile_m[trow + (x % t_px)] * mask[i];
+            }
+        }
+        let hp = separable_highpass(w, h, &cand_chan, rgba, p);
+        let pooled = PooledCells::pool_from_highpass(w, h, &hp, rgba, mode, 0, 0, 0, 0);
+        let (llrs, _, _) = pooled.extract_llrs_with_tile(&tile);
+
+        let mut any_deficit = false;
+        for b in 0..CODE_N {
+            let bit_sign = if (codeword >> b) & 1 == 0 { 1.0 } else { -1.0 };
+            let signed_llr = llrs[b] * bit_sign;
+            if signed_llr < target_bit_llr {
+                any_deficit = true;
+                let step = (target_bit_llr - signed_llr).clamp(0.0, 2.0);
+                bit_gain[b] = (bit_gain[b] + 0.55 * step).clamp(0.5, 4.5);
+            } else if signed_llr > target_bit_llr + 1.0 {
+                // Gently reallocate surplus budget from easy bits to hard bits
+                bit_gain[b] = (bit_gain[b] * 0.92).max(0.6);
+            }
+        }
+        if !any_deficit {
+            break;
+        }
+    }
+
+    // Final wrapped field + exact 2-step sRGB u8 RMS calibration
+    let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
+    let pilot_amp = 0.85 * mean_bg;
+    let tile_m = build_wrapped_tile(&tile, codeword, &bit_gain, pilot_amp, mode);
+
+    let mut active_sq = 0.0f64;
+    for y in 0..h {
+        let trow = (y % t_px) * t_px;
+        let row = y * w;
+        for x in 0..w {
+            let g = mask[row + x];
+            if g > 0.0 {
+                let f = tile_m[trow + (x % t_px)] * g;
+                active_sq += f * f;
+            }
+        }
+    }
+    if active_sq <= 1e-12 {
+        return Ok(rgba.to_vec());
+    }
     let field_rms = (active_sq / (active_cnt as f64)).sqrt();
-    let mut alpha_ok = (target_rms * 0.0038) / field_rms.max(1e-9);
+    let mut alpha_ok = base_ok_scale / field_rms.max(1e-9);
 
     for _ in 0..2 {
         let mut sq_err = 0.0f64;
-        for i in 0..(w * h) {
-            let f = field[i];
-            if f == 0.0 {
-                continue;
+        for y in 0..h {
+            let trow = (y % t_px) * t_px;
+            let row = y * w;
+            for x in 0..w {
+                let i = row + x;
+                let g = mask[i];
+                if g == 0.0 {
+                    continue;
+                }
+                let d = alpha_ok * tile_m[trow + (x % t_px)] * g;
+                let (lr, lg, lb) = oklab_to_linear_srgb(
+                    (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
+                    ok.a[i] + 0.05 * d,
+                    ok.b[i] + 0.05 * d,
+                );
+                let base = i * 4;
+                let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
+                let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
+                let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
+                sq_err += (dr * dr + dg * dg + db * db) / 3.0;
             }
-            let d = alpha_ok * f;
-            let (lr, lg, lb) = oklab_to_linear_srgb(
-                (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
-                ok.a[i] + 0.05 * d,
-                ok.b[i] + 0.05 * d,
-            );
-            let base = i * 4;
-            let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
-            let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
-            let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
-            sq_err += (dr * dr + dg * dg + db * db) / 3.0;
         }
         let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
         if cur_rms > 1e-6 {
-            let ratio = (target_rms / cur_rms).clamp(0.25, 4.0);
-            alpha_ok *= ratio;
+            alpha_ok *= (target_rms / cur_rms).clamp(0.25, 4.0);
         }
     }
 
@@ -517,13 +739,15 @@ pub fn embed_spatial_carrier(
     let seed = rounding_seed(k_tex);
     let mut out = rgba.to_vec();
     for y in 0..h {
+        let trow = (y % t_px) * t_px;
+        let row = y * w;
         for x in 0..w {
-            let i = y * w + x;
-            let f = field[i];
-            if f == 0.0 {
+            let i = row + x;
+            let g = mask[i];
+            if g == 0.0 {
                 continue;
             }
-            let d = alpha_ok * f;
+            let d = alpha_ok * tile_m[trow + (x % t_px)] * g;
             let (lr, lg, lb) = oklab_to_linear_srgb(
                 (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
                 ok.a[i] + 0.05 * d,

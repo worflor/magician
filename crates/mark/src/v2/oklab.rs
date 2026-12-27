@@ -1,8 +1,27 @@
-//! Perceptual Oklab color space transforms (Björn Ottosson, 2020), HDR `[0.1%, 99.9%]`
-//! Winsorization, dark-luminance JND damping, and 64-bit checked dimension bounds.
+//! Perceptual Oklab color space transforms (Björn Ottosson, 2020), cached 256-entry sRGB LUT,
+//! HDR `[0.1%, 99.9%]` Winsorization, dark-luminance JND damping, and 64-bit checked bounds.
+
+use std::sync::OnceLock;
 
 /// Maximum image pixel count accepted by Mark v2 (64M pixels = 8192×8192).
 pub const MAX_PIXELS: usize = 64 * 1024 * 1024;
+
+static SRGB_TO_LINEAR_LUT: OnceLock<[f64; 256]> = OnceLock::new();
+
+fn srgb_lut() -> &'static [f64; 256] {
+    SRGB_TO_LINEAR_LUT.get_or_init(|| {
+        let mut lut = [0.0f64; 256];
+        for i in 0..256 {
+            let c = (i as f64) / 255.0;
+            lut[i] = if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            };
+        }
+        lut
+    })
+}
 
 /// Validate image dimensions with checked 64-bit arithmetic to prevent allocation overflows.
 pub fn validate_dimensions(w: usize, h: usize, rgba_len: usize) -> Result<usize, String> {
@@ -26,12 +45,7 @@ pub fn validate_dimensions(w: usize, h: usize, rgba_len: usize) -> Result<usize,
 
 #[inline]
 pub fn srgb_u8_to_linear(v: u8) -> f64 {
-    let c = (v as f64) / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+    srgb_lut()[v as usize]
 }
 
 #[inline]
@@ -90,15 +104,17 @@ pub struct OklabImage {
 impl OklabImage {
     pub fn from_rgba8(w: usize, h: usize, rgba: &[u8]) -> Result<Self, String> {
         let n = validate_dimensions(w, h, rgba.len())?;
+        let lut = srgb_lut();
         let mut l = vec![0.0; n];
         let mut a = vec![0.0; n];
         let mut b = vec![0.0; n];
         for i in 0..n {
             let base = i * 4;
-            let lr = srgb_u8_to_linear(rgba[base]);
-            let lg = srgb_u8_to_linear(rgba[base + 1]);
-            let lb = srgb_u8_to_linear(rgba[base + 2]);
-            let (ol, oa, ob) = linear_srgb_to_oklab(lr, lg, lb);
+            let (ol, oa, ob) = linear_srgb_to_oklab(
+                lut[rgba[base] as usize],
+                lut[rgba[base + 1] as usize],
+                lut[rgba[base + 2] as usize],
+            );
             l[i] = ol;
             a[i] = oa;
             b[i] = ob;
@@ -107,33 +123,36 @@ impl OklabImage {
     }
 }
 
-/// Sanitize and Winsorize floating-point HDR RGB buffers to `[0.1%, 99.9%]` percentiles,
-/// replacing `NaN`/`Inf` with `0.0` and mapping cleanly into `[0.0, 1.0]`.
+/// Sanitize and Winsorize floating-point HDR RGB buffers to `[0.1%, 99.9%]` finite percentiles
+/// in `O(n)` via `select_nth_unstable_by`, mapping non-finite values to `0.0` without skewing percentiles.
 pub fn sanitize_hdr_rgb(rgb: &[f64]) -> Vec<f64> {
     if rgb.is_empty() {
         return Vec::new();
     }
-    let mut finite: Vec<f64> = rgb
-        .iter()
-        .copied()
-        .map(|v| if v.is_finite() { v } else { 0.0 })
-        .collect();
-    let mut sorted = finite.clone();
-    sorted.sort_by(|x, y| x.total_cmp(y));
-    let n = sorted.len();
-    let lo = sorted[(n as f64 * 0.001) as usize];
-    let hi = sorted[((n as f64 * 0.999) as usize).min(n - 1)];
-    let span = (hi - lo).max(1e-12);
-    for v in &mut finite {
-        *v = ((*v - lo) / span).clamp(0.0, 1.0);
+    let mut finite_only: Vec<f64> = rgb.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite_only.is_empty() {
+        return vec![0.0; rgb.len()];
     }
-    finite
+    let n = finite_only.len();
+    let lo_idx = (n as f64 * 0.001) as usize;
+    let hi_idx = ((n as f64 * 0.999) as usize).min(n - 1);
+    let (_, lo_val, _) = finite_only.select_nth_unstable_by(lo_idx, |x, y| x.total_cmp(y));
+    let lo = *lo_val;
+    let (_, hi_val, _) = finite_only.select_nth_unstable_by(hi_idx, |x, y| x.total_cmp(y));
+    let hi = *hi_val;
+    let span = (hi - lo).max(1e-12);
+    rgb.iter()
+        .map(|&v| {
+            if v.is_finite() {
+                ((v - lo) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// Dark-luminance JND damping factor in `[0.0, 1.0]`.
-///
-/// Prevents Oklab's steep cube-root slope near `RGB = 0` from producing visible local `ΔE_ok`
-/// spikes on near-black textures (e.g., `nuit_rouge_sky_color`, `porcelain_crack_scroll`).
 #[inline]
 pub fn dark_luminance_gain(ok_l: f64) -> f64 {
     if !ok_l.is_finite() || ok_l <= 0.04 {
@@ -145,33 +164,37 @@ pub fn dark_luminance_gain(ok_l: f64) -> f64 {
     }
 }
 
-/// Compute `ΔE_ok` (scaled by 100 so `~1.0` ≈ 1 JND) summary `(mean, p99, max)` between two RGBA8 images.
+/// Compute `ΔE_ok` (scaled by 100 so `~1.0` ≈ 1 JND) summary `(mean, p99, max)` between two
+/// equal-length RGBA8 buffers using `O(n)` selection for `p99`.
 pub fn delta_e_ok_stats(a: &[u8], b: &[u8]) -> (f64, f64, f64) {
-    let n = a.len().min(b.len()) / 4;
-    if n == 0 {
+    if a.len() != b.len() || !a.len().is_multiple_of(4) || a.is_empty() {
         return (0.0, 0.0, 0.0);
     }
+    let lut = srgb_lut();
+    let n = a.len() / 4;
     let mut diffs = Vec::with_capacity(n);
     let mut sum = 0.0;
+    let mut max_de = 0.0f64;
     for i in 0..n {
         let base = i * 4;
         let (l1, a1, b1) = linear_srgb_to_oklab(
-            srgb_u8_to_linear(a[base]),
-            srgb_u8_to_linear(a[base + 1]),
-            srgb_u8_to_linear(a[base + 2]),
+            lut[a[base] as usize],
+            lut[a[base + 1] as usize],
+            lut[a[base + 2] as usize],
         );
         let (l2, a2, b2) = linear_srgb_to_oklab(
-            srgb_u8_to_linear(b[base]),
-            srgb_u8_to_linear(b[base + 1]),
-            srgb_u8_to_linear(b[base + 2]),
+            lut[b[base] as usize],
+            lut[b[base + 1] as usize],
+            lut[b[base + 2] as usize],
         );
         let de = ((l1 - l2).powi(2) + (a1 - a2).powi(2) + (b1 - b2).powi(2)).sqrt() * 100.0;
         sum += de;
+        if de > max_de {
+            max_de = de;
+        }
         diffs.push(de);
     }
-    diffs.sort_by(|x, y| x.total_cmp(y));
-    let mean = sum / (n as f64);
-    let p99 = diffs[((n as f64 * 0.99) as usize).min(n - 1)];
-    let max = diffs[n - 1];
-    (mean, p99, max)
+    let p99_idx = ((n as f64 * 0.99) as usize).min(n - 1);
+    let (_, p99_val, _) = diffs.select_nth_unstable_by(p99_idx, |x, y| x.total_cmp(y));
+    (sum / (n as f64), *p99_val, max_de)
 }

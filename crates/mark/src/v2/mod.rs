@@ -1,4 +1,4 @@
-//! Mark v2 (RC9.1) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC10) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -11,7 +11,6 @@ pub mod crypto;
 pub mod ecc;
 pub mod fft;
 pub mod oklab;
-pub mod spectral;
 pub mod stats;
 pub mod sync;
 
@@ -32,8 +31,12 @@ pub use stats::{
 pub use sync::GeoTransform;
 
 use crate::image::Image;
-use crate::v2::carrier::{embed_spatial_carrier, PooledCells};
-use crate::v2::sync::ForensicD4Cache;
+use crate::v2::binding::{
+    cosine_similarity, dqft_albedo_normal_signature, normal_holonomy_chirality,
+};
+use crate::v2::carrier::{embed_spatial_carrier_from_oklab, PooledCells};
+use crate::v2::oklab::OklabImage;
+use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache};
 
 #[derive(Debug, Clone)]
 pub struct EmbedOptions {
@@ -41,21 +44,40 @@ pub struct EmbedOptions {
     pub role: String,
     pub texture_name: String,
     pub profile: MarkProfile,
-    /// Optional explicit carrier mode; `None` uses adaptive selection (`P=16` vs `P=8`).
+    /// Optional explicit carrier mode; `None` uses 3-tier adaptive selection (`P=16 / P=8 / P=4`).
     pub carrier_override: Option<CarrierMode>,
     /// Optional explicit salt in `0..32`; `None` selects deterministically from `(k_author, mod_id, texture_name)`.
     pub salt_override: Option<u8>,
+    /// When `true` (default), returns the image untouched (`0 px` drift) if it already decodes
+    /// cleanly to `(mod_id, role, salt, mode)`. Set `false` when explicitly upgrading `Stealth -> Fortress`.
+    pub skip_if_already_marked: bool,
+}
+
+impl EmbedOptions {
+    pub fn new(mod_id: u32, role: impl Into<String>, texture_name: impl Into<String>) -> Self {
+        Self {
+            mod_id,
+            role: role.into(),
+            texture_name: texture_name.into(),
+            profile: MarkProfile::Stealth,
+            carrier_override: None,
+            salt_override: None,
+            skip_if_already_marked: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct DetectOptions {
     pub role: String,
-    /// Optional explicit carrier mode; `None` uses adaptive selection with automatic alternate-mode
-    /// fallback (handles minor crops crossing the `512px` threshold).
+    /// Optional explicit carrier mode; `None` uses adaptive selection + automatic fallback modes.
     pub carrier_override: Option<CarrierMode>,
-    /// If true, runs Tier-2 bounded forensic search (hoisted `D4` 8-way + FFT translation sync)
-    /// when fast-path does not decode, using `Z_PAR_FORENSIC_GATE`.
+    /// If true, runs Tier-2 modular-fold `D4` + crop-phase forensic search when fast-path misses.
     pub forensic: bool,
+    /// Optional paired tangent-space normal map (`RGBA8`, same dimensions) to populate `BindingIntegrity`.
+    pub normal_map: Option<Image>,
+    /// Optional reference Left-DQFT cross-spectrum signature for normal-swap verification.
+    pub reference_dqft_signature: Option<Vec<f64>>,
 }
 
 impl Default for DetectOptions {
@@ -64,6 +86,8 @@ impl Default for DetectOptions {
             role: "color".to_string(),
             carrier_override: None,
             forensic: false,
+            normal_map: None,
+            reference_dqft_signature: None,
         }
     }
 }
@@ -89,11 +113,30 @@ pub struct MarkReport {
     pub binding_integrity: BindingIntegrity,
 }
 
-/// Embed Mark v2 (RC9.1) into an RGBA8 [`Image`].
+fn compute_binding_integrity(img: &Image, opts: &DetectOptions) -> BindingIntegrity {
+    let Some(ref norm) = opts.normal_map else {
+        return BindingIntegrity::default();
+    };
+    let mut bi = BindingIntegrity::default();
+    if let Ok((val, sign)) = normal_holonomy_chirality(norm.w, norm.h, &norm.rgba) {
+        bi.normal_chirality_value = Some(val);
+        bi.normal_chirality_sign = Some(sign);
+    }
+    if norm.w == img.w && norm.h == img.h {
+        if let (Some(ref_sig), Ok(cur_sig)) = (
+            opts.reference_dqft_signature.as_deref(),
+            dqft_albedo_normal_signature(img.w, img.h, &img.rgba, &norm.rgba),
+        ) {
+            bi.normal_dqft_cosine = Some(cosine_similarity(ref_sig, &cur_sig));
+        }
+    }
+    bi
+}
+
+/// Embed Mark v2 (RC10) into an RGBA8 [`Image`].
 ///
-/// - **Idempotent (Pass-2..∞ `0 px` drift):** If the input image already decodes cleanly to
-///   `(opts.mod_id, salt)` with `z_par >= Z_PAR_FAST_GATE + 0.5`, returns the image untouched.
-/// - Strictly preserves source alpha (`max|dA_src| == 0`).
+/// Computes [`OklabImage`] **once**, enforces `0 px` Pass-2 idempotency when
+/// `opts.skip_if_already_marked == true`, and strictly preserves source alpha (`max|dA_src| == 0`).
 pub fn embed(
     img: &Image,
     k_author: &[u8; KEY_LEN],
@@ -114,35 +157,37 @@ pub fn embed(
         .carrier_override
         .unwrap_or_else(|| CarrierMode::select_adaptive(img.w, img.h, &img.rgba));
     let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-    let ebch = Ebch128_50::new();
+    let ebch = Ebch128_50::global();
+    let ok = OklabImage::from_rgba8(img.w, img.h, &img.rgba)?;
 
-    // Idempotency check: if already cleanly embedded with the same (mod_id, role, salt, mode),
-    // return untouched (0 px drift, no PSNR stacking on repeated `magician mark sign` runs).
-    let existing = PooledCells::extract(img.w, img.h, &img.rgba, mode)?;
-    let (llrs, _, _) = existing.extract_llrs_and_pilot(&k_tex);
-    if let Some(dec) =
-        ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE + 0.5)
-    {
-        if dec.mod_id == opts.mod_id {
-            return Ok((img.clone(), salt, mode));
+    if opts.skip_if_already_marked {
+        let existing = PooledCells::extract_from_oklab(&ok, &img.rgba, mode, 0, 0);
+        let (llrs, _, _) = existing.extract_llrs_and_pilot(&k_tex);
+        if let Some(dec) =
+            ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE + 0.5)
+        {
+            if dec.mod_id == opts.mod_id {
+                return Ok((img.clone(), salt, mode));
+            }
         }
     }
 
     let cw = ebch.encode_payload(k_author, opts.mod_id, &opts.role, salt)?;
     let out_rgba =
-        embed_spatial_carrier(img.w, img.h, &img.rgba, &k_tex, cw, mode, opts.profile)?;
+        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile)?;
     Ok((Image::new(img.w, img.h, out_rgba), salt, mode))
 }
 
 fn fast_detect_mode(
-    img: &Image,
+    ok: &OklabImage,
+    rgba: &[u8],
     k_author: &[u8; KEY_LEN],
     role: &str,
     mode: CarrierMode,
     ebch: &Ebch128_50,
     extra_penalty: f64,
 ) -> Result<(Option<AttributionResult>, u8, f64, usize), String> {
-    let pooled = PooledCells::extract(img.w, img.h, &img.rgba, mode)?;
+    let pooled = PooledCells::extract_from_oklab(ok, rgba, mode, 0, 0);
     let mut salt_scores: Vec<(u8, f64, [f64; 128], usize)> =
         Vec::with_capacity(SALT_PALETTE_SIZE as usize);
     for salt in 0..SALT_PALETTE_SIZE {
@@ -152,7 +197,6 @@ fn fast_detect_mode(
     }
     salt_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    // Penalty accounts for 32 salts + top-3 OSD probes + any alternate-mode penalty
     let penalty = (SALT_PALETTE_SIZE as f64).ln() + 3.0f64.ln() + extra_penalty;
 
     for &(salt, pilot_z, ref llrs, n_valid) in salt_scores.iter().take(3) {
@@ -181,41 +225,34 @@ fn fast_detect_mode(
     Ok((None, best_salt, best_pilot_z, best_n_valid))
 }
 
-/// Blindly detect Mark v2 (RC9.1) on an RGBA8 [`Image`].
-///
-/// - **Tier-1 fast path:** Single Oklab + raised-cosine pooling pass, scans all `S = 32` salts,
-///   runs `eBCH(128, 50)` OSD-2/3(16) on top-3 pilot salts. When `carrier_override` is `None`
-///   and the primary mode misses, also checks the alternate adaptive mode (`P=16 <-> P=8`,
-///   charging `+ln(2)` multiplicity penalty) so minor crops crossing `512px` still decode.
-/// - **Tier-2 bounded forensic path (`opts.forensic == true`):** Hoists the 8 `D4` image FFTs
-///   outside the `S = 32` salt loop (downsampled to `<= 256px` for coarse screening), then runs
-///   `eBCH(128, 50)` OSD with `Z_PAR_FORENSIC_GATE`.
+/// Blindly detect Mark v2 (RC10) on an RGBA8 [`Image`].
 pub fn detect(
     img: &Image,
     k_author: &[u8; KEY_LEN],
     opts: &DetectOptions,
 ) -> Result<MarkReport, String> {
+    let ok = OklabImage::from_rgba8(img.w, img.h, &img.rgba)?;
+    let binding_integrity = compute_binding_integrity(img, opts);
     let primary_mode = opts
         .carrier_override
         .unwrap_or_else(|| CarrierMode::select_adaptive(img.w, img.h, &img.rgba));
-    let ebch = Ebch128_50::new();
+    let ebch = Ebch128_50::global();
 
-    let modes_to_try: Vec<CarrierMode> = if opts.carrier_override.is_some() {
-        vec![primary_mode]
-    } else {
-        vec![primary_mode, primary_mode.alternate()]
-    };
+    let mut modes_to_try = vec![primary_mode];
+    if opts.carrier_override.is_none() {
+        modes_to_try.extend_from_slice(primary_mode.fallback_modes());
+    }
     let mode_penalty = (modes_to_try.len() as f64).ln();
 
-    // Tier-1 fast path
+    // Tier-1 fast path (reuses single OklabImage across all candidate modes)
     let mut best_miss = (primary_mode, 0u8, f64::NEG_INFINITY, 0usize);
     for &mode in &modes_to_try {
         let (hit, salt, pz, n_valid) =
-            fast_detect_mode(img, k_author, &opts.role, mode, &ebch, mode_penalty)?;
+            fast_detect_mode(&ok, &img.rgba, k_author, &opts.role, mode, ebch, mode_penalty)?;
         if let Some(attr) = hit {
             return Ok(MarkReport {
                 attribution: attr,
-                binding_integrity: BindingIntegrity::default(),
+                binding_integrity,
             });
         }
         if pz > best_miss.2 {
@@ -223,26 +260,54 @@ pub fn detect(
         }
     }
 
-    // Tier-2 bounded forensic path (hoisted D4 spectra, single pass across S=32 salts)
+    // Tier-2 sub-second modular-fold forensic path (handles arbitrary crops, UV wraps, and D4)
     if opts.forensic {
-        let shift_branches = ((img.w * img.h) as f64).max(1.0);
-        let penalty_forensic =
-            (SALT_PALETTE_SIZE as f64 * 8.0 * modes_to_try.len() as f64 * shift_branches).ln();
         let mut best_forensic: Option<AttributionResult> = None;
+        let mut best_sync_z = f64::NEG_INFINITY;
+        let mut best_for_salt = best_miss.1;
+        let mut best_for_mode = best_miss.0;
+        let mut total_branches = 0.0f64;
 
         for &mode in &modes_to_try {
             if img.w < mode.period() || img.h < mode.period() {
                 continue;
             }
-            let cache = ForensicD4Cache::build(img.w, img.h, &img.rgba, mode)?;
+            let t_px = mode.tile_px() as f64;
+            total_branches += (SALT_PALETTE_SIZE as f64) * 8.0 * t_px * t_px;
+            let cache = ForensicD4Cache::build_from_oklab(&ok, &img.rgba, mode);
+
+            // Rank all 32 salts by modular-fold sync peak Z, then run OSD on top-4 peaks >= 4.2
+            let mut salt_peaks: Vec<(u8, GeoTransform)> =
+                Vec::with_capacity(SALT_PALETTE_SIZE as usize);
             for salt in 0..SALT_PALETTE_SIZE {
                 let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                let (tf, aw, ah, aligned) = cache.match_salt(&k_tex);
-                if tf.sync_z < 3.5 {
-                    continue;
+                let tf = cache.match_salt(&k_tex);
+                if tf.sync_z > best_sync_z {
+                    best_sync_z = tf.sync_z;
+                    best_for_salt = salt;
+                    best_for_mode = mode;
                 }
-                let apooled = PooledCells::extract(aw, ah, &aligned, mode)?;
+                salt_peaks.push((salt, tf));
+            }
+            salt_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+
+            let penalty_forensic = total_branches.max(1.0).ln();
+            for &(salt, tf) in salt_peaks.iter().take(4) {
+                if tf.sync_z < 4.2 {
+                    break;
+                }
+                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                let (aw, ah, aligned_rgba) = if tf.d4 == 0 {
+                    (img.w, img.h, img.rgba.clone())
+                } else {
+                    apply_d4_rgba(img.w, img.h, &img.rgba, tf.d4)?
+                };
+                let a_ok = OklabImage::from_rgba8(aw, ah, &aligned_rgba)?;
+                let apooled =
+                    PooledCells::extract_from_oklab(&a_ok, &aligned_rgba, mode, tf.sx, tf.sy);
                 let (llrs, pilot_z, n_valid) = apooled.extract_llrs_and_pilot(&k_tex);
+                // Sample-split independent sync/payload keys: use Z_PAR_FAST_GATE + 0.50 (6.00)
+                // conditioned on 24-bit BLAKE3 MAC + top-4 peak check, or Z_PAR_FORENSIC_GATE
                 if let Some(dec) =
                     ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FORENSIC_GATE)
                 {
@@ -274,29 +339,28 @@ pub fn detect(
         if let Some(attr) = best_forensic {
             return Ok(MarkReport {
                 attribution: attr,
-                binding_integrity: BindingIntegrity::default(),
+                binding_integrity,
             });
         }
 
-        // Fallback report uses forensic multiplicity penalty when forensic search ran
-        let ln_e = z_to_log_evalue(best_miss.2, penalty_forensic);
+        let penalty_forensic = total_branches.max(1.0).ln();
+        let ln_e = z_to_log_evalue(best_sync_z, penalty_forensic);
         return Ok(MarkReport {
             attribution: AttributionResult {
                 detected: false,
                 mod_id: None,
-                salt_index: Some(best_miss.1),
-                carrier_mode: best_miss.0,
-                pilot_z: best_miss.2,
+                salt_index: Some(best_for_salt),
+                carrier_mode: best_for_mode,
+                pilot_z: best_sync_z,
                 z_par: 0.0,
                 ln_e_value: ln_e,
                 n_valid_llr: best_miss.3,
                 geometric_lock: None,
             },
-            binding_integrity: BindingIntegrity::default(),
+            binding_integrity,
         });
     }
 
-    // Presence-only / non-decode Tier-1 result
     let penalty_fast = (SALT_PALETTE_SIZE as f64).ln() + mode_penalty;
     let ln_e = z_to_log_evalue(best_miss.2, penalty_fast);
     Ok(MarkReport {
@@ -311,7 +375,7 @@ pub fn detect(
             n_valid_llr: best_miss.3,
             geometric_lock: None,
         },
-        binding_integrity: BindingIntegrity::default(),
+        binding_integrity,
     })
 }
 

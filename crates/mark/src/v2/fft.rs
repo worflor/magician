@@ -1,5 +1,6 @@
-//! Pure-Rust Radix-2 Cooley-Tukey FFT, Bluestein arbitrary-length FFT, 2D FFT/IFFT,
-//! and 2-step Matrix-Multiply DFT (MM-DFT, Guizar-Sicairos et al. 2008) subpixel registration.
+//! Pure-Rust Radix-2 Cooley-Tukey FFT, Bluestein arbitrary-length FFT, 2D FFT/IFFT
+//! (including zero-allocation `fft_2d_inplace` for power-of-two macro-tiles), and
+//! 2-step Matrix-Multiply DFT (MM-DFT, Guizar-Sicairos et al. 2008).
 
 use std::f64::consts::PI;
 
@@ -54,7 +55,6 @@ pub fn fft_radix2_inplace(buf: &mut [C64], inverse: bool) {
     if n <= 1 {
         return;
     }
-    // Bit-reversal permutation
     let mut j = 0usize;
     for i in 1..n {
         let mut bit = n >> 1;
@@ -95,7 +95,28 @@ pub fn fft_radix2_inplace(buf: &mut [C64], inverse: bool) {
     }
 }
 
-/// Arbitrary-length 1D FFT (uses Radix-2 for powers of two, Bluestein's chirp-Z otherwise).
+/// Zero-allocation in-place 2D Radix-2 FFT/IFFT for power-of-two `w × h` buffers.
+/// `scratch` must have length `>= h`.
+pub fn fft_2d_pow2_inplace(buf: &mut [C64], w: usize, h: usize, scratch: &mut [C64], inverse: bool) {
+    debug_assert!(w.is_power_of_two() && h.is_power_of_two());
+    debug_assert_eq!(buf.len(), w * h);
+    debug_assert!(scratch.len() >= h);
+    for y in 0..h {
+        fft_radix2_inplace(&mut buf[y * w..(y + 1) * w], inverse);
+    }
+    let col = &mut scratch[..h];
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = buf[y * w + x];
+        }
+        fft_radix2_inplace(col, inverse);
+        for y in 0..h {
+            buf[y * w + x] = col[y];
+        }
+    }
+}
+
+/// Arbitrary-length 1D FFT (Radix-2 for powers of two, Bluestein's chirp-Z otherwise).
 pub fn fft_1d(input: &[C64], inverse: bool) -> Vec<C64> {
     let n = input.len();
     if n <= 1 {
@@ -106,12 +127,10 @@ pub fn fft_1d(input: &[C64], inverse: bool) -> Vec<C64> {
         fft_radix2_inplace(&mut out, inverse);
         return out;
     }
-    // Bluestein's algorithm: transform length n via power-of-two convolution m >= 2n - 1.
     let m = (2 * n - 1).next_power_of_two();
     let sign = if inverse { 1.0 } else { -1.0 };
     let mut chirp = vec![C64::default(); n];
     for k in 0..n {
-        // Use exact modular squaring to keep phase bounded.
         let k2 = ((k as u128 * k as u128) % (2 * n as u128)) as f64;
         let ang = sign * PI * k2 / (n as f64);
         chirp[k] = C64::new(ang.cos(), ang.sin());
@@ -143,16 +162,22 @@ pub fn fft_1d(input: &[C64], inverse: bool) -> Vec<C64> {
 pub fn fft_2d(data: &[C64], w: usize, h: usize, inverse: bool) -> Vec<C64> {
     let expected = w.checked_mul(h).expect("fft_2d dimensions overflow");
     assert_eq!(data.len(), expected);
-    if expected == 0 { return Vec::new(); }
-    let mut tmp = vec![C64::default(); w * h];
-    // Transform rows
+    if expected == 0 {
+        return Vec::new();
+    }
+    if w.is_power_of_two() && h.is_power_of_two() {
+        let mut out = data.to_vec();
+        let mut scratch = vec![C64::default(); h];
+        fft_2d_pow2_inplace(&mut out, w, h, &mut scratch, inverse);
+        return out;
+    }
+    let mut tmp = vec![C64::default(); expected];
     for y in 0..h {
         let row = fft_1d(&data[y * w..(y + 1) * w], inverse);
         tmp[y * w..(y + 1) * w].copy_from_slice(&row);
     }
-    // Transform columns
     let mut col_in = vec![C64::default(); h];
-    let mut out = vec![C64::default(); w * h];
+    let mut out = vec![C64::default(); expected];
     for x in 0..w {
         for y in 0..h {
             col_in[y] = tmp[y * w + x];
@@ -165,10 +190,8 @@ pub fn fft_2d(data: &[C64], w: usize, h: usize, inverse: bool) -> Vec<C64> {
     out
 }
 
-/// Phase-correlation shift estimation with 2-step Matrix-Multiply DFT (`kappa = 64`)
-/// subpixel refinement (Guizar-Sicairos et al., 2008).
-///
-/// Returns `(dx, dy, peak_z)` where `(dx, dy)` is the cyclic shift of `target` relative to `ref_img`.
+/// Cross-correlation shift estimation with 2-step Matrix-Multiply DFT (`kappa` capped to `1..=64`)
+/// subpixel refinement (Guizar-Sicairos et al., 2008). Uses two-pass variance for numerical stability.
 pub fn register_subpixel_mmdft(
     ref_img: &[f64],
     target: &[f64],
@@ -176,38 +199,57 @@ pub fn register_subpixel_mmdft(
     h: usize,
     kappa: usize,
 ) -> (f64, f64, f64) {
-    let expected = w.checked_mul(h).expect("register_subpixel_mmdft dimensions overflow");
+    let expected = w
+        .checked_mul(h)
+        .expect("register_subpixel_mmdft dimensions overflow");
     assert_eq!(ref_img.len(), expected);
     assert_eq!(target.len(), expected);
-    if w == 0 || h == 0 { return (0.0, 0.0, 0.0); }
-    let kappa = kappa.clamp(1, 256);
-    let f1 = fft_2d(&ref_img.iter().map(|&v| C64::new(v, 0.0)).collect::<Vec<_>>(), w, h, false);
-    let f2 = fft_2d(&target.iter().map(|&v| C64::new(v, 0.0)).collect::<Vec<_>>(), w, h, false);
+    if w == 0 || h == 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let kappa = kappa.clamp(1, 64);
+    let f1 = fft_2d(
+        &ref_img.iter().map(|&v| C64::new(v, 0.0)).collect::<Vec<_>>(),
+        w,
+        h,
+        false,
+    );
+    let f2 = fft_2d(
+        &target.iter().map(|&v| C64::new(v, 0.0)).collect::<Vec<_>>(),
+        w,
+        h,
+        false,
+    );
 
-    // Cross-power spectrum
-    let mut cps = vec![C64::default(); w * h];
-    for i in 0..w * h {
+    // Unnormalized cross-correlation spectrum
+    let mut cps = vec![C64::default(); expected];
+    for i in 0..expected {
         cps[i] = f2[i].c_mul(f1[i].conj());
     }
     let cc = fft_2d(&cps, w, h, true);
 
-    // Step 1: integer peak + Z-score
     let mut best_idx = 0usize;
     let mut best_val = f64::NEG_INFINITY;
     let mut sum = 0.0;
-    let mut sum_sq = 0.0;
     for (i, c) in cc.iter().enumerate() {
         let v = c.re;
         sum += v;
-        sum_sq += v * v;
         if v > best_val {
             best_val = v;
             best_idx = i;
         }
     }
-    let n = (w * h) as f64;
+    let n = expected as f64;
     let mean = sum / n;
-    let std = ((sum_sq / n) - mean * mean).max(1e-18).sqrt();
+    let var = cc
+        .iter()
+        .map(|c| {
+            let d = c.re - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    let std = var.max(1e-18).sqrt();
     let peak_z = (best_val - mean) / std;
 
     let mut dy = (best_idx / w) as f64;
@@ -223,13 +265,11 @@ pub fn register_subpixel_mmdft(
         return (dx, dy, peak_z);
     }
 
-    // Step 2: local Matrix-Multiply DFT upsampling over a 1.5-pixel window around (dx, dy)
     let win = ((kappa as f64 * 1.5).ceil() as usize).max(3);
     let half = (win as f64) / 2.0;
     let rf_off = dy * (kappa as f64) - half;
     let cf_off = dx * (kappa as f64) - half;
 
-    // Precompute 1D DFT kernels
     let mut ky = vec![C64::default(); win * h];
     for r in 0..win {
         let shift_r = (rf_off + r as f64) / (kappa as f64);
@@ -249,7 +289,6 @@ pub fn register_subpixel_mmdft(
         }
     }
 
-    // tmp[r, u] = sum_v ky[r, v] * cps[v, u]
     let mut tmp = vec![C64::default(); win * w];
     for r in 0..win {
         for v in 0..h {
@@ -262,7 +301,6 @@ pub fn register_subpixel_mmdft(
         }
     }
 
-    // out[r, c] = sum_u tmp[r, u] * kx[u, c]
     let mut best_r = 0usize;
     let mut best_c = 0usize;
     let mut best_sub = f64::NEG_INFINITY;
