@@ -2,6 +2,7 @@
 target/
 **/obj/
 **/bin/
+!crates/*/src/bin/
 *.pdb
 
 # compiled mods and anything extracted from the game: reference material, never committed

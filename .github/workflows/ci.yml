@@ -24,6 +24,9 @@ jobs:
         run: rustup component add clippy
       - name: Build
         run: cargo build --release --workspace
+      - name: The release files build, as a tag builds them
+        shell: pwsh
+        run: ./tools/make-release.ps1 -Out dist
       - name: Test
         run: cargo test --workspace
       - name: Clippy
@@ -58,9 +61,13 @@ jobs:
         run: |
           rustup component add clippy
           sudo apt-get update -q
-          sudo apt-get install -y -q xvfb libx11-6 libxtst6 libxres1 ffmpeg
+          sudo apt-get install -y -q xvfb libx11-6 libxtst6 libxres1 ffmpeg gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
       - name: Build
         run: cargo build --release --workspace
+      - name: The release files build, as a tag builds them
+        shell: pwsh
+        run: ./tools/make-release.ps1 -Out dist
       - name: Test
         run: cargo test --workspace
       - name: Clippy
