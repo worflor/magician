@@ -114,8 +114,8 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 
 /* the event: everybody's files on the table, and the organiser's rules beside them */
 #event .pair{grid-template-columns:minmax(0,1fr)}
-@media(min-width:58rem){#event .pair{grid-template-columns:minmax(0,25.5rem) minmax(0,1fr);gap:3.4rem}#event{padding-top:3.4rem;padding-bottom:3.4rem}#event h2{margin-bottom:.8rem}#event .pair>div:first-child p{margin-bottom:.8rem}}
-@media(max-width:57.99rem){#event .pair{display:flex;flex-direction:column;align-items:stretch;gap:0}#event .pair>div{display:contents}#event .slips{order:1;margin-top:.6rem}#event .tally{order:2}#event .rules-of{order:3}#event .answer{order:4;margin-top:.6rem}#event .paper{order:5;margin-top:1.6rem}#event .also{order:6}}
+@media(min-width:58rem){#event .pair{grid-template-columns:minmax(0,25.5rem) minmax(0,1fr);gap:3.4rem}#event{padding-top:3.4rem;padding-bottom:3.4rem}#event h2{margin-bottom:.8rem}#event .pair>div:first-child p{margin-bottom:.8rem}#event .why{min-height:18.3rem}}
+@media(max-width:57.99rem){#event .pair{display:flex;flex-direction:column;align-items:stretch;gap:0}#event .pair>div{display:contents}#event .slips{order:1;margin-top:.6rem}#event .tally{order:2}#event .rules-of{order:3}#event .why{order:4;margin-top:.6rem}#event .paper{order:5;margin-top:1.6rem}#event .also{order:6}}
 .ask{border:0;padding:0;margin:0 0 .95rem;min-width:0}
 .ask legend,.ask label{display:block;padding:0;margin-bottom:.4rem;color:var(--ink);font-size:1rem;line-height:1.35}
 .ask output{font-variant-numeric:tabular-nums;font-weight:640}
@@ -140,7 +140,7 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 .slip::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(to top,rgb(0 0 0/.88),rgb(0 0 0/.2) 58%,rgb(0 0 0/.42))}
 .slip b{position:absolute;left:.7rem;right:.6rem;bottom:.55rem;font-weight:600;font-size:.95rem;line-height:1.2}
 .slip em{position:absolute;left:.6rem;top:.6rem;font-style:normal;font-weight:640;font-size:.82rem;line-height:1;padding:.36rem .5rem;border-radius:4px;background:var(--ink);color:#0a0a0a}
-.slip code{position:absolute;left:.7rem;right:.5rem;top:2.6rem;font-size:.74rem;line-height:1.5;color:var(--soft);white-space:pre-line;overflow-wrap:anywhere}
+.slip code{position:absolute;left:.7rem;right:.5rem;top:2.6rem;font-size:.74rem;line-height:1.5;color:var(--soft)}.slip code span{display:block}
 .slip[data-a="1"] em{background:var(--mod)}
 .slip[data-a="1"] img{filter:grayscale(1) contrast(1.1) brightness(.85)}
 .slip[data-a="1"]::before{background:linear-gradient(to top,rgb(20 0 0/.92),rgb(150 10 10/.42) 60%,rgb(120 8 8/.5))}
@@ -150,14 +150,15 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 .slip:hover::after{box-shadow:inset 0 0 0 1px rgb(245 245 245/.5)}
 .slip[aria-pressed=true]::after{box-shadow:inset 0 0 0 2.5px var(--ink)}
 .tally{margin:.8rem 0 .7rem;max-width:none;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.45;min-height:2.9em}
-.answer{border-left:2px solid var(--line);padding-left:1rem;min-height:17.6rem;font-size:1rem}
+.answer{border-left:2px solid var(--line);padding-left:1rem;font-size:1rem}
 .answer[data-a="0"]{border-color:var(--ink)}.answer[data-a="1"]{border-color:var(--mod)}
 .answer h3{margin:0 0 .5rem;display:flex;flex-wrap:wrap;gap:0 .7rem;align-items:baseline}.answer h3 code{font-weight:400;font-size:.8rem;color:var(--dim)}
+.answer>:last-child{margin-bottom:0!important}
 .answer p{margin:0 0 .15rem;color:var(--ink);line-height:1.45;max-width:46em}
 .answer code.proof-of{display:block;font-size:.76rem;line-height:1.45;color:var(--dim);overflow-wrap:anywhere;margin-bottom:.65rem}
 .heard{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(min-width:58rem) and (max-height:820px){#event{padding-top:2.2rem;padding-bottom:2.2rem}#event .ask{margin-bottom:.5rem}#event .slips{gap:.5rem}.slip em{padding:.3rem .42rem;top:.45rem;left:.5rem}.slip code{top:1.95rem;font-size:.68rem;line-height:1.35}.slip b{bottom:.45rem}}
-@media(max-width:36rem){.ask .bar{gap:.35rem}.ask .bar button{padding:.5rem .46rem;font-size:.84rem;min-height:2.75rem}.slips{gap:.4rem}.slips li{height:6.2rem}.slip b{font-size:.8rem;left:.5rem;right:.35rem;bottom:.45rem}.slip em{font-size:.7rem;left:.4rem;top:.4rem;padding:.32rem .38rem}.slip code{font-size:.62rem;left:.5rem;top:1.75rem}.answer{min-height:19rem}.tally{font-size:.95rem;min-height:4.35em}}
+@media(max-width:36rem){.ask .bar{gap:.35rem}.ask .bar button{padding:.5rem .46rem;font-size:.84rem;min-height:2.75rem}.slips{gap:.4rem}.slips li{height:6.2rem}.slip b{font-size:.8rem;left:.5rem;right:.35rem;bottom:.45rem}.slip em{font-size:.7rem;left:.4rem;top:.4rem;padding:.32rem .38rem}.slip code{font-size:.62rem;left:.5rem;top:1.75rem}.slip code span+span{display:none}.tally{font-size:.95rem;min-height:4.35em}}
 /* the event ends */
 /* two pictures, one line between them */
 .wipe{position:relative;overflow:clip;border-radius:10px;background:#000;--x:50%}
@@ -296,19 +297,19 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
       <ul class="nojs">
 <!-- judge -->
 <li><b>Lash in grey sweatpants: not allowed.</b> From above, it covers 79.9% of what Valve's Lash does. Your limit is 97%. 4 more views are under it too.</li>
-<li><b>Maid Lash: not allowed.</b> At its worst it sticks out 11.27 units past the hitboxes. Between 10 and 18, it needs an exception written by you. It ships an interface file and a map. No fair-play rule reads those, so somebody has to look.</li>
+<li><b>Maid Lash: not allowed.</b> At its worst it sticks out 11.27 units past the hitboxes. Past 10, it needs an exception written by you. It ships an interface file and a map. No fair-play rule reads those, so somebody has to look.</li>
 <li><b>Lööps Viscous: undecided.</b> It ships a map. No fair-play rule reads that, so somebody has to look.</li>
-<li><b>Venator in grey sweatpants: not allowed.</b> From the side, it covers 61.1% of what Valve's Venator does. Your limit is 97%. 4 more views are under it too. At its worst it sticks out 10.07 units past the hitboxes. Between 10 and 18, it needs an exception written by you. The ghost gun and ghost shotgun are see-through. None of the 10 materials on Valve's Venator is.</li>
+<li><b>Venator in grey sweatpants: not allowed.</b> From the side, it covers 61.1% of what Valve's Venator does. Your limit is 97%. 4 more views are under it too. At its worst it sticks out 10.07 units past the hitboxes. Past 10, it needs an exception written by you. The ghost gun and ghost shotgun are see-through. None of the 10 materials on Valve's Venator is.</li>
 <li><b>Official Light Stick: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
-<li><b>XOXO, Witch: not allowed.</b> 4 hitboxes of Valve's are missing from it by name, and 5 are there under names Valve's model doesn't have. At its worst it sticks out 23.22 units past the hitboxes. The most is 18.</li>
+<li><b>XOXO, Witch: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
 <li><b>Lash's Ghost Gauntlet: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
 <li><b>Just a hat (made up): undecided.</b> It ships a config file. No fair-play rule reads that, so somebody has to look.</li>
-<li><b>Also just a hat (made up): undecided.</b> It ships a script. No fair-play rule reads that, so somebody has to look.</li>
+<li><b>Also just a hat (made up): not allowed.</b> One of its materials is drawn over whatever is in front of it, so it's seen through walls.</li>
 <!-- /judge -->
       </ul>
       <ul class="slips needs" id="slips"><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li></ul>
       <p class="tally needs" id="tally"></p>
-      <div class="answer needs" id="answer"></div>
+      <div class="why needs"><div class="answer" id="answer"></div></div>
       <span class="heard" id="heard" role="status"></span>
     </div>
   </div>
@@ -341,7 +342,7 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
 </section>
 
 <section class="w" id="rules">
-  <h2><span data-rules>100</span> things that go wrong</h2>
+  <h2><span data-rules>110</span> things that go wrong</h2>
   <p>Before anything runs, Magician opens every file in the mod beside Valve's file at the same path and says what a player would see. If Valve's own file does it too, the mod isn't blamed. A lot of these rules come from something that really broke, sometimes in a mod of mine.</p>
   <p>The bright ones break a mod. The rest are worth a look. Pick any name.</p>
   <div class="rules">
@@ -359,22 +360,31 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
 <details name="rule" class="warns"><summary>hitbox-envelope-taste</summary><p><b>Warning, M140.</b> Visible surface lies more than 10 units beyond every hitbox, beyond what Valve's own model has there and short of M129's line: enemies aim at cloth that can't be hit. Tasteful overflow is allowed: accept it with a written reason in magician.allow if the silhouette piece earns it.</p></details>
 <details name="rule" class="warns"><summary>fair-play-unchecked</summary><p><b>Warning, M144.</b> A fair-play comparison could not run on this file: its data, or Valve's original at the same path, did not decode (a new format after a patch, a damaged file), or the model gave nothing to measure. Whether it hides a cue, shrinks the silhouette or overflows the hitboxes is unknown, and unknown is never a pass: the grade's fair play reads fair play not checked until it runs.</p></details>
 <details name="rule" class="breaks"><summary>material-flag-fair-play</summary><p><b>Breaks the mod, M152.</b> A new material on a target (a model Valve gives hitboxes) switches on a feature Divine Skins' material reference marks Avoid for hero skins, and none of Valve's materials on that model has it: F_TRANSLUCENT, F_ADDITIVE_BLEND or F_ADVANCED_TRANSLUCENCY (see-through), F_SELF_ILLUM (glows), F_UNLIT (ignores light and shadow), F_OVERRIDE_BLOOM_AMOUNT (other bloom), F_OVERRIDE_NPR_OUTLINE (another outline) or F_DISABLE_NPR_OUTLINE (no outline). The hero reads differently in a fight. Fair play, never allowable: the skin loads and plays and is labelled freeform, never broken. Valve's own heroes use every one of these somewhere (on 6880, 101 of its 772 hero materials are translucent and 346 glow), so only a feature Valve's model at the same path never uses is said.</p></details>
+<details name="rule" class="breaks"><summary>effect-cue-reduced</summary><p><b>Breaks the mod, M174.</b> A replaced effect shows a player far less than Valve's at the same path: it draws nothing, or reaches much less far, puts up a small part of the picture (area covered x how solid or bright), lasts much shorter, is drawn from much nearer or for fewer players, or no longer follows the size the game gives it on a control point (the ring that shows how far an ability reaches). A replaced effect texture or decal that shows almost nothing is the same. Measured on the compiled system with every child under it, against Valve's measured the same way; colours do not count, so a recolour is silent. What can't be measured is M144. The rule cannot tell a cue from a decoration: Valve's idle smoke taken off a hero is a finding too, and an allowance with a reason accepts it.</p></details>
+<details name="rule" class="breaks"><summary>material-through-walls</summary><p><b>Breaks the mod, M175.</b> A material that is drawn over what is in front of it, so a player sees it through walls: a feature of its shader turns the depth test off (F_DISABLE_DEPTHTEST or F_REVERSE_DEPTH on spritecard.vfx, F_DISABLE_DEPTH_TEST on tools_generic.vfx, F_IGNOREZ on solidcolor.vfx), where Valve's material at the same path is hidden, or on a material of the mod's own; or a model or effect of the mod names one of Valve's materials that is, where Valve's file does not. The features were read from the game's compiled shaders (6965). A material only Panorama draws is not judged, and a shader whose depth test is not known is M144.</p></details>
+<details name="rule" class="breaks" open><summary>effect-through-walls</summary><p><b>Breaks the mod, M176.</b> An effect that is drawn over what is in front of it, so a player sees it through walls: a renderer with m_bDisableZBuffering or m_bReverseZBuffering, or a system laid over the picture (m_bScreenSpaceEffect), where Valve's effect at the same path has none, or in an effect of the mod's own that no effect of Valve's that does the same leads to. Valve does it in 311 of 18,445 effects (pings, indicators, screen effects).</p></details>
+<details name="rule" class="warns"><summary>game-data-changed</summary><p><b>Warning, M177.</b> A replaced file of the game's rules (.vdata_c, .vrr_c, .vsurf_c) with values that are not Valve's: each by its path, with both. Either the mod changed them or Valve did after the copy was made. A skin needs no number or rule of the game's changed; which of them the player's own game acts on, and which only the server's, is not established. <code>magician changes</code> lists them all.</p></details>
+<details name="rule" class="breaks"><summary>sound-stack-changed</summary><p><b>Breaks the mod, M180.</b> A sound stack of Valve's that the mod changes, drops or takes the name of. Every sound event runs through a stack, which sets how loud it is, how far it carries and who hears it, so one changed stack changes every sound that uses it, an enemy's included, and the sound events themselves say nothing of it (M063). Compared stack by stack with every stack Valve ships. A stack of the mod's own under a new name is nothing to say.</p></details>
 </div>
 <h3>Files and paks</h3>
 <div class="set">
 <details name="rule" class="breaks"><summary>path-case</summary><p><b>Breaks the mod, M001.</b> Source 2 looks paths up in lowercase. A path with capitals that the game would look for (it replaces a game file, or the mod names it) is never found, so the original asset shows instead: an error. One nothing looks for (a leftover '- Copy', an exported folder) or one with a lowercase twin in the mod is never read whatever its case: a warning to remove it. So is a font under panorama/fonts/: Panorama finds fonts through fontconfig, which scans folders on disk (Valve ships all 82 of its fonts loose, none in a pak, and names them by family in stylesheets, never by file), so a font in a pak is not read at all (UNVERIFIED in game). Not said of a file the game never reads by kind (M012).</p></details>
 <details name="rule" class="breaks"><summary>path-shape</summary><p><b>Breaks the mod, M002.</b> Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight.</p></details>
+<details name="rule" class="breaks"><summary>path-listed-twice</summary><p><b>Breaks the mod, M192.</b> The pak's list names one path twice (also counting case and slashes, which the game's lookup ignores). Only one entry can be the file at that path, and a tool that shows or checks the pak may show the other. Pack the pak again from the files. No packer in use writes such a list.</p></details>
 <details name="rule" class="breaks"><summary>uncompiled-source</summary><p><b>Breaks the mod, M010.</b> The game only loads compiled resources (*_c). A source .vmdl/.vmat/.vpcf in a VPK is ignored.</p></details>
 <details name="rule" class="warns"><summary>loose-media</summary><p><b>Warning, M011.</b> Raw images and audio (.png, .tga, .wav, .mp3, .psd) are never read by the game; they must be compiled to .vtex_c/.vsnd_c.</p></details>
 <details name="rule" class="notes"><summary>noise-file</summary><p><b>Worth knowing, M012.</b> Not read by Deadlock (addoninfo.txt, readmes, editor files). Harmless, but it adds size and conflict noise.</p></details>
-<details name="rule" class="warns"><summary>crc-mismatch</summary><p><b>Warning, M020.</b> The stored checksum doesn't match the bytes: the VPK was patched by hand or damaged on the way. The game doesn't check it: an icon with a wrong checksum loads and shows (6916). If the bytes are what you meant, pack the VPK again; if not, download it again.</p></details>
-<details name="rule" class="breaks" open><summary>not-a-resource</summary><p><b>Breaks the mod, M021.</b> A *_c file that isn't a valid compiled resource fails to load: error model, pink checkerboard, or silence. Worse, the game can take it for a corrupt install: a PNG renamed to .vtex_c made Steam verify the whole game at the next launch (6916), which puts gameinfo.gi back to Valve's and so switches every mod off. <code>install</code> refuses it even with --force.</p></details>
+<details name="rule" class="breaks"><summary>crc-mismatch</summary><p><b>Breaks the mod, M020.</b> The stored checksum doesn't match the bytes: the VPK was patched by hand or damaged on the way. The game doesn't check it (an icon with a wrong checksum loads and shows, 6916), so nothing else will say that these are not the bytes the pak was made with: what loads may be a damaged copy, and install refuses it. If the bytes are what you meant, pack the VPK again; if not, download it again.</p></details>
+<details name="rule" class="breaks"><summary>not-a-resource</summary><p><b>Breaks the mod, M021.</b> A *_c file that isn't a valid compiled resource fails to load: error model, pink checkerboard, or silence. Worse, the game can take it for a corrupt install: a PNG renamed to .vtex_c made Steam verify the whole game at the next launch (6916), which puts gameinfo.gi back to Valve's and so switches every mod off. <code>install</code> refuses it even with --force.</p></details>
+<details name="rule" class="breaks"><summary>unreadable-data</summary><p><b>Breaks the mod, M190.</b> A compiled file has a good header and nothing usable behind it: pixel data or sound samples cut short, a data block that does not decode, a mesh buffer that does not open. The game cannot use it, and what the player gets in its place (nothing, an error model, a crash) is UNVERIFIED per type. A cut download or a damaged copy: get the file again, or compile it again.</p></details>
+<details name="rule" class="notes"><summary>data-not-checked</summary><p><b>Worth knowing, M191.</b> A part of a compiled file is in a form Magician does not read, so nothing here says whether it is sound. Nothing is known to be wrong with it; the check just did not happen.</p></details>
 <details name="rule" class="warns"><summary>vpk-name</summary><p><b>Warning, M050.</b> Addon VPKs are mounted as pakNN_dir.vpk (NN = 01..99, lowest wins). Other names are skipped by the addons search path and by mod managers' load-order logic.</p></details>
 <details name="rule" class="notes"><summary>vpk-chunked</summary><p><b>Worth knowing, M051.</b> The pak keeps its data in numbered parts beside it (pakNN_000.vpk). Valve's own paks are made that way and the game reads them. The parts have to travel with it and take its number when it is renamed, and a player who copies only the _dir file has a mod that does nothing. One file is simpler to ship, and <code>magician install</code> makes it one. A part that is missing is an error of its own: the pak can't be read.</p></details>
 <details name="rule" class="breaks"><summary>vpk-empty</summary><p><b>Breaks the mod, M052.</b> An empty VPK changes nothing.</p></details>
 <details name="rule" class="warns"><summary>build-artifact</summary><p><b>Warning, M013.</b> A build input or toolchain byproduct (a panorama image list, a nested VPK, a raw .kv3, a compiler cache) that the game never loads from an addon. It adds size, and a vdata among them is noted in the grade. magician build leaves these out.</p></details>
 <details name="rule" class="warns"><summary>shared-path</summary><p><b>Warning, M155.</b> Two paks linted together hold the same path with different bytes. The game reads the one in the pak with the lower number, and the other is never drawn or heard (seen on 6916). When every path of the lower-numbered pak is one the other has as well, and the other has more, it is an add-on made for it (a second colour) and this is a note. The same bytes in both are not reported: whichever is read, the result is the same.</p></details>
 <details name="rule" class="notes"><summary>compiled-by</summary><p><b>Worth knowing, M170.</b> Which compiler built the mod's files: a compiled file's edit info names each compiler with a version it raises when what it writes changes, and the game's own files of each kind carry one version on a build (6880: models 3, clips 21, graphs 27, animation skeletons 14, particles 2, layouts 16, styles 11, sound events 11). Files of another version were built by an older compiler or kit, named where its effect is known (CSDK 12 compiles AnimGraph 2 files in an outdated form, the community pages say). A note, not a fault: whether the game reads an older version as it was made is UNVERIFIED.</p></details>
+<details name="rule" class="warns"><summary>ships-settings-or-code</summary><p><b>Warning, M179.</b> A cfg, script, key bind list, settings file or compiled shader in the pak, with what it holds. A skin needs none. A .cfg in a pak is read: on 6965 the game's own server ran an addon's cfg/server.cfg by itself as it started, and ran any other when told to exec it; whether the client runs one by itself has not been seen. For scripts, shaders and other settings it is not known. A compiled Panorama script runs when a layout names it, and is a note.</p></details>
 </div>
 <h3>What a file asks for</h3>
 <div class="set">
@@ -388,6 +398,7 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
 <details name="rule" class="breaks"><summary>layout-id-missing</summary><p><b>Breaks the mod, M042.</b> A replaced Panorama layout lacks an element id that Valve's layout at the same path has on this build: the mod's copy is of an older layout, and it masks Valve's new one. The game's code finds panels by id, so an id its client code names (read from the installed client library) is an error: the game stops at launch ('FATAL ERROR: Unable to find child', seen on 6880). An id the code does not name is a warning: Valve's scripts may still look it up. A layout that uses a panel type the game no longer registers (in neither Valve's layout nor the client or Panorama UI library) is an error too: the game cannot parse it, and a required layout such as hud.xml stops the game at launch ('FATAL ERROR: Unable to load layout file') and has Steam mark the install corrupt and verify it, which resets gameinfo.gi. Rebuild the layout from Valve's current file and apply the mod's change to it again.</p></details>
 <details name="rule" class="warns"><summary>sound-events-not-loaded</summary><p><b>Warning, M156.</b> A sound event file that no manifest lists. The game loads the event files its soundevents/soundevents_manifest.vrman_c names, and those that the manifests in it name, so the events in this one do not exist: starting one plays nothing (seen on 6916 with soundevents/soundevents_addon.vsndevts_c, which other Source 2 games do load). Put the events into a file the game loads. Being in the game's own paks does not make a file loaded: Valve ships that one too, and 13 more in citadel that no manifest reaches.</p></details>
 <details name="rule" class="warns"><summary>recolour-not-drawn</summary><p><b>Warning, M157.</b> A replacement of one of Valve's materials that nothing draws any more. The model that drew it is replaced as well, by this mod or by one linted with it, and the new model names other materials; no other model or effect of the same heroes, abilities and items names it either. The material is never asked for, so the recolour does not show (seen on 6916). Needs the users index.</p></details>
+<details name="rule" class="notes"><summary>other-data-changed</summary><p><b>Worth knowing, M178.</b> What a replaced data file changes besides the game's rules: which models, materials, effects, pictures or sounds it names (how a skin points the game at its own files), or the settings of a screen filter, a sound mix, an animation variable or a map part. Listed, not judged: no fair-play rule says what such a change is worth.</p></details>
 <details name="rule" class="notes"><summary>model-document-replaced</summary><p><b>Worth knowing, M060.</b> Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original.</p></details>
 </div>
 <h3>What Valve changed, and who else sees it</h3>
@@ -480,7 +491,7 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
       <h2>You should still know where to aim</h2>
       <p>I put Lash in a maid's dress. He deserves it, and the people shooting at him deserve to know where he is.</p>
       <p>So Magician lines the skin up with the game's hitboxes and colours in whatever a bullet can't reach. The gold here is cloth more than 5 units outside every hitbox. At its furthest the skirt gets 11.3 units out. Past 10 it wants a reason in writing. Past 18 the skin fails, whatever the reason.</p>
-      <p>It also compares the outline from the front, the back, the side, above and below, and every ability's effects and sounds with Valve's. Make a hero noticeably smaller, or hide a sound people listen for, and the skin fails too.</p>
+      <p>It also compares the outline from the front, the back, the side, above and below, and every ability's effects and sounds with Valve's. Make a hero noticeably smaller, hide a sound people listen for, shrink a warning ring to a puff or draw something through walls, and the skin fails too.</p>
     </div>
     <figure>
       <div class="wipe" style="--x:46%">
@@ -550,7 +561,7 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
   pak10_dir.vpk: review on 6864: 45 changed original(s), 1 changed stock dependency file(s)</pre>
   <p style="margin-top:1.05em">Files that didn't change under a mod don't need another look, and the ones that did are named. Magician plays that mod again, somebody checks the pictures, and there's a fresh proof.</p>
   <h3 style="margin-top:2.6rem;font-size:1.35rem">The mods I keep alive with it</h3>
-  <p style="margin:.4rem 0 0">All free. The numbers are the builds of Deadlock each current version has been seen working on. <span class="note" id="asof">From my store on <time data-board datetime="2026-12-26">26 December 2026</time>.</span></p>
+  <p style="margin:.4rem 0 0">All free. The numbers are the builds of Deadlock each current version has been seen working on. <span class="note" id="asof">From my store on <time data-board datetime="2026-12-27">27 December 2026</time>.</span></p>
   <table class="board"><caption hidden>Released mods, their versions and the builds they were proven on</caption><tbody id="board">
 <!-- board -->
 <tr data-id="venator-grey-sweatpants"><th scope="row"><a href="https://woflo.dev/deadlock-skins/venator-grey-sweatpants/"><picture><source type="image/avif" srcset="img/mods/venator-grey-sweatpants.avif"><img src="img/mods/venator-grey-sweatpants.jpg" alt="" width="480" height="270" loading="lazy"></picture><span><b>Venator in nothing but grey sweatpants</b><i>1.0.1, updated 23 December</i></span></a></th><td></td><td></td><td></td><td></td><td></td><td></td><td>6950</td></tr>
@@ -1310,7 +1321,7 @@ near($('#body'), () => orPicture($('#body'), body));
 // ---- the event: data/judge.json is what `magician judge` answered for each entry under every set of rules here (judge.py)
 
 const event = async () => {
-  const r = await fetch('data/judge.json?v=2a1691b3');
+  const r = await fetch('data/judge.json?v=ed0a5fe6');
   if (!r.ok) throw Error(`judge.json: ${r.status}`);
   const D = await r.json(), WORDS = ['Allowed', 'Not allowed', 'Undecided'];
   const table = $('#slips'), tally = $('#tally'), answer = $('#answer'), cup = $('#cup'), heard = $('#heard'), keeps = $('#keeps'), line = $('.line');
@@ -1325,7 +1336,7 @@ const event = async () => {
     const li = table.children[i], b = el('button', li, '', 'slip');
     b.type = 'button';
     if (e.img) b.innerHTML = `<picture><source type="image/avif" srcset="img/mods/${e.img}.avif"><img src="img/mods/${e.img}.jpg" alt="" width="480" height="270"></picture>`;
-    else el('code', b, `made up\n${e.holds.join('\n')}`);
+    else { const c = el('code', b, 'made up'); for (const h of e.holds) { const [dir, name] = h.split('/'); el('span', c, `${dir}/`).append(document.createElement('wbr'), name); } }
     el('em', b); el('b', b, e.name);
     b.onclick = () => { chosen = i; read(); text(heard, spoken(i)); answer.scrollIntoView({ block: 'nearest', behavior: still.matches ? 'auto' : 'smooth' }); };
     return b;
@@ -1334,7 +1345,9 @@ const event = async () => {
   const spoken = i => `${D.entries[i].name}: ${WORDS[shown[i][0]].toLowerCase()}. ${D.said[shown[i][1]].map(w => w[0]).join(' ')}`;
 
   // the whole of what is said about one: the sentence for the player, and under it where it comes from
+  const under = [cup, $('#event .also')];
   const read = () => {
+    const tops = under.map(x => x.offsetTop);
     const e = D.entries[chosen], [a, why] = shown[chosen], h = document.createElement('h3');
     h.append(`${e.name}: ${WORDS[a].toLowerCase()}`); el('code', h, e.file);
     answer.replaceChildren(h); answer.dataset.a = cup.dataset.a = a;
@@ -1342,6 +1355,8 @@ const event = async () => {
     slips.forEach((b, i) => b.setAttribute('aria-pressed', i === chosen));
     const cited = new Set(D.said[why].map(w => w[2]));
     [...cup.querySelectorAll('span')].forEach((s, i) => s.classList.toggle('cited', cited.has(i + 1)));
+    // on a phone these stand under the answer: a longer one slides them down
+    if (!still.matches && cup.animate) under.forEach((x, i) => { const d = tops[i] - x.offsetTop; if (d) x.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 240, easing: 'ease-out' }); });
   };
   const rules = () => {
     const toml = D.cup.replace('{unread}', D.unread[pick.unread]).replace('{silhouette}', pick.silhouette).replace('{sticks_out}', pick.sticks_out);

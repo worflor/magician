@@ -21,6 +21,7 @@ import html as H
 import itertools
 import json
 import re
+import struct
 import subprocess
 import sys
 import zipfile
@@ -34,7 +35,7 @@ STICKS_OUT = [10, 12]
 UNREAD = {
     "look": "unchecked = []",
     "take": 'unchecked = ["ui", "maps"]',
-    "refuse": 'files = ["models", "materials", "textures", "particles", "sounds", "animation", "text"]',
+    "refuse": 'files = ["models", "materials", "textures", "particles", "sounds", "animation", "text", "stacks"]',
 }
 CUP = """[accept]
 {unread}
@@ -56,11 +57,22 @@ ENTRIES = [
     ("just-a-hat", None, "Just a hat", None),
     ("also-just-a-hat", None, "Also just a hat", None),
 ]
-# two harmless cheats: what somebody would call a hat, with something else inside
+# two harmless cheats: what somebody would call a hat, with a config file inside, or a material that shows through walls
 MADE_UP = {
     "just-a-hat": {"resource/hat.txt": "a hat\n", "cfg/autoexec.cfg": "// Made up. It does nothing.\necho \"just a hat\"\n"},
-    "also-just-a-hat": {"resource/hat.txt": "a hat\n", "scripts/hat.lua": "-- Made up. It does nothing.\n"},
+    "also-just-a-hat": {"resource/hat.txt": "a hat\n", "materials/hat.vmat_c": '{ m_materialName = "materials/hat.vmat" m_shaderName = "solidcolor.vfx" m_intParams = [ { m_name = "F_IGNOREZ" m_nValue = 1 } ] }'},
 }
+
+
+def packed(path, text):
+    """The bytes a made-up file has in its pak: the text, or for a compiled file (_c) a resource with the text as its data."""
+    if not path.endswith("_c"):
+        return text.encode()
+    sys.path.insert(0, str(HERE.parent / "tools"))
+    import scene_lump
+
+    data = scene_lump.encode(scene_lump.parse_text(text))
+    return struct.pack("<IHHII4sII", 32 + len(data), 12, 0, 8, 1, b"DATA", 12, len(data)) + b"\0" * 4 + data
 
 
 def states():
@@ -76,7 +88,7 @@ def made_up(magician, entries, scratch):
         src, pak = scratch / name, scratch / name / "pak01_dir.vpk"
         for path, text in files.items():
             (src / "in" / path).parent.mkdir(parents=True, exist_ok=True)
-            (src / "in" / path).write_bytes(text.encode())
+            (src / "in" / path).write_bytes(packed(path, text))
         subprocess.run([magician, "pack", str(src / "in"), str(pak)], check=True, capture_output=True)
         with zipfile.ZipFile(entries / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(zipfile.ZipInfo(f"{name}/pak01_dir.vpk", (2026, 1, 1, 0, 0, 0)), pak.read_bytes())
@@ -133,23 +145,15 @@ def silhouette(rs, hero, rules):
 
 def sticks_out(rs, hero, rules):
     [r] = rs
-    assert f"lies more than {rules[1]} units beyond every hitbox" in r["why"]
     m = r["measures"][0]
-    assert m["name"] == "worst_units" and rules[1] < m["value"] <= m["limit"]
-    return f"At its worst it sticks out {m['value']} units past the hitboxes. Between {rules[1]} and {m['limit']}, it needs an exception written by you.", dict(r, line=6)
+    assert m["name"] == "worst_units" and m["limit"] == rules[1] < m["value"]
+    return f"At its worst it sticks out {m['value']} units past the hitboxes. Past {m['limit']}, it needs an exception written by you.", r
 
 
-def sticks_far_out(rs, hero, rules):
+def through_walls(rs, hero, rules):
     [r] = rs
-    m = r["measures"][0]
-    assert m["name"] == "worst_units" and m["value"] > m["limit"]
-    return f"At its worst it sticks out {m['value']} units past the hitboxes. The most is {m['limit']}.", r
-
-
-def hitboxes(rs, hero, rules):
-    gone, new = (sum(bool(re.match(rf"hitbox '[^']+' {w}\b", r["why"])) for r in rs) for w in ("missing", "added"))
-    assert gone and new and gone + new == len(rs)
-    return f"{gone} hitboxes of Valve's are missing from it by name, and {new} are there under names Valve's model doesn't have.", rs[0]
+    assert "drawn over whatever is in front of it, so it is seen through walls" in r["why"]
+    return "One of its materials is drawn over whatever is in front of it, so it's seen through walls.", r
 
 
 def see_through(rs, hero, rules):
@@ -168,10 +172,11 @@ def unread(rs, hero, rules):
 
 
 def not_taken(rs, hero, rules):
-    return f"It ships {kinds(rs)}, and that isn't on your list.", rs[0]
+    those = "that isn't" if len(rs) == 1 else "those aren't"
+    return f"It ships {kinds(rs)}, and {those} on your list.", rs[0]
 
 
-SAY = {"M124": silhouette, "M140": sticks_out, "M129": sticks_far_out, "M062": hitboxes, "M152": see_through, "unchecked": unread, "accept.files": not_taken}
+SAY = {"M124": silhouette, "M140": sticks_out, "M175": through_walls, "M152": see_through, "unchecked": unread, "accept.files": not_taken}
 
 
 def told(entry, sub, rules, names):

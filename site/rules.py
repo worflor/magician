@@ -28,12 +28,12 @@ def span(a, b):
     return [f"M{n:03d}" for n in range(a, b + 1)]
 
 
-OPEN = "M021"  # the one that stands open, to show what the names do
+OPEN = "M176"  # the one that stands open, to show what the names do
 
 GROUPS = [
     ("Fair play", None),  # whatever the catalogue calls fair play, wherever its number is
-    ("Files and paks", span(1, 29) + span(50, 52) + ["M155", "M170"]),
-    ("What a file asks for", span(30, 33) + ["M042", "M060", "M061", "M062", "M070", "M071", "M156", "M157"]),
+    ("Files and paks", span(1, 29) + span(50, 52) + ["M155", "M170", "M179"] + span(190, 192)),
+    ("What a file asks for", span(30, 33) + ["M042", "M060", "M061", "M062", "M070", "M071", "M156", "M157", "M178"]),
     ("What Valve changed, and who else sees it", ["M040", "M041"] + span(90, 92)),
     ("The model", span(100, 125) + span(127, 128) + ["M145", "M146"]),
     ("How it moves", ["M141", "M160", "M171", "M172", "M173"]),
