@@ -93,7 +93,7 @@ fn rel_to(dir: &Path, pak: &Path) -> String {
 }
 
 /// A pak's data chunk (`pak01_000.vpk` beside `pak01_dir.vpk`): part of that pak, never a pak of its own.
-fn is_chunk(p: &Path, all: &[PathBuf]) -> bool {
+pub(crate) fn is_chunk(p: &Path, all: &[PathBuf]) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let Some(stem) = n.strip_suffix(".vpk") else { return false };
     let Some((head, num)) = stem.rsplit_once('_') else { return false };
@@ -113,6 +113,29 @@ fn paks_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(v)
 }
 
+/// What an init has put on disk so far. One that stops takes it all out again: its message says nothing was written.
+struct Made {
+    files: Vec<PathBuf>,
+    /// The mod's folder, when it wasn't there before.
+    folder: Option<PathBuf>,
+    kept: bool,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if self.kept {
+            return;
+        }
+        for f in &self.files {
+            let _ = std::fs::remove_file(f);
+        }
+        // only ever an empty one: whatever else is in it isn't init's
+        if let Some(d) = &self.folder {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
 /// Put `from` into `dir` under its own name, and prove the copy is the same bytes. A file of that name already there
 /// is kept when it is the same bytes and refused when it is not: init never writes over something it did not make.
 fn place(from: &Path, dir: &Path, made: &mut Vec<PathBuf>) -> Result<PathBuf, Stop> {
@@ -128,8 +151,8 @@ fn place(from: &Path, dir: &Path, made: &mut Vec<PathBuf>) -> Result<PathBuf, St
         }
         return Err(Stop::Refused(format!("{} exists and is not the same file as {}; nothing written (move it away, or give init another --out)", dest.display(), from.display())));
     }
-    std::fs::copy(from, &dest).map_err(|e| format!("{} -> {}: {e}", from.display(), dest.display()))?;
     made.push(dest.clone());
+    std::fs::copy(from, &dest).map_err(|e| format!("{} -> {}: {e}", from.display(), dest.display()))?;
     if sha(&dest)? != sha(from)? {
         return Err(format!("{}: the copy is not the same bytes as {} (a failing disk?)", dest.display(), from.display()).into());
     }
@@ -296,7 +319,8 @@ pub fn cmd_init(args: &[String]) -> R {
         (Some(a), _, _) => a.clone(),
         (None, Some(a), _) => {
             let stem = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let stem = stem.split('.').next().unwrap_or(&stem).to_string();
+            // only the archive's own ending goes: `x_1.0.5.zip` and `x_1.0.6.zip` are two downloads
+            let stem = archive::stem(&stem).to_string();
             a.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| cwd.clone()).join(slug_of(&stem))
         }
         (None, None, Some(p)) => p.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| cwd.clone()),
@@ -307,7 +331,7 @@ pub fn cmd_init(args: &[String]) -> R {
         return Err(Stop::Refused(format!("{} already exists; nothing written (--force replaces it)", out.display())));
     }
     // Copy the paks in (each proven the same bytes), or take them out of the download; then sort out how they relate.
-    let mut made: Vec<PathBuf> = Vec::new();
+    let mut made = Made { files: Vec::new(), folder: (copying && !out_dir.exists()).then(|| out_dir.clone()), kept: false };
     let mut from_lines: Vec<String> = Vec::new();
     let mut origin: std::collections::HashMap<PathBuf, String> = Default::default();
     let mut paks: Vec<PathBuf> = Vec::new();
@@ -322,7 +346,7 @@ pub fn cmd_init(args: &[String]) -> R {
             let r = archive::unpack_vpks(s, &stage).map_err(Stop::from).and_then(|u| {
                 let mut placed = Vec::new();
                 for v in &u.vpks {
-                    placed.push(place(v, &out_dir, &mut made)?);
+                    placed.push(place(v, &out_dir, &mut made.files)?);
                 }
                 Ok((u, placed))
             });
@@ -344,9 +368,9 @@ pub fn cmd_init(args: &[String]) -> R {
             let mut chunks: Vec<u16> = v.entries.iter().filter(|e| !e.is_inline()).map(|e| e.archive_index).collect();
             chunks.sort();
             chunks.dedup();
-            let dest = place(s, &out_dir, &mut made)?;
+            let dest = place(s, &out_dir, &mut made.files)?;
             for c in chunks {
-                place(&v.chunk_path(c), &out_dir, &mut made)?;
+                place(&v.chunk_path(c), &out_dir, &mut made.files)?;
             }
             origin.insert(dest.clone(), format!("copied from {}, the same bytes", s.display()));
             paks.push(dest);
@@ -363,7 +387,7 @@ pub fn cmd_init(args: &[String]) -> R {
     let mut left_lines = Vec::new();
     for (p, why) in &left_out {
         let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if made.contains(p) {
+        if made.files.contains(p) {
             std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
             left_lines.push(format!("{n}: {why} (its copy removed)"));
         } else {
@@ -440,6 +464,7 @@ pub fn cmd_init(args: &[String]) -> R {
     let text = draft.render();
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     install::write_atomic(&out, text.as_bytes()).map_err(|e| format!("{}: {e}", out.display()))?;
+    made.kept = true;
     say!("wrote {}", out.display());
     // A pak named from another folder is described where it lies: say so, since the mod.toml lands beside it.
     let elsewhere = !copying && addon_dir.is_none() && std::path::absolute(&out_dir).ok() != std::path::absolute(&cwd).ok();

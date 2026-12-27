@@ -4,7 +4,8 @@
 //! - **fail** (`freeform`): at least one measurement past a fair-play limit; the skin took liberties with how the hero
 //!   reads, which informs and never rates it lower;
 //! - **unknown** (`fair play not checked`): a check that should have run could not (a light lint over a model, or M144: a file or
-//!   Valve's original that did not decode). Unknown never becomes pass.
+//!   Valve's original that did not decode), or the mod ships a kind of file no fair-play rule reads (`files::Reads::Unread`:
+//!   a config, a script, game data). Unknown never becomes pass.
 //!
 //! Each fair-play rule is one of three kinds (`rubric.rs` defaults, moved by a policy): never allowable (a finding
 //! fails fair play whatever an allowance says), advisory (reported, never a violation), or bounded (needs an
@@ -12,6 +13,7 @@
 //! measured value). A violation never changes the description: what a mod makes its own and whether it is fair are
 //! separate.
 
+use crate::files::{self, Kind, Reads, Shipped};
 use crate::policy::Policy;
 use crate::rubric::{is_compliance, is_fair_play, UNCHECKED};
 use lint::allow::{apply, Allowance};
@@ -76,17 +78,25 @@ impl State {
     }
 }
 
-/// What the mod ships that fair play has rules for: replaced models, particles and sounds.
-#[derive(Debug, Clone, Copy, Default)]
+/// What the mod ships: whether it replaces models, particles and sounds, which fair play has rules for, and every
+/// kind of file in it, so a verdict can name the ones no rule reads.
+#[derive(Debug, Clone, Default)]
 pub struct Applicable {
     pub models: bool,
     pub particles: bool,
     pub sounds: bool,
+    pub ships: Vec<Shipped>,
 }
 
 impl Applicable {
+    /// From the paths a mod ships (less the ones byte-identical to Valve's) and whether Valve has a file at a path.
+    pub fn of<'a>(paths: impl IntoIterator<Item = &'a str> + Clone, valves: impl Fn(&str) -> bool) -> Applicable {
+        let replaced = |ext: &str| paths.clone().into_iter().any(|p| p.ends_with(ext) && valves(p));
+        Applicable { models: replaced(".vmdl_c"), particles: replaced(".vpcf_c"), sounds: replaced(".vsndevts_c") || replaced(".vsnd_c"), ships: files::shipped(paths.clone()) }
+    }
+
     /// The fair-play rules these files call for, and which of them only a deep lint runs.
-    fn rules(self) -> Vec<(&'static str, bool)> {
+    fn rules(&self) -> Vec<(&'static str, bool)> {
         let mut out = Vec::new();
         if self.models {
             out.extend([("M062", false), ("M124", true), ("M129", true), ("M130", true), ("M131", false), ("M140", true), ("M152", false)]);
@@ -102,11 +112,21 @@ impl Applicable {
     }
 }
 
+/// What a finding measured, the limit it was judged against, and the policy key that holds the limit. The name says
+/// which way is past it: a `..._share_of_valves` or `..._length` falls under its limit, everything else goes over.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measure {
     pub name: &'static str,
     pub value: f64,
     pub limit: f64,
+    pub key: &'static str,
+}
+
+impl Measure {
+    /// `silhouette_share_of_valves 0.931, limit 0.97`.
+    pub fn says(&self) -> String {
+        format!("{} {}, limit {}", self.name, crate::json::num(self.value), crate::json::num(self.limit))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +156,12 @@ pub struct FairPlay {
     pub violations: Vec<Item>,
     pub allowances: Vec<Item>,
     pub advisories: Vec<Item>,
+    /// Kinds the mod ships that no fair-play rule reads: fair play is unknown while there is one.
+    pub not_examined: Vec<Shipped>,
+    /// Kinds of that sort the policy takes without a check (`[accept] unchecked`).
+    pub taken_unchecked: Vec<Shipped>,
+    /// Kinds that are how the mod looks, moves or reads, which no fair-play rule has a say on.
+    pub cosmetic: Vec<Shipped>,
 }
 
 /// The rule codes an M144 message says did not run: the list in its last parentheses.
@@ -144,16 +170,60 @@ fn unchecked_rules(message: &str) -> Vec<String> {
     inner.split(',').map(str::trim).filter(|c| c.len() == 4 && c.starts_with('M') && c[1..].bytes().all(|b| b.is_ascii_digit())).map(String::from).collect()
 }
 
-/// What a bounded rule's finding measured, against the policy's limits. `None`: the measure could not be read.
+/// What a bounded rule's finding measured, against how far an allowance may go. `None`: the measure could not be read.
 fn measures(code: &str, message: &str, p: &Policy) -> Option<Vec<Measure>> {
     match code {
         "M140" => {
             let (worst, share) = lint::mesh::rules::envelope_measures(message)?;
             let (lw, ls) = p.m140_limits();
-            Some(vec![Measure { name: "worst_units", value: worst, limit: lw }, Measure { name: "visible_share", value: share, limit: ls }])
+            Some(vec![
+                Measure { name: "worst_units", value: worst, limit: lw, key: "compliance.m140_max_worst_units" },
+                Measure { name: "visible_share", value: share, limit: ls, key: "compliance.m140_max_visible_share" },
+            ])
         }
-        "M130" => Some(vec![Measure { name: "wide_share", value: lint::mesh::rules::wide_measure(message)?, limit: p.compliance.m130_max_share }]),
+        "M130" => Some(vec![Measure { name: "wide_share", value: lint::mesh::rules::wide_measure(message)?, limit: p.compliance.m130_max_share, key: "compliance.m130_max_share" }]),
         _ => Some(vec![]),
+    }
+}
+
+/// The number after `mark` in `message`, and the one before it.
+fn after(message: &str, mark: &str) -> Option<f64> {
+    let t = message.split(mark).nth(1)?.trim_start();
+    let end = t.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(t.len());
+    t[..end].trim_end_matches('.').parse().ok()
+}
+fn before(message: &str, mark: &str) -> Option<f64> {
+    message.split(mark).next()?.rsplit([' ', '(']).next()?.parse().ok()
+}
+
+/// What any fair-play finding measured and the limit it was judged against: why a mod is past the line, in numbers.
+/// Empty where the finding is not a measurement (a hitbox gone, an event removed). Read back from the message, which is
+/// the one thing a lint run keeps of a finding; `every_measured_finding_says_its_value_and_its_limit` holds the two together.
+pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
+    let f = &p.fair_play;
+    let one = |name, value: Option<f64>, limit, key| value.map(|value| Measure { name, value: (value * 1e4).round() / 1e4, limit, key }).into_iter().collect::<Vec<_>>();
+    let times = |a: Option<f64>, b: Option<f64>| a.zip(b).filter(|(_, b)| *b != 0.0).map(|(a, b)| a / b);
+    let valves = after(message, "Valve's ");
+    match code {
+        "M124" => one("silhouette_share_of_valves", before(message, "% of Valve's").map(|x| x / 100.0), f.silhouette_min, "fair_play.silhouette_min"),
+        "M129" => {
+            let Some((worst, share)) = lint::mesh::rules::envelope_measures(message) else { return Vec::new() };
+            let mut v = one("worst_units", Some(worst), f.hitbox_egregious_units, "fair_play.hitbox_egregious_units");
+            v.extend(one("visible_share", Some(share), f.hitbox_egregious_share, "fair_play.hitbox_egregious_share"));
+            v
+        }
+        "M063" if message.contains(": volume ") => one("db_quieter", valves.zip(after(message, ": volume ")).map(|(v, o)| v - o), f.sound_volume_slack_db, "fair_play.sound_volume_slack_db"),
+        "M063" if message.contains(" dB quieter") => one("db_quieter", before(message, " dB quieter"), f.sound_volume_slack_db, "fair_play.sound_volume_slack_db"),
+        "M063" if message.contains(" s long, ") => one("share_of_valves_length", times(before(message, " s long, "), valves), f.sound_duration_ratio, "fair_play.sound_duration_ratio"),
+        "M063" if message.starts_with("envelope peak ") => one("db_under_valves_peak", after(message, "envelope peak ").map(|x| -x), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
+        "M081" if message.starts_with("colour x alpha") => one("times_valves_glow", times(after(message, "overbright "), valves), f.particle_energy_ratio, "fair_play.particle_energy_ratio"),
+        "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
+        "M082" if message.contains(" lumens, ") => one("times_valves_lumens", times(before(message, " lumens, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
+        "M082" if message.contains("x the luminous output") => one("times_valves_light", before(message, "x the luminous output"), f.light_output_ratio, "fair_play.light_output_ratio"),
+        "M082" if message.contains(": range ") => one("times_valves_range", times(after(message, ": range "), valves), f.light_range_ratio, "fair_play.light_range_ratio"),
+        "M130" => one("wide_share", lint::mesh::rules::wide_measure(message), f.hitbox_warn_share, "fair_play.hitbox_warn_share"),
+        "M140" => measures(code, message, p).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -169,6 +239,12 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     }
     for f in findings.iter().filter(|f| f.code == UNCHECKED) {
         unknown.push(Unknown { rules: unchecked_rules(&f.message), path: f.path.clone(), why: f.message.clone() });
+    }
+    let of = |r: Reads| applicable.ships.iter().filter(move |s| s.kind.reads() == r).cloned();
+    let taken = |s: &Shipped| p.accept.unchecked.iter().any(|k| Kind::parse(k) == Some(s.kind));
+    let (taken_unchecked, not_examined): (Vec<Shipped>, Vec<Shipped>) = of(Reads::Unread).partition(taken);
+    for s in &not_examined {
+        unknown.push(Unknown { rules: Vec::new(), path: Some(s.example.clone()), why: format!("{}: no fair-play rule reads this kind of file, so a person has to", s.says()) });
     }
     let not_run: Vec<&String> = unknown.iter().flat_map(|u| u.rules.iter()).collect();
     let checks_run: Vec<&'static str> = wanted.iter().map(|(c, _)| *c).filter(|c| !not_run.iter().any(|n| n.as_str() == *c)).collect();
@@ -188,18 +264,18 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     let (mut violations, mut allowed, mut advisories) = (Vec::new(), Vec::new(), Vec::new());
     for f in &applied.kept {
         if advisory(f.code) {
-            advisories.push(item(f, None, vec![], "advisory"));
+            advisories.push(item(f, None, measured(f.code, &f.message, p), "advisory"));
         } else if never(f.code) {
-            violations.push(item(f, None, vec![], "never allowable"));
+            violations.push(item(f, None, measured(f.code, &f.message, p), "never allowable"));
         } else {
-            violations.push(item(f, None, measures(f.code, &f.message, p).unwrap_or_default(), "needs an allowance with a written reason"));
+            violations.push(item(f, None, measured(f.code, &f.message, p), "needs an allowance with a written reason"));
         }
     }
     for (f, reason) in &applied.allowed {
         if advisory(f.code) {
-            advisories.push(item(f, Some(reason.clone()), vec![], "advisory"));
+            advisories.push(item(f, Some(reason.clone()), measured(f.code, &f.message, p), "advisory"));
         } else if never(f.code) {
-            violations.push(item(f, Some(reason.clone()), vec![], "never allowable: an allowance does not waive it"));
+            violations.push(item(f, Some(reason.clone()), measured(f.code, &f.message, p), "never allowable: an allowance does not waive it"));
         } else {
             match measures(f.code, &f.message, p) {
                 Some(m) if m.iter().all(|x| x.value <= x.limit + 1e-12) => allowed.push(item(f, Some(reason.clone()), m, "within the allowance limit")),
@@ -222,7 +298,7 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     } else {
         State::Pass
     };
-    FairPlay { state, checks_run, unknown, violations, allowances: allowed, advisories }
+    FairPlay { state, checks_run, unknown, violations, allowances: allowed, advisories, not_examined, taken_unchecked, cosmetic: of(Reads::Cosmetic).collect() }
 }
 
 #[cfg(test)]
@@ -275,11 +351,11 @@ mod tests {
         lint::allow::parse(text).unwrap()
     }
 
-    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false };
+    const MODELS: Applicable = Applicable { models: true, particles: false, sounds: false, ships: Vec::new() };
 
     #[test]
     fn nothing_found_on_a_deep_run_is_a_pass_naming_the_checks_that_ran() {
-        let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true }, &Policy::default());
+        let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Pass);
         assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152"]);
         assert_eq!(r.state.mark(), Some("ranked-safe"));
@@ -294,7 +370,7 @@ mod tests {
         assert_eq!(r.allowances.len(), 1);
         let x = &r.allowances[0];
         assert_eq!((x.rule, x.reason.as_deref()), ("M140", Some("the bell skirt's flare is the signature silhouette")));
-        assert_eq!(x.measures, vec![Measure { name: "worst_units", value: 11.27, limit: 18.0 }, Measure { name: "visible_share", value: 0.0039, limit: 0.035 }]);
+        assert_eq!(x.measures, vec![Measure { name: "worst_units", value: 11.27, limit: 18.0, key: "compliance.m140_max_worst_units" }, Measure { name: "visible_share", value: 0.0039, limit: 0.035, key: "compliance.m140_max_visible_share" }]);
     }
 
     #[test]
@@ -333,7 +409,7 @@ mod tests {
     #[test]
     fn advisories_are_listed_and_never_fail() {
         let found = [f("M130", MODEL, "14.5% of the surface lies more than 5 units beyond every hitbox capsule"), f("M081", "particles/x.vpcf_c", "colour x alpha x overbright 0.887, Valve's 0.621 (1.4x)")];
-        let r = judge(&found, &[], Depth::Deep, Applicable { models: true, particles: true, sounds: false }, &Policy::default());
+        let r = judge(&found, &[], Depth::Deep, Applicable { models: true, particles: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Pass);
         assert_eq!(r.advisories.iter().map(|x| x.rule).collect::<Vec<_>>(), vec!["M081", "M130"]);
         // a policy that makes M130 bounded: unallowed it is a violation, allowed within its share limit it holds
@@ -342,7 +418,7 @@ mod tests {
         let a = allow("M130\t*\t*\tthe skirt is wide on purpose and reads as cloth\n");
         let r = judge(&found, &a, Depth::Deep, MODELS, &p);
         assert_eq!(r.state, State::Pass, "{r:?}");
-        assert_eq!(r.allowances[0].measures, vec![Measure { name: "wide_share", value: 0.145, limit: 0.2 }]);
+        assert_eq!(r.allowances[0].measures, vec![Measure { name: "wide_share", value: 0.145, limit: 0.2, key: "compliance.m130_max_share" }]);
     }
 
     #[test]
@@ -364,8 +440,52 @@ mod tests {
         // a light lint of a mod with no model is complete: nothing deep was called for
         assert_eq!(judge(&[], &[], Depth::Light, Applicable { sounds: true, ..Default::default() }, &Policy::default()).state, State::Pass);
         // a violation outranks an unknown
-        let r = judge(&[u, f("M129", MODEL, "x")], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: false }, &Policy::default());
+        let r = judge(&[u, f("M129", MODEL, "x")], &[], Depth::Deep, Applicable { models: true, particles: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Fail);
+    }
+
+    #[test]
+    fn every_measured_finding_says_its_value_and_its_limit() {
+        // the words each rule writes (lint's deep.rs and mesh/rules.rs), and what is read back from them
+        for (code, message, name, value) in [
+            ("M124", "front view: our in-game silhouette is 93.1% of Valve's (900 vs 967 px at 6 mm, 67 px lost): the target is harder to see than the original", "silhouette_share_of_valves", 0.931),
+            ("M063", "Lash.Flog: volume -4 dB, Valve's 3", "db_quieter", 7.0),
+            ("M063", "Lash.Flog: base \"a\", Valve's \"b\", where b sets volume 6: ours plays 6.0 dB quieter", "db_quieter", 6.0),
+            ("M063", "0.20 s long, Valve's 2.00 s", "share_of_valves_length", 0.1),
+            ("M063", "envelope peak -14.2 dB against Valve's", "db_under_valves_peak", 14.2),
+            ("M081", "colour x alpha x overbright 0.900, Valve's 0.300 (3.0x)", "times_valves_glow", 3.0),
+            ("M081", "largest sprite radius 40.0, Valve's 10.0 (16.0x the area)", "times_valves_radius", 4.0),
+            ("M082", "light 1: 900 lumens, Valve's 300", "times_valves_lumens", 3.0),
+            ("M082", "light 2: colour [255.0, 0.0, 0.0] gives 2.50x the luminous output of Valve's [0.0, 0.0, 255.0] at the same lumens", "times_valves_light", 2.5),
+            ("M082", "light 1: range 500, Valve's 250", "times_valves_range", 2.0),
+        ] {
+            let m = measured(code, message, &Policy::default());
+            assert_eq!(m.iter().map(|x| (x.name, x.value)).collect::<Vec<_>>(), vec![(name, value)], "{message}");
+            assert!(Policy::default().entries().iter().any(|(k, _, _)| k == m[0].key), "{:?}", m[0]);
+        }
+        assert!(measured("M063", "Lash.Flog: event removed", &Policy::default()).is_empty() && measured("M062", "hitbox 'x' is gone", &Policy::default()).is_empty());
+        let r = judge(&[f("M124", MODEL, "front view: our in-game silhouette is 93.1% of Valve's (1 vs 2 px at 6 mm, 1 px lost)")], &[], Depth::Deep, MODELS, &Policy::default());
+        assert_eq!(r.violations[0].measures[0].says(), format!("silhouette_share_of_valves 0.931, limit {}", crate::json::num(Policy::default().fair_play.silhouette_min)));
+    }
+
+    #[test]
+    fn a_kind_of_file_no_rule_reads_is_unknown_until_a_policy_takes_it() {
+        // A pak of one cfg had no finding and no check to run, and read as ranked-safe with `checks_run` empty.
+        let ships = |paths: &[&str]| Applicable::of(paths.iter().copied(), |_| false);
+        let r = judge(&[], &[], Depth::Deep, ships(&["cfg/autoexec.cfg"]), &Policy::default());
+        assert_eq!((r.state, r.not_examined.len()), (State::Unknown, 1));
+        assert!(r.unknown[0].why.starts_with("a config file (cfg/autoexec.cfg)"), "{:?}", r.unknown);
+        // the same file riding in a skin says so too
+        let r = judge(&[], &[], Depth::Deep, ships(&["materials/a.vmat_c", "scripts/heroes.vdata_c", "panorama/scripts/hud.js"]), &Policy::default());
+        assert_eq!(r.state, State::Unknown);
+        assert_eq!(r.not_examined.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![Kind::Scripts, Kind::Data]);
+        assert_eq!(r.cosmetic.iter().map(|s| s.kind).collect::<Vec<_>>(), vec![Kind::Materials]);
+        // looks alone are fair, and named as what no rule has a say on
+        assert_eq!(judge(&[], &[], Depth::Deep, ships(&["materials/a.vmat_c"]), &Policy::default()).state, State::Pass);
+        // an organiser who takes game data as it comes says so, and the record keeps it
+        let p = crate::policy::parse("[accept]\nunchecked = [\"data\"]\n", "p").unwrap();
+        let r = judge(&[], &[], Depth::Deep, ships(&["scripts/heroes.vdata_c"]), &p);
+        assert_eq!((r.state, r.taken_unchecked.len()), (State::Pass, 1));
     }
 
     #[test]

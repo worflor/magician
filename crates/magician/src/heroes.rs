@@ -56,7 +56,7 @@ impl Hero {
     }
 
     /// The model's folder with a trailing `/`, or empty.
-    fn model_dir(&self) -> String {
+    pub fn model_dir(&self) -> String {
         self.model.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default()
     }
 }

@@ -55,12 +55,14 @@ mod gamefiles;
 mod gameinfo;
 mod headlesscheck;
 mod headlesshit;
+mod headlesskept;
 mod headlessos;
 mod headlesscmd;
 mod heroes;
 mod initcmd;
 mod install;
 mod jsonout;
+mod judgecmd;
 mod lock;
 mod markcmd;
 mod materialcmd;
@@ -214,13 +216,15 @@ Every other command:
                                                 `magician paths` shows it); any command takes --no-cache
   magician lint <mod.vpk>... [--baseline FILE] [--built-against FILE] [--allow FILE]... [--deep] [--timings]
                 [--findings-out FILE] [--json-out FILE] [--sources DIR]... [--addon-root DIR] [--users FILE] [--json]
+                [--no-mod-allow]
                                                 check a mod against a game build (exit 1 on errors); --findings-out
                                                 writes the run down for a grade to judge (what release does); --json
                                                 prints the run as one JSON document (magician.lint/1) instead of the
                                                 report; --sources and --addon-root name addon content trees, and a
                                                 referenced file with no source left in them is M032; with no --allow,
                                                 the allowances are the addon root's magician.allow, else those of the
-                                                mod.toml at or above the pak (install's --project); --users names the
+                                                mod.toml at or above the pak (install's --project), or none with
+                                                --no-mod-allow; --users names the
                                                 users index (default: the build's, which `magician index` writes)
   magician witness <pak>... --log FILE [--vanilla FILE] [--pass NAME]
                                                 hold the paks' lint findings (with lint's options) against what the game
@@ -253,7 +257,7 @@ Every other command:
                                                 render selected parts on stock or with each supplied mod overlay
   magician grade <pak>... [--hero <hero> | --mod <mod.toml>] [--target BUILD] [--light | --findings FILE] [--allow FILE]...
                 [--sources DIR]... [--addon-root DIR]... [--scene-root DIR]... [--gate] [--json] [--record-out FILE] [--baseline FILE]
-                [--users FILE]                  grade a hero mod (every pak it ships, together; the lower pak number wins
+                [--users FILE] [--no-mod-allow] grade a hero mod (every pak it ships, together; the lower pak number wins
                                                 a shared path): what kind of mod it is and which of the hero's look,
                                                 effects and sound it makes its own, broken (lint errors), fair play
                                                 (ranked-safe, freeform, fair play not checked), freshness (stale(N): the
@@ -265,11 +269,21 @@ Every other command:
                                                 release does); UI scene map VPKs count when carried beside a pak or
                                                 under a --scene-root; exit 0 whatever the grade, or 1 with --gate when
                                                 the release gate has a blocker
+  magician judge <folder | archive | pak>... [--allow FILE]... [--csv FILE] [--timeout SECS] [--json]
+                                                other people's mods against an organiser's rules (--policy): every
+                                                download in a folder, as it came, is allowed, not allowed or undecided,
+                                                each with the rule, the file, the number and the limit; what a mod says
+                                                about itself is not read (only --allow, the organiser's own); fair play
+                                                is enforced unless the policy file says enforce = false; what no rule
+                                                reads is undecided, never a pass; --csv writes the list as a
+                                                spreadsheet; one that takes over --timeout (900) is undecided and the
+                                                rest go on; exit 0 all allowed, 1 some not, 4 some undecided
   magician rubric                               the grading criteria, their groups, weights per archetype, the lines that
                                                 name a group, and the fair-play classes of the policy in force
-  magician policy [--policy FILE]               every judgement value in force (fair-play limits, allowance limits,
+  magician policy [--policy FILE] [--template]  every judgement value in force (fair-play limits, allowance limits,
                                                 gate, weights, group lines, identity, coverage), where each came from, and
-                                                the fingerprint a grade records
+                                                the fingerprint a grade records; --template prints a policy file to
+                                                start from, every rule an organiser can set with its meaning
   magician install <pakNN_dir.vpk>... [--as pakNN_dir.vpk] [--mod NAME] [--project mod.toml] [--force] [--holder NAME] [--ignore-game]
                                                 lint (with lint's options), back up gameinfo.gi, add the addons search
                                                 path (idempotent), copy the VPK into game/citadel/addons (ledger-tracked,
@@ -488,7 +502,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "scan", "mesh", "cloth", "lint", "pack", "footprint", "grade", "judge", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -500,7 +514,7 @@ const SHARED: &[Shared] = &[
     Shared {
         name: "--policy",
         value: "FILE",
-        takers: Takers::Only(&["doctor", "check", "mesh", "lint", "pack", "grade", "rubric", "policy", "install", "build", "release", "paths"]),
+        takers: Takers::Only(&["doctor", "check", "mesh", "lint", "pack", "grade", "judge", "rubric", "policy", "install", "build", "release", "paths"]),
         what: "judge by a policy file instead of the built-in lines (or MAGICIAN_POLICY, or `policy =`); an unknown key or an out-of-range value is a usage error naming it",
     },
     Shared { name: "--game", value: "DIR", takers: Takers::Only(GAME_TAKERS), what: "Deadlock's game folder (Locations, below)" },
@@ -615,6 +629,7 @@ fn dispatch(args: &[String]) -> R {
         Some("inspect") => rehearse::inspect(&args[1..]),
         Some("rehearse") => rehearse::rehearse(&args[1..]),
         Some("grade") => cmd_grade(&args[1..]),
+        Some("judge") => judgecmd::cmd_judge(&args[1..]),
         Some("rubric") => cmd_rubric(&args[1..]),
         Some("policy") => cmd_policy(&args[1..]),
         Some("expr") => cmd_expr(&args[1..]),
@@ -747,14 +762,14 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
-    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
+    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "judge", "rubric",
     "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "sight", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "camera", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
+    "--no-mod-allow", "--template", "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
@@ -1270,6 +1285,11 @@ fn print_lint(o: &LintOut) -> R {
     let errors = r.kept.iter().filter(|x| x.severity == Severity::Error).count();
     let warns = r.kept.iter().filter(|x| x.severity == Severity::Warn).count();
     say!("{errors} error(s), {warns} warning(s), {} note(s), {} allowed, {} stale", r.kept.len() - errors - warns, r.allowed.len(), r.stale.len());
+    // An allowance says why, it doesn't make a file load: the grade counts these, and so does check.
+    let excused = r.allowed.iter().filter(|(f, _)| f.severity == lint::Severity::Error && !grade::rubric::is_compliance(f.code, &f.message)).count();
+    if excused > 0 {
+        say!("{excused} of the allowed {} an error: `magician check` and `magician grade` still call the mod broken for {}", if excused == 1 { "is" } else { "are each" }, if excused == 1 { "it" } else { "them" });
+    }
     Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
 }
 
@@ -1544,7 +1564,13 @@ pub(crate) fn lint_group(paks: &[PathBuf], args: &[String]) -> Result<LintOut, S
     let originals = original_refs(&files, args)?;
     let shipped: std::collections::HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
     mark("originals' references", &mut setup);
-    let deep = args.iter().any(|a| a == "--deep");
+    let asked_deep = args.iter().any(|a| a == "--deep");
+    // A policy that enforces fair play can't be answered by the cheap checks: hitboxes and silhouettes are judged by
+    // the deep rules, and a light run of a mod that replaces a model would say nothing against it.
+    let deep = asked_deep || (policy.enforce && applicable(&files, &base).models);
+    if deep && !asked_deep {
+        say!("deep: the policy enforces fair play and a model is replaced, so the mesh rules run too");
+    }
     let mut f: Vec<_> = view.archives.iter().flat_map(|a| a.diagnostics.iter().cloned()).collect();
     f.extend(lint::lint_resources(&Input { vpk_name: names.clone(), files, base: Some(&base), built_against: then.as_ref(), original_refs: &originals, game: Some(&gf), deep, fair_play: &policy.fair_play }));
     // Fair play is lenient unless the policy enforces it: its findings are warnings, so lint, build and install don't
@@ -1577,11 +1603,39 @@ pub(crate) fn lint_group(paks: &[PathBuf], args: &[String]) -> Result<LintOut, S
     }
     let default_allow: Vec<PathBuf> = match flag(args, "--addon-root") {
         Some(r) => vec![PathBuf::from(r).join("magician.allow")],
+        None if !own_word(args, &policy) => Vec::new(),
         None => mod_allow_files(args, paks),
     };
     let allowances = load_allowances(args, default_allow)?;
     let json_out = flag(args, "--json-out");
     apply_allowances(f, &allowances, deep, &shipped, &base.build, &names, json_out.as_deref())
+}
+
+/// Whether a mod's own `magician.allow` counts: not under `--no-mod-allow`, nor when the policy takes no mod at its
+/// own word (`accept.own_word = false`). An `--allow FILE` always counts: whoever runs the command wrote it there.
+fn own_word(args: &[String], policy: &grade::Policy) -> bool {
+    policy.accept.own_word && !args.iter().any(|a| a == "--no-mod-allow")
+}
+
+/// The files that are byte for byte Valve's at the same path: they change nothing.
+fn valves_own(files: &[ModFile], base: &Baseline) -> Vec<String> {
+    files.iter().filter(|f| base.get(&f.path).is_some_and(|b| b.crc == f.stored_crc && b.size == f.data.len() as u64)).map(|f| f.path.clone()).collect()
+}
+
+/// What a mod ships that changes something, by kind: what fair play has rules for, and what it has none for.
+fn applicable(files: &[ModFile], base: &Baseline) -> grade::compliance::Applicable {
+    let same: std::collections::HashSet<String> = valves_own(files, base).into_iter().collect();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| !same.contains(*p)).collect();
+    grade::compliance::Applicable::of(paths.iter().copied(), |p| base.contains(p))
+}
+
+/// The size of these paks together, the chunk files of a split one included.
+fn pak_bytes(paks: &[PathBuf]) -> u64 {
+    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    paks.iter().map(|p| {
+        let chunks: std::collections::BTreeSet<u16> = open(p).map(|v| v.entries.iter().filter(|e| !e.is_inline()).map(|e| e.archive_index).collect()).unwrap_or_default();
+        len(p) + open(p).map(|v| chunks.iter().map(|c| len(&v.chunk_path(*c))).sum()).unwrap_or(0)
+    }).sum()
 }
 
 fn name_for_json(path: &Path) -> String {
@@ -2134,6 +2188,10 @@ fn load_policy(args: &[String]) -> Result<grade::Policy, Stop> {
 
 /// `magician policy`: every judgement value in force, where each came from, and the fingerprint a grade records.
 fn cmd_policy(args: &[String]) -> R {
+    if args.iter().any(|a| a == "--template") {
+        out!("{}", grade::policy::template());
+        return Ok(ExitCode::SUCCESS);
+    }
     let p = load_policy(args)?;
     match paths::policy(flag(args, "--policy")) {
         Some(f) => say!("policy\t{}\t{}", f.path.display(), f.source),
@@ -2257,6 +2315,8 @@ pub(crate) struct GradeOut {
     pub blockers: Vec<String>,
     pub hero: String,
     pub fair_play: &'static str,
+    /// Fair-play findings an allowance of the mod's own accepts.
+    pub fair_accepted: usize,
     pub lint_errors: usize,
     pub lint_warnings: usize,
     pub lint_allowed: usize,
@@ -2290,7 +2350,10 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         None => return Err("--hero <hero> is required (or a --mod whose [mod] hero names it)".into()),
     };
     let hero = hero_key(&hero, args)?;
+    // Under a policy that takes no mod at its own word, what the mod says of its rights and its proofs is not read.
+    let word = policy.accept.own_word;
     let rights = grade::record::Rights::parse(grade::manifest::string(t, "rights", "state").as_deref())?;
+    let rights = if word || rights == grade::record::Rights::Denied { rights } else { grade::record::Rights::Unreviewed };
 
     // Every pak of the mod as one: where two ship a path, the lower pak number wins, as in game.
     let view = resources::View::open(&paks)?;
@@ -2330,13 +2393,13 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
             (f, lint::report::Depth::from_flag(deep), "linted here".to_string())
         }
     };
-    let (allowances, allow_names) = grade_allowances(args, toml_path.as_deref().zip(toml.as_deref()))?;
+    let (allowances, allow_names) = grade_allowances(args, toml_path.as_deref().zip(toml.as_deref()).filter(|_| own_word(args, &policy)))?;
     let lf = grade::lintfacts::lint_facts(findings.clone(), &allowances, depth);
     let applied = lint::allow::apply(findings.clone(), &allowances, matches!(depth, lint::report::Depth::Deep), None);
     let (kept, stale) = (applied.kept, applied.stale);
 
     // What the grade credits: every path, less files byte-identical to Valve's at the same path (they change nothing).
-    let valve_files: Vec<String> = files.iter().filter(|f| base.get(&f.path).is_some_and(|b| b.crc == f.stored_crc && b.size == f.data.len() as u64)).map(|f| f.path.clone()).collect();
+    let valve_files = valves_own(&files, &base);
     let paths: std::collections::BTreeSet<String> = files.iter().map(|f| f.path.clone()).filter(|p| !valve_files.contains(p)).collect();
     let by_path: std::collections::HashMap<&str, &ModFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
 
@@ -2401,9 +2464,13 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
     };
 
     // Fair play, from the same run.
-    let replaced = |ext: &str| paths.iter().any(|p| p.ends_with(ext) && base.contains(p));
-    let applicable = grade::compliance::Applicable { models: replaced(".vmdl_c"), particles: replaced(".vpcf_c"), sounds: replaced(".vsndevts_c") || replaced(".vsnd_c") };
-    let fair_play = grade::compliance::judge(&findings, &allowances, depth, applicable, &policy);
+    let fair_play = grade::compliance::judge(&findings, &allowances, depth, applicable(&files, &base), &policy);
+    // The organiser's own rules, where the policy has any.
+    let changed: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let replaced: Vec<&str> = changed.iter().copied().filter(|p| base.contains(p)).collect();
+    let touched = heroes::Heroes::from_game(&game).map(|t| judgecmd::touched(&t, &replaced)).unwrap_or_default();
+    let bytes = pak_bytes(&paks);
+    let refusals = grade::accept::refusals(&grade::accept::Mod { paths: &changed, heroes: &touched, bytes, findings: &kept }, &policy);
 
     let facts = grade::ModFacts {
         model_anim_changed: model_anim_changed(&files, args).unwrap_or(false),
@@ -2415,7 +2482,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         part_material,
     };
     // Freshness is asked of these paks' bytes: the builds a recorded proof holds every one of them on (proofs.rs).
-    let freshness = match &toml_path {
+    let freshness = match toml_path.as_ref().filter(|_| word) {
         Some(p) => {
             let ledger = proofs::Ledger::for_toml(p)?;
             for problem in &ledger.problems {
@@ -2453,6 +2520,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         rights,
         rights_notes: grade::manifest::string(t, "rights", "notes").or_else(|| grade::manifest::string(t, "rights", "policy")).unwrap_or_default(),
         allowance_files: allow_names,
+        refusals,
         evidence,
     });
     if let Some(out) = flag(args, "--record-out") {
@@ -2467,6 +2535,7 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
         blockers: record.blockers.clone(),
         hero: record.i.footprint.display.clone(),
         fair_play: record.i.fair_play.state.id(),
+        fair_accepted: record.i.fair_play.allowances.len(),
         lint_errors: record.i.lint.errors,
         lint_warnings: record.i.lint.warnings,
         lint_allowed: record.i.lint.allowed_by_code.values().sum(),

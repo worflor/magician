@@ -13,7 +13,9 @@
 //! any grade from the record alone, so every criterion, signal, rule, allowance, build and blocker behind the label is
 //! in it, with the policy's fingerprint and the toolchain that judged it.
 
+use crate::accept::Refusal;
 use crate::compliance::{self, FairPlay, State};
+use crate::files::Shipped;
 use crate::footprint::Footprint;
 use crate::identity::{self, Identity};
 use crate::json::{arr, num, s, Obj};
@@ -146,6 +148,8 @@ pub struct Inputs<'a> {
     /// The allowance files the grade read, one line each (name, SHA-256, where it was found), or one line saying
     /// there were none: an unexplained freeform is often a missing allowance file.
     pub allowance_files: Vec<String>,
+    /// The organiser's own rules this mod doesn't meet (`[accept]`): each is a blocker.
+    pub refusals: Vec<Refusal>,
     pub evidence: Vec<String>,
 }
 
@@ -214,7 +218,8 @@ pub fn build(i: Inputs) -> Record {
                 r.dedup();
                 r
             };
-            let text = format!("fair play: unknown ({} not run: {})", rules.join(", "), i.fair_play.unknown.first().map(|u| u.why.as_str()).unwrap_or(""));
+            let why = i.fair_play.unknown.first().map(|u| u.why.as_str()).unwrap_or("");
+            let text = if rules.is_empty() { format!("fair play: unknown ({why})") } else { format!("fair play: unknown ({} not run: {why})", rules.join(", ")) };
             if i.policy.enforce {
                 blockers.push(text);
             } else {
@@ -232,7 +237,7 @@ pub fn build(i: Inputs) -> Record {
         }
         State::Pass => {}
     }
-    if !i.freshness.current() {
+    if !i.freshness.current() && i.policy.gate_proof {
         blockers.push(match i.freshness.last_proven {
             Some(b) => format!("freshness: not proven on {} (last proven on {b}{})", i.freshness.target, i.freshness.unbound_note()),
             None => format!("freshness: not proven on {} (no proven build on record for these bytes{})", i.freshness.target, i.freshness.unbound_note()),
@@ -243,6 +248,7 @@ pub fn build(i: Inputs) -> Record {
         Rights::Unreviewed if !i.policy.rights_enforce => warnings.push("rights: unreviewed; not blocking: rights are not enforced (rights.enforce = false)".to_string()),
         r => blockers.push(format!("rights: {}", r.id())),
     }
+    blockers.extend(i.refusals.iter().map(|r| format!("house rules: {} ({}, {})", r.why, r.key, r.set_by)));
     if !i.shadowed.is_empty() {
         warnings.push(format!("{} file(s) are in more than one pak; the lowest pak number wins (e.g. {})", i.shadowed.len(), first(&i.shadowed)));
     }
@@ -255,9 +261,17 @@ fn item_json(x: &compliance::Item) -> String {
         .opt_str("path", x.path.as_deref())
         .str("message", &x.message)
         .opt_str("reason", x.reason.as_deref())
-        .raw("measures", arr(x.measures.iter().map(|m| Obj::new().str("name", m.name).num("value", m.value).num("limit", m.limit).build())))
+        .raw("measures", arr(x.measures.iter().map(|m| Obj::new().str("name", m.name).num("value", m.value).num("limit", m.limit).str("policy_key", m.key).build())))
         .str("why", &x.why)
         .build()
+}
+
+pub fn shipped_json(x: &Shipped) -> String {
+    Obj::new().str("kind", x.kind.id()).int("files", x.files as i64).str("example", &x.example).build()
+}
+
+pub fn refusal_json(r: &Refusal) -> String {
+    Obj::new().str("key", r.key).str("set_by", &r.set_by).opt_str("rule", r.rule).opt_str("path", r.path.as_deref()).str("why", &r.why).build()
 }
 
 /// The ten most useful missing items of a criterion, and how many there are.
@@ -371,6 +385,9 @@ impl<'a> Record<'a> {
             .raw("violations", arr(fp.violations.iter().map(item_json)))
             .raw("allowances", arr(fp.allowances.iter().map(item_json)))
             .raw("advisories", arr(fp.advisories.iter().map(item_json)))
+            .raw("not_examined", arr(fp.not_examined.iter().map(shipped_json)))
+            .raw("taken_unchecked", arr(fp.taken_unchecked.iter().map(shipped_json)))
+            .raw("no_rule_for", arr(fp.cosmetic.iter().map(shipped_json)))
             .build();
         let f = &i.freshness;
         let freshness = Obj::new()
@@ -385,6 +402,7 @@ impl<'a> Record<'a> {
             .str("schema", SCHEMA)
             .str("rules_version", rubric::RULES_VERSION)
             .str("toolchain", &i.toolchain)
+            .str("build", &i.build)
             .raw("deadlock_build", i.build.parse::<u64>().map_or_else(|_| s(&i.build), |b| b.to_string()))
             .str("baseline_fingerprint", &i.baseline_fingerprint)
             .raw("policy", policy)
@@ -401,6 +419,7 @@ impl<'a> Record<'a> {
             .strs("valve_files", &i.valve_files)
             .strs("shadowed", &i.shadowed)
             .strs("allowance_files", &i.allowance_files)
+            .raw("house_rules", arr(i.refusals.iter().map(refusal_json)))
             .strs("evidence", &i.evidence)
             .raw("next_steps", next)
             .str("label", &self.label)
@@ -443,7 +462,13 @@ impl<'a> Record<'a> {
         let state = paint(fp.state.name());
         line(format!("fair play: {state}  (checks run: {})", if fp.checks_run.is_empty() { "none".to_string() } else { fp.checks_run.join(", ") }));
         for u in &fp.unknown {
-            line(format!("  not run: {} {}: {}", u.rules.join(", "), u.path.as_deref().unwrap_or(""), u.why));
+            line(if u.rules.is_empty() { format!("  not checked: {}", u.why) } else { format!("  not run: {} {}: {}", u.rules.join(", "), u.path.as_deref().unwrap_or(""), u.why) });
+        }
+        for s in &fp.taken_unchecked {
+            line(format!("  taken without a check: {} (the policy's accept.unchecked)", s.says()));
+        }
+        if !fp.cosmetic.is_empty() {
+            line(format!("  no fair-play rule has a say on: {}", fp.cosmetic.iter().map(|s| format!("{} ({})", s.kind.id(), s.files)).collect::<Vec<_>>().join(", ")));
         }
         // Each violation with what was measured; past the first few of one rule, a count (the record has every one).
         let mut shown: BTreeMap<&str, usize> = BTreeMap::new();
@@ -451,7 +476,8 @@ impl<'a> Record<'a> {
             let n = shown.entry(v.rule).or_default();
             *n += 1;
             if *n <= VIOLATIONS_SHOWN {
-                line(format!("  past the limit {} {}: {} ({})", v.rule, v.path.as_deref().unwrap_or("(vpk)"), brief(&v.message), v.why));
+                let m: String = v.measures.iter().map(|m| format!("{}; ", m.says())).collect();
+                line(format!("  past the limit {} {}: {} ({m}{})", v.rule, v.path.as_deref().unwrap_or("(vpk)"), brief(&v.message), v.why));
             }
         }
         for (rule, n) in &shown {
@@ -488,7 +514,7 @@ impl<'a> Record<'a> {
             f.unbound_note()
         ));
         line(format!("rights: {}{}", i.rights.id(), if i.rights_notes.is_empty() { String::new() } else { format!(" ({})", i.rights_notes) }));
-        line(format!("lint: {} ({}), {} error(s) not fair play, {} warning(s), {} allowed", i.lint.depth.label(), i.lint_source, i.lint.errors, i.lint.warnings, i.lint.allowed_by_code.values().sum::<usize>()));
+        line(format!("lint: {} ({}), {} error(s) and {} warning(s) not fair play, {} allowed", i.lint.depth.label(), i.lint_source, i.lint.errors, i.lint.warnings, i.lint.allowed_by_code.values().sum::<usize>()));
         for a in &i.allowance_files {
             line(format!("  {a}"));
         }
@@ -561,6 +587,7 @@ mod tests {
         rights: Rights,
         valve_files: Vec<String>,
         policy: Policy,
+        refusals: Vec<Refusal>,
     }
 
     impl Case {
@@ -578,13 +605,14 @@ mod tests {
                 rights: Rights::Cleared,
                 valve_files: vec![],
                 policy: Policy::default(),
+                refusals: vec![],
             }
         }
         fn run<T>(self, then: impl FnOnce(&Record) -> T) -> T {
             let f = fp();
             let lint = lint_facts(self.findings.clone(), &[], self.depth);
             let facts = rubric::ModFacts { paths: self.paths.into_iter().collect(), model_anim_changed: true, dropped_deps: lint.dropped_deps, ..Default::default() };
-            let fair = judge(&self.findings, &[], self.depth, Applicable { models: facts.paths.contains(MODEL), particles: false, sounds: false }, &self.policy);
+            let fair = judge(&self.findings, &[], self.depth, Applicable { models: facts.paths.contains(MODEL), particles: false, sounds: false, ..Default::default() }, &self.policy);
             let identity = decide(&self.signals, &self.policy);
             let r = build(Inputs {
                 toolchain: "magician test".into(),
@@ -607,6 +635,7 @@ mod tests {
                 rights: self.rights,
                 rights_notes: String::new(),
                 allowance_files: vec![],
+                refusals: self.refusals,
                 evidence: vec![],
             });
             then(&r)
@@ -623,13 +652,27 @@ mod tests {
             assert_eq!(r.label, "Costume (look, effects, sound) · ranked-safe");
             assert!(r.gate_passes(), "{:?}", r.blockers);
             let j = r.json();
-            assert!(j.starts_with(&format!("{{\"schema\":\"magician.grade/3\",\"rules_version\":\"{}\",\"toolchain\":\"magician test\",\"deadlock_build\":6864,", rubric::RULES_VERSION)), "{j}");
+            assert!(j.starts_with(&format!("{{\"schema\":\"magician.grade/3\",\"rules_version\":\"{}\",\"toolchain\":\"magician test\",\"build\":\"6864\",\"deadlock_build\":6864,", rubric::RULES_VERSION)), "{j}");
             assert!(j.contains("\"label\":\"Costume (look, effects, sound) · ranked-safe\"}") && j.contains("\"release_gate\":{\"pass\":true,\"blockers\":[],\"warnings\":[]}"), "{j}");
             assert!(j.contains("\"broken\":false,\"description\":{\"kind\":\"Costume\",\"rubric\":\"character\",\"says\":\"look, effects, sound\",\"groups\":[{\"id\":\"look\",\"state\":\"covered\",\"coverage\":1,\"criteria\":[\"model\",\"materials\",\"ui\"],\"counted\":\"model, materials, UI art\"}"), "{j}");
             assert!(!j.contains("\"letter\"") && !j.contains("\"score\":9") && !j.contains("\"caps\""), "no letter, no overall score: {j}");
             assert_eq!(j, r.json(), "the record is deterministic");
             let t = r.text(&|m| m.to_string());
             assert!(t.contains("Costume: the same character, a new model (character rubric)\n  look     model, materials, UI art\n  effects  ability VFX, animation\n  sound    kit sound, voice\n"), "{t}");
+        });
+    }
+
+    #[test]
+    fn an_organisers_rule_blocks_the_gate_and_says_whose_it_is_and_a_judge_needs_no_proof() {
+        let mut c = Case::complete();
+        c.proven = vec![];
+        c.policy = crate::policy::parse("[gate]\nproof = false\n", "cup.toml").unwrap();
+        c.run(|r| assert!(r.gate_passes() && r.label.ends_with("unproven"), "{:?} {}", r.blockers, r.label));
+        let mut c = Case::complete();
+        c.refusals = vec![Refusal { key: "accept.files", set_by: "cup.toml line 2".into(), path: None, why: "ships models (a.vmdl_c)".into(), rule: None }];
+        c.run(|r| {
+            assert_eq!(r.blockers, vec!["house rules: ships models (a.vmdl_c) (accept.files, cup.toml line 2)"]);
+            assert_eq!(r.label, "Costume (look, effects, sound) · ranked-safe", "a house rule says nothing about the mod itself");
         });
     }
 

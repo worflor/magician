@@ -591,7 +591,7 @@ mod here {
             };
             let what = if c.did.is_empty() { "nothing, with the mod or without" } else { &c.did };
             match &c.first {
-                None => say!("  {:<34} as the game's own: {what}; {poses}", c.cue),
+                None => say!("  {:<34} on the game's own ticks: {what}; {poses}", c.cue),
                 Some(f) => say!("  {:<34} CHANGED in {} places ({poses}), first {f}", c.cue, c.changed),
             }
         }
@@ -619,6 +619,28 @@ mod here {
         if unscanned.is_none() && bounds > 0.5 {
             say!("             the box round the hero that rays must cross differs from the game's own by up to {bounds:.1} units (its model's bounds)");
         }
+        // kept for `magician check`, by the bytes it was of
+        crate::headlesskept::keep(&paks, &own.build, &crate::headlesskept::Kept {
+            state: if ok { "ok" } else if broken { "broken" } else { "unjudged" }.into(),
+            hero: hero.key.clone(),
+            what: if let Some(t) = &b.trouble {
+                format!("doesn't load: {t}")
+            } else if broken {
+                let mut w = Vec::new();
+                w.extend((!new.is_empty()).then(|| format!("{} error(s) the game's own run hasn't", new.len())));
+                w.extend(model.clone());
+                w.extend(graph.clone());
+                w.extend((changed > 0).then(|| format!("{changed} action(s) on other ticks")));
+                w.extend((moved > 0).then(|| format!("hitboxes moved at {moved} of {} moments", shots.len())));
+                w.extend((!gone.is_empty()).then(|| format!("hitboxes gone: {}", list(&gone))));
+                w.extend((!added.is_empty()).then(|| format!("hitboxes added: {}", list(&added))));
+                w.join("; ")
+            } else if let Some(why) = &unscanned {
+                format!("hitboxes not judged: {why}")
+            } else {
+                "loads, with no new error, every action on the game's own ticks and the model's hitboxes where the game's are".into()
+            },
+        });
         say!("  not seen   {}", hc::UNSEEN);
         say!("  records    {}", out.display());
         if !crate::TEXT.load(std::sync::atomic::Ordering::Relaxed) {

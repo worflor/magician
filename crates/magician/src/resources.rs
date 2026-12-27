@@ -83,9 +83,20 @@ impl View {
         Ok(view)
     }
 
+    /// The paks as they come: an earlier one wins, whatever its name says.
+    pub fn open_in_order(paks: &[PathBuf]) -> Result<Self, String> {
+        let (view, unread) = Self::report(paks.to_vec());
+        if let Some((_, error)) = unread.into_iter().next() { return Err(error); }
+        Ok(view)
+    }
+
     pub fn open_report(paks: &[PathBuf]) -> (Self, Vec<(PathBuf, String)>) {
         let mut ordered = paks.to_vec();
         ordered.sort_by_key(|path| slot(path));
+        Self::report(ordered)
+    }
+
+    fn report(ordered: Vec<PathBuf>) -> (Self, Vec<(PathBuf, String)>) {
         let mut view = Self { archives: Vec::new(), files: Vec::new(), providers: BTreeMap::new(), shadowed: Vec::new() };
         let mut unread = Vec::new();
         let mut read = Vec::new();

@@ -14,11 +14,16 @@
 //! enforce = true
 //! [compliance]
 //! m140_max_worst_units = 12
+//! # what this server takes at all
+//! [accept]
+//! files = ["models", "materials", "textures"]
+//! own_word = false
 //! ```
 //!
 //! `magician policy` prints every effective value and where it came from. A grade record carries the policy's
 //! fingerprint (SHA-256 of every effective value), so two runs with the same fingerprint judged by the same lines.
 
+use crate::files::{Kind as FileKind, KINDS};
 use crate::rubric::{self, Archetype};
 use lint::policy::FairPlay;
 use std::collections::BTreeMap;
@@ -36,6 +41,26 @@ pub struct Compliance {
     pub m140_max_visible_share: Option<f64>,
     /// The widest M130 share an allowance may accept (used only if M130 is moved out of `advisory`).
     pub m130_max_share: f64,
+}
+
+/// What an organiser takes at all, whatever the mod looks like (`[accept]`). Every default takes everything: Magician has
+/// no rules of its own about what a mod may be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Accept {
+    /// The kinds of file a mod may ship (`files::KINDS`); any other kind refuses it.
+    pub files: Vec<String>,
+    /// Kinds no fair-play rule reads that are taken without a check.
+    pub unchecked: Vec<String>,
+    /// Paths a mod may not ship: a prefix, or a pattern with `*`.
+    pub not_paths: Vec<String>,
+    /// The heroes a mod may be for (key or name); empty takes any.
+    pub heroes: Vec<String>,
+    /// Rules whose findings refuse a mod even where they are only warnings.
+    pub stop_on: Vec<String>,
+    /// The largest a mod's paks may be together, in MB; 0 is no limit.
+    pub max_mb: f64,
+    /// Whether what a mod says about itself counts: its own `magician.allow`, its cleared rights, its recorded proofs.
+    pub own_word: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +103,9 @@ pub struct Policy {
     /// Whether rights must be cleared to pass the release gate (`rights.enforce`). Off by default: `unreviewed` is a
     /// warning; `denied` blocks either way.
     pub rights_enforce: bool,
+    /// Whether the release gate needs a proof on the installed build (`gate.proof`).
+    pub gate_proof: bool,
+    pub accept: Accept,
     pub groups: Groups,
     pub weights_character: Vec<(String, f64)>,
     pub weights_variant: Vec<(String, f64)>,
@@ -106,6 +134,16 @@ impl Default for Policy {
             compliance: Compliance { never: strings(rubric::NEVER_ALLOWABLE), advisory: strings(rubric::ADVISORY), m140_max_worst_units: None, m140_max_visible_share: None, m130_max_share: 1.0 },
             enforce: rubric::FAIR_PLAY_ENFORCED,
             rights_enforce: rubric::RIGHTS_ENFORCED,
+            gate_proof: true,
+            accept: Accept {
+                files: KINDS.iter().map(|k| k.id().to_string()).collect(),
+                unchecked: Vec::new(),
+                not_paths: Vec::new(),
+                heroes: Vec::new(),
+                stop_on: Vec::new(),
+                max_mb: 0.0,
+                own_word: true,
+            },
             groups: Groups { covered: rubric::COVERED, touched: rubric::TOUCHED },
             weights_character: owned(rubric::WEIGHTS_CHARACTER),
             weights_variant: owned(rubric::WEIGHTS_VARIANT),
@@ -148,6 +186,8 @@ enum Value {
 enum Kind {
     Num(f64, f64),
     Rules,
+    /// A list of anything quoted, checked by `Policy::check` where it has to name something real.
+    Names,
     Bool,
 }
 
@@ -179,6 +219,15 @@ pub fn keys() -> Vec<Key> {
     k.push(num("compliance.m140_max_visible_share", 0.0, 1.0, "the largest visible share beyond the taste line an M140 allowance accepts (default: the M129 line)"));
     k.push(num("compliance.m130_max_share", 0.0, 1.0, "the widest M130 share an allowance accepts, if M130 is not advisory"));
     k.push(Key { name: "rights.enforce".into(), kind: Kind::Bool, what: "true: rights must be cleared to pass the release gate; false: unreviewed is a warning (denied blocks either way)".into() });
+    k.push(Key { name: "gate.proof".into(), kind: Kind::Bool, what: "true: the release gate needs a proof that these bytes were seen in game on the build; false: it doesn't (a judge of other people's mods)".into() });
+    let names = |name: &str, what: &str| Key { name: name.into(), kind: Kind::Names, what: what.into() };
+    k.push(names("accept.files", "the kinds of file a mod may ship; any other kind refuses it"));
+    k.push(names("accept.unchecked", "kinds no fair-play rule reads that are taken without a check"));
+    k.push(names("accept.not_paths", "paths a mod may not ship: a prefix, or a pattern with *"));
+    k.push(names("accept.heroes", "the heroes a mod may be for (empty: any)"));
+    k.push(names("accept.stop_on", "rules whose findings refuse a mod even where they are only warnings"));
+    k.push(num("accept.max_mb", 0.0, 100000.0, "the largest a mod's paks may be together, in MB (0: no limit)"));
+    k.push(Key { name: "accept.own_word".into(), kind: Kind::Bool, what: "true: what a mod says about itself counts (its magician.allow, its cleared rights, its proofs); false: none of it does".into() });
     k.push(num("groups.covered", 0.01, 1.0, "a group (look, effects, sound) is named in the label once its weighted coverage reaches this"));
     k.push(num("groups.touched", 0.0, 1.0, "a group reads \"some <group>\" once its weighted coverage reaches this (and is above nothing); under it, it is left out"));
     for a in Archetype::all() {
@@ -202,6 +251,27 @@ pub fn keys() -> Vec<Key> {
     k.push(num("coverage.anim_other_full", 1.0, 1000.0, "other clips for full credit in that band"));
     k.push(num("coverage.ui_hero_art_share", 0.01, 1.0, "share of the hero art replaced for full hero-art credit"));
     k
+}
+
+/// A policy file to start from: every rule an organiser can set, with what it means and its built-in value, each line
+/// commented out. How a grade is worded (weights, groups, identity, coverage) is left to `magician policy`.
+pub fn template() -> String {
+    let d = Policy::default();
+    let mut out = String::from("# Your own rules, for `magician judge --policy <this file>`. Every line shows the built-in value:\n# take the # off a line and change it. What stays commented keeps its default.\n");
+    for section in ["accept", "fair_play", "compliance", "rights", "gate"] {
+        out.push_str(&format!("\n[{section}]\n"));
+        for k in keys().iter().filter(|k| k.name.split_once('.').is_some_and(|(s, _)| s == section)) {
+            let short = &k.name[section.len() + 1..];
+            out.push_str(&format!("# {}\n", k.what));
+            if k.name == "accept.files" {
+                for kind in KINDS {
+                    out.push_str(&format!("#   {:<10} {}{}\n", kind.id(), kind.what(), if kind.reads() == crate::files::Reads::Unread { " (no fair-play rule reads these: undecided until accept.unchecked names them)" } else { "" }));
+                }
+            }
+            out.push_str(&format!("# {short} = {}\n", d.get(&k.name)));
+        }
+    }
+    out
 }
 
 impl Policy {
@@ -228,6 +298,16 @@ impl Policy {
         match section {
             "fair_play" if rest == "enforce" => self.enforce.to_string(),
             "rights" => self.rights_enforce.to_string(),
+            "gate" => self.gate_proof.to_string(),
+            "accept" => match rest {
+                "files" => list(&sorted(&self.accept.files)),
+                "unchecked" => list(&sorted(&self.accept.unchecked)),
+                "not_paths" => list(&sorted(&self.accept.not_paths)),
+                "heroes" => list(&sorted(&self.accept.heroes)),
+                "stop_on" => list(&sorted(&self.accept.stop_on)),
+                "max_mb" => n(self.accept.max_mb),
+                _ => self.accept.own_word.to_string(),
+            },
             "fair_play" => n(self.fair_play.get(rest).unwrap_or(f64::NAN)),
             "compliance" => match rest {
                 "never_allowable" => list(&sorted(&self.compliance.never)),
@@ -274,6 +354,24 @@ impl Policy {
                     self.rights_enforce = b;
                     Ok(())
                 }
+                ("gate.proof", Value::Bool(b)) => {
+                    self.gate_proof = b;
+                    Ok(())
+                }
+                ("accept.own_word", Value::Bool(b)) => {
+                    self.accept.own_word = b;
+                    Ok(())
+                }
+                (k, Value::List(l)) if section == "accept" => {
+                    *match k {
+                        "accept.files" => &mut self.accept.files,
+                        "accept.unchecked" => &mut self.accept.unchecked,
+                        "accept.not_paths" => &mut self.accept.not_paths,
+                        "accept.heroes" => &mut self.accept.heroes,
+                        _ => &mut self.accept.stop_on,
+                    } = l;
+                    Ok(())
+                }
                 ("compliance.never_allowable", Value::List(l)) => {
                     self.compliance.never = l;
                     Ok(())
@@ -292,6 +390,7 @@ impl Policy {
                 "m140_max_visible_share" => self.compliance.m140_max_visible_share = Some(x),
                 _ => self.compliance.m130_max_share = x,
             },
+            "accept" => self.accept.max_mb = x,
             "groups" if rest == "covered" => self.groups.covered = x,
             "groups" => self.groups.touched = x,
             "weights" => {
@@ -346,6 +445,20 @@ impl Policy {
             if let Some(bad) = l.iter().find(|c| !rubric::FAIR_PLAY_RULES.contains(&c.as_str())) {
                 return Err(format!("{name}: {bad} is not a fair-play rule (they are {})", rubric::FAIR_PLAY_RULES.join(", ")));
             }
+        }
+        for (name, l) in [("accept.files", &self.accept.files), ("accept.unchecked", &self.accept.unchecked)] {
+            if let Some(bad) = l.iter().find(|k| FileKind::parse(k).is_none()) {
+                return Err(format!("{name}: \"{bad}\" is not a kind of file (they are {})", KINDS.iter().map(|k| k.id()).collect::<Vec<_>>().join(", ")));
+            }
+        }
+        if let Some(k) = self.accept.unchecked.iter().filter_map(|k| FileKind::parse(k)).find(|k| k.reads() != crate::files::Reads::Unread) {
+            return Err(format!("accept.unchecked: \"{}\" needs no exception: leave it out (the kinds no fair-play rule reads are {})", k.id(), KINDS.iter().filter(|k| k.reads() == crate::files::Reads::Unread).map(|k| k.id()).collect::<Vec<_>>().join(", ")));
+        }
+        if let Some(bad) = self.accept.stop_on.iter().find(|c| !lint::RULES.iter().any(|r| r.code == c.as_str())) {
+            return Err(format!("accept.stop_on: {bad} is not a rule (`magician rules` lists them)"));
+        }
+        if let Some(bad) = self.accept.not_paths.iter().find(|p| p.trim_matches(['*', '/']).is_empty()) {
+            return Err(format!("accept.not_paths: \"{bad}\" matches every file"));
         }
         if let Some(both) = self.compliance.never.iter().find(|c| self.compliance.advisory.contains(c)) {
             return Err(format!("{both} is in both compliance.never_allowable and compliance.advisory"));
@@ -457,7 +570,7 @@ pub fn parse(text: &str, name: &str) -> Result<Policy, String> {
             if h == "letters" {
                 return Err(format!("{at}: [letters] is gone: a grade describes what a mod makes its own and has no letter; [groups] covered and touched are the lines that name a group"));
             }
-            if h == "gate" {
+            if h == "gate" && text.lines().skip(n + 1).map(|l| strip_comment(l).trim()).take_while(|l| !l.starts_with('[')).any(|l| l.split('=').next().is_some_and(|k| k.trim() == "nsfr")) {
                 return Err(format!("{at}: [gate] nsfr is gone: fair play has one switch, [fair_play] enforce (nsfr = \"block\" is enforce = true, nsfr = \"warn\" is enforce = false)"));
             }
             if !sections.iter().any(|s| s == h) {
@@ -485,7 +598,8 @@ pub fn parse(text: &str, name: &str) -> Result<Policy, String> {
             (Kind::Num(..), _) => return Err(format!("{at}: {full} takes a number")),
             (Kind::Bool, Value::Bool(b)) => Value::Bool(b),
             (Kind::Bool, _) => return Err(format!("{at}: {full} takes true or false")),
-            (Kind::Rules, Value::List(l)) => Value::List(l),
+            (Kind::Rules | Kind::Names, Value::List(l)) => Value::List(l),
+            (Kind::Names, _) => return Err(format!("{at}: {full} takes a list, e.g. [\"a\", \"b\"]")),
             (Kind::Rules, _) => return Err(format!("{at}: {full} takes a list of rule codes, e.g. [\"M129\", \"M124\"]")),
         };
         p.set(&full, value).map_err(|e| format!("{at}: {e}"))?;
@@ -565,6 +679,32 @@ mod tests {
         assert!(bad("[compliance]\nadvisory = [\"M129\"]\n").contains("M129 is in both"));
         assert!(bad("[fair_play]\nhitbox_taste_units = 20\n").contains("hitbox_egregious_units"));
         assert!(bad("[compliance]\nadvisory = M081\n").contains("cannot read the value"));
+    }
+
+    #[test]
+    fn an_organisers_rules_read_and_name_only_real_things() {
+        let p = parse("[accept]\nfiles = [\"textures\", \"materials\"]\nheroes = [\"Lash\"]\nstop_on = [\"M031\"]\nown_word = false\nmax_mb = 200\n[gate]\nproof = false\n", "cup.toml").unwrap();
+        assert_eq!(p.accept.files, vec!["textures", "materials"]);
+        assert!(!p.accept.own_word && !p.gate_proof && p.accept.max_mb == 200.0);
+        assert_eq!(p.set_by["accept.files"], "cup.toml line 2");
+        assert!(Policy::default().accept.own_word && Policy::default().gate_proof, "by default nothing is refused");
+        let bad = |t: &str| parse(t, "p").unwrap_err();
+        assert!(bad("[accept]\nfiles = [\"texture\"]\n").contains("\"texture\" is not a kind of file (they are models, materials"));
+        assert!(bad("[accept]\nunchecked = [\"models\"]\n").contains("needs no exception"));
+        assert!(bad("[accept]\nstop_on = [\"M999\"]\n").contains("M999 is not a rule"));
+        assert!(bad("[accept]\nnot_paths = [\"*\"]\n").contains("matches every file"));
+        assert!(bad("[accept]\nfiles = \"textures\"\n").contains("takes a list"));
+        assert!(bad("[gate]\nproof = true\nnsfr = \"warn\"\n").contains("nsfr is gone"));
+    }
+
+    #[test]
+    fn the_starter_file_reads_as_the_defaults_with_and_without_its_comments() {
+        let t = template();
+        assert_eq!(parse(&t, "t").unwrap().fingerprint(), Policy::default().fingerprint());
+        // every offered line, taken out of its comment, is a line the reader takes, and says what it already was
+        let live: String = t.lines().map(|l| l.strip_prefix("# ").filter(|l| l.split_once(" = ").is_some_and(|(k, _)| k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))).unwrap_or(l).to_string() + "\n").collect();
+        assert!(live.contains("\nown_word = true\n") && live.contains("\nenforce = false\n"), "{live}");
+        assert_eq!(parse(&live, "t").unwrap().fingerprint(), Policy::default().fingerprint(), "{live}");
     }
 
     #[test]

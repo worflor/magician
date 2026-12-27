@@ -21,10 +21,18 @@ pub struct Unpacked {
 /// The largest member taken out: a VPK past this is not a mod, and a member that claims more is refused before it is read.
 const MAX_MEMBER: u64 = 8 << 30;
 
+const ENDINGS: [&str; 8] = [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"];
+
 /// Whether `p` is an archive `init` can take paks out of, by its extension.
 pub fn is_archive(p: &Path) -> bool {
     let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"].iter().any(|e| n.ends_with(e))
+    ENDINGS.iter().any(|e| n.ends_with(e))
+}
+
+/// An archive's name without its ending: `x_1.0.6.tar.gz` is `x_1.0.6`.
+pub fn stem(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    ENDINGS.iter().filter(|e| lower.ends_with(*e)).max_by_key(|e| e.len()).map_or(name, |e| &name[..name.len() - e.len()])
 }
 
 /// The last component of a member's name, whichever separator the archive used.
@@ -108,6 +116,41 @@ pub fn unpack_vpks(archive: &Path, into: &Path) -> Result<Unpacked, String> {
         return Ok(out);
     }
     with_bsdtar(archive, into)
+}
+
+/// `unpack_vpks`, for an archive that may hold two paks of one name (a skin's variants): each goes into a numbered
+/// folder of its own.
+pub fn unpack_each(archive: &Path, into: &Path) -> Result<Unpacked, String> {
+    if !archive.to_string_lossy().to_ascii_lowercase().ends_with(".zip") {
+        return with_bsdtar(archive, into);
+    }
+    let data = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let members = zip_members(&data).map_err(|e| format!("{}: {e}", archive.display()))?;
+    let mut out = Unpacked::default();
+    let mut taken: std::collections::BTreeMap<String, usize> = Default::default();
+    for m in &members {
+        if m.link {
+            out.notes.push(format!("{} is a link, and a mod has no use for one", m.name));
+            continue;
+        }
+        out.notes.extend(note(&m.name));
+        if m.name.ends_with('/') {
+            continue;
+        }
+        if !is_vpk(&m.name) {
+            out.left.push(m.name.clone());
+            continue;
+        }
+        let bytes = zip_read(&data, m).map_err(|e| format!("{}: {}: {e}", archive.display(), m.name))?;
+        let n = taken.entry(base(&m.name).to_ascii_lowercase()).or_default();
+        *n += 1;
+        let dir = into.join(n.to_string());
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dest = dir.join(base(&m.name));
+        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        out.vpks.push(dest);
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------------------- zip

@@ -4,9 +4,30 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-**Judgement changed in the lint rules (M173 is new, M030 reads a model's game data). The grading rubric and the built-in policy are unchanged.** Re-run
-`lint --deep` on mods that ship a model with effects or animation of their own.
+**Judgement changed in the lint rules (M173 is new, M030 reads a model's game data) and in the grade: a mod that ships a
+kind of file no fair-play rule reads is `fair play not checked`, where it used to read as ranked-safe. The grading rubric is
+unchanged, and the built-in policy has new keys whose defaults change nothing.** Re-run `lint --deep` on mods that ship a
+model with effects or animation of their own, and `grade` on mods that ship anything but models, materials, textures,
+particles, sounds, animation and text.
 
+- **New: `magician judge`, for people who run events.** Point it at a folder of downloads and every one is allowed, not
+  allowed or undecided, with the rule, the file, the number and the limit behind it, on screen, as a sheet (`--csv`) or as
+  JSON. Zips are taken as they came, two variants in one download are judged as two mods, and what a mod says about itself
+  isn't read. What no rule can read is undecided, never a pass
+  ([Judging other people's mods](docs/reference/judging.md#judging-other-peoples-mods)).
+- **New: your own rules in a policy.** `[accept]` says which kinds of file a mod may ship, for which heroes, how large, which
+  paths are off limits, and which warnings refuse it; `[gate] proof = false` is for judging mods nobody has proven.
+  `magician policy --template` writes a file to start from. By default everything is taken: the rules are yours.
+- **A fair-play finding says its number and its limit**, and which policy key holds the limit, in `grade`'s record and in
+  `judge`.
+- **With fair play enforced, `lint` and `install` run the deep rules on a mod that replaces a model.** A light run said "0
+  errors" about a hero nobody could hit, because the hitbox and silhouette rules are deep ones.
+- `check` repeats what `headless check` found for the same bytes on the same build, counts the fair-play findings a mod's own
+  `magician.allow` accepts, and sends a zip or a pak to `judge` or `init`. `lint` says when an accepted finding is an error
+  that `check` and `grade` still count.
+- `patchday` no longer says that a mod which isn't installed is proven.
+- `init`: two versions of a download (`skin_1.0.5.zip`, `skin_1.0.6.zip`) get two folders, and an init that is refused leaves
+  nothing behind.
 - **New: `magician headless`, Deadlock's own server with no window.** It runs from a private folder of hard links that is
   made for the run and removed after it, with the paks you name and no others. Several run at once, beside a running
   game, on loopback only, without your Steam login and without the Steam client. It shows that a mod loads and that the

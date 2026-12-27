@@ -117,6 +117,9 @@ pub fn cmd_check(args: &[String]) -> R {
     let pos = positional(args);
     let ctx = match pos.first().map(|p| p.as_str()).or(flag(args, "--mod").as_deref().map(|_| "")) {
         Some("") => ModCtx::load(Path::new(&flag(args, "--mod").unwrap_or_default()), "--mod")?,
+        Some(p) if archive::is_archive(Path::new(p)) || p.to_ascii_lowercase().ends_with(".vpk") => {
+            return Err(Stop::Usage(format!("{p}: check judges a mod's folder, by its mod.toml. `magician judge {p}` says whether it is allowed, `magician init {p}` makes a folder of it that check takes")));
+        }
         Some(p) => ModCtx::load(Path::new(p), "given")?,
         None => ModCtx::discover_checked()?.ok_or_else(|| {
             Stop::Usage("no mod.toml in this folder or above it: run `magician check` from a mod's folder, give one (`magician check <folder or mod.toml>`), or write one with `magician init <pak>`".into())
@@ -197,8 +200,9 @@ pub fn cmd_check(args: &[String]) -> R {
             items.push(Item {
                 what: "lint",
                 state: lint_state,
-                text: format!("{} error(s), {} warning(s), {} allowed{} ({}; fair play {})", g.lint_errors, warnings, g.lint_allowed, if g.lint_stale.is_empty() { String::new() } else { format!(", {} stale", g.lint_stale.len()) }, g.lint_depth, match g.fair_play { "fail" => style::mark("freeform"), "unknown" => "not checked".to_string(), _ => style::mark("ranked-safe") }),
-                json: jsonout::Obj::new().str("state", lint_state).int("errors", g.lint_errors as i64).int("warnings", g.lint_warnings as i64).int("allowed", g.lint_allowed as i64).strs("stale", &g.lint_stale).str("depth", g.lint_depth).str("fair_play", g.fair_play).str("fair_play_name", match g.fair_play { "fail" => "freeform", "unknown" => "fair play not checked", _ => "ranked-safe" }).build(),
+                text: format!("{} error(s), {} warning(s), {} allowed{} ({}; fair play {})", g.lint_errors, warnings, g.lint_allowed, if g.lint_stale.is_empty() { String::new() } else { format!(", {} stale", g.lint_stale.len()) }, g.lint_depth, match g.fair_play { "fail" => style::mark("freeform"), "unknown" => "not checked".to_string(), _ => style::mark("ranked-safe") }
+                    + &if g.fair_accepted > 0 { format!(", {} finding(s) accepted by its own magician.allow", g.fair_accepted) } else { String::new() }),
+                json: jsonout::Obj::new().str("state", lint_state).int("errors", g.lint_errors as i64).int("warnings", g.lint_warnings as i64).int("fair_play_warnings", (warnings - g.lint_warnings.min(warnings)) as i64).int("allowed", g.lint_allowed as i64).strs("stale", &g.lint_stale).str("depth", g.lint_depth).str("fair_play", g.fair_play).str("fair_play_name", match g.fair_play { "fail" => "freeform", "unknown" => "fair play not checked", _ => "ranked-safe" }).build(),
             });
             items.push(Item {
                 what: "grade",
@@ -384,6 +388,13 @@ pub fn cmd_check(args: &[String]) -> R {
                 items.push(Item { what: "scene", state: "broken", text: format!("{name}: {first}"), json: jsonout::Obj::new().str("patch", &s.path.display().to_string()).str("state", "broken").str("why", &e).build() });
             }
         }
+    }
+    // 4. What the game's own server made of these bytes, when `magician headless check` has played them on this build.
+    let all: Vec<PathBuf> = paks.iter().map(|p| p.path.clone()).collect();
+    if let Some(k) = crate::headlesskept::of(&all, &build) {
+        broken |= k.state == "broken";
+        let state = match k.state.as_str() { "ok" => "ok", "broken" => "broken", _ => "warn" };
+        items.push(Item { what: "server", state, text: format!("on the game's own server {}", k.what), json: jsonout::Obj::new().str("state", &k.state).str("hero", &k.hero).str("text", &k.what).build() });
     }
     QUIET.store(false, Ordering::Relaxed);
 

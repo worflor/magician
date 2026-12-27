@@ -544,6 +544,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     let doc = doc.raw("manifests", jsonout::arr(manifests_json));
 
     say!("\nverdict");
+    let installed_mods = manifests.len() - idle.len();
     // Installed owners no mod.toml here claims: their paks are drift-checked, but whether they are proven was not asked.
     let unclaimed: Vec<String> = by_owner.keys().filter(|o| !manifests.iter().any(|m| m.owners.contains(o))).cloned().collect();
     let mut who: Vec<String> = reprove.into_iter().chain(unproven).collect();
@@ -557,10 +558,10 @@ pub fn cmd_patchday(args: &[String]) -> R {
         say!("  then, per mod: `magician session qa --mod <its folder> --out <dir>`, look at the frames, and `magician prove <mod.toml> --evidence <dir>` to record its installed bytes on build {installed}");
         "re-prove"
     } else if unclaimed.is_empty() {
-        say!("  clear: every installed pak holds on {installed} and every installed mod is proven on it");
+        say!("  clear: every installed pak holds on {installed}{}", if installed_mods > 0 { " and every installed mod is proven on it" } else { "" });
         "clear"
     } else {
-        say!("  clear: every installed pak holds on {installed}, and every mod whose mod.toml was found is proven on it");
+        say!("  clear: every installed pak holds on {installed}{}", if installed_mods > 0 { ", and every installed mod whose mod.toml was found is proven on it" } else { "" });
         "clear"
     };
     if !unclaimed.is_empty() {

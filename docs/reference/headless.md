@@ -47,7 +47,7 @@ The scene is the sandbox map with its four targets made that hero. They are told
 - **poses**: at how many ticks the animation graph plays the same clips, as far in and blended the same way. A mod may change this on purpose (a clip of another length), so it is told and not judged.
 - **hitboxes**: whether a shot at the mod's hero lands where one at the game's does ([below](#rays-and-hitboxes)).
 
-Exit 0 when nothing but poses and the mod's own animation differ, 1 when something else does. `--json` gives `magician.headless-check/1`.
+Exit 0 when nothing but poses and the mod's own animation differ, 1 when something else does. `--json` gives `magician.headless-check/1`. The answer is also kept for the exact bytes it was of (`<reference>/<build>/headless.tsv`), and `magician check` repeats it.
 
 **Why it can be exact.** The first of the four heroes stands still, and does the same on every tick of every run: twelve runs of twelve on build 6965, eight without a mod and four with one. One of the others walks about and bumps into the rest, and those differ from run to run with no mod at all, so they aren't judged. If something does differ, the game's own scene is played once more first, and what the game doesn't repeat isn't put on the mod.
 

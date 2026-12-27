@@ -407,7 +407,7 @@ fn patchday_never_calls_a_mod_proven_whose_mod_toml_it_was_not_given() {
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(!out.contains("every installed mod is proven on it"), "{out}");
-    assert!(out.contains("clear: every installed pak holds on 6864, and every mod whose mod.toml was found is proven on it") && out.contains("proofs not asked: mod_a (installed, and no mod.toml here claims it"), "{out}");
+    assert!(out.contains("clear: every installed pak holds on 6864\n") && !out.contains("is proven on it") && out.contains("proofs not asked: mod_a (installed, and no mod.toml here claims it"), "{out}");
     let o = magician(&d, &["patchday", "--game", &game, "--mod", &ts, "--json"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("\"not_installed\":[\"other-mod\"],\"unclaimed\":[\"mod_a\"]"), "{}", text(&o));
     let _ = std::fs::remove_dir_all(&d);
@@ -770,6 +770,117 @@ fn install_stops_on_fair_play_only_when_enforced_and_on_any_other_error_always()
         assert_eq!(o.status.code(), Some(3), "{policy:?}: {}", text(&o));
         assert!(!installed("pak21_dir.vpk"));
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_refused_init_leaves_nothing_and_two_versions_of_a_download_get_two_folders() {
+    let d = scratch("init-downloads");
+    let pak = |b: &[u8]| {
+        let p = d.join("tmp_dir.vpk");
+        vpk::write(&p, &[("sounds/a.vsnd_c".to_string(), b.to_vec())]).unwrap();
+        std::fs::read(&p).unwrap()
+    };
+    let (five, six) = (d.join("skin_1.0.5.zip"), d.join("skin_1.0.6.zip"));
+    std::fs::write(&five, zip(&[("pak10_dir.vpk", &pak(b"five"))])).unwrap();
+    std::fs::write(&six, zip(&[("pak10_dir.vpk", &pak(b"six"))])).unwrap();
+    let (a, b, both) = (five.to_string_lossy().into_owned(), six.to_string_lossy().into_owned(), d.join("both"));
+    let o = magician(&d, &["init", &a, &b, "--out", &both.to_string_lossy()]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("nothing written") && !both.exists(), "{}", text(&o));
+    for (z, folder) in [(&a, "skin-1-0-5"), (&b, "skin-1-0-6")] {
+        let o = magician(&d, &["init", z]);
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        assert!(d.join(folder).join("mod.toml").is_file() && d.join(folder).join("pak10_dir.vpk").is_file(), "{}", text(&o));
+    }
+    // a download goes to judge or init, and check says so
+    let o = magician(&d, &["check", &a]);
+    assert!(o.status.code() == Some(2) && text(&o).contains("magician judge") && text(&o).contains("magician init"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A zip of stored members, as any zip tool writes one.
+fn zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut body, mut dir) = (Vec::new(), Vec::new());
+    for (name, data) in members {
+        let at = body.len() as u32;
+        let mut h = vec![20, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        h.extend(vpk::crc32(data).to_le_bytes());
+        h.extend((data.len() as u32).to_le_bytes());
+        h.extend((data.len() as u32).to_le_bytes());
+        h.extend((name.len() as u16).to_le_bytes());
+        h.extend([0, 0]);
+        body.extend([b"PK\x03\x04".as_slice(), &h, name.as_bytes(), data].concat());
+        dir.extend([b"PK\x01\x02\x14\0".as_slice(), &h, &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat());
+    }
+    let (at, len, n) = (body.len() as u32, dir.len() as u32, members.len() as u16);
+    [body, dir, b"PK\x05\x06\0\0\0\0".to_vec(), n.to_le_bytes().to_vec(), n.to_le_bytes().to_vec(), len.to_le_bytes().to_vec(), at.to_le_bytes().to_vec(), vec![0, 0]].concat()
+}
+
+#[test]
+fn judge_answers_a_folder_of_strangers_mods_one_by_one() {
+    let d = scratch("judge");
+    let game = fake_install(&d, "6864", b"valve clip");
+    vpk::write(game.join("citadel").join("pak01_dir.vpk"), &[(CLIP.to_string(), b"valve clip".to_vec()), (EVTS.to_string(), events(3.0)), ("materials/x/a.vmat_c".to_string(), resource::synth(&[]))]).unwrap();
+    let pak = |files: &[(&str, Vec<u8>)]| {
+        let p = d.join("tmp_dir.vpk");
+        vpk::write(&p, &files.iter().map(|(n, b)| (n.to_string(), b.clone())).collect::<Vec<_>>()).unwrap();
+        std::fs::read(&p).unwrap()
+    };
+    let cup = d.join("entries");
+    std::fs::create_dir_all(cup.join("quiet")).unwrap();
+    let looks = pak(&[("materials/x/a.vmat_c", resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"mine\" }").unwrap()))]))]);
+    let quiet = pak(&[(EVTS, events(-4.0))]);
+    std::fs::write(cup.join("looks.zip"), zip(&[("readme.txt", b"hello"), ("pak10_dir.vpk", &looks)])).unwrap();
+    // the finding its author accepts for themselves is still the organiser's to judge
+    std::fs::write(cup.join("quiet").join("pak20_dir.vpk"), &quiet).unwrap();
+    std::fs::write(cup.join("quiet").join("mod.toml"), "[mod]\nslug = \"quiet\"\n[rights]\nstate = \"cleared\"\n").unwrap();
+    std::fs::write(cup.join("quiet").join("magician.allow"), format!("M063\t{EVTS}\t*\tthe quiet is the joke\n")).unwrap();
+    // two variants under one name: whichever a player installs, the quiet one is among them
+    std::fs::write(cup.join("two.zip"), zip(&[("a/pak10_dir.vpk", &pak(&[(EVTS, events(3.5))])), ("b/pak10_dir.vpk", &quiet)])).unwrap();
+    // a file no rule reads, a download that stopped, and the first one again under another name
+    std::fs::write(cup.join("config_dir.vpk"), pak(&[("cfg/autoexec.cfg", b"bind x".to_vec())])).unwrap();
+    std::fs::write(cup.join("cut.zip"), &zip(&[("pak10_dir.vpk", &looks)])[..60]).unwrap();
+    std::fs::write(cup.join("=looks_again.zip"), zip(&[("pak44_dir.vpk", &looks)])).unwrap();
+    std::fs::write(cup.join("notes.txt"), "not a mod").unwrap();
+    let (g, c) = (game.to_string_lossy().into_owned(), cup.to_string_lossy().into_owned());
+    let sheet = d.join("sheet.csv");
+    let run = |more: &[&str]| {
+        let o = magician(&d, &[&["judge", &c, "--game", &g], more].concat());
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), text(&o))
+    };
+
+    let (code, out, all) = run(&["--csv", &sheet.to_string_lossy()]);
+    assert_eq!(code, Some(1), "{all}");
+    for says in ["ALLOWED  looks.zip  the same paks as =looks_again.zip", "ALLOWED  =looks_again.zip", "NOT ALLOWED  quiet", "NOT ALLOWED  two.zip", "UNDECIDED  config_dir.vpk", "UNDECIDED  cut.zip", "2 allowed, 2 not allowed, 2 undecided", "passed over, no pak or archive: notes.txt"] {
+        assert!(out.contains(says), "{says}: {all}");
+    }
+    assert!(out.contains("volume -4 dB, Valve's 3 [M063; db_quieter 7, limit 0.05; fair_play.sound_volume_slack_db, the default]"), "{all}");
+    assert!(out.contains("with 2/pak10_dir.vpk on top"), "{all}");
+    let csv = std::fs::read_to_string(&sheet).unwrap();
+    assert!(csv.lines().count() == 7 && csv.contains("\"'=looks_again.zip\",\"allowed\""), "a file name is never a formula: {csv}");
+
+    // the organiser's own rules, each named with its line; and a kind of file they take as it comes
+    let rules = d.join("cup.toml");
+    std::fs::write(&rules, "[accept]\nfiles = [\"materials\", \"sounds\", \"config\"]\nunchecked = [\"config\"]\nnot_paths = [\"materials/x/\"]\n").unwrap();
+    let r = rules.to_string_lossy().into_owned();
+    let (code, out, all) = run(&["--policy", &r, "--json"]);
+    assert_eq!((code, out.lines().count()), (Some(1), 1), "{all}");
+    assert!(out.starts_with("{\"schema\":\"magician.judge/1\",\"build\":\"6864\"") && out.contains("\"counts\":{\"allowed\":1,\"not_allowed\":4,\"undecided\":1}"), "{all}");
+    assert!(out.contains("\"policy_key\":\"accept.not_paths\",\"set_by\":\"cup.toml line 4\"") && out.contains("taken without a check: a config file (cfg/autoexec.cfg)"), "{all}");
+    // an allowance the organiser wrote counts, and a policy that says so leaves fair play alone
+    let allow = d.join("cup.allow");
+    std::fs::write(&allow, format!("M063\t{EVTS}\t*\tthe joke is fine here\n")).unwrap();
+    std::fs::write(&rules, "[fair_play]\nenforce = false\n").unwrap();
+    let one = |more: &[&str]| {
+        let q = cup.join("quiet").to_string_lossy().into_owned();
+        magician(&d, &[&["judge", &q, "--game", &g], more].concat()).status.code()
+    };
+    assert_eq!((one(&[]), one(&["--policy", &r])), (Some(1), Some(0)));
+    assert_eq!(one(&["--allow", &allow.to_string_lossy()]), Some(1), "M063 is never allowable by default");
+    std::fs::write(&rules, "[compliance]\nnever_allowable = []\n").unwrap();
+    assert_eq!(one(&["--allow", &allow.to_string_lossy(), "--policy", &r]), Some(0));
+    assert_eq!(magician(&d, &["judge", "--game", &g]).status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&d);
 }
 

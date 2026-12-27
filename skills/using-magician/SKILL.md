@@ -116,6 +116,13 @@ magician uninstall --mod <owner>         # rolls back only what the ledger says 
 ```
 Reuse the owner `install --status` already shows for that mod (`maid_lash`, which can differ from the slug `maid-lash`); a new mod defaults to its pak's folder name. When someone wants to look at a mod in game, install it and tell them it is in; launch only if they asked you to: [references/loops.md](references/loops.md#install-a-pak-for-someone-to-look-at).
 
+**Judge other people's mods** (an event's entries, a download somebody sent):
+```
+magician policy --template > rules.toml                          # the organiser's rules, explained and commented out
+magician judge <folder of downloads> --policy rules.toml --json  # magician.judge/1: allowed, not_allowed or undecided, each reason with its rule, file, number and limit
+```
+Exit 1: something isn't allowed. Exit 4: something is undecided, and a person has to look at it: say what and why, never call it allowed. The rules are the organiser's: don't move a limit, name a kind in `unchecked` or write an allowance to let an entry through unless they ask for that. [../../docs/reference/judging.md](../../docs/reference/judging.md#judging-other-peoples-mods).
+
 **Start a mod:** `magician new <hero> [--slug NAME] [--dir DIR] [--author NAME]` writes a mod folder from the installed game's own data: a `mod.toml` with the hero's real model and skeleton, the addon folders with the ignore files that keep Valve-derived files out of git, a package folder, two starter scenarios. It copies no Valve file and never writes into a folder that exists. `magician init` writes only the `mod.toml`, for a pak or an addon that already exists; given a download or paks from elsewhere it copies the paks into the mod's folder first, each proven the same bytes. A mod made without Magician: [moving-to-magician](../moving-to-magician/SKILL.md).
 
 **Staying current** (Magician only goes online when you run `update` or `doctor --updates`; nothing else checks):
