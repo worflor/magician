@@ -41,6 +41,10 @@ class Shots(unittest.TestCase):
         self.assertTrue(R.demo_ended("11/24 05:46:19 [Demo] Error - Not currently playing back a demo.\n"))
         self.assertFalse(R.demo_ended("11/24 07:25:33 [HostStateManager] Host activate: Playing Demo (replays/x.dem)\n"
                                       "[Demo] CDemoPlayer::SetIgnorePacketsForResourceLoading(false)\n"))
+        # a take loaded over another (or over itself) ends that one: only what follows the last load counts
+        ended, up = "[Demo] Demo playback finished ( 9.0 seconds, 90 render frames, 10.00 fps).\n", "[HostStateManager] Host activate: Playing Demo (replays/x.dem)\n"
+        self.assertFalse(R.demo_ended(up + ended + up))
+        self.assertTrue(R.demo_ended(up + ended + up + ended))
 
 
 class Frames(unittest.TestCase):

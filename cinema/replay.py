@@ -101,7 +101,9 @@ def take_start(modified, total_ticks, beats):
 
 
 def demo_ended(log_text):
-    return any(s in log_text for s in DEMO_ENDED)
+    """Whether the take that plays now has ended. Loading a take ends the one before it, so what the log says before the
+    last take came up is not about this one."""
+    return any(s in log_text.rpartition(DEMO_UP)[2] for s in DEMO_ENDED)
 
 
 def camera(k, tr, t0, tick, default_actor):
