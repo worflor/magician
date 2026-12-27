@@ -51,11 +51,24 @@ pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);line-
 
 /* the city */
 .hero{position:relative;min-height:min(100svh,62rem);display:flex;align-items:flex-end;overflow:clip;isolation:isolate}
-.hero canvas,.hero .still{position:absolute;inset:0;width:100%;height:100%;z-index:-2;object-fit:cover;touch-action:pan-y}
+.hero canvas,.hero .still{position:absolute;inset:0;width:100%;height:100%;z-index:-2;object-fit:cover}
+.hero canvas{cursor:crosshair;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+.hero canvas:focus-visible{outline-offset:-4px;border-radius:0}
+.hit{position:absolute;left:0;top:0;z-index:1;display:flex;align-items:center;gap:.15rem;font:500 .8rem/1.2 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;background:rgb(0 0 0/.78);border-radius:6px;padding-left:.7rem}
+.hit b{font-weight:600;margin-right:.5em}.hit i{font-style:normal;color:var(--dim);margin-right:.5em}
+.hit button,#up{font:600 .88rem/1.2 Inter,system-ui,sans-serif;color:var(--game);background:none;border:0;padding:.8rem .75rem;min-height:2.75rem;cursor:pointer}
+.hit button:hover,#up:hover{color:var(--ink)}
+#up{position:absolute;z-index:3;top:max(.6rem,env(safe-area-inset-top));right:max(.6rem,(100% - var(--page))/2);background:rgb(0 0 0/.6);border-radius:6px;padding-inline:1rem}
+.aim{position:absolute;left:0;top:0;z-index:1;pointer-events:none;width:0;height:0}
+.aim::before{content:"";position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;box-shadow:0 0 0 1.5px var(--game),inset 0 0 0 1.5px rgb(0 0 0/.6)}
+.aim::after{content:"";position:absolute;width:4px;height:4px;margin:-2px;border-radius:50%;background:var(--ink)}
+.hit[hidden],#up[hidden],.aim[hidden]{display:none}
 .hero::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.78) 24%,transparent 62%),linear-gradient(to right,rgb(10 10 10/.62),transparent 58%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}
 @media(max-width:44rem){.hero::after{background:linear-gradient(to top,var(--bg) 0,rgb(10 10 10/.86) 38%,rgb(10 10 10/.62) 56%,transparent 76%),linear-gradient(to bottom,rgb(10 10 10/.6),transparent 16%)}}
+.hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;transition:opacity .8s;background:radial-gradient(75rem 44rem at 0 82%,rgb(10 10 10/.8),rgb(10 10 10/.55) 45%,transparent 75%)}
+@media(min-width:44rem){.hero.in::before{opacity:1}}
 .hero .w{padding-block:7rem clamp(1.6rem,5vh,3.2rem);pointer-events:none}
-.hero .w>*{pointer-events:auto}
+.hero .w>*{pointer-events:auto;width:fit-content}
 h1{font-size:clamp(3.4rem,1.6rem + 9.4vw,8.6rem);font-weight:680;letter-spacing:-.055em;line-height:.9;margin:0 0 .22em -.045em;text-shadow:calc(var(--apart,.014)*-1em) 0 rgb(0 255 255/.62),calc(var(--apart,.014)*1em) 0 rgb(255 0 0/.62)}
 .lede{font-size:clamp(1.1rem,1rem + .55vw,1.38rem);line-height:1.45;color:var(--ink);max-width:31em;margin-bottom:1.2em}
 .get{display:flex;flex-wrap:wrap;gap:.65rem 1.5rem;align-items:center;margin:0 0 1.5rem}
@@ -189,13 +202,16 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
 
 <main>
 <header class="hero" id="top">
-  <canvas id="city" class="needs" role="img" aria-label="Deadlock's city seen from above, drawn in points where rays landed"></canvas>
+  <canvas id="city" class="needs" role="application" aria-label="Deadlock's city seen from above, drawn in points where rays landed. Arrow keys aim, Enter fires a ray into it, Escape comes back up."></canvas>
   <picture class="nojs"><source type="image/avif" srcset="img/city.avif"><img class="still" src="img/city.jpg" alt="Deadlock's city seen from above, drawn in points where rays landed" width="1600" height="900" loading="lazy"></picture>
+  <div class="aim" id="aim" hidden></div>
+  <div class="hit" id="hit" hidden><span role="status"></span><button type="button">Go there</button></div>
+  <button type="button" id="up" hidden>Back up</button>
   <div class="w">
     <h1>Magician</h1>
     <p class="lede">Magician builds Deadlock mods, checks them against the game you have installed, and tells you what broke when Valve ships an update. You can run it yourself, or leave it to a script or a coding agent.</p>
     <p class="get"><a class="btn" id="get" href="https://github.com/worflor/magician/releases/latest">Download Magician</a> <a href="https://github.com/worflor/magician">Source on GitHub</a> <span class="note" id="fresh">Free and MIT licensed, for Windows and Linux</span></p>
-    <p class="note">The city behind this is Deadlock's own. Magician asked the game's server to drop 294,912 rays on it and kept where each one landed. That took 40 seconds and no window ever opened.</p>
+    <p class="note">The city behind this is Deadlock's own. Magician asked the game's server to drop 294,912 rays on it and kept where each one landed. That took 40 seconds and no window ever opened. <span id="yours" style="visibility:hidden">Click anywhere in it to fire one more.</span></p>
   </div>
 </header>
 
@@ -220,10 +236,10 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
     <div>
       <h2>It shoots the hero to see what gets hit</h2>
       <p>Deadlock comes with a server that runs a whole match without drawing any of it. Magician starts it on your own PC, plays the hero with the mod and again without, and compares the two tick by tick: casts, cooldowns, reloads, poses.</p>
-      <p>For hitboxes it surrounds the hero and fires 7,552 rays from six sides, then asks the game what each one struck. Every tile here is a ray that hit Lash.</p>
-      <p class="needs">I broke two copies of him on purpose. Pick one, press play, and drag to walk round him.</p>
+      <p>For hitboxes it surrounds the hero and fires 115,200 rays from eighteen directions, then asks the game what each one struck. Every tile here is a ray that hit Lash.</p>
+      <p class="needs">I broke two copies of him on purpose. Pick one, press play, and drag to walk round him. Click him to fire one of your own.</p>
       <div class="said" id="said" aria-live="polite"><p>The copy with the oversized head, in the words of <code>magician headless check</code>:</p><pre>hitboxes MOVED at 17 of 17 moments, with the mod's own animations left out:
-rest +0: 60 hit where the game's hero isn't, 65 hit another box, 111 hit nearer or further, furthest by 10.6 units of 2161 rays</pre></div>
+rest +0: 169 hit where the game's hero isn't, 209 hit another box, 346 hit nearer or further, furthest by 10.6 units of 6662 rays</pre></div>
     </div>
     <figure>
       <div class="bar needs" id="which" style="margin-bottom:.8rem" role="group" aria-label="Which Lash to compare with Valve's">
@@ -402,10 +418,10 @@ rest +0: 60 hit where the game's hero isn't, 65 hit another box, 111 hit nearer 
   <p>Magician films mods in the real game, and a camera path that ends inside a wall costs you the take. So it works out each shot first, from the map, the heroes and the recorded match, with the game closed.</p>
   <p>I filmed this one in November, before Magician could do that. Later I gave it the old recording and the camera path, and it said a brick wall would fill the picture from 4.1 to 4.5 seconds.<span class="needs"> Drag along to there.</span></p>
   <figure class="wide">
-    <div class="wipe sheet" id="sheet">
+    <div class="wipe sheet" id="sheet" style="--x:45.5%">
       <picture><source type="image/avif" media="(min-width:48rem)" srcset="img/camera-forecast-l.avif"><source type="image/avif" srcset="img/camera-forecast.avif"><img src="img/camera-forecast.jpg" alt="The shot as Magician worked it out: grey city, Lash in yellow" width="2560" height="1440" loading="lazy"></picture>
       <picture><source type="image/avif" media="(min-width:48rem)" srcset="img/camera-film-l.avif"><source type="image/avif" srcset="img/camera-film.avif"><img src="img/camera-film.jpg" alt="The same moment as the game filmed it: Lash swinging on his grapple past lit windows" width="2560" height="1440" loading="lazy"></picture>
-      <input type="range" min="0" max="100" value="50" step="any" aria-label="Show more of the worked-out picture or more of the film">
+      <input type="range" min="0" max="100" value="45.5" step="any" aria-label="Show more of the worked-out picture or more of the film">
       <b>Worked out</b><b>Filmed</b>
     </div>
     <div class="run needs"><button type="button" class="play" id="camplay" aria-pressed="false" aria-label="Play the shot"><svg class="off" viewBox="0 0 16 16"><path d="M3 1l11 7-11 7z"/></svg><svg class="on" viewBox="0 0 16 16"><path d="M2 1h4v14H2zM10 1h4v14h-4z"/></svg></button><input type="range" id="shot" min="0" max="159" value="50" aria-label="Moment in the shot" style="--track:linear-gradient(to right,rgb(245 245 245/.2) 70%,#a33 70% 82%,#ff5151 82% 91%,#a33 91%)"></div>
@@ -547,138 +563,480 @@ const onscreen = (el, frame) => {
   return wake;
 };
 
-// ---- the city: data/city.avif is a height a pixel, one for each ray dropped on the map
+// ---- the city: data/city.avif is a height a pixel, one for each ray dropped on the map. It is a thing you can touch:
+// buildings lean from a hand that passes, a click casts a ray into the real heights, and what it strikes sends a wave
+// down the streets. The wave is worked out on the same grid, and hardly crosses a step in height: the map shapes it.
 
 const city = async () => {
   const cv = $('#city'), gl = cv.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'low-power', failIfMajorPerformanceCaveat: true });
   if (!gl) throw Error('no webgl2 on a graphics card');
   const COLS = 512, ROWS = 576;
-  const blob = await (await fetch('data/city.avif?v=1')).blob();
-  const pic = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-  const small = Math.min(innerWidth, innerHeight) < 700, fine = small ? 2 : 1;
-  let S = 0, C, R, count;
+  const heights = async type => createImageBitmap(await (await fetch(`data/city.${type}?v=1`)).blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const pic = await heights('avif').catch(() => heights('png'));  // the same map for a browser that can't read an avif
+  const small = Math.min(innerWidth, innerHeight) < 700, top = $('#top');
 
-  const common = `uniform sampler2D T;uniform mat4 M;uniform float scan;uniform vec3 spot;uniform int S;
+  // T: the heights. W: the wave (how high, how fast, how bright). B: how far each spot is pushed over, and how fast.
+  const common = `uniform sampler2D T,W,B;uniform mat4 M;uniform float scan,low;uniform vec3 spot;uniform int S,g;
     const vec2 MID=vec2(250.,292.);
     float up(ivec2 c){return texelFetch(T,c,0).r;}
     vec3 at(ivec2 c,float v){return vec3(float(c.x)-256.,288.-float(c.y),(v*2500.-400.)/40.);}
+    vec3 moved(ivec2 c,vec3 w,vec4 s){vec2 b=texelFetch(B,c/g,0).xy;float k=clamp((w.z-1.)/26.,0.,1.7);w.xy+=vec2(b.x,-b.y)*k;w.z+=s.x-dot(b,b)*k*.035;return w;}
     float edge(vec2 c){vec2 d=abs(c-MID)/vec2(246.,296.);return 1.-smoothstep(.62,1.,pow(pow(d.x,3.)+pow(d.y,3.),1./3.));}
+    float haze(float w){return mix(1.,exp(-w*.0075),low);}
     float lit(vec2 c){return spot.z*exp(-dot(c-spot.xy,c-spot.xy)/420.);}`;
-  const land = program(gl, common + `out vec3 w;out vec2 c;out float e;
-    void main(){ivec2 i=ivec2(gl_VertexID%(512/S),gl_VertexID/(512/S))*S;w=at(i,up(i));c=vec2(i);e=up(i)<.02?0.:edge(c);gl_Position=M*vec4(w,1.);}`,
-  common + `in vec3 w;in vec2 c;in float e;out vec4 o;
-    void main(){if(c.y>scan||e<.004)discard;vec3 n=normalize(cross(dFdx(w),dFdy(w)));
+  const land = program(gl, common + `out vec3 w;out vec2 c;out float e;out vec3 s;
+    void main(){ivec2 i=ivec2(gl_VertexID%(512/S),gl_VertexID/(512/S))*S;vec4 q=texelFetch(W,i/g,0);w=moved(i,at(i,up(i)),q);c=vec2(i);e=up(i)<.02?0.:edge(c);gl_Position=M*vec4(w,1.);s=vec3(q.x,q.z,haze(gl_Position.w));}`,
+  common + `uniform float fine;in vec3 w;in vec2 c;in float e;in vec3 s;out vec4 o;
+    void main(){if(c.y>scan||e<.004||low>0.&&fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))))>=mix(1.,smoothstep(3.,15.,1./gl_FragCoord.w),low))discard;  // what comes too close is let through
+      vec3 n=normalize(cross(dFdx(w),dFdy(w)));
       float wall=1.-abs(n.z),sun=max(0.,dot(n,normalize(vec3(-.55,.35,.5)))),h=clamp(w.z/52.,0.,1.);
       float fl=wall*smoothstep(.16,.0,abs(fract(w.z/3.2)-.5)-.12)*.5;
       float b=.034+.095*sun+.065*h+fl*(.12+.24*h);
-      float s=lit(c),new=exp(-(scan-c.y)*.09);
-      o=vec4((vec3(.5,.86,1.)*b*(1.+3.2*s)+vec3(0.,.55,.6)*new*.35+vec3(0.,.15,.17)*s)*e+vec3(.039),1.);}`);
-  const dots = program(gl, common + `uniform float px;out float a;out float h;out float s;
-    void main(){ivec2 i=ivec2(gl_VertexID%(512/S),gl_VertexID/(512/S))*S;float v=up(i);vec3 w=at(i,v);vec2 c=vec2(i);a=edge(c);h=s=0.;
-      if(v<.02||a<.01||c.y>scan){gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;return;}  // out of the picture
-      gl_Position=M*vec4(w+vec3(0.,0.,.25),1.);h=clamp(w.z/50.,0.,1.);s=lit(c)+exp(-(scan-c.y)*.12)*.8;
-      gl_PointSize=max(1.,px*float(S)*(1.+.7*s)/gl_Position.w);}`,
-  `in float a;in float h;in float s;out vec4 o;
-    void main(){o=vec4(mix(vec3(.42,.72,.80),vec3(1.),h*.8+.3*min(s,1.)),a*min(1.,.15+.42*h+.75*s));}`);
+      // close to, a wall is points too, as far apart as the rays are
+      vec2 p=vec2(abs(n.x)>abs(n.y)?w.y:w.x,w.z),q=abs(fract(p+.5)-.5),a=fwidth(p);float z=max(a.x,a.y),rad=min(.09,z*fine),dot=(1.-smoothstep(rad-z*.6,rad+z*.8,length(q)))*smoothstep(1.1,.2,z)+.06*smoothstep(.2,1.1,z);
+      b=mix(b,(b-fl*(.12+.24*h))*.42+wall*dot*(.80+.8*h),low);
+      float l=lit(c),new=exp(-(scan-c.y)*.09);
+      float hi=smoothstep(.06,1.1,s.x),lo=smoothstep(-.06,-1.1,s.x);vec3 wave=vec3(.02,.80,.88)*(hi+.3*min(s.y,1.6))+vec3(.62,.06,.08)*lo;
+      o=vec4(((vec3(.5,.86,1.)*b*(1.+2.3*l+1.2*min(s.y,1.5))+vec3(0.,.55,.6)*new*.35+vec3(0.,.15,.17)*l+wave*(.24+.2*(1.-wall))*mix(1.,.3+dot*2.,low))*e)*s.z+vec3(.039),1.);}`);
+  const dots = program(gl, common + `uniform float px,most;out vec4 a;
+    void main(){ivec2 i=ivec2(gl_VertexID%(512/S),gl_VertexID/(512/S))*S;float v=up(i);vec2 c=vec2(i);float e=edge(c);a=vec4(0.);
+      if(v<.02||e<.01||c.y>scan){gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;return;}  // out of the picture
+      vec4 q=texelFetch(W,i/g,0);vec3 w=moved(i,at(i,v),q);
+      gl_Position=M*vec4(w+vec3(0.,0.,.25),1.);float h=clamp(w.z/50.,0.,1.),s=lit(c)+exp(-(scan-c.y)*.12)*.8+min(q.z,1.4)*.9+(S>1?.45:.85)*(smoothstep(.06,1.,q.x)+.65*smoothstep(-.06,-1.,q.x)),cold=smoothstep(-.05,-.8,q.x);
+      gl_PointSize=clamp(px*float(S)*(1.+.7*min(s,1.6))/gl_Position.w,1.,most);
+      a=vec4(mix(mix(vec3(.42,.72,.80),vec3(1.),h*.8+.3*min(s,1.)),vec3(1.,.34,.34),cold*.85),e*min(1.,.15+.42*h+.75*s)*haze(gl_Position.w)*(1.+.7*low));}`,
+  `in vec4 a;out vec4 o;void main(){o=a;}`);
   const rain = program(gl, common + `uniform int from;out float a;
     void main(){int k=gl_VertexID/2;ivec2 i;float b;
       if(from<0){ivec2 d=ivec2(k%13,k/13)*2-12;i=ivec2(spot.xy)+d;float q=length(vec2(d));b=q>12.5?0.:spot.z*(1.-q/14.)*.8;}
       else{i=ivec2((k%256)*2,from-k/256);b=.42;}
       i=clamp(i,ivec2(0),ivec2(511,575));if(S>1)i=i/S*S;
-      float v=up(i);vec3 w=at(i,v);bool top=(gl_VertexID&1)==0;if(top)w.z=52.5;
-      a=v<.02?0.:b*edge(vec2(i))*(top?.12:1.);gl_Position=M*vec4(w,1.);}`,
+      float v=up(i);vec3 w=moved(i,at(i,v),texelFetch(W,i/g,0));bool top=(gl_VertexID&1)==0;if(top)w.z=52.5;
+      a=v<.02?0.:b*edge(vec2(i))*(top?.12:1.);gl_Position=M*vec4(w,1.);a*=haze(gl_Position.w);}`,
   `in float a;out vec4 o;void main(){o=vec4(vec3(.1,.95,1.)*a,1.);}`);
+  const beam = program(gl, `uniform mat4 M;uniform vec3 from,to;uniform vec4 t;out vec2 f;
+    void main(){f=vec2(gl_VertexID>>1,(gl_VertexID&1)*2-1);vec4 a=M*vec4(mix(from,to,t.x),1.),b=M*vec4(mix(from,to,t.y),1.),p=f.x<.5?a:b;
+      vec2 d=normalize((b.xy/b.w-a.xy/a.w)*vec2(t.w,1.)+1e-6);p.xy+=vec2(-d.y/t.w,d.x)*f.y*t.z*p.w;gl_Position=p;}`,
+  `uniform float hot;in vec2 f;out vec4 o;void main(){float c=1.-abs(f.y);o=vec4((vec3(.1,.95,1.)*c+vec3(1.)*c*c*c)*f.x*f.x*hot,1.);}`);
 
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
+  const texture = (unit, w, h, kind, data) => {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    if (data) gl.texImage2D(gl.TEXTURE_2D, 0, kind, gl.RGBA, gl.UNSIGNED_BYTE, data); else gl.texStorage2D(gl.TEXTURE_2D, 1, kind, w, h);
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+    return t;
+  };
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, pic);
-  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST);
+  const map = texture(0, 0, 0, gl.RGBA8, pic);
+  const none = texture(3, 1, 1, gl.RGBA8);  // still water, for a card that can't work a wave out
+
+  // the same heights for the rays cast here, read back from the card so that both see the same city
+  const H = new Float32Array(COLS * ROWS), HOLE = -99;
+  {
+    const fb = gl.createFramebuffer(), b = new Uint8Array(COLS * ROWS * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, map, 0);
+    gl.readPixels(0, 0, COLS, ROWS, gl.RGBA, gl.UNSIGNED_BYTE, b);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb);
+    for (let i = 0; i < H.length; i++) H[i] = b[i * 4] < 6 ? HOLE : (b[i * 4] / 255 * 2500 - 400) / 40;
+  }
+  const tall = (c, r) => c < 0 || r < 0 || c >= COLS || r >= ROWS ? HOLE : H[(r | 0) * COLS + (c | 0)];
+  const height = (x, y) => {  // of the drawn surface, between the rays
+    const c = x + 256, r = 288 - y, a = Math.floor(c), b = Math.floor(r), u = c - a, v = r - b;
+    const q = tall(a, b), s = tall(a + 1, b), m = tall(a, b + 1), n = tall(a + 1, b + 1);
+    return q === HOLE || s === HOLE || m === HOLE || n === HOLE ? HOLE : (q * (1 - u) + s * u) * (1 - v) + (m * (1 - u) + n * u) * v;
+  };
+  // walk a ray from `p` along `d` until it is under the surface
+  const cast = (p, d) => {
+    const l = Math.hypot(...d), v = d.map(x => x / l);
+    let s = p[2] > 53 ? v[2] < 0 ? (53 - p[2]) / v[2] : 1e9 : 0, was = s;
+    for (let i = 0; i < 4000 && s < 1600; i++, was = s, s += .3) {
+      const h = height(p[0] + v[0] * s, p[1] + v[1] * s), z = p[2] + v[2] * s;
+      if (h === HOLE ? z < -10 : z <= h) {
+        if (h === HOLE) return null;
+        for (let k = 0; k < 7; k++) { const m = (was + s) / 2; if (p[2] + v[2] * m <= height(p[0] + v[0] * m, p[1] + v[1] * m)) s = m; else was = m; }
+        const at = v.map((x, i) => p[i] + x * s), c = at[0] + 256, r = 288 - at[1], near = [];
+        for (let y = -1; y <= 2; y++) for (let x = -1; x <= 2; x++) near.push(tall(c + x, r + y));
+        let ground = 99;
+        for (let y = -10; y <= 10; y += 2) for (let x = -10; x <= 10; x += 2) { const q = tall(c + x, r + y); if (q !== HOLE) ground = Math.min(ground, q); }
+        const lip = Math.max(...near), foot = Math.min(...near.filter(x => x !== HOLE));
+        return { at, cell: [c, r], s, what: lip - foot > 3.5 && at[2] < lip - 1.2 && at[2] > foot + .8 ? 'wall' : at[2] - ground > 5 ? 'roof' : 'street' };
+      }
+    }
+    return null;
+  };
+
+  // ---- the wave, and the lean: two textures written by the card from the two before them
+
+  const N = 24, STEP = program(gl, `void main(){gl_Position=vec4(vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.,0.,1.);}`, `uniform sampler2D T,W,B;uniform int g,n;uniform vec4 P[${N}],Q[${N}];
+    layout(location=0) out vec4 o;layout(location=1) out vec4 l;
+    float up(ivec2 c){return texelFetch(T,c*g,0).r;}
+    void main(){ivec2 i=ivec2(gl_FragCoord.xy),e=ivec2(512,576)/g-1;vec4 w=texelFetch(W,i,0),b=texelFetch(B,i,0);float h=up(i),run=0.;vec2 lean=vec2(0.),slope=vec2(0.);
+      for(int k=0;k<4;k++){ivec2 d=k==0?ivec2(1,0):k==1?ivec2(-1,0):k==2?ivec2(0,1):ivec2(0,-1),j=clamp(i+d,ivec2(0),e);float q=texelFetch(W,j,0).x-w.x,t=up(j);
+        // as much gets across to the next spot as the step between the two allows: streets carry it, walls turn it back
+        float open=t<.02||h<.02?0.:max(.03,exp(-max(0.,abs(t-h)*62.5-1.)*.8));
+        run+=open*q;slope+=vec2(d)*q*open;lean+=texelFetch(B,j,0).xy-b.xy;}
+      vec2 c=vec2(i*g),d=abs(c-vec2(250.,292.))/vec2(246.,296.);float sea=smoothstep(.98,.72,max(d.x,d.y));
+      w.y=(w.y+.38*run-.00006*w.x)*mix(.93,.9976,sea);
+      b.zw=(b.zw-b.xy*.0032+lean*.055-slope*.010)*.984;
+      for(int k=0;k<n;k++){vec2 r=c-P[k].xy;float q=dot(r,r)/(P[k].z*P[k].z),f=exp(-q);
+        w.y+=f*P[k].w;w.z=max(w.z,f*Q[k].w);b.zw+=f*Q[k].xy+r/(1.+length(r))*f*Q[k].z;}
+      w.x=clamp(w.x+w.y,-7.,9.);b.xy+=b.zw;float far=length(b.xy);if(far>11.)b.xy*=11./far;
+      w.z=min(2.,w.z*.9885);
+      o=vec4(w.xyz,1.);l=b;}`);
+  let sim = null;
+  const pond = g => {  // a spot of water to each of the map's, or to each four
+    if (sim) for (const s of sim.side) { gl.deleteFramebuffer(s.fb); s.t.forEach(t => gl.deleteTexture(t)); }
+    sim = null;
+    if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return;
+    const w = COLS / g, h = ROWS / g, side = [0, 1].map(() => {
+      const t = [texture(3, w, h, gl.RGBA16F), texture(3, w, h, gl.RGBA16F)], fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      t.forEach((x, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, x, 0));
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      return { t, fb, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
+    });
+    if (side.every(s => s.ok)) { sim = { g, w, h, side, now: 0, owed: 0 }; for (const s of side) { gl.bindFramebuffer(gl.FRAMEBUFFER, s.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); } }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  };
+  const bind = () => { const t = sim ? sim.side[sim.now].t : [none, none]; t.forEach((x, i) => { gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, x); }); };
+  let pokes = [], stir = -99;  // what hands did since the last step: [cell x, cell y, reach, push, lean x, lean y, burst, light]
+  const poke = (...p) => { pokes.push(p); };
+  const flow = dt => {
+    if (!sim) { pokes = []; return; }
+    const rate = 180 / sim.g; sim.owed = Math.min(sim.owed + dt * rate, 7);
+    const n = Math.floor(sim.owed); if (!n) return;
+    sim.owed -= n;
+    gl.useProgram(STEP.p); gl.viewport(0, 0, sim.w, sim.h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
+    gl.uniform1i(STEP.u.T, 0); gl.uniform1i(STEP.u.W, 1); gl.uniform1i(STEP.u.B, 2); gl.uniform1i(STEP.u.g, sim.g);
+    const some = pokes.splice(0, N);
+    if (some.length) { gl.uniform4fv(STEP.u['P[0]'], some.flatMap(p => p.slice(0, 4))); gl.uniform4fv(STEP.u['Q[0]'], some.flatMap(p => p.slice(4))); }
+    for (let i = 0; i < n; i++) {
+      gl.uniform1i(STEP.u.n, i ? 0 : some.length);
+      bind(); sim.now ^= 1;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, sim.side[sim.now].fb); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.DEPTH_TEST);
+  };
+
   gl.bindVertexArray(gl.createVertexArray());
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+  let S = 0, C, R, count;
   const grain = s => {  // every ray, or every second or fourth one along
     S = s; C = COLS / S; R = ROWS / S;
     const ix = new Uint32Array(count = (C - 1) * (R - 1) * 6);
     for (let r = 0, n = 0; r < R - 1; r++) for (let c = 0; c < C - 1; c++) { const a = r * C + c; ix.set([a, a + C, a + 1, a + 1, a + C, a + C + 1], n); n += 6; }
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.STATIC_DRAW);
   };
-  grain(fine);
-  gl.clearColor(10 / 255, 10 / 255, 10 / 255, 1);
+  grain(small ? 2 : 1); pond(small ? 2 : 1);
   gl.enable(gl.DEPTH_TEST);
 
-  let begun = 0, before = 0, slow = 0, tired = false, hand = null, near = [250, 300, 0], turn = 0, eye = null;
-  const h1 = $('h1');
-  const frame = (t, dt) => {
-    if (gl.isContextLost()) return false;
-    // a machine that can't keep up gets fewer rays, then a picture that only moves when it's touched
-    slow = before && t - before > .055 ? slow + (t - before) / .055 : Math.max(0, slow - 1); before = t;
-    if (slow > 12) { slow = 0; if (S < 4 && !tired) grain(S * 2); else tired = true; }
-    const calm = still.matches || tired;
-    begun ||= t;
-    const p = calm ? 1 : clamp((t - begun) / 3.4, 0, 1), scan = calm ? 999 : p * p * (3 - 2 * p) * 660;
-    if (p < 1) h1.style.setProperty('--apart', (.014 + .11 * (1 - p) ** 3).toFixed(4)); else h1.style.removeProperty('--apart');
-    const d = fit(cv, small ? 2 : 1.5), a = cv.width / cv.height;
-    turn += dt;
-    // stand south of the city and look north across it, a little to one side; further back the narrower the screen
-    const swing = calm ? .3 : .3 + Math.sin(turn * .05) * .22, back = a > 1 ? 470 : 690, lean = scrollY / cv.clientHeight;
-    const pitch = (a > 1 ? .66 : .82) + clamp(lean, 0, 1) * .5, at = [-8, a > 1 ? 8 : -6, 0];
-    eye = lens([at[0] + Math.sin(swing) * Math.cos(pitch) * back, at[1] - Math.cos(swing) * Math.cos(pitch) * back, Math.sin(pitch) * back], at, a > 1 ? .72 : .8, a, a > 1 ? .24 : 0, a > 1 ? .12 : .3);
-    // the light follows the pointer, or walks the streets by itself
-    const want = hand ? [...hand, 1] : calm ? [250, 300, 0] : [250 + Math.sin(turn * .31) * 150, 290 + Math.sin(turn * .23 + 1) * 190, p < 1 ? 0 : .8], ease = 1 - Math.exp(-dt * (hand ? 14 : 2));
-    near = near.map((x, i) => x + (want[i] - x) * (calm ? 1 : ease));
-    gl.viewport(0, 0, cv.width, cv.height);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const use = q => { gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.M, false, eye.m); gl.uniform1f(q.u.scan, scan); gl.uniform3f(q.u.spot, ...near); gl.uniform1i(q.u.S, S); };
-    gl.disable(gl.BLEND);
-    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
-    use(land); gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false);
-    use(dots); gl.uniform1f(dots.u.px, .62 * cv.height * eye.k / 2); gl.drawArrays(gl.POINTS, 0, C * R);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    use(rain); gl.uniform1i(rain.u.from, -1); gl.drawArrays(gl.LINES, 0, 338);
-    if (scan < ROWS) { gl.uniform1i(rain.u.from, Math.floor(scan)); gl.drawArrays(gl.LINES, 0, 256 * 2 * 7); }
-    gl.depthMask(true);
-    if (calm) before = 0;
-    return !calm;
+  // ---- where the eye is: over the city, or down in it
+
+  const h1 = $('h1'), card = $('#hit'), said = $('span', card), away = $('button', card), up = $('#up'), aim = $('#aim');
+  let begun = 0, before = 0, slow = 0, tired = false, sharp = small ? 2 : 1.5, frames = 0, cost = [];
+  let near = [250, 300, 0], turn = 0, eye = null, over = null, rest = 1, touched = performance.now(), played = false, nudge = 1.2;
+  let apart = 0, tug = 0, hits = [], keys = new Set(), cross = [0, 0], keyed = false;
+  let down = 0, low = 0, feet = null, view = null, stand = null, pace = 0, wide = true;  // down: where it's headed, low: how far it has got
+  const hands = new Map();
+  const mix = (a, b, t) => a + (b - a) * t, smooth = t => t * t * (3 - 2 * t), blend = (a, b, t) => a.map((x, i) => mix(x, b[i], t));
+  const calmly = () => still.matches || tired;
+
+  const ndc = (x, y) => { const b = cv.getBoundingClientRect(); return [(x - b.left) / b.width * 2 - 1, 1 - (y - b.top) / b.height * 2]; };
+  const along = ([x, y]) => eye.f.map((f, i) => f + eye.r[i] * (x - eye.sx) * eye.aspect / eye.k + eye.u[i] * (y - eye.sy) / eye.k);
+  const look = q => eye && cast(eye.eye, along(q));
+  const onto = p => { const m = eye.m, c = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15]; return c < .2 ? null : [(m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / c, (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / c]; };
+
+  // a ray from the eye into the city. What it says is where it landed in the game's own units.
+  const fire = (q, force = 1, quiet = false) => {
+    const h = look(q);
+    if (!h) return;
+    const reach = eye.r.map((r, i) => eye.eye[i] + (eye.f[i] + r * (q[0] * .5 + .12 - eye.sx) * eye.aspect / eye.k + eye.u[i] * (-1.15 - eye.sy) / eye.k) * mix(60, 1.5, low));
+    hits.push({ ...h, from: reach, age: calmly() ? .2 : 0, force, quiet, done: false });
+    if (hits.length > 6) hits.shift();
+    if (quiet) return;
+    const [x, y, z] = [h.at[0] * 40, h.at[1] * 40, h.at[2] * 40].map(v => (Math.round(v / 10) * 10).toLocaleString('en').replace('-', '−'));
+    said.innerHTML = `<b>${{ wall: 'A wall', roof: 'A roof', street: 'The street' }[h.what]}</b> <i>${x}</i> <i>${y}</i> <i>${z}</i>`;
+    said.setAttribute('aria-label', `${{ wall: 'A wall', roof: 'A roof', street: 'The street' }[h.what]}, at ${x}, ${y}, ${z}`);
+    h.top = h.at[2]; if (!low) for (let i = -12; i <= 12; i += 3) for (let j = -12; j <= 12; j += 3) { const v = tall(h.cell[0] + i, h.cell[1] + j); if (v !== HOLE) h.top = Math.max(h.top, v + 6); }  // clear of what it hit
+    card.hidden = false; card.at = h; card.till = performance.now() + 6000;
   };
-  const wake = onscreen(cv, frame);
-  still.addEventListener('change', wake);
-  const point = e => {
-    if (!eye) return;
-    const b = cv.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 2 - 1 - eye.sx, y = 1 - (e.clientY - b.top) / b.height * 2 - eye.sy;
-    const ray = eye.f.map((f, i) => f + eye.r[i] * x * eye.aspect / eye.k + eye.u[i] * y / eye.k), s = (6 - eye.eye[2]) / ray[2];
-    if (s > 0) hand = [clamp(eye.eye[0] + ray[0] * s + 256, 0, 511), clamp(288 - eye.eye[1] - ray[1] * s, 0, 575)];
+  const strike = h => {
+    h.done = true; stir = performance.now();
+    const f = h.force * mix(1, .4, low);
+    poke(h.cell[0], h.cell[1], 9, 0, 0, 0, .5 * f, 1.8);
+    // off a roof or a wall it falls into the streets round it, a little later the further they are
+    h.spill = [];
+    if (h.what !== 'street') for (let a = 0; a < 6.2; a += Math.PI / 3) for (let s = 2, z = tall(...h.cell); s < 34; s++) {
+      const x = h.cell[0] + Math.cos(a) * s, y = h.cell[1] + Math.sin(a) * s, q = tall(x, y);
+      if (q !== HOLE && q < z - 5 && Math.abs(tall(x + Math.cos(a) * 3, y + Math.sin(a) * 3) - q) < 1.5) { h.spill.push([x + Math.cos(a) * 3, y + Math.sin(a) * 3, s / 98]); break; }
+    }
+    // the headline feels it when the wave would get there
+    const b = h1.getBoundingClientRect(), t = look(ndc(b.left + b.width / 2, b.top + b.height / 2));
+    h.felt = t ? h.age + Math.hypot(t.cell[0] - h.cell[0], t.cell[1] - h.cell[1]) / 98 : 9;
+  };
+
+  // down to where a ray landed: a clear spot by it, facing the longest view
+  const go = h => {
+    let best = null, far = -1;
+    const [c, r] = h.cell, roof = h.what === 'roof';
+    for (let q = 0; q <= 18; q += q < 6 ? 1 : 2) for (let a = 0; a < 6.28; a += q ? Math.max(.35, 1 / q) : 7) {
+      const x = c + Math.cos(a) * q, y = r + Math.sin(a) * q, z = tall(x, y);
+      if (z === HOLE) continue;
+      let worst = 0, foot = 99;
+      for (const [i, j] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) worst = Math.max(worst, Math.abs(tall(x + i, y + j) - z));
+      for (const [i, j] of [[8, 0], [-8, 0], [0, 8], [0, -8]]) { const o = tall(x + i, y + j); if (o !== HOLE) foot = Math.min(foot, o); }
+      let room = 9; for (let k = 0; k < 6.2; k += .785) room = Math.min(room, open(x - 256, 288 - y, z + EYE, k));
+      const bad = worst * 1.5 + q * .5 + (9 - room) * 1.6 + (roof ? Math.abs(z - h.at[2]) * 3 : Math.max(0, z - foot) * 1.5);
+      if (!best || bad < best.bad) best = { bad, x: x - 256, y: 288 - y, z };
+    }
+    if (!best) return;
+    let yaw = 0;
+    for (let a = 0; a < 6.28; a += .1) { const d = open(best.x, best.y, best.z + EYE, a) + (Math.cos(a) * -best.x + Math.sin(a) * -best.y) * .12; if (d > far) { far = d; yaw = a; } }
+    const from = low > .5 && feet ? { p: eye.eye.slice(), f: eye.f.slice() } : null;
+    feet = { x: best.x, y: best.y, z: clear(best.x, best.y, yaw), yaw, pitch: wide ? -.13 : -.22, spin: 0, from, t: from ? 0 : 1 };
+    down = 1; pace = 0; played = true; card.hidden = true; up.hidden = false; touched = performance.now();
+    if (calmly()) low = 1;
+    if (document.activeElement === away) cv.focus({ preventScroll: true });
     wake();
   };
-  const top = $('#top');
-  top.addEventListener('pointermove', point);
-  top.addEventListener('pointerdown', point);
-  for (const n of ['pointerleave', 'pointercancel']) top.addEventListener(n, () => { hand = null; wake(); });
+  const EYE = 13, clear = (x, y, a) => {  // how high is high enough here, for whatever is near and next
+    let z = Math.max(-10, height(x, y)) + EYE;
+    for (let s = -3; s <= 15; s += 1.5) for (const o of [-3, 0, 3]) z = Math.max(z, height(x + Math.cos(a) * s - Math.sin(a) * o, y + Math.sin(a) * s + Math.cos(a) * o) + 4);
+    return z;
+  };
+  const open = (x, y, z, a) => { let s = 1; for (; s < 170; s += 1) { const h = height(x + Math.cos(a) * s, y + Math.sin(a) * s); if (h === HOLE || h > z - .8) break; } return s; };
+  const back = () => { if (!down) return; down = 0; up.hidden = true; card.hidden = true; touched = performance.now(); if (calmly()) low = 0; if (document.activeElement === up) cv.focus({ preventScroll: true }); wake(); };
+
+  const walk = dt => {
+    const f = feet, turnKey = (keys.has('ArrowLeft') ? 1 : 0) - (keys.has('ArrowRight') ? 1 : 0), go = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
+    f.spin += (turnKey * 1.7 - f.spin) * (1 - Math.exp(-dt * (turnKey ? 9 : 3.2)));
+    f.yaw += f.spin * dt;
+    const held = [...hands.values()].some(h => h.down);
+    // by itself it drifts, and turns from walls towards the longer view
+    let want = calmly() ? 0 : go ? go * 30 : held ? 4 : 11 * rest;
+    const dir = want < 0 ? Math.PI : 0, look = a => open(f.x, f.y, f.z, f.yaw + dir + a), ahead = Math.min(look(0), look(.12) + 3, look(-.12) + 3);
+    if (ahead < 44 && want && !held && !go && !turnKey) {
+      const l = look(.5) + look(.9) + look(1.4), r = look(-.5) + look(-.9) + look(-1.4);
+      f.way = f.way && Math.abs(l - r) < 30 ? f.way : l > r ? 1 : -1; f.spin += (f.way * mix(1., .2, clamp(ahead / 44, 0, 1)) - f.spin) * (1 - Math.exp(-dt * 2.2));
+    } else f.way = 0;
+    // where there's no way round it goes over, and never through
+    const need = clear(f.x, f.y, f.yaw + dir);
+    want *= clamp(1 - (need - f.z - 1) / 5, 0, 1);
+    pace += (want - pace) * (1 - Math.exp(-dt * (want ? 2.5 : 7)));
+    f.x = clamp(f.x + Math.cos(f.yaw) * pace * dt, -225, 220); f.y = clamp(f.y + Math.sin(f.yaw) * pace * dt, -270, 270);
+    f.z += (need - f.z) * (1 - Math.exp(-dt * (need > f.z ? 2.6 : .9)));
+    f.t = Math.min(1, f.t + dt / 1.5);
+  };
+
+  const frame = (t, dt) => {
+    if (gl.isContextLost()) return false;
+    const now = performance.now(), calm = calmly(), probe = !calm && ++frames % (frames < 400 ? 40 : 300) === 0;
+    // a machine that can't keep up gets a coarser picture, then fewer rays, then one that only moves when it's touched
+    slow = before && t - before > .055 ? slow + (t - before) / .055 : Math.max(0, slow - 1); before = t;
+    if (slow > 12) { slow = 0; shed(); }
+    begun ||= t;
+    const p = calm ? 1 : clamp((t - begun) / 3.4, 0, 1), scan = calm ? 999 : p * p * (3 - 2 * p) * 660;
+    // left alone it settles, and then stops drawing
+    const idle = !calm && now - touched > 26000 && !keys.size && ![...hands.values()].some(h => h.down);
+    rest = clamp(rest + (idle ? -dt / 3 : dt / .8), 0, 1); const ease = smooth(rest);
+    turn += dt * ease;
+
+    // the headline is two prints that don't quite line up; a wave that reaches it knocks them apart
+    for (const h of hits) if (h.felt && h.age >= h.felt) { h.felt = 0; tug += .55 * h.force; }
+    tug += (-apart * 160 - tug * 9) * dt; apart += tug * dt;
+    const gap = p < 1 ? .014 + .11 * (1 - p) ** 3 : Math.abs(apart) > .0006 ? .014 + apart : 0;
+    if (gap) h1.style.setProperty('--apart', gap.toFixed(4)); else h1.style.removeProperty('--apart');
+
+    fit(cv, sharp); const a = cv.width / cv.height; wide = a > 1;
+    top.classList.toggle('in', low > .4);
+    if (down !== low) low = calm ? down : down ? Math.min(1, low + dt / 2.3) : Math.max(0, low - dt / 1.9);
+    if (scrollY > cv.clientHeight * .7) { if (down) back(); if (low) low = Math.max(0, low - dt); }
+    // stand south of the city and look north across it, a little to one side; further back the narrower the screen
+    const swing = calm ? .3 : .3 + Math.sin(turn * .05) * .22, far = wide ? 470 : 690, lean = scrollY / cv.clientHeight;
+    const pitch = (wide ? .66 : .82) + clamp(lean, 0, 1) * .5, at = [-8, wide ? 8 : -6, 0], sx = wide ? .24 : 0, sy = wide ? .12 : .3;
+    const sky = [at[0] + Math.sin(swing) * Math.cos(pitch) * far, at[1] - Math.cos(swing) * Math.cos(pitch) * far, Math.sin(pitch) * far];
+    if (low > 0 && feet) {
+      if (low > .6 || !down) walk(low > .98 ? dt : dt * .4);
+      let e = [feet.x, feet.y, feet.z], f = [Math.cos(feet.yaw) * Math.cos(feet.pitch), Math.sin(feet.yaw) * Math.cos(feet.pitch), Math.sin(feet.pitch)];
+      if (feet.from && feet.t < 1) { const q = smooth(feet.t), d = Math.hypot(e[0] - feet.from.p[0], e[1] - feet.from.p[1]); e = blend(feet.from.p, e, q); e[2] += Math.sin(q * Math.PI) * Math.min(60, d * .45); f = norm(blend(feet.from.f, f, q)); }
+      // fall towards the spot first, and level out at the end of it
+      const q = smooth(low), g = q * q * (3 - 2 * q), dive = norm(at.map((x, i) => x - sky[i])), pos = blend(sky, e, 1 - (1 - q) ** 1.7);
+      eye = lens(pos, pos.map((x, i) => x + mix(dive[i], f[i], g)), mix(wide ? .72 : .8, wide ? .98 : 1.15, q), a, mix(sx, wide ? .2 : 0, q), mix(sy, wide ? .16 : .56, q), mix(4, .3, q));
+    } else eye = lens(sky, at, wide ? .72 : .8, a, sx, sy);
+
+    hands.forEach((h, id) => {
+      if (h.at && (h.down || !h.touch)) {
+        const c = look(h.at); h.cell = c?.cell;
+        if (h.down && c && !low && now - h.since > 160) { poke(c.cell[0], c.cell[1], 7, -.055 * h.weight * dt * 60, h.tilt[0] * h.weight * dt * 2.4, h.tilt[1] * h.weight * dt * 2.4, 0, .5 * h.weight); stir = now; }
+      }
+    });
+    if (keys.size && !low) {
+      const s = dt * .75, k = n => keys.has(n) ? 1 : 0;
+      cross = [clamp(cross[0] + (k('ArrowRight') - k('ArrowLeft')) * s, -.98, .98), clamp(cross[1] + (k('ArrowUp') - k('ArrowDown')) * s * a, -.98, .98)];
+      brush('keys', cross, .7);
+    }
+    if (keyed) { const c = low ? [eye.sx, eye.sy] : cross; aim.style.transform = `translate(${(c[0] + 1) / 2 * cv.clientWidth}px,${(1 - c[1]) / 2 * cv.clientHeight}px)`; }
+
+    // the light is under the pointer, or walks the streets by itself
+    const hand = [...hands.values()].findLast(h => h.cell), self = !hand && !low && !calm;
+    const want = hand ? [...hand.cell, 1] : low ? [feet.x + 256, 288 - feet.y, 0] : calm ? [near[0], near[1], 0] : [250 + Math.sin(turn * .31) * (wide ? 150 : 90), (wide ? 290 : 190) + Math.sin(turn * .23 + 1) * (wide ? 190 : 90), p < 1 ? 0 : .8], keen = 1 - Math.exp(-dt * (hand ? 14 : 2));
+    near = near.map((x, i) => x + (want[i] - x) * (calm ? 1 : keen));
+    // until somebody plays with it, a ray falls now and then where the light is
+    if (self && !played && !idle && p === 1 && (nudge -= dt) < 0 && scrollY < cv.clientHeight * .4) {
+      nudge = 7.5; const x = near[0], y = near[1], z = tall(x, y);
+      if (z !== HOLE) hits.push({ at: [x - 256, 288 - y, z], cell: [x, y], from: [x - 256, 288 - y, 190], age: 0, force: .8, quiet: true });
+    }
+
+    for (const h of hits) {
+      h.age += dt; if (!h.done && h.age > .11) strike(h);
+      // three pushes and pulls, each weaker: rings with a street's width between them
+      if (h.done) for (const [x, y, late, k] of [[...h.cell, 0, 1], ...h.spill.map(p => [...p, .8])]) {
+        const s = h.age - .11 - late;
+        if (s >= 0 && s < .6) poke(x, y, 4.5, h.force * k * mix(1, .4, low) * 44 * dt * Math.cos(s * 38) * Math.exp(-s * 4.5), 0, 0, 0, 0);
+      }
+    }
+    hits = hits.filter(h => h.age < 9);
+    if (!calm) flow(dt);
+
+    gl.viewport(0, 0, cv.width, cv.height);
+    gl.clearColor(10 / 255, 10 / 255, 10 / 255, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    bind();
+    const use = q => { gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.M, false, eye.m); gl.uniform1i(q.u.T, 0); gl.uniform1i(q.u.W, 1); gl.uniform1i(q.u.B, 2); gl.uniform1i(q.u.g, sim ? sim.g : 1024); gl.uniform1f(q.u.scan, scan); gl.uniform1f(q.u.low, smooth(low)); gl.uniform3f(q.u.spot, ...near); gl.uniform1i(q.u.S, S); };
+    gl.disable(gl.BLEND);
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
+    use(land); gl.uniform1f(land.u.fine, 1.7 * sharp); gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); gl.depthMask(false);
+    use(dots); gl.uniform1f(dots.u.px, .62 * cv.height * eye.k / 2); gl.uniform1f(dots.u.most, sharp * mix(9, 3.2, low)); gl.drawArrays(gl.POINTS, 0, C * R);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    use(rain); gl.uniform1i(rain.u.from, -1);
+    if (near[2] > .02) gl.drawArrays(gl.LINES, 0, 338);
+    for (const h of hits) { const b = h.done ? (calm ? .8 : 1.5 * Math.exp(-(h.age - .11) * 3)) : 0; if (b > .02) { gl.uniform3f(rain.u.spot, h.cell[0], h.cell[1], b); gl.drawArrays(gl.LINES, 0, 338); } }
+    if (scan < ROWS) { gl.uniform1i(rain.u.from, Math.floor(scan)); gl.drawArrays(gl.LINES, 0, 256 * 2 * 7); }
+    gl.useProgram(beam.p); gl.uniformMatrix4fv(beam.u.M, false, eye.m);
+    for (const h of hits) if (h.age < .5) {
+      gl.uniform3f(beam.u.from, ...h.from); gl.uniform3f(beam.u.to, ...h.at); gl.uniform4f(beam.u.t, clamp((h.age - .06) / .16, 0, .98), clamp(h.age / .11, .02, 1), 3.2 * sharp / cv.height, a);
+      gl.uniform1f(beam.u.hot, h.age < .2 ? 1.2 : 1.2 * Math.exp(-(h.age - .2) * 14)); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.depthMask(true);
+
+    if (probe) { const b = new Uint8Array(4), s = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); cost.push(performance.now() - s); if (cost.length === 3) { if (cost.sort((x, y) => x - y)[1] > 11) shed(); cost = []; } }
+
+    if (!card.hidden) {
+      const p = card.at.at, q = onto(low ? p : [p[0], p[1], card.at.top]), over = card.matches(':hover,:focus-within');
+      if (over) card.till = Math.max(card.till, now + 1500);
+      if (now > card.till || (low > 0 && low < 1)) card.hidden = true;
+      else if (q) { const w = cv.clientWidth, h = cv.clientHeight, x = clamp((q[0] + 1) / 2 * w - card.offsetWidth / 2, 10, w - card.offsetWidth - 10), y = clamp((1 - q[1]) / 2 * h - card.offsetHeight - 26, 12, h - card.offsetHeight - 12); card.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; card.style.opacity = clamp((card.till - now) / 500, 0, 1); }
+    }
+    if (calm) { before = 0; return keys.size > 0 || !card.hidden; }
+    return !(idle && rest === 0 && now - stir > 7000 && down === low && !hits.length);
+  };
+  const shed = () => {
+    if (sharp > 1) sharp = 1;
+    else if (S < 4) { grain(S * 2); if (sim && sim.g < 2) pond(2); }
+    else tired = true;
+  };
+  const begin = onscreen(cv, frame), wake = () => begin();
+  still.addEventListener('change', wake);
+  addEventListener('scroll', () => { touched = performance.now(); wake(); }, { passive: true });
+  $('#yours').style.visibility = 'visible';
+  cv.addEventListener('webglcontextlost', () => { $('#yours').style.visibility = 'hidden'; [card, up, aim].forEach(x => { x.hidden = true; }); instead(cv); });
+
+  // ---- hands: a mouse, fingers, a pen, or the arrow keys, each with its own weight
+
+  // the buildings under a stroke are dragged along with it
+  const brush = (id, q, weight) => {
+    const c = look(q), h = hands.get(id) || {}, was = h.last; h.last = c?.cell;
+    if (!c || !was) { hands.set(id, { tilt: [0, 0], weight: 0, ...h, at: q, cell: c?.cell }); return; }
+    Object.assign(h, { at: q, cell: c.cell }); hands.set(id, h);
+    const dx = c.cell[0] - was[0], dy = c.cell[1] - was[1], d = Math.hypot(dx, dy);
+    if (calmly() || d < .05 || d > 160) return;
+    const n = Math.min(4, 1 + (d / 9 | 0)), k = weight * mix(.030, .012, low) * Math.min(1, 34 / d);
+    for (let i = 1; i <= n; i++) if (pokes.length < N - 2) poke(was[0] + dx * i / n, was[1] + dy * i / n, mix(12, 5, low), h.down ? -.0035 * weight * Math.min(d, 20) / n : 0, dx * k, dy * k, 0, .22 * weight);
+    stir = performance.now();
+  };
+  const mine = e => !e.target.closest?.('a,button,p,h1');
+  const weigh = e => e.pointerType === 'pen' ? e.buttons ? .4 + 1.5 * e.pressure : .35 : e.pointerType === 'touch' ? .75 + .5 * (e.pressure || .5) : e.buttons ? 1 : .55;
+  const slant = e => e.pointerType === 'pen' ? [(e.tiltX || 0) / 60, (e.tiltY || 0) / 60] : [0, 0];
+  const nudged = () => { touched = performance.now(); keyed = false; aim.hidden = true; hands.delete('keys'); };
+  top.addEventListener('pointermove', e => {
+    if (!eye) return;
+    nudged();
+    const h = hands.get(e.pointerId);
+    if (h?.down) {
+      h.far = Math.max(h.far, Math.hypot(e.clientX - h.x0, e.clientY - h.y0));
+      if (low > .5) {  // down there a drag looks round
+        const b = cv.clientHeight, dx = (e.clientX - h.x) / b, dy = (e.clientY - h.y) / b;
+        if (h.far > 5) { feet.yaw += dx * 1.6; feet.spin = clamp(dx * 1.6 / Math.max(.008, (e.timeStamp - h.t) / 1000), -4, 4); if (!h.touch) feet.pitch = clamp(feet.pitch + dy * 1.2, -.5, .7); }
+      }
+      Object.assign(h, { x: e.clientX, y: e.clientY, t: e.timeStamp, weight: weigh(e), tilt: slant(e) });
+    }
+    if (!(low > .5 && h?.down)) brush(e.pointerId, ndc(e.clientX, e.clientY), weigh(e));
+    const l = hands.get(e.pointerId); if (l) { l.tilt = slant(e); l.weight = weigh(e); l.touch = e.pointerType === 'touch'; }
+    wake();
+  });
+  top.addEventListener('pointerdown', e => {
+    if (!eye || !mine(e) || e.button) return;
+    nudged(); played = true;
+    const q = ndc(e.clientX, e.clientY), touch = e.pointerType === 'touch';
+    hands.set(e.pointerId, { at: q, cell: null, last: null, down: true, touch, since: performance.now(), x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0, weight: weigh(e), tilt: slant(e) });
+    if (!touch) try { cv.setPointerCapture(e.pointerId); } catch {}  // it may be gone already
+    // a finger may be about to scroll, and down in the streets a press may be a look round: those fire as they let go
+    if (!touch && low < .5) { hands.get(e.pointerId).fired = true; fire(q, e.pointerType === 'pen' ? .55 + e.pressure : 1); }
+    wake();
+  });
+  top.addEventListener('pointerup', e => {
+    const h = hands.get(e.pointerId);
+    if (h?.down) { h.down = false; if (!h.fired && h.far < 12) fire(h.at, 1 + Math.min(.8, (performance.now() - h.since) / 1500)); }
+    if (e.pointerType === 'touch') hands.delete(e.pointerId);
+    touched = performance.now(); wake();
+  });
+  top.addEventListener('pointercancel', e => { hands.delete(e.pointerId); wake(); });
+  top.addEventListener('pointerleave', e => { if (!hands.get(e.pointerId)?.down) hands.delete(e.pointerId); wake(); });
+
+  cv.tabIndex = 0;
+  cv.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !eye) return;
+    const arrow = e.key.startsWith('Arrow');
+    if (!arrow && e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Escape') return;
+    if (e.key === 'Escape') { if (!down) return; back(); e.preventDefault(); return; }
+    e.preventDefault(); touched = performance.now(); played = true;
+    if (!keyed) { keyed = true; aim.hidden = false; const h = [...hands.values()].findLast(h => h.at); cross = h ? h.at : [eye.sx, eye.sy]; }
+    if (arrow) { keys.add(e.key); if (calmly() && !low) cross = [clamp(cross[0] + (e.key === 'ArrowRight') * .06 - (e.key === 'ArrowLeft') * .06, -.98, .98), clamp(cross[1] + (e.key === 'ArrowUp') * .08 - (e.key === 'ArrowDown') * .08, -.98, .98)]; }
+    else if (!e.repeat) fire(low > .5 ? [eye.sx, eye.sy] : cross);
+    wake();
+  });
+  cv.addEventListener('keyup', e => { keys.delete(e.key); touched = performance.now(); });
+  cv.addEventListener('focus', () => { if (cv.matches(':focus-visible')) { keyed = true; aim.hidden = false; cross = eye ? [eye.sx, eye.sy] : [0, 0]; touched = performance.now(); wake(); } });
+  cv.addEventListener('blur', () => { keys.clear(); keyed = false; aim.hidden = true; hands.delete('keys'); });
+  away.onclick = () => go(card.at);
+  up.onclick = back;
+  top.addEventListener('keydown', e => { if (e.key === 'Escape' && down && e.target !== cv) back(); });
 };
 
 // ---- the hero: data/body.bin.gz is every ray that hit him, and for each broken copy the rays that answered differently
 
-const VIEW = [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]], ACROSS = [[1, 2], [0, 2], [0, 1]], GRID = 32;
 const unpack = async () => {
-  const r = await fetch('data/body.bin.gz?v=1');
+  const r = await fetch('data/body.bin.gz?v=3');
   let raw = new Uint8Array(await r.arrayBuffer());
   if (raw[0] === 31 && raw[1] === 139) raw = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   const n = raw[0] | raw[1] << 8 | raw[2] << 16 | raw[3] << 24, head = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + n)));
   let at = 4 + n;
   const read = () => {
-    const cells = head.frames * 6, count = [];
+    const sides = head.views.length, cells = head.frames * sides, count = [];
     let sum = 0;
     for (let i = 0; i < cells; i++, at += 2) sum += count[i] = raw[at] | raw[at + 1] << 8;
     const p = [0, 1, 2, 3, 4].map(k => raw.subarray(at + k * sum, at + (k + 1) * sum)), out = [];
     at += sum * 5;
     for (let i = 0, k = 0, q = 0; i < cells; i++) {
-      if (i % 6 === 0) out.push(new Map());
+      if (i % sides === 0) out.push(new Map());
       for (let j = 0, ray = 0; j < count[i]; j++, k++) {
         ray += p[0][k] | p[1][k] << 8;
         const z = p[3][k] | p[4][k] << 8;
         q += z >> 1 ^ -(z & 1);
-        out[i / 6 | 0].set((i % 6) << 13 | ray, p[2][k] === 255 ? null : [p[2][k], q * head.unit]);
+        out[i / sides | 0].set((i % sides) << 13 | ray, p[2][k] === 255 ? null : [p[2][k], q * head.unit]);
       }
     }
     return out;
@@ -687,30 +1045,31 @@ const unpack = async () => {
   for (const k of ['head', 'hand']) diff[k] = read();
   return { ...head, game, diff };
 };
-const place = (key, d) => {
-  const [axis, way] = VIEW[key >> 13], [a, b] = ACROSS[axis], ray = key & 8191, p = [0, 0, 0];
-  p[a] = -48 + (ray % GRID + .5) * 3; p[b] = (b === 2 ? -8 : -48) + ((ray / GRID | 0) + .5) * 3; p[axis] = way * (d - 160);
-  return p;
+// where a ray struck: its place in its view's grid, then as far along as it went
+const place = (D, key, d) => {
+  const [along, across, up] = D.views[key >> 13], n = 2 * D.half / D.step, ray = key & 8191, u = (ray % n + .5) * D.step - D.half, v = ((ray / n | 0) + .5) * D.step - D.half;
+  return [0, 1, 2].map(i => across[i] * u + up[i] * v + along[i] * (d - D.reach) + (i === 2 ? D.middle : 0));
 };
 
 const SAID = {
-  again: ['Two runs of Valve’s own Lash, to see how steady the game is. In all 100 moments, every one of the 207,477 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
-  head: ['The copy with the oversized head, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 60 hit where the game\'s hero isn\'t, 65 hit another box, 111 hit nearer or further, furthest by 10.6 units of 2161 rays'],
-  hand: ['The copy with no right hand, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 82 shots that hit the game\'s hero miss, 48 hit another box, no hand_capsule_R of 2161 rays'],
+  again: ['Two runs of Valve’s own Lash, to see how steady the game is. In all 100 moments, every one of the 626,842 hits lands on the same box at the same distance. So when a mod’s run differs, the mod did it.', ''],
+  head: ['The copy with the oversized head, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 169 hit where the game\'s hero isn\'t, 209 hit another box, 346 hit nearer or further, furthest by 10.6 units of 6662 rays'],
+  hand: ['The copy with no right hand, in the words of <code>magician headless check</code>:', 'hitboxes MOVED at 17 of 17 moments, with the mod\'s own animations left out:\nrest +0: 224 shots that hit the game\'s hero miss, 1 hit where the game\'s hero isn\'t, 140 hit another box, no hand_capsule_R of 6662 rays'],
 };
 
 const body = async () => {
   const cv = $('#body'), gl = cv.getContext('webgl2', { antialias: true, alpha: false });
   if (!gl) throw Error('no webgl2');
   const D = await unpack();
-  const tile = program(gl, `uniform mat4 M;uniform float over;uniform vec3 eye;in vec4 p;in vec4 q;out float b;
-    void main(){int v=int(q.x);vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;c*=1.47;
-      vec3 w=p.xyz,n=vec3(0.);
-      if(v<2){w.yz+=c;n.x=v==0?-1.:1.;}else if(v<4){w.xz+=c;n.y=v==2?-1.:1.;}else{w.xy+=c;n.z=v==4?-1.:1.;}
-      w+=n*.04*float(v);
-      vec3 to=normalize(eye-p.xyz);
-      b=(.30+.55*max(0.,dot(n,normalize(vec3(.45,-.5,.75))))+.32*abs(dot(n,to)))*q.z;
-      if(over>=0.)b*=q.y==over?1.5:.55;
+  // a tile lies the way his surface does there. Near the pointer he gives a little, and from a hit a ripple runs out.
+  const tile = program(gl, `uniform mat4 M;uniform float over;uniform vec3 eye;uniform vec4 press,hit[4];in vec4 p;in vec4 q;out float b;
+    void main(){vec2 c=(vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.)*1.62;vec3 n=q.yzw,a=normalize(cross(abs(n.z)<.8?vec3(0.,0.,1.):vec3(1.,0.,0.),n)),w=p.xyz;
+      vec3 d=w-press.xyz;float lift=-5.*press.w*exp(-dot(d,d)/70.),glow=0.;
+      for(int i=0;i<4;i++){float r=distance(w,hit[i].xyz)-hit[i].w*95.,k=exp(-hit[i].w*2.6)*exp(-r*r/90.);lift+=7.*k*cos(r*.3);glow+=k;}
+      w+=n*lift+a*c.x*(1.+.3*glow)+cross(n,a)*c.y*(1.+.3*glow);
+      vec3 e=normalize(eye-p.xyz),side=normalize(cross(vec3(0.,0.,1.),e));
+      b=(.20+.58*max(0.,dot(n,normalize(e*.8-side*.45+vec3(0.,0.,.75))))+.22*pow(abs(dot(n,e)),1.5))*p.w*(1.+1.1*glow+.05*lift);
+      if(over>=0.)b*=q.x==over?1.3:.68;
       gl_Position=M*vec4(w,1.);}`, `in float b;out vec4 o;void main(){o=vec4(vec3(b),1.);}`);
   const floor = program(gl, `uniform mat4 M;uniform float z;out vec2 g;void main(){g=(vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.)*110.;gl_Position=M*vec4(g,z,1.);}`,
     `in vec2 g;out vec4 o;void main(){vec2 f=abs(fract(g/16.-.5)-.5)/fwidth(g/16.);float l=1.-min(1.,min(f.x,f.y));o=vec4(vec3(l*.24*(1.-smoothstep(40.,108.,length(g)))),1.);}`);
@@ -722,8 +1081,9 @@ const body = async () => {
   });
   gl.enable(gl.DEPTH_TEST);
 
-  let run = 'head', f = 0, clock = 0, playing = false, held = null, yaw = -.95, pitch = .16, over = -1, mouse = null, cam = null, spots = [], shown = '', tall = null;
+  let run = 'head', f = 0, clock = 0, playing = false, held = null, yaw = -.95, pitch = .16, over = -1, mouse = null, cam = null, spin = 0, hits = [], press = [0, 0, 0, 0], spots = [], shown = '', tall = null;
   const when = $('#when'), count = $('#count'), tip = $('#tip'), play = $('#bodyplay'), acts = $('#acts');
+  when.max = D.frames - 1;
   const starts = []; D.acts.reduce((s, [n, k]) => (starts.push([n, s, s + k - 1]), s + k), 0);
   const ground = starts.map(([, a, b]) => Math.min(...D.origins.slice(a, b + 1).map(o => o[2])));
   const act = i => starts.findIndex(s => i <= s[2]);
@@ -733,39 +1093,59 @@ const body = async () => {
     b.onclick = () => { go(s); if (!still.matches) start(true); };
   }
 
+  // which way he faces at a spot: back along the rays that struck near it, on average
+  const lie = list => {
+    const sum = new Map(), key = (x, y, z) => (x << 14) + (y << 7) + z, cell = v => Math.floor(v / 4.5) + 64;
+    for (const s of list) { const k = key(...s.at.map(cell)), v = D.views[s.view][0]; let c = sum.get(k); if (!c) sum.set(k, c = [0, 0, 0]); c[0] -= v[0]; c[1] -= v[1]; c[2] -= v[2]; }
+    const lay = new Map(), out = new Float32Array(list.length * 8);
+    for (const k of sum.keys()) { const n = [0, 0, 0]; for (let x = -1; x < 2; x++) for (let y = -1; y < 2; y++) for (let z = -1; z < 2; z++) { const c = sum.get(k + key(x, y, z)), w = x || y || z ? .45 : 1; if (c) for (let i = 0; i < 3; i++) n[i] += c[i] * w; } lay.set(k, Math.hypot(...n) > .01 ? norm(n) : null); }
+    list.forEach((s, i) => out.set([...s.at, s.bright, s.box, ...(lay.get(key(...s.at.map(cell))) || D.views[s.view][0].map(x => -x))], i * 8));
+    return out;
+  };
   const fill = () => {
-    const game = D.game[f], diff = D.diff[run]?.[f], A = [], B = [], push = (to, key, h, bright) => to.push(...place(key, h[1]), 1, key >> 13, h[0], bright, 0);
+    const game = D.game[f], diff = D.diff[run]?.[f], A = [], B = [], spot = (key, h, bright) => ({ at: place(D, key, h[1]), view: key >> 13, box: h[0], bright });
     spots = [];
     for (const [key, h] of game) {
-      const d = diff?.has(key) ? diff.get(key) : undefined;
-      push(A, key, h, d === undefined ? 1 : d ? .22 : 1);
-      if (d !== null) push(B, key, d || h, 1);
-      spots.push([...place(key, h[1]), h[0]]);
+      const d = diff?.has(key) ? diff.get(key) : undefined, s = spot(key, h, d === undefined ? 1 : d ? .22 : 1);
+      A.push(s); spots.push([...s.at, h[0]]);
+      if (d === undefined) B.push(s); else if (d) B.push(spot(key, d, 1));
     }
-    if (diff) for (const [key, h] of diff) if (h && !game.has(key)) { push(B, key, h, 1.1); spots.push([...place(key, h[1]), h[0]]); }
-    for (const [i, a] of [A, B].entries()) { gl.bindBuffer(gl.ARRAY_BUFFER, lay[i].bf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(a), gl.DYNAMIC_DRAW); lay[i].n = a.length / 8; }
+    if (diff) for (const [key, h] of diff) if (h && !game.has(key)) { const s = spot(key, h, 1.1); B.push(s); spots.push([...s.at, h[0]]); }
+    for (const [i, a] of [A, B].entries()) { gl.bindBuffer(gl.ARRAY_BUFFER, lay[i].bf); gl.bufferData(gl.ARRAY_BUFFER, lie(a), gl.DYNAMIC_DRAW); lay[i].n = a.length; }
     const n = game.size.toLocaleString('en'), k = diff?.size || 0;
-    count.innerHTML = `${n} of 7,552 rays hit Valve’s Lash here. ` + (run === 'again' ? 'Played again, every one lands in the same place.' : `On the broken copy <b class="mod">${k.toLocaleString('en')}</b> land differently.`);
+    count.innerHTML = `${n} of ${D.rays.toLocaleString('en')} rays hit Valve’s Lash here. ` + (run === 'again' ? 'Played again, every one lands in the same place.' : `On the broken copy <b class="mod">${k.toLocaleString('en')}</b> land differently.`);
     $$('button', acts).forEach((b, i) => b.setAttribute('aria-pressed', i === act(f)));
     when.value = f;
     when.setAttribute('aria-valuetext', `${starts[act(f)][0]}, ${((f - starts[act(f)][1]) / 16).toFixed(1)} seconds in`);
   };
   const go = i => { f = clamp(i, 0, D.frames - 1); clock = 0; wake(); };
   const start = on => { playing = on; play.setAttribute('aria-pressed', on); play.setAttribute('aria-label', on ? 'Pause' : 'Play'); wake(); };
-  const pick = () => {
-    over = -1; tip.style.opacity = 0;
-    if (!mouse || held) return;
+  const under = ([mx, my], reach) => {  // the nearest spot to a place on the screen
     let best = 1e9, hit = null;
     const m = cam.m, w = cv.clientWidth, h = cv.clientHeight;
     for (const s of spots) {
-      const c = m[3] * s[0] + m[7] * s[1] + m[11] * s[2] + m[15], x = ((m[0] * s[0] + m[4] * s[1] + m[8] * s[2] + m[12]) / c + 1) * w / 2, y = (1 - (m[1] * s[0] + m[5] * s[1] + m[9] * s[2] + m[13]) / c) * h / 2, d = Math.hypot(x - mouse[0], y - mouse[1]);
-      if (d < 11 && c + d * .4 < best) { best = c + d * .4; hit = s; }
+      const c = m[3] * s[0] + m[7] * s[1] + m[11] * s[2] + m[15], x = ((m[0] * s[0] + m[4] * s[1] + m[8] * s[2] + m[12]) / c + 1) * w / 2, y = (1 - (m[1] * s[0] + m[5] * s[1] + m[9] * s[2] + m[13]) / c) * h / 2, d = Math.hypot(x - mx, y - my);
+      if (d < reach && c + d * .4 < best) { best = c + d * .4; hit = s; }
     }
-    if (hit) { over = hit[3]; text(tip, D.names[over]); tip.style.opacity = 1; tip.style.transform = `translate(${clamp(mouse[0] + 14, 4, w - tip.offsetWidth - 6)}px,${clamp(mouse[1] - 30, 4, h - 30)}px)`; }
+    return hit;
   };
+  const pick = dt => {
+    const pin = hits.findLast(h => h.age < 2.4), hit = mouse && !(held?.far > 5) ? under(mouse, 13) : null, at = mouse || pin?.on, w = cv.clientWidth, h = cv.clientHeight, name = hit ? hit[3] : pin ? pin.box : -1;
+    // the dent follows the pointer over him and fills in behind it
+    const k = 1 - Math.exp(-dt * 16), was = press;
+    if (hit) { if (press[3] < .05) press = [hit[0], hit[1], hit[2], press[3]]; press = press.map((x, i) => x + ((i < 3 ? hit[i] : (held ? 1.5 : .8) * weight) - x) * k); } else press = [...press.slice(0, 3), press[3] < .01 ? 0 : press[3] * (1 - k * .5)];
+    if (still.matches) press[3] = 0;
+    giving = press.some((x, i) => Math.abs(x - was[i]) > .004);
+    over = name; tip.style.opacity = name < 0 ? 0 : 1;
+    if (name >= 0 && at) { text(tip, D.names[name]); tip.style.transform = `translate(${clamp(at[0] + 14, 4, w - tip.offsetWidth - 6)}px,${clamp(at[1] - 34, 4, h - 30)}px)`; }
+  };
+  let weight = 1, giving = false;
+  const shoot = at => { const s = cam && under(at, 26); if (!s) return; hits.push({ at: s.slice(0, 3), box: s[3], on: at, age: 0 }); if (hits.length > 4) hits.shift(); wake(); };
   const frame = (t, dt) => {
     if (gl.isContextLost()) return false;
     if (playing) { clock += dt * 16 * .75; while (clock >= 1) { clock--; f = (f + 1) % D.frames; } if (!held) yaw += dt * .16; }
+    if (!held && spin) { yaw += spin * dt; spin *= Math.exp(-dt * 3.2); if (Math.abs(spin) < .02) spin = 0; }
+    for (const h of hits) h.age += dt; hits = hits.filter(h => h.age < 2.6);
     const key = run + f;
     if (key !== shown) { shown = key; fill(); }
     // keep the middle of him in the middle of the picture, whether he crouches or leaps
@@ -774,11 +1154,12 @@ const body = async () => {
     fit(cv, 2);
     const a = cv.width / cv.height, o = D.origins[f], lift = o[2] - ground[act(f)], at = [0, 0, tall], back = a > 1 ? 262 : 285;
     cam = lens([Math.cos(yaw) * Math.cos(pitch) * back, Math.sin(yaw) * Math.cos(pitch) * back, at[2] + Math.sin(pitch) * back], at, a > 1 ? .56 : .6, a, 0, -.13);
-    pick();
+    pick(dt || 1 / 60);
     gl.viewport(0, 0, cv.width, cv.height);
     gl.colorMask(true, true, true, true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.depthMask(false); gl.useProgram(floor.p); gl.uniformMatrix4fv(floor.u.M, false, cam.m); gl.uniform1f(floor.u.z, -lift); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.depthMask(true);
-    gl.useProgram(tile.p); gl.uniformMatrix4fv(tile.u.M, false, cam.m); gl.uniform1f(tile.u.over, over); gl.uniform3f(tile.u.eye, ...cam.eye);
+    gl.useProgram(tile.p); gl.uniformMatrix4fv(tile.u.M, false, cam.m); gl.uniform1f(tile.u.over, over); gl.uniform3f(tile.u.eye, ...cam.eye); gl.uniform4f(tile.u.press, ...press);
+    gl.uniform4fv(tile.u['hit[0]'], [0, 1, 2, 3].flatMap(i => hits[i] && !still.matches ? [...hits[i].at, hits[i].age] : [0, 0, 0, 99]));
     // the game's run draws green and blue, the mod's draws red, each behind its own depth: where they agree it adds up to white
     for (const [i, l] of lay.entries()) {
       gl.colorMask(i === 1, i === 0, i === 0, false);
@@ -786,7 +1167,7 @@ const body = async () => {
       gl.bindVertexArray(l.va); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, l.n);
     }
     gl.bindVertexArray(null);
-    return playing;
+    return playing || spin !== 0 || hits.length > 0 || giving;
   };
   const wake = onscreen(cv, frame);
 
@@ -799,23 +1180,40 @@ const body = async () => {
     $('#said').innerHTML = `<p>${p}</p>` + (pre ? `<pre>${pre}</pre>` : '');
     wake();
   };
-  cv.addEventListener('pointerdown', e => { held = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
+  const spot = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  cv.addEventListener('pointerdown', e => {
+    if (held || e.button) return;
+    held = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, far: 0 }; spin = 0; mouse = spot(e); weight = e.pointerType === 'pen' ? .5 + e.pressure : 1; try { cv.setPointerCapture(e.pointerId); } catch {} wake();
+  });
   cv.addEventListener('pointermove', e => {
-    const b = cv.getBoundingClientRect(); mouse = [e.clientX - b.left, e.clientY - b.top];
-    if (held) { yaw -= (e.clientX - held[0]) * .008; if (e.pointerType === 'mouse') pitch = clamp(pitch + (e.clientY - held[1]) * .006, -.15, 1.35); held = [e.clientX, e.clientY]; }
+    if (held && held.id !== e.pointerId) return;
+    mouse = spot(e); weight = e.pointerType === 'pen' ? .5 + e.pressure : 1;
+    if (held) {
+      const dx = (e.clientX - held.x) * -.008, s = Math.max(.008, (e.timeStamp - held.t) / 1000);
+      held.far += Math.abs(e.clientX - held.x) + Math.abs(e.clientY - held.y);
+      if (held.far > 5) { yaw += dx; spin = clamp(spin * .6 + dx / s * .4, -7, 7); if (e.pointerType !== 'touch') pitch = clamp(pitch + (e.clientY - held.y) * .006, -.15, 1.35); }
+      Object.assign(held, { x: e.clientX, y: e.clientY, t: e.timeStamp });
+    }
     wake();
   });
-  for (const n of ['pointerup', 'pointercancel']) cv.addEventListener(n, e => { held = null; if (e.pointerType !== 'mouse') mouse = null; wake(); });
-  cv.addEventListener('pointerleave', () => { mouse = null; wake(); });
-  cv.tabIndex = 0;
+  cv.addEventListener('pointerup', e => {
+    if (held?.id !== e.pointerId) return;
+    if (held.far <= 8) { spin = 0; shoot(spot(e)); } else if (still.matches || e.timeStamp - held.t > 90) spin = 0;  // it was let go of standing still
+    held = null; if (e.pointerType === 'touch') mouse = null; wake();
+  });
+  cv.addEventListener('pointercancel', e => { if (held?.id === e.pointerId) { held = null; mouse = null; spin = 0; wake(); } });
+  cv.addEventListener('pointerleave', () => { if (!held) { mouse = null; wake(); } });
+  cv.tabIndex = 0; cv.setAttribute('role', 'application'); cv.setAttribute('aria-label', cv.getAttribute('aria-label') + '. The arrow keys walk round him, Enter fires a ray');
   cv.addEventListener('keydown', e => {
     const k = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .1], ArrowDown: [0, -.1] }[e.key];
     if (k) { e.preventDefault(); yaw += k[0]; pitch = clamp(pitch + k[1], -.15, 1.35); wake(); }
+    if (e.key === 'Enter' && !e.repeat && cam) { e.preventDefault(); shoot(under([cv.clientWidth / 2, cv.clientHeight * .5], 400) ? [cv.clientWidth / 2, cv.clientHeight * .5] : [0, 0]); }
   });
 };
 
 // a drawing that can't be made gives its place to the picture that shows without a script
-const orPicture = (cv, job) => job().catch(e => { console.info(`Magician: showing a picture instead of #${cv.id} (${e.message})`); cv.remove(); const n = $(cv.id === 'city' ? '.hero' : '.stage'); $('.nojs', n)?.classList.remove('nojs'); if (cv.id === 'body') $$('#ask .needs').forEach(x => x.remove()); });
+const instead = cv => { cv.remove(); $('.nojs', $(cv.id === 'city' ? '.hero' : '.stage'))?.classList.remove('nojs'); if (cv.id === 'body') $$('#ask .needs').forEach(x => x.remove()); };
+const orPicture = (cv, job) => job().catch(e => { console.info(`Magician: showing a picture instead of #${cv.id} (${e.message})`); instead(cv); });
 const near = (el, job) => { const o = new IntersectionObserver(([e]) => { if (e.isIntersecting) { o.disconnect(); job(); } }, { rootMargin: '700px' }); o.observe(el); };
 orPicture($('#city'), city);
 near($('#body'), () => orPicture($('#body'), body));

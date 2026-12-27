@@ -8,9 +8,10 @@ Both ask the server through `magician headless run`: no window, no graphics card
 distances (docs/reference/headless.md).
 
 city  One ray straight down every 40 units of the map, from 2,100 up, so the tallest roofs are cut away. The heights are
-      a grey picture, a cell a pixel: data/city.avif (0 is 400 under the ground, 255 is 2,100 up).
-body  The first Lash of the sandbox, scanned every fourth tick with the check's own grid (@scan, 3 units apart, six
-      sides) while he swings, jumps and uses his abilities. It is played four times: twice as the game ships it, once
+      a grey picture, a cell a pixel: data/city.avif (0 is 400 under the ground, 255 is 2,100 up),
+      and data/city.png, the same read back out of it, for a browser that has no avif.
+body  The first Lash of the sandbox, scanned every fourth tick with the check's own grids (@scan, 3 units apart,
+      eighteen directions) while he swings and uses his abilities. It is played four times: twice as the game ships it, once
       for each broken copy. data/body.bin.gz holds the first run's hits whole and, for the others, the rays that
       answered something else. The broken copies are a released skin with its own clips left out, one with the head's
       capsule half as big again and one with the right hand's taken out.
@@ -35,17 +36,27 @@ DATA = HERE / "data"
 
 COLS, ROWS, CELL, TOP, LOW = 512, 576, 40, 2100, -400
 
-VIEWS = [("+x", 0, 1), ("-x", 0, -1), ("+y", 1, 1), ("-y", 1, -1), ("+z", 2, 1), ("-z", 2, -1)]
+# the check's eighteen directions and its grid, as crates/headless/src/scan.rs has them: which way a view's rays go,
+# and the directions of its columns and its rows
+R = 0.5 ** 0.5
+X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
+VIEWS = [
+    ("+x", X, Y, Z), ("-x", (-1, 0, 0), Y, Z), ("+y", Y, X, Z), ("-y", (0, -1, 0), X, Z), ("+z", Z, X, Y), ("-z", (0, 0, -1), X, Y),
+    ("+x-z", (R, 0, -R), Y, (R, 0, R)), ("-x-z", (-R, 0, -R), Y, (-R, 0, R)), ("+y-z", (0, R, -R), X, (0, R, R)), ("-y-z", (0, -R, -R), X, (0, -R, R)),
+    ("+x+z", (R, 0, R), Y, (-R, 0, R)), ("-x+z", (-R, 0, R), Y, (R, 0, R)), ("+y+z", (0, R, R), X, (0, -R, R)), ("-y+z", (0, -R, R), X, (0, R, R)),
+    ("+x+y", (R, R, 0), (-R, R, 0), Z), ("-x-y", (-R, -R, 0), (-R, R, 0), Z), ("+x-y", (R, -R, 0), (R, R, 0), Z), ("-x+y", (-R, R, 0), (R, R, 0), Z),
+]
+MIDDLE, HALF, REACH = 60, 120, 256
 STEP = 3
 EVERY = 4
 ACTS = [  # a word for the page, the console command that starts it, the one that ends it, scans
     ("standing", None, None, 6),
     ("heavy melee", "citadel_bot_melee 2", "citadel_bot_melee 0", 20),
-    ("jump", "citadel_bot_jump 1", "citadel_bot_jump 0", 18),
     ("Ground Strike", "citadel_bot_use_ability 1", "citadel_bot_use_ability 0", 20),
-    ("Death Slam", "citadel_bot_use_ability 4", "citadel_bot_use_ability 0", 36),
+    ("Flog", "citadel_bot_use_ability 3", "citadel_bot_use_ability 0", 28),
+    ("Death Slam", "citadel_bot_use_ability 4", "citadel_bot_use_ability 0", 26),
 ]
-UNIT = 0.5  # what a distance is rounded to
+UNIT = 1  # what a distance is rounded to
 
 
 def city_script():
@@ -127,6 +138,7 @@ def city(a, out):
         sys.exit(f"{i} rays answered, {ROWS * COLS} asked")
     g = np.clip((z - LOW) / (TOP - LOW) * 255, 0, 255).round().astype(np.uint8).reshape(ROWS, COLS)
     Image.fromarray(g).save(DATA / "city.avif", quality=90, speed=1)
+    Image.open(DATA / "city.avif").convert("L").save(DATA / "city.png", optimize=True)
     # who stands guard: the guardians, walkers and patrons the rays met, one mark for each clump of cells
     who = who.reshape(ROWS, COLS)
     marks, seen = [], np.zeros_like(who)
@@ -153,6 +165,8 @@ def scans(ticks):
                 for h in s["views"][name].split():
                     r, b, d = map(int, h.split(":"))
                     hits[v, r] = (s["names"][b], d)
+            if s["rim"] or list(s["views"]) != [n for n, *_ in VIEWS]:
+                sys.exit(f"{cue}: {s['rim']} hits where the scan ends, or not the views of this file")
             rays += s["rays"]
             out.append((cue, s["origin"], hits))
     return out, rays
@@ -190,22 +204,23 @@ def body(a, out):
     names = sorted({b for _, _, h in game for b, _ in h.values()})
     counts, rows = [], []
     for f, (_, _, hits) in enumerate(game):
-        for v in range(6):
+        for v in range(len(VIEWS)):
             mine = sorted((r, *hits[v, r]) for vv, r in hits if vv == v)
             counts.append(len(mine))
             rows += [(f, v, r, b, d) for r, b, d in mine]
     head = {"names": names, "frames": len(game), "every": EVERY, "step": STEP, "unit": UNIT,
+            "rays": rays // len(game), "middle": MIDDLE, "half": HALF, "reach": REACH, "views": [[[round(x, 5) for x in d] for d in v[1:]] for v in VIEWS],
             "acts": [[n, s] for n, _, _, s in ACTS], "origins": [[round(x, 1) for x in o] for _, o, _ in game], "runs": {}}
     parts = [np.array(counts, "<u2").tobytes(), planes(rows, names)]
     total = len(rows)
     for name in ("again", "head", "hand"):
         cnt, diff, apart = [], [], 0
         for f, ((_, _, x), (_, _, y)) in enumerate(zip(game, runs[name])):
-            for v in range(6):
+            for v in range(len(VIEWS)):
                 k = sorted(r for vv, r in {q for q in x.keys() | y.keys() if x.get(q) != y.get(q)} if vv == v)
                 cnt.append(len(k))
                 diff += [(f, v, r, *(y.get((v, r)) or (None, 0))) for r in k]
-            apart += any(cnt[-6:])
+            apart += any(cnt[-len(VIEWS):])
         head["runs"][name] = {"differ": len(diff), "moments": apart}
         if name != "again":
             parts += [np.array(cnt, "<u2").tobytes(), planes(diff, names)]

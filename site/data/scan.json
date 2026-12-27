@@ -91,12 +91,12 @@
  "body": {
   "build": 6965,
   "map": "new_player_basics",
-  "seconds": 23.5,
-  "rays": 755200,
-  "hits": 207477,
+  "seconds": 36.7,
+  "rays": 11520000,
+  "hits": 626842,
   "scans": 100,
   "again": 0,
-  "head": 25983,
-  "hand": 15877
+  "head": 73010,
+  "hand": 47038
  }
 }
