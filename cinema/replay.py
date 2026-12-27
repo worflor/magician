@@ -31,7 +31,8 @@ at: seconds into the beat where the film starts (may be negative). dur: seconds 
 <dist> units from the actor's feet at the shot's first tick (or `anchor` seconds into the beat), on bearing <bear>
 (degrees; h+N is relative to the way the actor faces: h+0 in front, h+90 on its left, h+180 behind), lens <height>
 above the feet, looking at a point <look> above them; `off` turns it that many degrees left of the actor (right when
-negative), which puts the actor off the middle of the picture. pos/ang give the camera outright. scale is demo_timescale;
+negative), which puts the actor off the middle of the picture. pos/ang give the camera outright. scale is demo_timescale: a film is
+at half speed unless the shot says scale=1, and opens on up to 1 s of the paused take and the 1.5 s before the shot;
 frames are full resolution unless `half`. actor defaults to --actor, else the take's first actor. The spectator's
 lens is fixed at 90 degrees: 110 units is a close view (ingame/README.md). `see=`, `size=` and `from=` are for look.py
 (`magician camera check` says before filming which shots won't show what they are of). Every shot seeks 1.5 s early and plays up

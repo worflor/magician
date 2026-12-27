@@ -38,6 +38,7 @@ second apart that are the same picture mean the hero is not moving (a `setpos` s
 frozen for an hour of film, 2026-11-23). The take is marked FROZEN in its output and in <out>/frozen.tsv, and the
 run exits 8 at the end.
 """
+import math
 import os
 import subprocess
 import sys
@@ -63,44 +64,42 @@ def parse_events(text):
         t, sep, a = e.partition(":")
         if not sep or not a:
             raise ValueError(f"an event is T:ACTION, got {e!r}")
-        out.append((float(t), a))
+        if a[0] == "m" and "," in a:
+            v = a[1:].split(",")
+            if len(v) > 3 or not all(x.lstrip("+-").isdigit() for x in v[:2]):
+                raise ValueError(f"a mouse move is mDX,DY[,SECONDS] in whole steps, got {a!r}")
+            v[2:] and _number(v[2])
+        else:
+            name = a[1:] if a[0] in "+-" else a
+            if name not in MOUSE:
+                import console
+                console.press_name(name)
+        out.append((_number(t), a))
     return sorted(out, key=lambda x: x[0])
+
+
+def _number(word, whole=False):
+    try:
+        n = int(word) if whole else float(word)
+    except ValueError:
+        raise ValueError(f"{word!r} is not a {'whole ' if whole else ''}number") from None
+    if not math.isfinite(n) or n < 0 or (whole and n == 0):
+        raise ValueError(f"{word} can't be a number of {'pictures' if whole else 'seconds'}")
+    return n
 
 
 def parse_plan(text, kind):
     """The plan as steps: (op, args). kind is 'live' (.plan) or 'stage' (.stage). Raises ValueError on a line it does
     not know, before anything is typed into the game."""
     steps = []
-    timed = "take" if kind == "live" else "beat"
     for n, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        w = line.split()
-        if line.startswith(">"):
-            steps.append(("cmd", line[1:].strip()))
-        elif w[0] == "wait" and len(w) == 2:
-            steps.append(("wait", float(w[1])))
-        elif w[0] == "shot" and len(w) == 2:
-            steps.append(("shot", w[1]))
-        elif w[0] == "home" and len(w) in (1, 6):
-            steps.append(("home", w[1:] or None))
-        elif w[0] == "cam" and len(w) == 2 and (w[1] == "BACK" or w[1] in CAMS):
-            steps.append(("cam", w[1]))
-        elif w[0] == timed and ":" in line:
-            head, _, ev = line.partition(":")
-            h = head.split()
-            if kind == "live":
-                if len(h) < 4:
-                    raise ValueError(f"line {n}: take NAME FRAMES FPS [full] : EVENT ...")
-                steps.append(("take", {"name": h[1], "frames": int(h[2]), "fps": int(h[3]), "full": "full" in h[4:],
-                                       "events": parse_events(ev)}))
-            else:
-                if len(h) != 3:
-                    raise ValueError(f"line {n}: beat NAME SECONDS : EVENT ...")
-                steps.append(("beat", {"name": h[1], "secs": float(h[2]), "events": parse_events(ev)}))
-        else:
-            raise ValueError(f"line {n}: unknown plan line for a {'.plan' if kind == 'live' else '.stage'}: {line}")
+        try:
+            steps.append(_step(line, kind))
+        except ValueError as e:
+            raise ValueError(f"line {n}: {e}") from None
     have_home = False
     for op, arg in steps:
         if op == "home":
@@ -110,6 +109,38 @@ def parse_plan(text, kind):
         elif op == "cam" and not have_home:
             raise ValueError("`cam` needs a `home X Y Z PITCH YAW` before it")
     return steps
+
+
+def _step(line, kind):
+    """One line of a plan as (op, args)."""
+    w = line.split()
+    if line.startswith(">"):
+        return "cmd", line[1:].strip()
+    if w[0] == "wait" and len(w) == 2:
+        return "wait", _number(w[1])
+    if w[0] == "shot" and len(w) == 2:
+        return "shot", w[1]
+    if w[0] == "home" and len(w) in (1, 6):
+        for x in w[1:]:
+            try:
+                float(x)
+            except ValueError:
+                raise ValueError(f"{x!r} is not a number") from None
+        return "home", w[1:] or None
+    if w[0] == "cam" and len(w) == 2 and (w[1] == "BACK" or w[1] in CAMS):
+        return "cam", w[1]
+    if w[0] == ("take" if kind == "live" else "beat") and ":" in line:
+        head, _, ev = line.partition(":")
+        h = head.split()
+        if kind == "live":
+            if len(h) < 4 or h[4:] not in ([], ["full"]):
+                raise ValueError("take NAME FRAMES FPS [full] : EVENT ...")
+            return "take", {"name": h[1], "frames": _number(h[2], True), "fps": _number(h[3], True),
+                            "full": "full" in h[4:], "events": parse_events(ev)}
+        if len(h) != 3:
+            raise ValueError("beat NAME SECONDS : EVENT ...")
+        return "beat", {"name": h[1], "secs": _number(h[2]), "events": parse_events(ev)}
+    raise ValueError(f"unknown plan line for a {'.plan' if kind == 'live' else '.stage'}: {line}")
 
 
 def held_spans(events, end):

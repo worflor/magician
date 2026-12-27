@@ -314,8 +314,8 @@ def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None, d
         why = ("its mod.toml has no [ingame] pass list: nothing to run" if not mod["items"]
                else "not found: " + ", ".join(missing) if missing else None)
         if not why:
-            walks = walk.problems([p for _, p in paths], mod["map"] or "new_player_basics", mod["hero"])
-            why = "; ".join(walks) or None
+            why = ("; ".join(S.misread([p for _, p in paths])
+                             or walk.problems([p for _, p in paths], mod["map"] or "new_player_basics", mod["hero"])) or None)
         if why:
             failed.append((mod, why))
             continue

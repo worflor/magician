@@ -36,7 +36,9 @@ Shots and failure evidence go to --out DIR, else <reference>/work/console.
 A map the game loads that the script did not ask for (a hero walking into a teleporter) stops it: held keys are
 released, nothing more is typed and the run exits 11. --watch FILE keeps which map is meant from one run to the next.
 """
+import difflib
 import json
+import math
 import os
 import re
 import subprocess
@@ -109,10 +111,16 @@ _FRONT = {"hwnd": 0}
 BUTTONS = {"mouse1": 1, "mouse2": 2, "mouse3": 3, "mouse4": 4, "mouse5": 5}   # left, right, middle, back, forward (gameos.py)
 
 
-def press(name, up):
-    """One key or mouse button down or up, as hardware sends it (so `@down mouse1` holds fire like a key)."""
+def press_name(name):
+    """`name`, when it is a key or a mouse button this can press; ValueError otherwise."""
     if name not in SC and name not in BUTTONS:
         raise ValueError(f"no key named {name!r}")
+    return name
+
+
+def press(name, up):
+    """One key or mouse button down or up, as hardware sends it (so `@down mouse1` holds fire like a key)."""
+    press_name(name)
     if not up and _FRONT["hwnd"] and not D().in_front(_FRONT["hwnd"]):
         raise FocusLost(f"the game is not in front ({_describe(D().foreground())} is); key {name} not sent")
     if name in BUTTONS:
@@ -709,7 +717,59 @@ class MapWatch:
             time.sleep(min(0.25, left))
 
 
+# what each directive takes, for `mistakes`: a kind for each word (a trailing ? marks one that can be left out)
+DIRECTIVES = {
+    "wait": "seconds", "log": "text ...", "shot": "name full|menu? full|menu?", "burst": "name count fps full?",
+    "hold": "keys name count fps", "down": "keys", "up": "keys", "entity": "name", "turntable": "count number name",
+    "orbit": "count number number number number number name", "clean": "", "hud": "",
+    "mouse": "whole whole seconds?", "wheel": "whole", "key": "key seconds?", "newmap": "name?", "walkunchecked": ""}
+
+
+def _wrong(kind, word):
+    """What is wrong with `word` where a `kind` belongs, or None."""
+    if kind in ("seconds", "fps", "number", "whole", "count"):
+        try:
+            n = int(word) if kind in ("whole", "count") else float(word)
+        except ValueError:
+            return f"{word!r} is not a {'whole ' if kind in ('whole', 'count') else ''}number"
+        if not math.isfinite(n) or (kind == "seconds" and n < 0) or (kind in ("fps", "count") and n <= 0):
+            return f"{word} can't be a number of {'pictures' if kind == 'count' else 'pictures a second' if kind == 'fps' else kind}"
+    elif kind in ("key", "keys"):
+        for k in word.split("+") if kind == "keys" else [word]:
+            if k not in SC and k not in BUTTONS and not (kind == "key" and k == "console"):
+                return f"no key named {k!r}"
+    elif "|" in kind and word not in kind.split("|"):
+        return f"{word!r} is not {' or '.join(kind.split('|'))}"
+    return None
+
+
+def mistakes(text):
+    """What a scenario's own directives have wrong, a line each: found by reading it, before a game is opened for it."""
+    out = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line.startswith("@"):
+            continue
+        op, *words = line[1:].split() or [""]
+        if op not in DIRECTIVES:
+            near = difflib.get_close_matches(op, DIRECTIVES, 1)
+            out.append(f"line {n}: unknown directive @{op}" + (f"; did you mean @{near[0]}?" if near else ""))
+            continue
+        kinds = DIRECTIVES[op].split()
+        if kinds[-1:] == ["..."]:
+            kinds, words = kinds[:1], words[:1]
+        takes = " ".join(f"[{k[:-1]}]" if k.endswith("?") else f"<{k}>" for k in kinds) or "nothing"
+        if not sum(not k.endswith("?") for k in kinds) <= len(words) <= len(kinds):
+            out.append(f"line {n}: `{line}`: @{op} takes {takes}")
+            continue
+        out += [f"line {n}: `{line}`: {why}" for k, w in zip(kinds, words) if (why := _wrong(k.rstrip("?"), w))]
+    return out
+
+
 def run_script(lines, key, out_dir, probe=True, watch=None):
+    wrong = mistakes("\n".join(lines))
+    if wrong:
+        raise ValueError("; ".join(wrong))
     release_stuck()
     focus_game()
     try:

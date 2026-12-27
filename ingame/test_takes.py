@@ -37,7 +37,9 @@ class Plans(unittest.TestCase):
             T.parse_plan(PLAN, "stage")
 
     def test_a_bad_line_is_refused_before_anything_is_typed(self):
-        for bad in ("jump 3", "take x 10 : 0:+w", "beat x : 0:+w", "cam NOWHERE", "home 1 2", "take r 5 5 : 0+w"):
+        for bad in ("jump 3", "take x 10 : 0:+w", "beat x : 0:+w", "cam NOWHERE", "home 1 2", "take r 5 5 : 0+w",
+                    "take r 5 5 : 0:+ww", "take r 5 5 : x:+w", "take r 0 5 : 0:+w", "take r 5 5 : 0:m9", "take r 5 5 : 0:m3,x",
+                    "wait soon", "home 1 2 3 4 x"):
             with self.assertRaises(ValueError, msg=bad):
                 T.parse_plan("home 1 2 3 4 5\n" + bad, "live" if not bad.startswith("beat") else "stage")
 

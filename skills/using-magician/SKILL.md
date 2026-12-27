@@ -96,7 +96,7 @@ Each finding comes back confirmed (the game said it), contradicted, not reached 
 ```
 magician camera check <shots.txt> --take <take.dem> --fix better.txt   # exit 1: a shot won't show its subject; who is in the way, when, and a line to film instead
 magician camera find "<what to see>" --take <take.dem> --beat <beat>   # all, upper, face, a word of a material (hat|crown), a [regions] name of mod.toml
-magician session film --out <dir> better.txt                           # warns first, films, and reads the films afterwards into film/seen.txt
+magician session film --out <dir> better.txt                           # warns first, films (half speed; scale=1 on a shot for real time), and reads the films afterwards into film/seen.txt
 ```
 Read `film/seen.txt` and film the lines in `film/retakes.txt` once if a shot failed. "should show" in it is a forecast, "showed" was counted, and `good` means that none of the things it looks for were found: look at the sheets all the same (rule 6). [../../docs/reference/camera.md](../../docs/reference/camera.md).
 

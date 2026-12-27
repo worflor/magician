@@ -779,11 +779,14 @@ def run(o, items):
     import console as C
     worst = 0
     found = [resolve_item(it, st["mod_dir"]) for it in items]
-    refuse_walks([p for p in found if p], st.get("map"), st.get("hero"))
+    lost = [it for it, p in zip(items, found) if not p]
+    if lost:
+        raise Stop(2, f"no scenario, plan or stage {', '.join(map(repr, lost))} (looked in the mod's own folders and "
+                      f"{os.path.join(HERE, 'scenarios')}); nothing was run")
+    refuse_mistakes(found)
+    refuse_walks(found, st.get("map"), st.get("hero"))
     for it, path in zip(items, found):
         ours(st)
-        if not path:
-            raise Stop(2, f"no scenario, plan or stage {it!r} (looked in the mod's own folders and {os.path.join(HERE, 'scenarios')})")
         try:
             worst = max(worst, left_map(st, C))
         except C.GameGone as e:
@@ -885,6 +888,31 @@ def left_map(st, C):
             f.write(f"after the scenario ended: {why}\n")
     back_to_map(st, C.Console(st.get("key")))
     return 1
+
+
+def misread(paths):
+    """What the scenarios, plans and stages have wrong in their own lines, each with its file and line."""
+    import console
+    import takes
+    out = []
+    for p in paths:
+        with open(p, encoding="utf-8-sig", errors="replace") as f:
+            text = f.read()
+        if p.endswith((".plan", ".stage")):
+            try:
+                takes.parse_plan(text, "live" if p.endswith(".plan") else "stage")
+            except ValueError as e:
+                out.append(f"{os.path.basename(p)}: {e}")
+        else:
+            out += [f"{os.path.basename(p)} {why}" for why in console.mistakes(text)]
+    return out
+
+
+def refuse_mistakes(paths):
+    """Stop before anything is launched or typed when a scenario can't be read to its end."""
+    found = misread(paths)
+    if found:
+        raise Stop(2, "not run: " + "; ".join(found))
 
 
 def refuse_walks(paths, game_map, hero):
@@ -1468,6 +1496,7 @@ def main(argv):
             missing = [f"{i['slug']}: {x}" for i, li in zip(infos, lists) for x in li if not resolve_item(x, i["dir"])]
             if missing or not all(lists):
                 raise Stop(2, "not found before launching: " + (", ".join(missing) or "a mod with no [ingame] pass"))
+            refuse_mistakes([resolve_item(x, i["dir"]) for i, li in zip(infos, lists) for x in li])
             if not o.get("menu"):
                 for i, li in zip(infos, lists):
                     refuse_walks([resolve_item(x, i["dir"]) for x in li], o.get("map") or i["map"] or "new_player_basics", i["hero"])
@@ -1514,6 +1543,7 @@ def main(argv):
             missing = [i for i in items if not resolve_item(i, read_mod(toml)["dir"] if toml else None)]
             if missing:
                 raise Stop(2, "not found before launching: " + ", ".join(missing))
+            refuse_mistakes([resolve_item(i, read_mod(toml)["dir"] if toml else None) for i in items])
             if not o.get("menu"):
                 info = read_mod(toml) if toml else {}
                 hero = o.get("hero") or info.get("hero")

@@ -349,6 +349,20 @@ class Running(unittest.TestCase):
         with open(self.log, "a") as f:
             f.write(f'Loading map "{name}"\n')
 
+    def test_a_scenario_that_cannot_be_read_or_found_stops_the_pass_before_the_first_one(self):
+        write(self.items[1], "god\n@wait\n@shoot face\n@key spcae\n@burst run 12 0\n@wait 1.5\n@shot face menu\n")
+        with self.assertRaises(S.Stop) as e:
+            S.run({"out": self.d}, self.items)
+        for said in ("second.txt line 2: `@wait`: @wait takes <seconds>", "line 3: unknown directive @shoot; did you mean @shot?",
+                     "line 4: `@key spcae`: no key named 'spcae'", "line 5: `@burst run 12 0`: 0 can't be a number of pictures a second"):
+            self.assertIn(said, str(e.exception))
+        self.assertNotIn("line 6", str(e.exception))
+        self.assertNotIn("line 7", str(e.exception))
+        with self.assertRaises(S.Stop) as e:
+            S.run({"out": self.d}, [self.items[0], "nowhere"])
+        self.assertIn("'nowhere'", str(e.exception))
+        self.assertEqual(self.did, [], "nothing ran")
+
     def test_a_changed_map_fails_that_scenario_and_the_next_runs_in_the_map_again(self):
         def walked_off(out):
             self.load()

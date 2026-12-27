@@ -32,6 +32,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 
 - **A pass puts back what was there, whatever today's rules think of it.** `session --restore` refused to start when a pak
   already in the game had a lint error, so one new rule could stop every pass. Now it says so and puts the pak back.
+- **A scenario with a slip in it is refused before the game starts,** with its file, its line and what was meant: `@shoto`, a key
+  that isn't one, a missing number, and the same in a `.plan` or a `.stage`. It used to stop the pass halfway through the filming.
+  A name that isn't found stops `session run` before the first scenario too.
 - `session film` stops the session's own recording first. It used to fail on a take that was still being written.
 
 **Materials**

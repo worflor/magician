@@ -454,7 +454,7 @@ Valve's cameras in `dl_midtown` (origin, then pitch and yaw; all in `stage.py li
 | `stage.py` | A map's landmarks and Valve's cameras from its entity lump |
 | `session.py` | One game session with the seat, the pak, the reset and `fps_max` guaranteed; `--script` or `--serve` runs step files |
 | `record.py` | Real-time screen capture (ddagrab, constant 60 fps), for the realtime fallback |
-| `replay.py`, `frames.py` | A staged take (`ingame/takes.py stage`) filmed from free cameras, recorded in real time per shot, and stills and contact sheets from those recordings; `magician session film` and `sheets` run them |
+| `replay.py`, `frames.py` | A staged take (`ingame/takes.py stage`) filmed from free cameras, recorded off the screen per shot, at half speed unless the shot says `scale=1` and with 1.5 s of the take before it, and stills and contact sheets from those recordings; `magician session film` and `sheets` run them |
 | `look.py` | `magician camera`: what a shot will show, where to stand instead, what a film showed |
 | `bridge/` | Panorama JS (per-frame console commands from baked paths: played, or paced with `host_framerate`), its builder (the replay HUD and Testing Tools layouts) and its node test |
 | `studio_lights.py` | Particle systems that are nothing but dynamic lights, for a light rig on a hero |
