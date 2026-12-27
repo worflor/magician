@@ -63,7 +63,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="change nothing; exit 1 if the store says otherwise")
     a = ap.parse_args()
     page = Path(a.page)
-    html = page.read_bytes().decode("utf-8")
+    html = page.read_bytes().decode("utf-8").replace("\r\n", "\n")  # as git keeps it
     mods = store()
     new, n = re.subn(r"(<!-- board -->\n).*?(<!-- /board -->)", lambda m: m[1] + rows(mods) + "\n" + m[2], html, count=1, flags=re.S)
     if n != 1:

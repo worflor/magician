@@ -91,7 +91,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="change nothing; exit 1 if the page differs from the catalogue")
     a = ap.parse_args()
     page = Path(a.page)
-    html = page.read_bytes().decode("utf-8")
+    html = page.read_bytes().decode("utf-8").replace("\r\n", "\n")  # as git keeps it
     rules = catalogue(a.magician)
     new = render(html, rules)
     if a.check:
