@@ -5,16 +5,17 @@ Python standard library only. Speaks MCP (JSON-RPC 2.0, one JSON message per lin
 initialize, ping, tools/list, tools/call. Every tool runs the magician release binary as a subprocess with a
 timeout; output goes to a log file whose path is returned, so nothing blocks forever and nothing is lost.
 
-Safety: install, uninstall and anything that launches the game are not exposed. Only the sub-commands in
-ALLOWED_SUBCOMMANDS can be run at all.
+Safety: install, uninstall and anything that launches the game's client are not exposed. Only the sub-commands in
+ALLOWED_SUBCOMMANDS can be run at all. headless_check runs the game's own server, with no window, from a private folder
+of its own; it is the one `headless` form here.
 
-Commands with a JSON form (lint, grade, release, drift, patchday, rules, check, doctor, install --status, csdk, material)
-run with --json, and their one JSON document
-is read from stdout; nothing here parses their human text.
+Every command with a JSON form runs with --json and its one JSON document is read from stdout; nothing here parses
+their human text. `build` alone has none: its result is the tail of its report and the log.
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,16 +30,18 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 # Never install, uninstall, launch or write into the game from here.
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
-    "drift", "patchday", "policy", "check", "doctor", "csdk",
+    "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
 INSTALL_STATUS_ARGS = ["install", "--status", "--json"]  # the one read-only form of `install`
+HEADLESS_CHECK = ["headless", "check"]  # the one form of `headless`: it ends what it starts
 
 DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "release": 1800, "build": 1800,
                    "ls": 60, "refs": 60, "dump": 60, "verify": 600, "rules": 30, "install_status": 30,
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
-                   "doctor": 60, "csdk": 60, "material": 300}
+                   "doctor": 60, "csdk": 60, "material": 300, "diff": 300, "init": 300, "heroes": 60,
+                   "headless_check": 900, "paths": 60}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
 EXIT_MEANING = {0: "clean", 1: "broken", 2: "usage error", 3: "refused", 4: "re-prove", 5: "update available"}
@@ -89,7 +92,7 @@ def run_magician(tool, args, timeout=None, json_out=False):
 
     With json_out the command's stdout (its one JSON document) goes to a file of its own beside the log and is parsed
     into `json`; the log keeps stderr. Otherwise stdout and stderr share the log and `text`."""
-    allowed = args and (args[0] in ALLOWED_SUBCOMMANDS or args[:3] == INSTALL_STATUS_ARGS
+    allowed = args and (args[0] in ALLOWED_SUBCOMMANDS or args[:3] == INSTALL_STATUS_ARGS or args[:2] == HEADLESS_CHECK
                         or (args[0] == "material" and len(args) > 1 and args[1] in MATERIAL_READS))
     if not allowed:
         raise ToolError("sub-command not allowed through MCP: %r" % (args[:1],))
@@ -258,10 +261,9 @@ def t_lint(a):
     argv = ["lint", vpk, "--json"]
     if a.get("deep"):
         argv.append("--deep")
-    if a.get("allow"):
-        argv += ["--allow", existing_file(a, "allow")]
-    if a.get("policy"):
-        argv += ["--policy", existing_file(a, "policy")]
+    for f in existing_files(a, "allow"):
+        argv += ["--allow", f]
+    argv += policy_args(a)
     data = json_result(run_magician("lint", argv, a.get("timeout"), json_out=True), "lint")
     data["ok"] = data["counts"]["errors"] == 0
     return data
@@ -295,28 +297,14 @@ def t_mesh(a):
     return data
 
 
-ROW = re.compile(r"^(\S.*?)\s{2,}(\S.*?)(?:\s{2,}(\S.*))?$")
-
-
 def t_cloth(a):
     vpk = existing_file(a, "vpk")
-    argv = ["cloth", vpk, value(a, "model"), "--against", value(a, "against", False) or "valve"]
+    argv = ["cloth", vpk, value(a, "model"), "--against", value(a, "against", False) or "valve", "--json"]
     if a.get("shapes"):
         argv.append("--shapes")
-    r = run_magician("cloth", argv, a.get("timeout"))
-    fail_unless_ran(r, "cloth")
-    lines = r["text"].splitlines()
-    summary = []
-    for l in lines[1:]:
-        if not l.strip():
-            if summary:
-                break
-            continue
-        m = ROW.match(l)
-        if m and not l.startswith(("ours", " ")):
-            summary.append({"field": m.group(1), "ours": m.group(2), "valve": m.group(3)})
-    return {"ok": r["exit_code"] == 0, "no_cloth": any("no cloth" in l for l in lines[:4]),
-            "summary": summary, "report": r["text"][:60000], "truncated": len(r["text"]) > 60000, "run": run_meta(r)}
+    data = json_result(run_magician("cloth", argv, a.get("timeout"), json_out=True), "cloth")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 def t_grade(a):
@@ -334,8 +322,7 @@ def t_grade(a):
         argv += ["--target", value(a, "target")]
     for f in existing_files(a, "allow"):
         argv += ["--allow", f]
-    if a.get("policy"):
-        argv += ["--policy", existing_file(a, "policy")]
+    argv += policy_args(a)
     data = json_result(run_magician("grade", argv, a.get("timeout"), json_out=True), "grade")
     data["ok"] = bool(data.get("release_gate", {}).get("pass"))
     return data
@@ -363,6 +350,7 @@ def t_release(a):
         argv += ["--mod", existing_file(a, "mod")]
     if a.get("no_compile"):
         argv.append("--no-compile")
+    argv += policy_args(a)
     r = run_magician("release", argv, a.get("timeout"), json_out=True)
     data = json_result(r, "release")
     data["ok"] = r["exit_code"] == 0
@@ -394,17 +382,44 @@ def t_patchday(a):
     return data
 
 
+def paks_of_folder(folder):
+    """The paks in a folder: every .vpk but the numbered chunks of a split pak."""
+    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".vpk"))
+    return [os.path.join(folder, n) for n in names if not re.search(r"_\d{3}\.vpk$", n, re.I)]
+
+
 def t_check(a):
-    """`magician check` on one mod: its folder or mod.toml (the binary runs in the repository, so it is always given)."""
+    """`magician check` on one mod: its folder or mod.toml, or a pak or a folder of paks with no mod.toml. For those,
+    `init` writes one into a temporary folder (the paks copied into it), which is removed after the check."""
     m = value(a, "mod")
-    if not (os.path.isfile(m) or os.path.isfile(os.path.join(m, "mod.toml"))):
-        raise ToolError("mod: no mod.toml at %s" % m)
-    argv = ["check", os.path.abspath(m), "--json"]
-    if a.get("light"):
-        argv.append("--light")
-    if a.get("policy"):
-        argv += ["--policy", existing_file(a, "policy")]
-    data = json_result(run_magician("check", argv, a.get("timeout"), json_out=True), "check")
+    argv_tail = ["--json"] + (["--light"] if a.get("light") else []) + policy_args(a)
+    paks = []
+    if os.path.isfile(m) and m.lower().endswith(".vpk"):
+        paks = [os.path.abspath(m)]
+    elif os.path.isdir(m) and not os.path.isfile(os.path.join(m, "mod.toml")):
+        paks = paks_of_folder(os.path.abspath(m))
+        if not paks:
+            raise ToolError("mod: no mod.toml and no .vpk in %s" % m)
+    elif not (os.path.isfile(m) or os.path.isfile(os.path.join(m, "mod.toml"))):
+        raise ToolError("mod: no mod.toml or pak at %s" % m)
+    tmp = None
+    try:
+        if paks:
+            tmp = tempfile.mkdtemp(prefix="magician-mcp-check-")
+            draft = os.path.join(tmp, "mod")
+            argv = ["init"] + paks + ["--out", draft, "--json"]
+            if a.get("hero"):
+                argv += ["--hero", value(a, "hero")]
+            made = json_result(run_magician("init", argv, a.get("timeout"), json_out=True), "init")
+            target = draft
+        else:
+            target = os.path.abspath(m)
+        data = json_result(run_magician("check", ["check", target] + argv_tail, a.get("timeout"), json_out=True), "check")
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if paks:
+        data["drafted"] = {"paks": paks, "hero": made.get("hero"), "hero_note": made.get("hero_note")}
     data["ok"] = data.get("verdict") == "ok"
     return data
 
@@ -421,32 +436,22 @@ def t_doctor(a):
     return data
 
 
+def policy_args(a):
+    return ["--policy", existing_file(a, "policy")] if a.get("policy") else []
+
+
 def t_policy(a):
-    argv = ["policy"]
-    if a.get("policy"):
-        argv += ["--policy", existing_file(a, "policy")]
-    r = run_magician("policy", argv, a.get("timeout"))
-    fail_unless_ran(r, "policy")
-    if r["exit_code"] != 0:
-        raise ToolError(r["text"].strip() or "policy failed")
-    out = {"file": None, "source": None, "fingerprint": None, "moved": None, "entries": [], "run": run_meta(r)}
-    for l in r["text"].splitlines():
-        f = l.split("\t")
-        if len(f) != 3:
-            continue
-        if f[0] == "policy":
-            out["file"], out["source"] = (None if f[1] == "-" else f[1]), f[2]
-        elif f[0] == "fingerprint":
-            out["fingerprint"], out["moved"] = f[1], f[2]
-        else:
-            out["entries"].append({"key": f[0], "value": f[1], "source": f[2]})
-    return out
+    argv = ["policy", "--json"] + policy_args(a)
+    data = json_result(run_magician("policy", argv, a.get("timeout"), json_out=True), "policy")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 def t_build(a):
     argv = ["build", value(a, "addon"), value(a, "out"), "--no-wait"]
     if a.get("no_compile"):
         argv.append("--no-compile")
+    argv += policy_args(a)
     return long_run("build", argv, a)
 
 
@@ -507,38 +512,102 @@ def t_material(a):
 
 
 def t_refs(a):
-    vpk, path = existing_file(a, "vpk"), value(a, "path")
-    r = run_magician("refs", ["refs", vpk, path], a.get("timeout"))
-    fail_unless_ran(r, "refs")
-    if r["exit_code"] != 0:
-        raise ToolError(r["text"].strip() or "refs failed")
-    out = {"path": path, "blocks": [], "references": [], "run": run_meta(r)}
-    for l in r["text"].splitlines():
-        m = re.match(r"^\s+blocks: (.*)$", l)
-        if m:
-            out["blocks"] = m.group(1).split()
-        m = re.match(r"^\s+(ok|--|\?\?) (\S+)\s+(\S.*)$", l)
-        if m:
-            out["references"].append({"path": m.group(3).strip(), "resolves": m.group(1) == "ok", "found": m.group(2)})
-    out["unresolved"] = sum(1 for x in out["references"] if not x["resolves"])
-    return out
+    argv = ["refs", existing_file(a, "vpk"), value(a, "path")]
+    for w in existing_files(a, "with"):
+        argv += ["--with", w]
+    data = json_result(run_magician("refs", argv + ["--json"], a.get("timeout"), json_out=True), "refs")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def limited(a, data, key, default=500):
+    """Keep the first `limit` of a long list, and say how long it was."""
+    limit = int(a.get("limit") or default)
+    items = data[key]
+    data.update({"returned": min(limit, len(items)), "truncated": len(items) > limit, key: items[:limit]})
 
 
 def t_ls(a):
-    vpk = existing_file(a, "vpk")
-    argv = ["ls", vpk] + ([value(a, "prefix", False)] if a.get("prefix") else [])
-    r = run_magician("ls", argv, a.get("timeout"))
-    fail_unless_ran(r, "ls")
-    if r["exit_code"] != 0:
-        raise ToolError(r["text"].strip() or "ls failed")
-    files = []
-    for l in r["text"].splitlines():
-        p = l.split("\t")
-        if len(p) == 3:
-            files.append({"path": p[0], "crc": p[1], "size": int(p[2])})
-    limit = int(a.get("limit") or 500)
-    return {"total": len(files), "returned": min(limit, len(files)), "truncated": len(files) > limit,
-            "files": files[:limit], "run": run_meta(r)}
+    argv = ["ls", existing_file(a, "vpk")] + ([value(a, "prefix", False)] if a.get("prefix") else [])
+    data = json_result(run_magician("ls", argv + ["--json"], a.get("timeout"), json_out=True), "ls")
+    limited(a, data, "files")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def t_diff(a):
+    argv = ["diff", existing_file(a, "a"), existing_file(a, "b"), "--json"]
+    data = json_result(run_magician("diff", argv, a.get("timeout"), json_out=True), "diff")
+    limited(a, data, "changes")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def t_heroes(a):
+    argv = ["heroes"] + strings(a, "heroes") + ["--json"]
+    data = json_result(run_magician("heroes", argv, a.get("timeout"), json_out=True), "heroes")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def game_folder():
+    """The game folder `magician paths` resolves, or None."""
+    data = json_result(run_magician("paths", ["paths", "--json"], 60, json_out=True), "paths")
+    return next((x["path"] for x in data["locations"] if x["name"] == "game"), None)
+
+
+def inside(path, folder):
+    a, b = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
+    return a == b or a.startswith(os.path.join(b, ""))
+
+
+def t_init(a):
+    """`init`: write a mod.toml for paks, archives or one addon folder. Writing into the game's folder is refused here:
+    a pak copied into its addons folder would be installed."""
+    sources = [os.path.abspath(p) for p in strings(a, "sources")]
+    if not sources:
+        raise ToolError("missing required argument: sources")
+    for p in sources:
+        if not os.path.exists(p):
+            raise ToolError("sources: no such file or folder: %s" % p)
+    out = os.path.abspath(value(a, "out")) if a.get("out") else None
+    where = out or (sources[0] if os.path.isdir(sources[0]) else os.path.dirname(sources[0]))
+    game = game_folder()
+    if game and inside(where, game):
+        raise ToolError("init through MCP does not write into the game's folder (%s): give `out` a folder of the mod's own" % where)
+    argv = ["init"] + sources + (["--out", out] if out else [])
+    for flag in ("hero", "slug", "name"):
+        if a.get(flag):
+            argv += ["--" + flag, value(a, flag)]
+    if a.get("force"):
+        argv.append("--force")
+    data = json_result(run_magician("init", argv + ["--json"], a.get("timeout"), json_out=True), "init")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
+def t_headless_check(a):
+    """`headless check --json`: the same scene on the game's own server with the mod and without."""
+    argv = list(HEADLESS_CHECK)
+    for t in strings(a, "targets"):
+        if not os.path.exists(t):
+            raise ToolError("targets: no such file or folder: %s" % t)
+        argv.append(os.path.abspath(t))
+    for p in existing_files(a, "paks"):
+        argv += ["--pak", p]
+    for flag in ("hero", "map"):
+        if a.get(flag):
+            argv += ["--" + flag, value(a, flag)]
+    if a.get("seats"):
+        argv += ["--seats", str(int(a["seats"]))]
+    if a.get("limit"):
+        argv += ["--limit", str(int(a["limit"]))]
+    if a.get("fresh"):
+        argv.append("--fresh")
+    r = run_magician("headless_check", argv + ["--json"], a.get("timeout"), json_out=True)
+    data = json_result(r, "headless check")
+    data["ok"] = r["exit_code"] == 0
+    return data
 
 
 def t_dump(a):
@@ -546,44 +615,32 @@ def t_dump(a):
     argv = ["dump", vpk, path]
     if a.get("block"):
         argv += ["--block", value(a, "block")]
-    r = run_magician("dump", argv, a.get("timeout"))
-    fail_unless_ran(r, "dump")
-    if r["exit_code"] != 0:
-        raise ToolError(r["text"].strip() or "dump failed")
-    limit = int(a.get("max_chars") or 40000)
-    text = r["text"]
-    return {"path": path, "block": a.get("block") or "DATA", "chars": len(text), "truncated": len(text) > limit,
-            "text": text[:limit], "run": run_meta(r)}
+    data = json_result(run_magician("dump", argv + ["--json"], a.get("timeout"), json_out=True), "dump")
+    if "text" in data:
+        limit = int(a.get("max_chars") or 40000)
+        text = data["text"]
+        data.update({"chars": len(text), "truncated": len(text) > limit, "text": text[:limit]})
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 def t_verify(a):
-    vpk = existing_file(a, "vpk")
-    argv = ["verify", vpk]
+    argv = ["verify", existing_file(a, "vpk"), "--json"]
     if a.get("key"):
-        argv += ["--key", str(a["key"])]
+        argv += ["--key", value(a, "key")]
     if a.get("summary", True):
         argv.append("--summary")
-    r = run_magician("verify", argv, a.get("timeout"))
-    fail_unless_ran(r, "verify")
-    if r["exit_code"] == 2:  # a usage error (no key, no such pak) is an error, as for every other tool
-        raise ToolError(r["text"].strip() or "verify failed")
-    text = r["text"]
-    out = {"ok": r["exit_code"] == 0, "run": run_meta(r)}
-    m = re.search(r"(\d+) of (\d+) texture\(s\)", text)
-    if m:
-        out["textures_checked"] = int(m.group(2))
-    m = re.search(r"(\d+) texture\(s\) decoded in ([\d.]+)s, (\d+) carry the mark.*?; (\d+) not decodable", text)
-    if m:
-        out.update({"decoded": int(m.group(1)), "carry_mark": int(m.group(3)), "not_decodable": int(m.group(4))})
-    m = re.search(r"pooled over (\d+).*?z ([\d.]+), p < (\S+)", text) or re.search(r"combined over (\d+) texture\(s\).*?z ([\d.-]+), p < (\S+)", text)
-    if m:
-        out["pooled"] = {"textures": int(m.group(1)), "z": float(m.group(2)), "p_below": m.group(3)}
-    out["report"] = text[:20000]
-    return out
+    data = json_result(run_magician("verify", argv, a.get("timeout"), json_out=True), "verify")
+    if "results" in data:
+        limited(a, data, "results")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 # --------------------------------------------------------------------------------------- tool table
 
+STRINGS_PROP = {"type": ["string", "array"], "items": {"type": "string"}}
+POLICY_PROP = {"type": "string", "description": "A policy file (default: the built-in lines, or MAGICIAN_POLICY)."}
 TIMEOUT_PROP = {"type": "integer", "description": "Seconds before the command is killed (the log is kept)."}
 VPK_PROP = {"type": "string", "description": "Absolute path to a mod .vpk (pakNN_dir.vpk)."}
 
@@ -598,8 +655,8 @@ TOOLS = [
     ("lint", "Lint a mod VPK against the installed Deadlock build (schema magician.lint/1). Returns every finding as an "
              "object (code, name, severity, path, message, allowed, reason) plus counts. deep=true adds the mesh "
              "geometry rules (slow: seconds cold per hero model; default timeout 300 s).",
-     schema({"vpk": VPK_PROP, "deep": {"type": "boolean"}, "allow": {"type": "string", "description": "Path to a magician.allow file."},
-             "policy": {"type": "string", "description": "A policy file for the fair-play limits."},
+     schema({"vpk": VPK_PROP, "deep": {"type": "boolean"}, "allow": dict(STRINGS_PROP, description="magician.allow files (one path or a list)."),
+             "policy": POLICY_PROP,
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_lint),
     ("mesh", "Full mesh verdict (PASS / ATTENTION / FAIL) for one compiled model in a VPK against Valve's model "
              "at the same path, with every M1xx finding. No images are written.",
@@ -607,8 +664,8 @@ TOOLS = [
              "against": {"type": "string", "enum": ["valve", "none"]},
              "with": {"type": "array", "items": {"type": "string"}, "description": "Extra VPKs that hold the model's materials."},
              "timeout": TIMEOUT_PROP}, ["vpk", "model"]), t_mesh),
-    ("cloth", "What the compiler made of a model's cloth (compiled FeModel), ours beside Valve's: a parsed summary "
-              "table plus the full per-chain report.",
+    ("cloth", "What the compiler made of a model's cloth (compiled FeModel), ours beside Valve's (schema magician.cloth/1): "
+              "the summary table, every chain's figures and rebound, and with shapes=true every collision shape.",
      schema({"vpk": VPK_PROP, "model": {"type": "string"}, "against": {"type": "string", "enum": ["valve", "none"]},
              "shapes": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, ["vpk", "model"]), t_cloth),
     ("grade", "Grade a hero mod (every pak it ships, together) and return the grade record (schema magician.grade/3): "
@@ -631,7 +688,7 @@ TOOLS = [
      schema({"addon": {"type": "string"}, "hero": {"type": "string"},
              "with": {"type": "array", "items": {"type": "string"}, "description": "Extra addons (e.g. an animation addon)."},
              "out": {"type": "string"}, "mod": {"type": "string", "description": "The mod's mod.toml, for the grade."},
-             "no_compile": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, ["addon", "hero"]), t_release),
+             "no_compile": {"type": "boolean"}, "policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, ["addon", "hero"]), t_release),
     ("drift", "What a game build changed under mod paks since the build they were proven on (schema magician.drift/1): "
               "per pak its state (clean, re-prove, broken), changed and removed originals, broken references, rig "
               "changes, lost bones and graph parameters, model contract breaches.",
@@ -647,21 +704,23 @@ TOOLS = [
     ("check", "Everything Magician can say about one mod on the installed build, as one verdict (schema "
               "magician.check/1): its paks (from its mod.toml: [mod] paks, the paks beside it, or the ones installed "
               "for it) linted and graded together, drift since its last proven build, its scene patches; verdict ok, "
-              "re-prove (loads, not proven on this build) or broken, the grade record inside, and next steps. The "
-              "first call on a new build may capture its baseline into the reference folder (never the game).",
-     schema({"mod": {"type": "string", "description": "The mod's folder or its mod.toml."}, "light": {"type": "boolean"},
-             "policy": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["mod"]), t_check),
+              "re-prove (loads, not proven on this build) or broken, the grade record inside, and next steps. A pak, or "
+              "a folder of paks with no mod.toml, is checked as `init` would describe it (nothing is written beside "
+              "it). The first call on a new build may capture its baseline into the reference folder (never the game).",
+     schema({"mod": {"type": "string", "description": "The mod's folder or its mod.toml, or a pak or a folder of paks."},
+             "hero": {"type": "string", "description": "For a pak with no mod.toml: the hero, when the files do not say."},
+             "light": {"type": "boolean"}, "policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, ["mod"]), t_check),
     ("doctor", "Read-only: is this machine ready (schema magician.doctor/1)? One check per part (config, game, build, "
                "addons mount, baseline, viewer, CSDK, policy, and the mod given), each ok, todo, skip or fail with "
                "the command or config line that fixes it.",
      schema({"mod": {"type": "string", "description": "A mod's folder or mod.toml to check too."}, "timeout": TIMEOUT_PROP}, []), t_doctor),
     ("policy", "Every judgement value in force (fair-play limits, allowance limits, gate, weights, group lines, identity, "
-               "coverage), where each came from, and the fingerprint a grade records.",
+               "coverage), where each came from, and the fingerprint a grade records (schema magician.policy/1).",
      schema({"policy": {"type": "string"}, "timeout": TIMEOUT_PROP}, []), t_policy),
     ("build", "Long-running. Compile an addon and pack it into one VPK, then lint with the addon's magician.allow. "
               "Does NOT install into the game. Default timeout 1800 s.",
      schema({"addon": {"type": "string"}, "out": {"type": "string", "description": "Output pakNN_dir.vpk path."},
-             "no_compile": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, ["addon", "out"]), t_build),
+             "no_compile": {"type": "boolean"}, "policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, ["addon", "out"]), t_build),
     ("install_status", "Read-only: the install ledger as one document (schema magician.install-status/1): the build, "
                        "whether gameinfo.gi mounts the addons folder, the backup, each pak Magician installed (name, "
                        "crc, owner, state, renamed_from), the paths installed paks share and the one the game reads "
@@ -684,17 +743,42 @@ TOOLS = [
              "addon": {"type": "string", "description": "verify: the addon's name, or its content folder."},
              "pak": {"type": "string", "description": "verify: the built pak to read the compiled side from."},
              "timeout": TIMEOUT_PROP}, ["action"]), t_material),
-    ("refs", "A compiled resource's block list and dependencies, each marked as resolving inside the VPK or not.",
-     schema({"vpk": VPK_PROP, "path": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_refs),
-    ("ls", "List the files in a VPK (path, crc, size), optionally under a prefix.",
+    ("refs", "A compiled resource's block list and dependencies, each with where it was found: in a pak given, then in "
+             "the installed game, as lint resolves (schema magician.refs/1).",
+     schema({"vpk": VPK_PROP, "path": {"type": "string"}, "with": dict(STRINGS_PROP, description="More paks to look in."),
+             "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_refs),
+    ("diff", "Whether two paks are the same mod, and each path that differs (schema magician.diff/1; ok when no file "
+             "differs in what it holds).",
+     schema({"a": VPK_PROP, "b": VPK_PROP, "limit": {"type": "integer", "description": "Max changes returned (default 500)."},
+             "timeout": TIMEOUT_PROP}, ["a", "b"]), t_diff),
+    ("init", "Write a mod.toml for paks, downloaded archives or one addon folder (schema magician.init/1). Without `out` "
+             "it goes beside the pak; with `out` the paks are copied into that folder. Never writes into the game's folder.",
+     schema({"sources": dict(STRINGS_PROP, description="Paks, archives, or one addon folder."), "out": {"type": "string"},
+             "hero": {"type": "string"}, "slug": {"type": "string"}, "name": {"type": "string"},
+             "force": {"type": "boolean", "description": "Replace a mod.toml that is there."}, "timeout": TIMEOUT_PROP},
+            ["sources"]), t_init),
+    ("heroes", "The installed build's hero table: each hero's key, name, model and whether it is playable "
+               "(schema magician.heroes/1).",
+     schema({"heroes": dict(STRINGS_PROP, description="Only these (lash, Lash, hero_lash, or a model path)."),
+             "timeout": TIMEOUT_PROP}, []), t_heroes),
+    ("headless_check", "Long-running. What a mod changes for the game's own server: the same scene with the mod and "
+                       "without, on a server with no window in a private folder of its own (the game's client is never "
+                       "started and nothing is installed). Says nothing about how a mod looks. ok when nothing differs.",
+     schema({"targets": dict(STRINGS_PROP, description="The mod's folder, mod.toml or paks."),
+             "paks": dict(STRINGS_PROP, description="More paks to mount."), "hero": {"type": "string"}, "map": {"type": "string"},
+             "seats": {"type": "integer"}, "limit": {"type": "integer", "description": "Seconds before a server is ended."},
+             "fresh": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, []), t_headless_check),
+    ("ls", "List the files in a VPK (path, crc, size), optionally under a prefix (schema magician.ls/1).",
      schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "limit": {"type": "integer", "description": "Max files returned (default 500)."},
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_ls),
-    ("dump", "A compiled file's KV3 block as text (DATA by default; CTRL, MDAT, PHYS...), or a texture's header.",
+    ("dump", "A compiled file's KV3 block as text (DATA by default; CTRL, MDAT, PHYS...), or a texture's header (schema magician.dump/1).",
      schema({"vpk": VPK_PROP, "path": {"type": "string"}, "block": {"type": "string", "description": "4-letter block tag."},
              "max_chars": {"type": "integer"}, "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_dump),
     ("verify", "Detect the maker's mark in a VPK's compiled textures (summary mode by default). The key is the author's "
-               "name: `key`, else the mod.toml beside the pak ([mark] key, else [mod] author); with neither it refuses.",
+               "name: `key`, else the mod.toml beside the pak ([mark] key, else [mod] author); with neither it refuses "
+               "(schema magician.verify/1).",
      schema({"vpk": VPK_PROP, "key": {"type": "string", "description": "The author's mark key."}, "summary": {"type": "boolean"},
+             "limit": {"type": "integer", "description": "Max textures returned without summary (default 500)."},
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_verify),
 ]
 TOOL_FUNCS = {name: fn for name, _d, _s, fn in TOOLS}
