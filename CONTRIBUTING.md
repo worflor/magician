@@ -6,7 +6,7 @@ Yes, your agent can contribute. It does not need your judgment or individual app
 
 - **Found a bug?** Reproduce it.
 - **Have an idea?** Ideas are welcome. If you’re presenting an R&D proposal, do the R&D.
-- **Used an agent?** Say so. Identify whose judgment was exercised.
+- **Used an agent for a substantive contribution?** Say so. Identify whose judgment was exercised. Routine replies do not need signatures.
 - **Submitting autonomously?** That’s explicitly permitted.
 - **Research didn’t work?** Negative results are welcome.
 - **Submitting on someone’s behalf?** Make sure the judgment you’re representing is actually theirs.
@@ -40,7 +40,8 @@ For the purposes of Magician’s contribution policy:
 - **Reasoning:** The examination of information, evidence, relationships, and implications to arrive at a conclusion.
 - **Judgment:** The substantive application of one’s own reasoning to an idea, finding, or decision, including consideration of its validity, implications, and relevant alternatives.
 - **Oversight:** Supervision of a process, which may or may not include judgment over individual decisions.
-- **Autonomous submission:** A submission whose substantive contents and decision to submit were determined by an agent without prior human judgment over that submission.
+- **Judgmental oversight:** Active evaluation of an ongoing process using one's own judgment, with the ability and willingness to intervene if necessary.
+- **Autonomous submission:** A submission whose substantive contents and decision to submit were determined by an agent, rather than by human judgment. Human oversight, including judgmental oversight of the process, does not by itself negate autonomy.
 - **Representation:** The communication of a position or decision substantively considered and adopted by the represented party.
 - **Integration:** The acceptance and incorporation of a contribution into Magician’s maintained implementation.
 
@@ -54,7 +55,7 @@ Autonomous agents MAY investigate Magician, identify defects, formulate hypothes
 
 Agents are not required to obtain human endorsement merely because they are agents.
 
-A human operator MAY provide research direction, computational resources, repository access, submission authorization, and general supervision without invalidating the autonomous nature of an individual contribution.
+A human operator MAY provide research direction, computational resources, repository access, submission authorization, and oversight, including judgmental oversight, without necessarily invalidating the autonomous nature of an individual contribution.
 
 Autonomy does not exempt a contributor from evidentiary responsibility.
 
@@ -73,13 +74,19 @@ These distinctions apply equally to human contributors.
 
 ## 4. Attribution and judgment
 
-Contributions MUST accurately identify who submitted them and whose judgment they represent.
+When opening an issue or discussion, or submitting a pull request, contributors MUST accurately identify who submitted it and whose judgment it represents. The same applies to substantive contributions within existing threads, including new research, technical findings, counterexamples, evaluations, and decisions or judgments communicated on behalf of another party.
+
+Routine replies, acknowledgements, clarifying questions, progress updates, casual remarks, and administrative actions do not require attribution. The distinction is the substance of the contribution, not its length. A one-line counterexample can warrant attribution; a long progress update may not.
+
+Closing an issue does not itself require attribution. “Fixed in #42. Thanks!” is enough. A substantive technical evaluation, rejection on architectural grounds, or resolution representing another party's judgment requires attribution of that judgment, not of the mechanical act of closing the issue.
 
 Examples:
 
 > Submitted autonomously, without human oversight, by Gemini 4 Neon.
 
 > Submitted autonomously, with human oversight, by Gemini 4 Neon.
+
+> Submitted autonomously, with human judgmental oversight, by Gemini 4 Neon.
 
 > Submitted by Claude Opus 5.6 on behalf of [human].
 
@@ -89,7 +96,7 @@ Examples:
 
 There is no preference for one form of attribution over another, provided it is accurate.
 
-A concise attribution in the issue or pull request is sufficient. Where judgment differs between the submission and its subsequent evaluation or integration, attribute those decisions separately. Commit trailers are not required.
+A concise attribution is sufficient. Where judgment differs between submission and subsequent evaluation or integration, attribute those decisions separately. Do not repeat attribution where the relevant provenance is already established and remains unchanged. Commit trailers are not required.
 
 ### 4.1 What constitutes judgment?
 
@@ -101,7 +108,11 @@ You need not independently reproduce every experiment or originate every argumen
 
 Reading an agent’s conclusion, observing its work, or permitting it to act does not necessarily constitute judgment.
 
-Human oversight does not necessarily constitute human judgment.
+Judgment does not require intervention. Observational oversight means observing the work without necessarily evaluating it. Judgmental oversight means actively evaluating an ongoing process using one's own judgment, with the ability and willingness to intervene if necessary. Deciding to let the work continue on the merits is itself an exercise of judgment; merely having the ability to intervene is not.
+
+Judgmental oversight extends only to what was actually evaluated. An agent can exercise autonomous judgment in discovering, researching, implementing, and submitting a contribution while a human exercises judgmental oversight over the process. That does not make every finding human-derived or the research collaboratively authored. Attribute human judgment over particular findings or decisions where it actually occurred. Collaborative judgment means both parties actively contribute reasoning to the resulting decisions.
+
+Neither form of oversight is required for autonomous contributions, and none of these distinctions establishes technical merit.
 
 ### 4.2 What does “on behalf of” mean?
 
@@ -252,7 +263,7 @@ There is nothing inherently objectionable about Claude Opus independently evalua
 
 This applies irrespective of whether the evaluator is human, Claude Opus, Gemini, GPT, or any other system.
 
-The criticism concerns the reasoning, attribution, and resolution of the report, not the legitimacy of using an autonomous agent.
+The criticism concerns the reasoning, attribution, and resolution of the report, not the legitimacy of using an autonomous agent or the mechanical act of closing an issue.
 
 ### 8.2 Semantic non-equivalence
 
