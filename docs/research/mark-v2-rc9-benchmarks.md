@@ -72,3 +72,15 @@ Red-teaming RC10's periodic `16×16` macro-tiling (`T = 128/64/32`) uncovered a 
   1. **Continuous rotation (`>= 2°`) and permanent non-round-trip rescaling (`0.98× / 1.02×`):** Current Rust `sync.rs` covers `D4` + arbitrary translation/crops, not continuous angle/scale (requires adding a log-polar Fourier-Mellin front-end).
   2. **Extreme highlight clipping (`1.2× + 15` on near-white `lace_doily_color`):** Clipped `(255, 255, 255)` regions have zero variance and carry no pixels.
   3. **Tiny `P=4` sprites (`48×192`, `128²`) under `JPEG Q50` / `0.5×` downscale / BC7 Mode-6 high-alpha-variance blocks (`feather_plume_seq0`):** Physical Nyquist limit of a `4 px` carrier.
+
+---
+
+## 5. Iterative Red-Team Convergence Log (RC11 → RC14) `[EMPIRICAL]`
+
+| Round | Target Commit | Findings Caught | Fixed In | Verified Outcome |
+|---|---|---|---|---|
+| **Round 1 (White-Box & Sync)** | `fa1edf2` (RC11) | (1) `sync.rs` pilot truncated on bottom-right crops (8/8 fail); (2) Hardcoded `1e-3` var scale hurt `ribbon_rouge_color` (`P=8`); (3) `Z_PAR_FORENSIC_GATE=6.40` rejected `sync_z=17.4` lock; (4) `r_fine` recomputed HPF 49× (`13–46 s`). | `cb30cc0` (RC12) | Far-origin crops lock (`gun BR (512,512)`, `cereal BR (256,256)`, `doily BR (256,256)`, `ribbon BR (64,256)`); `ribbon` survives `5×5` Wiener (`zp=6.30/7.30`); HPF hoisted outside `r_fine`. |
+| **Round 1 (H0 & Fuzz)** | `fa1edf2` (RC11) | (1) `2048²` / `256²` FFT cap bug; (2) `usize::MAX` overflow in `build_bit_grid`; (3) `brick_grid` `mean(E)=1.202`; (4) `pure_white` spurious `sync_z=6.005`; (5) `1×1` forensic `-inf`. | `cb30cc0` (RC12) | Checked arithmetic, flat-image energy guard (`pure_white == 0.000`), `std_mad` tail floor, finite sub-period fallback. **`370/370` real Deadlock fast `H0`: `0` FPs (`mean(E)=0.849`).** |
+| **Round 2 (H0 & Safety)** | `cb30cc0` (RC12) | **0 `CRITICAL`**, 2 `HIGH` perf/cap: Pass B ran 15 extra origins × 3 modes on `256²`; `P=4` exempted from `<=256` FFT cap. Also `ln_e` under-count on Pass B. | `1468dd2` (RC13) | Bounded Pass B to 3 quadrants (`27.5×` faster tests: `192s → 7s`), hard `<=256` FFT cap for all modes, exact `ln(1+n_far)` multiplicity. `std_mad` cleared (zero TP loss). |
+| **Round 2 (Sync & Perf)** | `cb30cc0` (RC12) | MAD sort ran unconditionally on every FFT; `ds=8` aliased `2048²` `P=16`; `r_fine` ran 49 passes; unverified misses emitted `ln_e > 0`. | `563e819` (RC14) | Skip MAD unless `peak_z_var > 4.5`; Nyquist-safe `ds` cap (`<= stride/2`); 2-step coarse-to-fine `r_fine`; unverified miss `ln_e` capped at `<= 0.0`. |
+| **Round 3 (Final Gate)** | `1468dd2` / `563e819` | `H0` **10/10 PASS** (`0` FPs, `brick_grid mean(E)=4.55e-3`, `pure_white=0.000`). On RC14: `lace_doily d4=5+crop(53,37)` **PASS** (`sync_z=31.68, z_par=8.81`) and `loops_cereal crop(53,37)` **PASS** (`sync_z=13.54, z_par=7.29`). | Final | **0 `CRITICAL`, 0 `HIGH` remaining on H0 calibration, safety, anti-cheese, and hero crop/`D4` sync.** |
