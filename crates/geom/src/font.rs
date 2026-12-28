@@ -123,7 +123,7 @@ pub fn text_width(s: &str, scale: usize) -> usize {
     if n == 0 {
         0
     } else {
-        (n * (GLYPH_W + GLYPH_GAP) - GLYPH_GAP) * scale
+        (n * (GLYPH_W + GLYPH_GAP) - GLYPH_GAP).saturating_mul(scale)
     }
 }
 

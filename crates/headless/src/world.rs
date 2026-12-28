@@ -104,6 +104,8 @@ struct Route {
 const CHUNK: usize = 512;
 const CHUNKS: usize = 64;
 const INDEX: u32 = 0x7FFF;
+/// The largest entry of the list believed (the game's is 0x70 bytes): a chunk of them is read at once.
+const LARGEST_ENTRY: usize = 0x1000;
 
 pub struct World {
     pub schema: Schema,
@@ -125,7 +127,11 @@ impl World {
         let back = need("CEntityInstance", "m_pEntity")?;
         let (kind_at, name_at) = (need("CEntityIdentity", "m_designerName")?, need("CEntityIdentity", "m_name")?);
         let identity = schema.classes["CEntityIdentity"].size;
-        let system = (0..0x100).find_map(|i| mem.ptr(holder + 8 * i).filter(|p| class_of(mem, *p).as_deref() == Some("CGameEntitySystem"))).ok_or("the engine's resource service no longer holds a CGameEntitySystem")?;
+        // an entry begins with its object's address and holds its two names: all three have to be inside it
+        if identity > LARGEST_ENTRY || [0, kind_at, name_at].iter().any(|o| o.checked_add(8).is_none_or(|end| end > identity)) {
+            return Err(format!("server.dll describes CEntityIdentity as {identity} bytes with its names at {kind_at} and {name_at}: its tables have a new shape"));
+        }
+        let system = (0..0x100).find_map(|i| mem.ptr(holder.checked_add(8 * i)?).filter(|p| class_of(mem, *p).as_deref() == Some("CGameEntitySystem"))).ok_or("the engine's resource service no longer holds a CGameEntitySystem")?;
         Ok(World { schema, system, chunks_at: 0, back, identity, kind_at, name_at, known: HashMap::new(), routes: HashMap::new() })
     }
 
@@ -133,8 +139,8 @@ impl World {
     /// is right when its first entity points back at its place in it.
     pub fn is_up(&mut self, mem: &dyn Memory) -> bool {
         if self.chunks_at == 0 {
-            let holds = |at: &usize| mem.ptr(*at).is_some_and(|c| mem.ptr(c).is_some_and(|e| mem.ptr(e + self.back) == Some(c)));
-            self.chunks_at = (1..0x40).map(|i| self.system + 8 * i).find(holds).unwrap_or(0);
+            let holds = |at: &usize| mem.ptr(*at).is_some_and(|c| mem.ptr(c).and_then(|e| e.checked_add(self.back)).is_some_and(|b| mem.ptr(b) == Some(c)));
+            self.chunks_at = (1..0x40).filter_map(|i| self.system.checked_add(8 * i)).find(holds).unwrap_or(0);
         }
         self.chunks_at != 0
     }
@@ -147,7 +153,7 @@ impl World {
         }
         let mut block = vec![0; CHUNK * self.identity];
         for c in 0..CHUNKS {
-            let Some(chunk) = mem.ptr(self.chunks_at + 8 * c) else { break };
+            let Some(chunk) = self.chunks_at.checked_add(8 * c).and_then(|at| mem.ptr(at)) else { break };
             if !mem.read(chunk, &mut block) {
                 break;
             }
@@ -181,7 +187,8 @@ impl World {
     /// The object a handle names, if it is still there.
     fn entity_at(&self, mem: &dyn Memory, handle: u32) -> Option<usize> {
         let i = (handle != u32::MAX).then_some((handle & INDEX) as usize)?;
-        mem.ptr(mem.ptr(self.chunks_at + 8 * (i / CHUNK))? + (i % CHUNK) * self.identity)
+        let chunk = mem.ptr(self.chunks_at.checked_add(8 * (i / CHUNK))?)?;
+        mem.ptr(chunk.checked_add((i % CHUNK) * self.identity)?)
     }
 
     /// A field of an object that is no entity, such as a hitbox.
@@ -246,7 +253,10 @@ impl World {
             Step::Handle => self.entity_at(mem, mem.u32(at)?),
             Step::Item(i, size) => {
                 let n = mem.u32(at)? as usize;
-                (*i < n).then_some(mem.ptr(at + 8)? + i * size)
+                if *i >= n {
+                    return None;
+                }
+                mem.ptr(at.checked_add(8)?)?.checked_add(i.checked_mul(*size)?)
             }
         })
     }
@@ -288,7 +298,8 @@ impl World {
 /// The text between two marks after a word: the item type of `CNetworkUtlVectorBase< CHandle< CBaseEntity > >`.
 fn between(s: &str, word: &str, open: &str, close: &str) -> Option<String> {
     let s = &s[s.find(word)?..];
-    Some(s[s.find(open)? + open.len()..s.rfind(close)?].trim().to_string())
+    // `get`: the closing mark of a malformed name can stand before the opening one
+    Some(s.get(s.find(open)? + open.len()..s.rfind(close)?)?.trim().to_string())
 }
 
 /// Read a value by its declared type. A type not known here is no value, not a guess.
@@ -304,15 +315,15 @@ fn decode(mem: &dyn Memory, at: usize, kind: &str) -> Option<Value> {
         "uint32" | "Color" | "CUtlStringToken" | "HeroID_t" => int(i64::from(mem.u32(at)?)),
         "int64" | "uint64" => int(mem.u64(at)? as i64),
         "float32" | "GameTime_t" | "CNetworkedQuantizedFloat" => mem.f32(at).map(Value::Num),
-        "Vector" | "QAngle" | "VectorWS" | "CNetworkVelocityVector" | "CNetworkOriginCellCoordQuantizedVector" => Some(Value::Vector([mem.f32(at)?, mem.f32(at + 4)?, mem.f32(at + 8)?])),
+        "Vector" | "QAngle" | "VectorWS" | "CNetworkVelocityVector" | "CNetworkOriginCellCoordQuantizedVector" => Some(Value::Vector([mem.f32(at)?, mem.f32(at.checked_add(4)?)?, mem.f32(at.checked_add(8)?)?])),
         "CUtlSymbolLarge" | "CUtlString" | "CGlobalSymbol" => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |p| mem.text(p, 300))?)),
         "ResourceId_t" => Some(Value::Text(format!("{:016x}", mem.u64(at)?))),
         // a loaded file, by its name: the handle's entry, the name's entry, the name
-        k if k.starts_with("CStrongHandle") => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |entry| mem.text(mem.ptr(mem.ptr(entry + 8)?)?, 300))?)),
+        k if k.starts_with("CStrongHandle") => Some(Value::Text(mem.ptr(at).map_or(Some(String::new()), |entry| mem.text(mem.ptr(mem.ptr(entry.checked_add(8)?)?)?, 300))?)),
         // bytes, as the digits of each
         k if k == "CUtlBinaryBlock" || (k.contains("Vector") && k.contains("< uint8 >")) => {
             let mut b = vec![0; mem.u32(at).filter(|n| *n < 1 << 16)? as usize];
-            (b.is_empty() || mem.read(mem.ptr(at + 8)?, &mut b)).then(|| Value::Text(b.iter().map(|b| format!("{b:02x}")).collect()))
+            (b.is_empty() || mem.read(mem.ptr(at.checked_add(8)?)?, &mut b)).then(|| Value::Text(b.iter().map(|b| format!("{b:02x}")).collect()))
         }
         k if k.starts_with("CHandle") => mem.u32(at).map(|h| Value::Entity((h != u32::MAX).then_some((h & INDEX) as usize))),
         k if k.contains("Vector") && k.contains('<') => mem.u32(at).filter(|n| *n < 1 << 20).map(Value::Count),
@@ -441,6 +452,58 @@ pub mod tests {
         let empty = d.alloc(0x800);
         assert!(World::find(&d.mem, s, empty).err().unwrap().contains("CEntityIdentity"));
         assert!(World::find(&d.mem, w.schema, empty).err().unwrap().contains("CGameEntitySystem"));
+    }
+
+    #[test]
+    fn an_entry_too_small_for_what_is_read_in_it_is_refused() {
+        let (mut d, _) = world();
+        for (size, designer, name, ok) in [(0x70, 0x20, 0x18, true), (0x28, 0x20, 0x18, true), (4, 4, 4, false), (0x70, 0x69, 0x18, false), (0x70, 0x20, 0x70, false), (0x10_0000, 0x20, 0x18, false)] {
+            let mut s = d.schema();
+            let c = s.classes.get_mut("CEntityIdentity").unwrap();
+            c.size = size;
+            for (f, at) in [("m_designerName", designer), ("m_name", name)] {
+                c.fields.iter_mut().find(|x| x.name == f).unwrap().offset = at;
+            }
+            let (t, system, holder) = (d.table("CGameEntitySystem"), d.alloc(0x400), d.alloc(0x800));
+            d.mem.put_u64(system, t);
+            d.mem.put_u64(holder, system);
+            assert_eq!(World::find(&d.mem, s, holder).is_ok(), ok, "{size:#x} {designer:#x} {name:#x}");
+        }
+    }
+
+    #[test]
+    fn a_type_name_or_an_address_that_makes_no_sense_is_no_value() {
+        assert_eq!(between("Vector><", "Vector", "<", ">"), None);
+        let (mut d, mut w) = world();
+        let pawn = w.entities(&d.mem)[1].clone();
+        // a list whose address is at the top of memory, asked for an item far down it
+        d.mem.put_u64(pawn.object + 0x48, usize::MAX - 4);
+        d.mem.put_u32(pawn.object + 0x40, u32::MAX);
+        assert_eq!(w.read(&d.mem, &pawn, "m_vecAbilities[1000]"), Ok(None));
+        assert_eq!(w.read(&d.mem, &pawn, "m_vecAbilities[18446744073709551615]"), Ok(None));
+        let top = TopOfMemory;
+        for kind in ["Vector", "CStrongHandle< x >", "CUtlBinaryBlock"] {
+            assert_eq!(decode(&top, usize::MAX - 2, kind), None, "{kind}");
+        }
+        assert_eq!(decode(&top, 0x1000, "CStrongHandle< x >"), None);
+        // and an entity system there
+        (w.system, w.chunks_at) = (usize::MAX - 4, 0);
+        assert!(!w.is_up(&d.mem));
+        w.chunks_at = usize::MAX - 4;
+        assert!(w.entities(&d.mem).is_empty());
+        assert_eq!(w.entity_at(&d.mem, 5000), None);
+    }
+
+    /// A memory where every read works and every byte is all ones but for a count of one.
+    struct TopOfMemory;
+    impl Memory for TopOfMemory {
+        fn read(&self, _: usize, buf: &mut [u8]) -> bool {
+            buf.fill(0xFF);
+            if buf.len() == 4 {
+                buf.copy_from_slice(&1u32.to_le_bytes());
+            }
+            true
+        }
     }
 
     #[test]

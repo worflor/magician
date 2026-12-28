@@ -2,7 +2,8 @@
 //! files one of them appends to while the other reads. The first may be a Linux program and the second a Windows one.
 
 use crate::driver::Lines;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The first argument that makes a program the server; the next is the file `Config` is read from.
@@ -25,6 +26,19 @@ pub struct Config {
 }
 
 impl Config {
+    /// Write the file the host reads. A value the format cannot hold is refused: a line break would end it early and
+    /// start a key of its own.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let refused = |key: &str, why: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the server's {key} {why}")));
+        let Some(run) = self.run.to_str() else { return refused("run folder", "is not Unicode, and the host is told it as text") };
+        for (key, value) in [("run folder", run), ("command line", &self.engine)] {
+            if value.contains(['\n', '\r']) {
+                return refused(key, &format!("has a line break in it: {value:?}"));
+            }
+        }
+        std::fs::write(path, self.text())
+    }
+    /// The file's text. `save` writes it, having checked that it reads back the same.
     pub fn text(&self) -> String {
         format!("run {}\nrealtime {}\nengine {}\n", self.run.display(), self.realtime, self.engine)
     }
@@ -87,6 +101,19 @@ mod tests {
         let c = Config { run: PathBuf::from("x y").join("run"), realtime: true, engine: engine_args(27200, "new_player_basics", &["citadel_hero_testing_dummy_target 31".into()]) };
         assert_eq!(Config::parse(&c.text()), c);
         assert_eq!(Config::parse(""), Config::default());
+    }
+
+    #[test]
+    fn a_value_with_a_line_break_is_refused_and_nothing_is_written() {
+        let p = std::env::temp_dir().join(format!("magician-config-{}", std::process::id()));
+        let good = Config { run: PathBuf::from("a b"), realtime: false, engine: "-dedicated +map m".into() };
+        for bad in [Config { run: PathBuf::from("x\nrealtime true"), ..good.clone() }, Config { engine: "a\nrun /elsewhere".into(), ..good.clone() }, Config { engine: "a\r".into(), ..good.clone() }] {
+            assert_eq!(bad.save(&p).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+            assert!(!p.exists());
+        }
+        good.save(&p).unwrap();
+        assert_eq!(Config::parse(&std::fs::read_to_string(&p).unwrap()), good);
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]

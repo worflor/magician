@@ -122,13 +122,15 @@ pub fn arcs(fe: &mesh::cloth::Cloth) -> Vec<f64> {
     dist
 }
 
-/// Each node's rods: (the other end, the rod's longest length).
+/// Each node's rods: (the other end, the rod's longest length). A length below nothing or not a number is read as
+/// nothing: a path must never come out shorter for going further.
 fn adjacency(fe: &mesh::cloth::Cloth, n: usize) -> Vec<Vec<(usize, f64)>> {
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for r in &fe.rods {
         if r.a < n && r.b < n {
-            adj[r.a].push((r.b, r.max));
-            adj[r.b].push((r.a, r.max));
+            let length = r.max.max(0.0);
+            adj[r.a].push((r.b, length));
+            adj[r.b].push((r.a, length));
         }
     }
     adj
@@ -485,6 +487,15 @@ mod unit {
         let a = arcs(&c);
         assert!(a[..c.static_nodes].iter().all(|&d| d == 0.0), "{a:?}");
         assert!(a[c.static_nodes..].iter().any(|d| d.is_finite() && *d > 0.0), "{a:?}");
+    }
+
+    #[test]
+    fn a_rod_of_no_length_that_makes_sense_never_shortens_a_path() {
+        let rod = |a, b, max| mesh::cloth::Rod { a, b, min: 0.0, max };
+        for bad in [-5.0, f64::NAN, f64::NEG_INFINITY] {
+            let fe = mesh::cloth::Cloth { node_count: 3, static_nodes: 1, rods: vec![rod(0, 1, 1.0), rod(1, 2, bad)], ..Default::default() };
+            assert_eq!(arcs(&fe), [0.0, 1.0, 1.0], "{bad}");
+        }
     }
 
     #[test]

@@ -340,12 +340,12 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                     // a server that can't be scanned still says everything else: the record holds why
                     Err(why) => self.write(&format!("\"unscanned\":{}", quote(&format!("{text}: {why}")))),
                 },
-                Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick + n)),
+                Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick.saturating_add(n))),
                 Line::At(t) => {
                     self.waiting = Some(Waiting::Clock(t, text));
                     return Ok(());
                 }
-                Line::Step(n) => self.waiting = Some(Waiting::Hold(self.tick + n)),
+                Line::Step(n) => self.waiting = Some(Waiting::Hold(self.tick.saturating_add(n))),
                 Line::Mark(m) => self.write(&format!("\"mark\":{}", quote(&m))),
                 Line::Watch { who, paths } => self.watches.push((who, paths)),
                 Line::Until { who, path, test, value, limit } => {
@@ -514,6 +514,17 @@ mod tests {
         r.d.tick(&m.mem).unwrap();
         assert!(*r.paused.borrow() > 0, "it stood still inside the third tick");
         assert_eq!(r.typed.0.borrow().0, ["go"]);
+    }
+
+    #[test]
+    fn a_wait_longer_than_any_run_is_a_wait_not_an_overflow() {
+        for line in ["@wait 18446744073709551615", "@step 18446744073709551615"] {
+            let (m, w) = world();
+            let mut r = rig(&["", line, "go"], Ok(w));
+            for _ in 0..4 {
+                r.d.tick(&m.mem).unwrap();
+            }
+        }
     }
 
     #[test]

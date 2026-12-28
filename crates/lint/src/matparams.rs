@@ -180,7 +180,8 @@ pub fn lost(m: &resource::material::Material, then: &MaterialParams, now: &Mater
     let n = now.get(&shader);
     let taken_up = |x: &str| {
         let (was, is) = (count(t, x), n.map_or(0, |n| count(n, x)));
-        is > 0 && (was == 0 || is >= 2 * was)
+        // halved rather than doubled: a count in a damaged cache is any u32
+        is > 0 && (was == 0 || is / 2 >= was)
     };
     let new: Vec<&String> = nn.iter().filter(|(_, x)| taken_up(x)).map(|(_, x)| x).collect();
     let mut out: Vec<Lost> = names(m)
@@ -236,6 +237,13 @@ mod tests {
         assert_eq!(suggest(&ours, &now, "g_vSolidOutlineTint").as_deref(), Some("g_vSolidOutlineTint1"));
         assert_eq!(suggest(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_vSolidOutlineTint1"]), &now, "g_vSolidOutlineTint"), None);
         assert_eq!(suggest(&ours, &now, "g_flMyTypo"), None, "nothing within two edits");
+    }
+
+    #[test]
+    fn the_largest_counts_a_cache_can_hold_are_compared_without_overflow() {
+        let cache = |name: &str| parse_tsv(&format!("pbr.vfx\t\t4294967295\npbr.vfx\tfloat:{name}\t3000000000\npbr.vfx\tfloat:g_flA1\t4294967295\n"));
+        let l = lost(&mat("pbr.vfx", &["g_flA"]), &cache("g_flA"), &cache("g_flB"));
+        assert_eq!((l.len(), l[0].then_count, l[0].now_name.as_deref()), (1, 3_000_000_000, Some("g_flB")));
     }
 
     #[test]

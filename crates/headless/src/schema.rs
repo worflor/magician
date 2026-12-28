@@ -45,7 +45,7 @@ impl Schema {
         if !mem.read(data.0, &mut block) {
             return s;
         }
-        let inside = |p: usize| p >= image.0 && p < image.0 + image.1;
+        let inside = |p: usize| p.checked_sub(image.0).is_some_and(|from| from < image.1);
         let word = |o: usize| u64::from_le_bytes(block[o..o + 8].try_into().unwrap_or_default()) as usize;
         let short = |o: usize| usize::from(u16::from_le_bytes([block[o], block[o + 1]]));
         for o in (0..block.len().saturating_sub(RECORD)).step_by(8) {
@@ -104,18 +104,18 @@ impl Schema {
 fn read_class(mem: &dyn Memory, size: usize, (fields, count): (usize, usize), (bases, base_count): (usize, usize)) -> Option<Class> {
     let mut c = Class { size, ..Class::default() };
     for i in 0..count {
-        let at = fields + i * FIELD;
+        let at = fields.checked_add(i * FIELD)?;
         let name = mem.text(mem.ptr(at)?, 160).filter(|n| is_name(n))?;
-        let offset = mem.u32(at + 0x10)? as usize;
+        let offset = mem.u32(at.checked_add(0x10)?)? as usize;
         if offset > size {
             return None;
         }
-        let kind = mem.ptr(at + 8).and_then(|t| mem.ptr(t + 8)).and_then(|n| mem.text(n, 200)).unwrap_or_default();
+        let kind = at.checked_add(8).and_then(|t| mem.ptr(mem.ptr(t)?.checked_add(8)?)).and_then(|n| mem.text(n, 200)).unwrap_or_default();
         c.fields.push(Field { name, kind, offset });
     }
     for i in 0..base_count {
-        let at = bases + i * BASE;
-        let name = mem.text(mem.ptr(mem.ptr(at + 8)? + 8)?, 160).filter(|n| is_name(n))?;
+        let at = bases.checked_add(i * BASE)?;
+        let name = mem.text(mem.ptr(mem.ptr(at.checked_add(8)?)?.checked_add(8)?)?, 160).filter(|n| is_name(n))?;
         c.bases.push((name, mem.u32(at)? as usize));
     }
     Some(c)
@@ -127,9 +127,9 @@ pub fn class_of(mem: &dyn Memory, object: usize) -> Option<String> {
     let table = mem.ptr(object)?;
     let locator = mem.ptr(table.checked_sub(8)?)?;
     // the locator holds its own offset from the DLL's base, so the base follows from it
-    let (signature, kind, own) = (mem.u32(locator)?, mem.u32(locator + 12)?, mem.u32(locator + 20)?);
+    let (signature, kind, own) = (mem.u32(locator)?, mem.u32(locator.checked_add(12)?)?, mem.u32(locator.checked_add(20)?)?);
     let base = locator.checked_sub(own as usize).filter(|b| signature == 1 && b % 0x1000 == 0)?;
-    let name = mem.text(base + kind as usize + 16, 300)?;
+    let name = mem.text(base.checked_add(kind as usize + 16)?, 300)?;
     Some(name.strip_prefix(".?AV").or_else(|| name.strip_prefix(".?AU"))?.strip_suffix("@@")?.to_string())
 }
 
@@ -233,5 +233,27 @@ pub mod tests {
         d.mem.put_u64(junk, o);
         assert_eq!(class_of(&d.mem, junk), None);
         assert_eq!(class_of(&d.mem, 0x10), None);
+    }
+
+    #[test]
+    fn addresses_at_the_top_of_memory_are_failed_reads_not_overflows() {
+        let top = usize::MAX - 0xFFF;
+        let mut mem = Block::new(top, 0xFFF);
+        // an object whose function table's locator is eight bytes short of the end
+        let (object, table, locator) = (top, top + 0x20, usize::MAX - 8);
+        mem.put_u64(object, table);
+        mem.put_u64(table - 8, locator);
+        mem.put_u32(locator, 1);
+        assert_eq!(class_of(&mem, object), None);
+        for at in [usize::MAX - 4, usize::MAX - 20] {
+            assert_eq!(read_class(&mem, 16, (at, 1), (0, 0)), None);
+            assert_eq!(read_class(&mem, 16, (0, 0), (at, 1)), None);
+        }
+        // a record that is plausible only if the image's end wraps round
+        mem.put_u64(top + 0x108, top + 0x200);
+        mem.put_u64(top + 0x110, top + 0x200);
+        mem.put_u32(top + 0x120, 16);
+        let s = Schema::scan(&mem, (usize::MAX - 10, 20), (top + 0x100, 0x80));
+        assert!(s.classes.is_empty());
     }
 }
