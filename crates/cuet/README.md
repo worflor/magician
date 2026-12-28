@@ -3,10 +3,17 @@
 **Cue-T** is a zero-allocation, zero-dependency Rust **real-time directorial collaboration model for competitive game broadcasts and replay analysis**.
 
 ## Contract & Guarantees
-- **Zero heap allocations** in the hot loop (`ALLOC_COUNT == 0` verified over `1,000,000` randomized release ticks).
+- **No heap allocation** in a step (`tests/no_alloc.rs` counts 10,000 of them).
 - **Zero external dependencies** and `#![forbid(unsafe_code)]`.
 - **Compact fixed footprint**: `AuHierarchyHead` = `408 B` struct (`94` active `f32` / `376 B` active wedge-`k` weights; pure `f32::sqrt`, no `exp()`/`tanh()`), `DirectorialModeBank` = `320 B`, full `CueT` runtime state = `5,504 B` (`5.38 KiB`).
 - **Graceful degradation**: Non-finite (`NaN`/`Inf`) inputs (`dt`, `hero_pos`, `hero_vel`, `human_override`, `aim_override`, `bg_srgb`, `fov_override_deg`) are sanitized at entry and never poison internal state.
+
+## Camera behaviour
+- Candidate angles stand round the hero. An angle is kept for 1.5 s while it still sees them, with its shoulder side.
+- An aim drawn to an opponent turns the camera, not its place, and never so far that the hero leaves the picture. Only an
+  opponent within 1,200 units counts. A person's aim lock goes anywhere.
+- The speed cap is on the camera's own movement: it goes with the hero however fast they are.
+- No box bounds the camera unless the caller gives one (`Corridor`).
 
 ## Coordinate System & Units
 - **World axes**: Right-handed **Z-up** (Source 2 convention; units match host world units, e.g., Hammer units).

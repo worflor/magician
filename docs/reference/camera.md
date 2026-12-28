@@ -12,6 +12,7 @@ how it reads a film afterwards, and where every number in it comes from. The com
 magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt
 magician camera find "hat|crown" --take take.dem --beat heavy --at 0.5 --dur 3
 magician camera cover changed --take take.dem --beat home --mod <mod>          # the fewest stills that show all the mod changed
+magician camera live all --take take.dem --beat run --dur 3                    # a camera that follows as the take plays
 magician session film --out <dir> shots.txt --take take.dem            # says the same first, then films, then reads the films
 magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix again.txt --pictures <dir>/flaws
 magician camera compare shots.txt <dir>/film <other>/film --again <dir2>/film --take take.dem   # what differs between two films of one take
@@ -47,6 +48,16 @@ target are looked at from every place a camera may stand, and one counts as show
 picture, and its surface is turned towards the lens by at least 20 degrees. After each it says how much has been shown of
 what can be seen at all, and at the end how much no place sees: the inside of a skirt, the soles of the feet. It stops at
 `--count` (6), or when one more would add less than 2%.
+
+## A live camera
+
+`find` plans with the whole take in hand. `camera live` doesn't read ahead: [Cue-T](../../crates/cuet/README.md) places the
+camera moment by moment from what has happened so far, against the map's own triangles and the other bodies, as it would
+during a match. What comes back is judged like any shot, and written as a scene `film.py` can film. `--mode` says what the
+shot is for: `universal`, `skill`, `tactical`, `drama` or `continuity`. A film can crop the game's lens but not widen it, so no mode is
+wider than that.
+
+It is stepped 64 times a second. A step against a map takes under a millisecond.
 
 ## What is known, and what is a forecast
 
@@ -213,7 +224,8 @@ reads the answer; anything that knows where everybody stands can ask one.
 
 The cast's first member is the subject. A sample is one moment: seconds into the shot, the camera (x, y, z, pitch, yaw and
 maybe a zoom; none when a place is wanted) and where each of the cast stands (x, y, z, yaw; `null` for somebody who isn't
-there). In place of `cam`, `player` is the camera one of the cast looks through: `who` (their place in the cast), `view` (pitch, yaw), `zoom` and, with the
+there). A shot with `"live": true` (or a mode's name) needs no `cam`: Cue-T places the camera from the samples up to each
+moment, and the answer's `path` says where (x, y, z, pitch, yaw, zoom). In place of `cam`, `player` is the camera one of the cast looks through: `who` (their place in the cast), `view` (pitch, yaw), `zoom` and, with the
 camera overrides on, their `offset` (forward, left, up); everybody in that sample comes down to the ground. `bones` says how each of the
 cast is held at that moment (`null` where it isn't known): for every bone of their model in its own order, its place against its parent, its size and its turn (x y z w), as `@take` writes them. `clip` stands in for the rest. `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
 with `film.warm`, the film seconds the take plays before the shot, the start is read off the film and `zero` is for when it can't be.
@@ -222,7 +234,7 @@ with `film.warm`, the film seconds the take plays before the shot, the start is 
 
 The answer (`magician.sight/1`) has, for each shot, `typed` (`seen`, `worst`, `hidden_for`, `people`, `wrong` in words, and
 `looks`: every moment with what hid it and what stood in front), `found` (the same for each place found, with its `path`,
-`lovely` and `picked_over_typed`) with `cover`, `shown` after each of them and `never`, the share none sees; and `film` (`camera`: `there`, `elsewhere` or `can't tell`; `shown`, `shown_worst`, `hidden_for`
+`lovely` and `picked_over_typed`), `path` for a live shot, with `cover`, `shown` after each of them and `never`, the share none sees; and `film` (`camera`: `there`, `elsewhere` or `can't tell`; `shown`, `shown_worst`, `hidden_for`
 from a matte; `began`, the film's second at which the take began to run; `stuck`, where it stood still; `dark`;
 `against`, with `read` and its `moments`: `on` and `off` the subject, `own` the same two between the twins, `chance`, the share round
 the subject they differ in, `size` and `place`; `flaws`, each with `kind`, `from`, `to`, `look_at` in the film's seconds, `share`, `place` and `says`). `notes` says

@@ -114,6 +114,7 @@ streets and end up in wide shots; frame or crop past them.
 magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt     # or a scene .toml
 magician camera find "hat|crown" --take take.dem --beat dash --at 0.5 --dur 3
 magician camera cover changed --take take.dem --beat home --mod ../my-mod               # the fewest stills that show all of it
+magician camera live all --take take.dem --beat run --dur 3                             # follows as the take plays, never reading ahead
 magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures flaws/
 magician camera compare shots.txt film/ other/film/ --again film2/ --take take.dem     # what a change to the mod changed on film
 ```

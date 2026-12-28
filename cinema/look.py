@@ -3,6 +3,8 @@
     magician camera check <shots.txt | scene.toml> --take <take.dem> [--marks marks.tsv] [--w0 auto|T] [--fix OUT.txt]
     magician camera find  "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--dur S] [--marks ...]
     magician camera cover "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--marks ...] [--count N]
+    magician camera live  "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--dur S] [--marks ...]
+                          [--mode universal|skill|tactical|drama|continuity]
     magician camera seen  <scene.toml> [<film folder>] [--mod DIR | --pak FILE]
     magician camera seen  <shots.txt> <film folder> --take <take.dem> [--marks ...] [--matte FOLDER] [--retakes N]
                           [--fix OUT.txt] [--pictures DIR]
@@ -78,6 +80,7 @@ import replay as R  # noqa: E402
 FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 50), "back": (180, 50), "right": (-90, 50)}
 SIZES = {"full": 1.0, "medium": 0.7, "close": 0.45}
 STEP = 0.2          # seconds between the moments of a shot that are looked at
+LIVE_RATE = 16      # moments a second a live camera is given: it goes on from them 64 times a second itself
 HIDDEN = 0.5        # less of it than this in sight is a moment it is hidden (sight's plan::lines)
 HIDDEN_FOR = 0.15   # hidden for more of a shot than this, it doesn't show it (the same)
 TOGETHER = 3        # shots of one thing before a pass of them is spoken of as one
@@ -168,8 +171,10 @@ def shot_line(name, k, flags, cam, feet, heading):
 def move_scene(name, take, tick, dur, path):
     """A found move as a scene (scene.py): a key for every moment it was looked at, so what is filmed is what was judged."""
     name = re.sub(r"[^A-Za-z0-9_]", "_", name)     # all scene.py takes
+    zoom = path[0]["cam"][5] if len(path[0]["cam"]) > 5 else 1.0
+    lens = f"zoom = {zoom:g}\n" if zoom > 1.005 else ""
     lines = [f'[scene]\nname = "{name}"\ntake = {json.dumps(take)}\nfps = 32\n',
-             f'[[shot]]\nname = "{name}"\ntick = {tick}\nlength = {dur:g}\n[shot.camera]\ntype = "keys"\nease = "linear"\nkeys = [']
+             f'[[shot]]\nname = "{name}"\ntick = {tick}\nlength = {dur:g}\n{lens}[shot.camera]\ntype = "keys"\nease = "linear"\nkeys = [']
     yaw = None
     for p in path:
         c = p["cam"]
@@ -545,6 +550,31 @@ def cover(a, o):
     return find(a, o, round_it=True)
 
 
+def live(a, o):
+    """The camera a live director has as the take plays: at each moment made from what had happened by then."""
+    if len(a) != 1:
+        raise LookError('live "<what to see>"')
+    take = opened(o)
+    k = {x: o[x] for x in ("beat", "tick", "at", "dur", "anchor") if o.get(x) is not None}
+    if ("beat" in k) == ("tick" in k):
+        raise LookError("live needs --beat or --tick: the moment it starts at")
+    try:
+        t0, tick, dur = R.shot_ticks(k, take.beats, take.w0)
+    except KeyError as e:
+        raise LookError(f"the marks have no beat {e}") from None
+    s = shot(o.get("name") or "live", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, o, False, typed=False)
+    s["ask"]["live"] = o.get("mode") or True
+    s["ask"]["samples"] = [(i / LIVE_RATE, tick + i * R.TICKS / LIVE_RATE, None) for i in range(int(round(dur * LIVE_RATE)) + 1)]
+    got = ask(take, [s["ask"]], o)[0]
+    wrong = got["typed"]["wrong"]
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": [got]}))
+    else:
+        print(verdict(got) + "".join("\n    " + w for w in wrong))
+        given(s, {"moves": True, "path": got["path"]}, take, o, "    ")
+    return 1 if wrong else 0
+
+
 def whole(o, key, default, lowest):
     """An option that counts something."""
     v = o.get(key)
@@ -884,7 +914,7 @@ def opened(o):
 
 
 VALUES = ("take", "marks", "w0", "fix", "beat", "tick", "at", "dur", "anchor", "scale", "actor", "clip", "see", "size", "from", "name", "count",
-          "pictures", "retakes", "matte", "out", "map", "again")
+          "pictures", "retakes", "matte", "out", "map", "again", "mode")
 LISTS = ("mod", "pak")
 SWITCHES = ("json", "no-find")
 
@@ -1060,7 +1090,7 @@ def views(a, o):
     return 0
 
 
-VERBS = {"check": check, "find": find, "cover": cover, "seen": seen, "compare": compare, "matte": matte, "views": views}
+VERBS = {"check": check, "find": find, "cover": cover, "live": live, "seen": seen, "compare": compare, "matte": matte, "views": views}
 
 
 def main(argv):

@@ -8,6 +8,7 @@
 
 pub use cuet;
 
+use crate::body::Mark;
 use crate::lens::{Camera, HALF_HEIGHT};
 use crate::stage::Stage;
 use geom::v3::{norm, tri_normal, V3};
@@ -179,6 +180,24 @@ impl LiveDirector {
         pose_to_camera(self.cuet.to_source2_pose())
     }
 
+    /// [`step`](Self::step), with these bodies in the way as well as the map: the camera keeps its room from them, and
+    /// a line that ends inside one (to that opponent) isn't counted as hidden by it.
+    pub fn step_among(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) -> (Camera, cuet::StepOutput) {
+        let out = self.cuet.step_with_clearance(input, |a, b| {
+            let walls = stage_clearance(stage, a, b);
+            bodies.iter().fold(walls, |least, body| {
+                if a.sub(b).norm_sq() <= 1e-8 {
+                    least.min(cuet::point_sdf(a, body))
+                } else if cuet::point_sdf(b, body) <= 0.0 {
+                    least
+                } else {
+                    least.min(cuet::segment_to_obstacle_sdf(a, b, body))
+                }
+            })
+        });
+        (pose_to_camera(out.to_source2_pose()), out)
+    }
+
     /// Advance one tick against real `Stage` map triangles (`stage.walls` + `stage.seen`).
     pub fn step(&mut self, stage: &Stage, input: &cuet::StepInput) -> (Camera, cuet::StepOutput) {
         let out = self
@@ -196,9 +215,140 @@ impl LiveDirector {
     }
 }
 
+/// Ticks a second the director is stepped at.
+const RATE: f64 = 64.0;
+/// The room another body takes: a hero, or about one.
+const BODY_TALL: f32 = 80.0;
+const BODY_ROUND: f32 = 18.0;
+/// Faster than any run, dash or zipline: somebody who moved quicker than this was put somewhere else.
+const LEAP: f64 = 3000.0;
+
+/// The editorial mode by the name a shot or a command line gives it.
+pub fn mode(name: &str) -> Option<cuet::DirectorialMode> {
+    use cuet::DirectorialMode as M;
+    Some(match name {
+        "universal" => M::Universal,
+        "skill" => M::IndividualSkill,
+        "tactical" => M::TacticalMacro,
+        "drama" => M::CinematicDrama,
+        "continuity" => M::ContinuityClarity,
+        _ => return None,
+    })
+}
+
+/// How fast somebody was going at moment `k`, from it and the one before.
+fn velocity(t: &[f64], cast: &[Vec<Option<Mark>>], k: usize, who: usize) -> V3 {
+    let at = |k: usize| cast[k].get(who).copied().flatten();
+    let (Some(a), Some(b)) = (k.checked_sub(1).and_then(at), at(k)) else { return [0.0; 3] };
+    let dt = (t[k] - t[k - 1]).max(1.0 / RATE);
+    let v = geom::v3::sub(b.feet, a.feet).map(|d| d / dt);
+    if geom::v3::dot(v, v) > LEAP * LEAP {
+        [0.0; 3]
+    } else {
+        v
+    }
+}
+
+fn point(p: V3) -> cuet::Vec3 {
+    cuet::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)
+}
+
+/// The camera a live director has at each moment, from what had happened by then: `t` the moments' seconds, `cast`
+/// where everyone stood at each (the subject first) and `eye` how high the subject's eyes are. Between two moments
+/// everyone goes on at the pace of the last two, never reading ahead, and the director is stepped [`RATE`] times a
+/// second against the map. The other heroes are the ones in the fight.
+pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], mode: cuet::DirectorialMode, eye: f64) -> Vec<Camera> {
+    let mut director = LiveDirector::new();
+    let mut out: Vec<Camera> = Vec::with_capacity(t.len());
+    let mut done = 0u64;
+    for k in 0..t.len() {
+        let due = ((t[k] - t[0]) * RATE).round().max(0.0) as u64;
+        // the first moment is one tick of its own; then every tick up to this one
+        let mut ticks = if k == 0 { vec![(0usize, t[0])] } else { Vec::new() };
+        while done < due {
+            done += 1;
+            // only the tick that is this moment knows it: the ones before go on from the last
+            ticks.push((if done == due { k } else { k - 1 }, t[0] + done as f64 / RATE));
+        }
+        for (from, now) in ticks {
+            let Some(me) = cast[from].first().copied().flatten() else { continue };
+            let going = |who: usize, m: Mark| {
+                let v = velocity(t, cast, from, who);
+                let gone = (now - t[from]).max(0.0);
+                (std::array::from_fn::<f64, 3, _>(|i| m.feet[i] + v[i] * gone), v)
+            };
+            let (feet, pace) = going(0, me);
+            let facing = [me.yaw.to_radians().cos(), me.yaw.to_radians().sin(), 0.0];
+            let mut bodies: Vec<cuet::Obstacle> = Vec::new();
+            let others = &mut director.cuet.arena;
+            others.count = 0;
+            for (who, m) in cast[from].iter().enumerate().skip(1) {
+                let Some(m) = *m else { continue };
+                if others.count == cuet::MAX_ENTITIES {
+                    break;
+                }
+                let (at, v) = going(who, m);
+                bodies.push(cuet::Obstacle::vertical_cylinder((at[0] as f32, at[1] as f32), at[2] as f32, at[2] as f32 + BODY_TALL, BODY_ROUND));
+                others.entities[others.count] = cuet::Entity { active: true, pos: point(at), vel: point(v), threat: 0.5, priority: 0.5, visibility: 1.0, ..Default::default() };
+                others.count += 1;
+            }
+            let input = cuet::StepInput {
+                hero_pos: point(feet),
+                hero_vel: point(pace),
+                hero_forward: point(facing),
+                hero_eye_height: eye as f32,
+                dt: (1.0 / RATE) as f32,
+                mode,
+                ..Default::default()
+            };
+            // a cut: the camera starts behind the subject, not gliding there through whatever is between
+            let behind = [feet[0] - facing[0] * 110.0, feet[1] - facing[1] * 110.0, feet[2] + eye + 36.0];
+            let head = [feet[0], feet[1], feet[2] + eye];
+            if out.is_empty() && from == 0 && now <= t[0] {
+                director.snap_to_pose(behind, head);
+            }
+            if director.step_among(stage, &bodies, &input).1.cut_reason == cuet::CutReason::Teleport {
+                director.snap_to_pose(behind, head);
+                director.step_among(stage, &bodies, &input);
+            }
+        }
+        // no wider than the game's own lens: a film can crop it, not widen it, and what is judged is what gets filmed
+        let c = director.camera();
+        out.push(Camera { zoom: c.zoom.max(1.0), ..c });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(n: usize, at: impl Fn(usize) -> V3) -> (Vec<f64>, Vec<Vec<Option<Mark>>>) {
+        ((0..n).map(|k| k as f64 / 8.0).collect(), (0..n).map(|k| vec![Some(Mark { feet: at(k), yaw: 0.0 })]).collect())
+    }
+
+    /// The camera at a moment is made from what had happened by then, and from nothing after it.
+    #[test]
+    fn a_live_camera_never_reads_ahead() {
+        let stage = Stage::bare(0.0);
+        let (t, cast) = run(24, |k| [k as f64 * 37.0, 0.0, 0.0]);
+        let (_, turned) = run(24, |k| if k < 12 { [k as f64 * 37.0, 0.0, 0.0] } else { [11.0 * 37.0, (k - 11) as f64 * 37.0, 0.0] });
+        let of = |c: &[Vec<Option<Mark>>]| follow(&stage, &t, c, cuet::DirectorialMode::Universal, 64.0);
+        let (a, b) = (of(&cast), of(&turned));
+        assert_eq!(a.len(), 24);
+        assert!((0..12).all(|k| a[k].pos == b[k].pos && a[k].yaw == b[k].yaw), "what came later moved an earlier camera");
+        assert!(a[23].pos != b[23].pos);
+        for (k, c) in a.iter().enumerate() {
+            assert!(c.eye(16.0 / 9.0).project([k as f64 * 37.0, 0.0, 64.0]).is_some(), "moment {k}: the runner is behind the camera");
+        }
+    }
+
+    #[test]
+    fn somebody_put_elsewhere_is_cut_to() {
+        let (t, cast) = run(16, |k| if k < 8 { [0.0; 3] } else { [5000.0, -3000.0, 200.0] });
+        let cameras = follow(&Stage::bare(0.0), &t, &cast, cuet::DirectorialMode::Universal, 64.0);
+        assert!(geom::v3::dist(cameras[8].pos, [5000.0, -3000.0, 260.0]) < 300.0, "{:?}", cameras[8]);
+    }
 
     fn quad(a: V3, b: V3, c: V3, d: V3) -> [[V3; 3]; 2] {
         [[a, b, c], [a, c, d]]

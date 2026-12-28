@@ -29,6 +29,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   every joint of any finished model shows its `goal_strength` and `goal_damping`, Valve's too. `--zeta 0.35` gives the damping that swings once and settles. M141 says it as well.
 - **A target that is only harder to see from an angle is said (M183).** The fair-play silhouette was compared straight on, from five sides. It's now also
   compared from seventeen angles above, below and across, and one that is under the limit only there is a warning. `magician mesh` shows the least of them.
+- **A live camera: `magician camera live`.** [Cue-T](crates/cuet/README.md) places the camera as a take plays, from what has
+  happened so far, against the map and the other heroes. `sight` takes a shot marked `"live"`.
 - **Cloth the body no longer stops is said (M160).** Where Valve's model has a group that collides with the body and yours doesn't, lint says so,
   whether or not the group flutters.
 - **`magician build --json`.** One document with what the build did: which compiler and why, what compiled, the compiler's own lines when it didn't, what

@@ -10,6 +10,7 @@ use mesh::glb::{parse_json, Json};
 use sight::body::{self, Body, Mark, Skin};
 use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
 use sight::lens::Camera;
+use sight::live::{self, cuet::DirectorialMode};
 use sight::plan::{self, At, Found, Review, Subject, Wish};
 use sight::player::{self, Rig, View};
 use sight::see::{Actor, Moment, Picture, Target, Thing};
@@ -90,6 +91,8 @@ struct Shot {
     find: bool,
     /// Find the fewest places that together show all of it, instead of the best ones to choose from.
     cover: bool,
+    /// The camera is a live director's: placed from what had happened by each moment, in this mode.
+    live: Option<DirectorialMode>,
     wish: Wish,
     /// The size of a search's pictures against the usual one, when no height is given.
     scale: f64,
@@ -189,8 +192,14 @@ fn question(text: &str) -> Result<Question, String> {
             }
         };
         let d = Wish::default();
+        let live = match s.get("live") {
+            None | Some(Json::Bool(false)) => None,
+            Some(Json::Bool(true)) => Some(DirectorialMode::Universal),
+            Some(m) => Some(m.str().and_then(live::mode).ok_or_else(|| bad("its live is true, or one of universal, skill, tactical, drama, continuity"))?),
+        };
         shots.push(Shot {
             film,
+            live,
             see: word(s, "see").unwrap_or("all").to_string(),
             sized: s.get("tall").is_some() || s.get("scale").is_some(),
             from_given: s.get("from").is_some(),
@@ -736,6 +745,12 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         });
     }
     let me = &bodies[which[0].unwrap_or(0)].1;
+    let eye = me.face().map_or(64.0, |f| f[2].clamp(30.0, 100.0));
+    for s in &mut q.shots {
+        if let Some(mode) = s.live {
+            s.moments.cameras = Some(live::follow(&set, &s.moments.t, &s.moments.cast, mode, eye));
+        }
+    }
     if q.shots.iter().any(|s| s.moments.players.iter().any(Option::is_some)) {
         let looks = |i: usize| q.shots.iter().flat_map(|s| s.moments.players.iter().flatten()).any(|p| p.0 == i);
         let rigs: Vec<Option<Rig>> = q.cast.iter().enumerate().map(|(i, c)| looks(i).then(|| read(&lint::deep::compiled(&c.model)).and_then(|b| Rig::of(&b))).flatten()).collect();
@@ -838,6 +853,11 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
                 o = o.raw("film", watched(&q.ffmpeg, f, &subject, &dark, &ats, c, v, &all)?);
             }
         }
+        if let (Some(_), Some(c)) = (s.live, &s.moments.cameras) {
+            // the director's lens too: its modes narrow it
+            let path = c.iter().zip(&s.moments.t).map(|(c, t)| Obj::new().num("t", r(*t, 3)).raw("cam", vec(&[c.pos[0], c.pos[1], c.pos[2], c.pitch, c.yaw, c.zoom])).build());
+            o = o.raw("path", json::arr(path));
+        }
         if s.find || s.cover {
             let mut list = Vec::new();
             for (i, f) in found.iter().enumerate() {
@@ -881,6 +901,15 @@ mod tests {
             let e = s(p).err().unwrap();
             assert!(e.contains(why), "{e}");
         }
+    }
+
+    #[test]
+    fn a_shot_can_ask_for_a_live_camera() {
+        let live = |v: &str| question(&asked(&format!(r#"{{"samples": [{{"t": 0, "at": [[0, 0, 0, 0]]}}], "live": {v}}}"#))).map(|q| (q.shots[0].live, q.shots[0].moments.cameras.is_none()));
+        assert_eq!(live("true").unwrap(), (Some(DirectorialMode::Universal), true));
+        assert_eq!(live(r#""drama""#).unwrap(), (Some(DirectorialMode::CinematicDrama), true));
+        assert_eq!(live("false").unwrap().0, None);
+        assert!(live(r#""moody""#).err().unwrap().contains("universal, skill, tactical, drama, continuity"));
     }
 
     #[test]

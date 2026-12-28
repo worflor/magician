@@ -41,7 +41,20 @@ pub const HERO_TORSO_HEIGHT: f32 = 30.0;
 pub const HERO_EYE_HEIGHT_DEFAULT: f32 = 64.0;
 pub const DEFAULT_CUT_DIST_THRESHOLD: f32 = 250.0;
 pub const SPLIT_FIGHT_MIN_RATIO: f32 = 0.72;
-pub const SPLIT_FIGHT_MIN_SEP_U: f32 = 220.0; // Mid-torso height for dual-ray sightline clearance (u)
+pub const SPLIT_FIGHT_MIN_SEP_U: f32 = 220.0;
+/// An opponent this near the hero draws the look-at point at full strength, fading to none at `FIGHT_FAR_U`: further
+/// off is not the same fight.
+pub const FIGHT_NEAR_U: f32 = 600.0;
+pub const FIGHT_FAR_U: f32 = 1200.0;
+/// The furthest the look-at point is drawn from the hero toward an opponent, so the hero stays in frame.
+pub const FIGHT_PULL_MAX_U: f32 = 80.0;
+/// The shortest time an angle is kept while it still sees the hero: a camera that changes its mind every few frames
+/// can't be watched.
+pub const CANDIDATE_MIN_HOLD_S: f32 = 1.5;
+/// The furthest an automatic look turns from the hero (radians, about 18 degrees): beyond it they leave the picture.
+/// A person who has taken the aim may look anywhere.
+pub const HERO_FRAME_RAD: f32 = 0.32;
+const CORRIDOR_OPEN: f32 = 1.0e7; // Mid-torso height for dual-ray sightline clearance (u)
 pub const BT_FEAT_DIM: usize = 16;
 pub const BT_MLP_HIDDEN: usize = 7;
 
@@ -1830,11 +1843,13 @@ pub struct Corridor {
     pub max: Vec3,
 }
 
+/// Unbounded: a box the camera must stay in is the caller's to set. A default one would drag the camera off a hero
+/// standing outside it, and a game map is larger than any guess.
 impl Default for Corridor {
     fn default() -> Self {
         Self {
-            min: Vec3::new(-400.0, -400.0, 0.0),
-            max: Vec3::new(400.0, 400.0, 260.0),
+            min: Vec3::new(-CORRIDOR_OPEN, -CORRIDOR_OPEN, -CORRIDOR_OPEN),
+            max: Vec3::new(CORRIDOR_OPEN, CORRIDOR_OPEN, CORRIDOR_OPEN),
         }
     }
 }
@@ -1989,7 +2004,7 @@ impl Default for StepInput {
             hero_srgb: [0.76, 0.24, 0.18],
             vfx_srgb: [0.95, 0.96, 0.98],
             dt: 1.0 / 64.0,
-            corridor: Corridor { min: Vec3::new(-4000.0, -4000.0, -100.0), max: Vec3::new(4000.0, 4000.0, 1200.0) },
+            corridor: Corridor::default(),
             obstacles: [Obstacle::default(); MAX_OBSTACLES],
             obstacle_count: 0,
             aim_override: None,
@@ -2638,6 +2653,7 @@ impl CueT {
         } else {
             CutReason::None
         };
+        let moved = if self.tick > 0 { hero_pos.sub(self.prev_hero_pos) } else { Vec3::zero() };
         self.prev_hero_pos = hero_pos;
 
         // Stage 1: Salience Scoring (16 entities in fixed EntityArena)
@@ -2717,7 +2733,10 @@ impl CueT {
                 (None, 0.0, false)
             };
 
-        // Stage 4: Parametron 180° Antipode Phase Latch
+        // Stage 4: Parametron 180° Antipode Phase Latch. The side is part of the angle, so it is held as long as the angle
+        // is: only an obstacle (below) moves it sooner.
+        let latch_free = self.tick == 0 || cut_reason != CutReason::None || (self.candidate_hold_ticks as f32) * dt >= CANDIDATE_MIN_HOLD_S;
+        let before = self.latch_sign;
         let to_target = primary_pos.sub(hero_eye).normalize_or(fwd);
         let cos_antipode = fwd.dot(to_target);
         if cos_antipode < -0.92 {
@@ -2732,10 +2751,19 @@ impl CueT {
             }
         }
 
+        if !latch_free {
+            self.latch_sign = before;
+        }
+
         // Stage 5: Collaborative Aim Resolution (Auto + SoftBias / HardLock + Smooth Exponential Handback)
         let right = Vec3::new(-fwd.y, fwd.x, 0.0).normalize_or(Vec3::new(0.0, 1.0, 0.0));
-        let lead_pos = hero_eye.add(pred_vel.scale(self.weights.lead_time));
-        let auto_focus = lead_pos.lerp(primary_pos, self.weights.target_bias);
+        // lead by the way they have been going, not by this instant: a hero strafing to and fro is going nowhere
+        let lead_pos = hero_eye.add(v_mean.scale(self.weights.lead_time));
+        // how much the runner-up is part of this fight: 1 near the hero, 0 across the map
+        let apart = primary_pos.sub(hero_pos).norm();
+        let in_fight = ((FIGHT_FAR_U - apart) / (FIGHT_FAR_U - FIGHT_NEAR_U)).clamp(0.0, 1.0);
+        let pull = primary_pos.sub(lead_pos).scale(self.weights.target_bias * in_fight).clamp_mag(FIGHT_PULL_MAX_U);
+        let auto_focus = lead_pos.add(pull);
 
         let target_aim_blend = match (input.aim_mode, input.aim_override) {
             (AimMode::HardLock, Some(ov)) if ov.is_finite() => {
@@ -2789,23 +2817,24 @@ impl CueT {
         let h0 = self.weights.follow_height;
         let sgn = self.latch_sign;
 
-        // 6 diverse, clean framing candidates around the action (stack-allocated, zero heap)
+        // 6 diverse, clean framing candidates round the hero (stack-allocated, zero heap). They stand round the hero and
+        // not round the look-at point: an aim drawn to an opponent, or locked by a person, turns the camera without moving it.
         let cand_positions: [Vec3; 6] = [
             // 0: Nominal follow (latch side 3/4)
-            focus.add(back_dir.scale(d0)).add(right.scale(sgn * 18.0)).add(Vec3::new(0.0, 0.0, h0)),
+            lead_pos.add(back_dir.scale(d0)).add(right.scale(sgn * 18.0)).add(Vec3::new(0.0, 0.0, h0)),
             // 1: Opposite-shoulder 3/4 (rescues flank/obstacle occlusion)
-            focus.add(back_dir.scale(d0)).add(right.scale(-sgn * 32.0)).add(Vec3::new(0.0, 0.0, h0 + 6.0)),
+            lead_pos.add(back_dir.scale(d0)).add(right.scale(-sgn * 32.0)).add(Vec3::new(0.0, 0.0, h0 + 6.0)),
             // 2: Intimate skill / close 3/4 front-quarter (high action_fill, high face_visibility)
-            focus.add(back_dir.scale(d0 * 0.72)).add(right.scale(sgn * 46.0)).add(Vec3::new(0.0, 0.0, h0 * 0.35)),
+            lead_pos.add(back_dir.scale(d0 * 0.72)).add(right.scale(sgn * 46.0)).add(Vec3::new(0.0, 0.0, h0 * 0.35)),
             // 3: Elevated tactical macro Fly Cam (high pitch down, wide heroes_in_frame & subj_sep)
-            focus.add(back_dir.scale(d0 * 1.45)).add(right.scale(sgn * 28.0)).add(Vec3::new(0.0, 0.0, h0 + 92.0)),
+            lead_pos.add(back_dir.scale(d0 * 1.45)).add(right.scale(sgn * 28.0)).add(Vec3::new(0.0, 0.0, h0 + 92.0)),
             // 4: Dramatic low-angle foreground-parallax hero shot (positive pitch, rim/depth)
-            focus.add(back_dir.scale(d0 * 0.88)).add(right.scale(sgn * 54.0)).add(Vec3::new(0.0, 0.0, -14.0)),
+            lead_pos.add(back_dir.scale(d0 * 0.88)).add(right.scale(sgn * 54.0)).add(Vec3::new(0.0, 0.0, -14.0)),
             // 5: Calm neutral-horizon continuity broadcast read (clean headroom, clear beam read)
-            focus.add(back_dir.scale(d0 * 1.18)).add(right.scale(sgn * 22.0)).add(Vec3::new(0.0, 0.0, h0 + 34.0)),
+            lead_pos.add(back_dir.scale(d0 * 1.18)).add(right.scale(sgn * 22.0)).add(Vec3::new(0.0, 0.0, h0 + 34.0)),
         ];
 
-        let opp_opt = if has_primary { Some(primary_pos) } else { None };
+        let opp_opt = if has_primary && in_fight > 0.0 { Some(primary_pos) } else { None };
         let heroes_vis_ratio = ((1 + active_entities) as f32 / 6.0).clamp(0.2, 1.0);
         let mut angle_cands = [AngleCandidate::default(); 6];
         for i in 0..6 {
@@ -2857,10 +2886,15 @@ impl CueT {
         ];
         let (chosen_idx, chosen_taste_score) = if matches!(self.residual_mode, ResidualMode::AuHierarchy408B) {
             // Unified AuHierarchy + Dual-CVD OKLab Color/Washout Guard + Clarity-Gated IIA-Immune ctx_phi
+            // Seeing the hero is the gate. Seeing the opponent too is asked for only where some angle can do both, so
+            // an opponent behind a wall never makes a hidden hero look as good as a visible one.
+            let open = |c: &AngleCandidate| c.visibility > 0.5 && c.wall_clear_u >= ROOM;
+            let both = angle_cands.iter().any(|c| open(c) && c.sightline_clear_u >= 0.0);
+            let feasible = |c: &AngleCandidate| open(c) && (!both || c.sightline_clear_u >= 0.0);
             let mut ctx_phi = [0.0_f32; BT_FEAT_DIM];
             let mut w_sum = 0.0_f32;
             for c in &angle_cands {
-                if c.sightline_clear_u >= 0.0 && c.wall_clear_u >= ROOM {
+                if feasible(c) {
                     let g = self.au_head.clarity_gate(&c.features).max(1e-3);
                     for j in 0..BT_FEAT_DIM {
                         ctx_phi[j] += g * c.features[j];
@@ -2886,14 +2920,12 @@ impl CueT {
             let h_prot = srgb_to_oklab_protanopia(hero_srgb);
             let v_ok = srgb_to_oklab(vfx_srgb);
 
-            let first_feasible = angle_cands
-                .iter()
-                .position(|c| c.sightline_clear_u >= 0.0 && c.wall_clear_u >= ROOM);
+            let first_feasible = angle_cands.iter().position(&feasible);
             let any_feasible = first_feasible.is_some();
             let mut best_i = first_feasible.unwrap_or_else(|| self.last_candidate_idx.min(5));
             let mut best_s = f32::NEG_INFINITY;
             for (i, c) in angle_cands.iter().enumerate() {
-                if any_feasible && (c.sightline_clear_u < 0.0 || c.wall_clear_u < ROOM) {
+                if any_feasible && !feasible(c) {
                     continue;
                 }
                 let b_ok = srgb_to_oklab(c.bg_srgb);
@@ -2953,6 +2985,14 @@ impl CueT {
             );
             (taste_eval.selected_idx.min(5), taste_eval.total_score)
         };
+        // keep the angle it has until it has been held long enough, unless that one is hidden or walled, or the shot is cut
+        let held = &angle_cands[self.last_candidate_idx.min(5)];
+        let keep = self.tick > 0
+            && cut_reason == CutReason::None
+            && (self.candidate_hold_ticks as f32) * dt < CANDIDATE_MIN_HOLD_S
+            && held.visibility > 0.5
+            && held.wall_clear_u >= ROOM;
+        let chosen_idx = if keep { self.last_candidate_idx.min(5) } else { chosen_idx };
         if chosen_idx == self.last_candidate_idx {
             self.candidate_hold_ticks = self.candidate_hold_ticks.saturating_add(1);
         } else {
@@ -3088,10 +3128,12 @@ impl CueT {
         let mut cand_vel = if qp_vel.is_finite() { qp_vel } else { Vec3::zero() };
         let mut cand_acc = if qp_acc.is_finite() { qp_acc } else { Vec3::zero() };
 
+        // the cap is on the camera's own movement: it goes with the hero however fast they are, plus this much
         let max_step = (self.weights.max_slew_speed * dt).max(1.0);
-        let delta = cand_pos.sub(self.cam_pos);
+        let carried = self.cam_pos.add(if cut_reason == CutReason::None { moved } else { Vec3::zero() });
+        let delta = cand_pos.sub(carried);
         if delta.norm() > max_step {
-            cand_pos = self.cam_pos.add(delta.clamp_mag(max_step));
+            cand_pos = carried.add(delta.clamp_mag(max_step));
         }
 
         // Stage 10: Layer 3 Hard Safety Barrier (Slew-Bounded First, Honest FallbackTier Always!)
@@ -3231,6 +3273,15 @@ impl CueT {
             cand_acc = Vec3::zero();
             tier = FallbackTier::HeroEyeSnap;
             infeasible_escape = true;
+        }
+
+        // the look goes toward the opponent only as far as keeps the hero in the picture
+        let middle = Vec3::new(hero_pos.x, hero_pos.y, hero_pos.z + hero_eye_h * 0.65);
+        let fallback = Vec3::new(1.0, 0.0, 0.0);
+        let turned = self.look_at.sub(cand_pos).normalize_or(fallback).dot(middle.sub(cand_pos).normalize_or(fallback)).clamp(-1.0, 1.0).acos();
+        let most = HERO_FRAME_RAD + self.aim_blend * core::f32::consts::PI;
+        if turned > most {
+            self.look_at = middle.lerp(self.look_at, most / turned);
         }
 
         let final_sl = Self::hero_sightline_with(cand_pos, hero_eye, hero_torso, &mut clearance);
@@ -3792,6 +3843,92 @@ mod tests {
             last_y,
             cuet.last_candidate_idx
         );
+    }
+
+    #[test]
+    fn a_hero_anywhere_on_a_large_map_is_followed() {
+        for at in [Vec3::new(9000.0, -7000.0, 0.0), Vec3::new(0.0, 0.0, -600.0), Vec3::new(100.0, 100.0, 2400.0)] {
+            let mut cuet = CueT::new();
+            cuet.snap_to_pose(at.add(Vec3::new(-110.0, 0.0, 100.0)), at.add(Vec3::new(0.0, 0.0, 64.0)));
+            let inp = StepInput { hero_pos: at, ..Default::default() };
+            let mut out = cuet.step(&inp);
+            for _ in 0..128 {
+                out = cuet.step(&inp);
+            }
+            assert!(out.cam_pos.sub(at).norm() < 300.0, "{at:?}: camera {:?}", out.cam_pos);
+        }
+    }
+
+    #[test]
+    fn an_opponent_draws_the_look_only_within_the_fight_and_never_loses_the_hero() {
+        let looked = |opp: Vec3| {
+            let mut cuet = CueT::new();
+            cuet.arena.count = 1;
+            cuet.arena.entities[0] = Entity { active: true, pos: opp, threat: 0.5, priority: 0.5, visibility: 1.0, ..Default::default() };
+            let inp = StepInput::default();
+            let mut out = cuet.step(&inp);
+            for _ in 0..192 {
+                out = cuet.step(&inp);
+            }
+            out.look_at.sub(Vec3::new(0.0, 0.0, HERO_EYE_HEIGHT_DEFAULT))
+        };
+        let near = looked(Vec3::new(0.0, 400.0, 0.0));
+        assert!(near.y > 40.0 && near.norm() <= FIGHT_PULL_MAX_U + 1.0, "{near:?}");
+        let far = looked(Vec3::new(0.0, 3000.0, 0.0));
+        assert!(far.y.abs() < 1.0, "across the map is another fight: {far:?}");
+    }
+
+    #[test]
+    fn an_opponent_behind_a_wall_never_hides_the_hero() {
+        let mut cuet = CueT::new();
+        cuet.arena.count = 1;
+        cuet.arena.entities[0] = Entity { active: true, pos: Vec3::new(300.0, 0.0, 0.0), threat: 0.5, priority: 0.5, visibility: 1.0, ..Default::default() };
+        let inp = StepInput::default();
+        // no camera sees the opponent; only those on the right-hand side (y < -10) see the hero
+        for _ in 0..64 {
+            cuet.step_with_clearance(&inp, |a, b| {
+                if a.sub(b).norm_sq() <= 1e-8 {
+                    40.0
+                } else if b.x > 100.0 {
+                    -200.0
+                } else if a.y >= -10.0 {
+                    -5.0
+                } else {
+                    40.0
+                }
+            });
+        }
+        assert!(cuet.cam_pos.y < -10.0, "the hero is hidden from {:?}", cuet.cam_pos);
+    }
+
+    #[test]
+    fn an_opponent_behind_the_camera_never_turns_the_hero_out_of_the_picture() {
+        let mut cuet = CueT::new();
+        cuet.arena.count = 1;
+        cuet.arena.entities[0] = Entity { active: true, pos: Vec3::new(-150.0, -60.0, 0.0), threat: 0.9, priority: 0.9, visibility: 1.0, ..Default::default() };
+        let inp = StepInput::default();
+        for _ in 0..192 {
+            let out = cuet.step(&inp);
+            let to_hero = Vec3::new(0.0, 0.0, HERO_EYE_HEIGHT_DEFAULT * 0.65).sub(out.cam_pos).normalize_or(out.cam_forward);
+            let turned = out.cam_forward.dot(to_hero).clamp(-1.0, 1.0).acos();
+            assert!(turned <= HERO_FRAME_RAD + 0.02, "the hero is {turned} rad off the middle of the picture");
+        }
+    }
+
+    #[test]
+    fn an_angle_is_held_while_it_still_sees_the_hero() {
+        let mut cuet = CueT::new();
+        let mut inp = StepInput::default();
+        let (mut changes, mut last) = (0, usize::MAX);
+        // a hero who turns about four times a second
+        for t in 0..256 {
+            let turned = if (t / 16) % 2 == 0 { 1.0 } else { -1.0 };
+            inp.hero_forward = Vec3::new(turned, 0.3, 0.0);
+            let out = cuet.step(&inp);
+            changes += usize::from(last != usize::MAX && out.chosen_candidate_idx != last);
+            last = out.chosen_candidate_idx;
+        }
+        assert!(changes <= 3, "{changes} changes of angle in four seconds");
     }
 
     #[test]
