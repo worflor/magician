@@ -2,11 +2,12 @@
 
 pub type V3 = [f64; 3];
 
-/// Whether every coordinate is a number small enough (1e100) that the products the kernel takes of it stay finite:
-/// a stranger's file can hold anything.
+/// Whether every coordinate is a number within what a float32 holds, which is what a game file stores them in. A
+/// stranger's file can hold anything, and the kernel multiplies up to five coordinates together (a tetrahedron's second
+/// moment): that stays finite in this range and not far beyond it.
 #[inline]
 pub fn sane(p: V3) -> bool {
-    p.iter().all(|x| x.abs() <= 1e100)
+    p.iter().all(|x| x.abs() <= f64::from(f32::MAX))
 }
 
 #[inline]
@@ -123,7 +124,8 @@ impl Aabb {
     }
 }
 
-/// Closest point on triangle (a, b, c) to p (Ericson, Real-Time Collision Detection 5.1.5).
+/// Closest point on triangle (a, b, c) to p (Ericson, Real-Time Collision Detection 5.1.5). The arguments are to be
+/// `sane`: beyond that the products overflow.
 pub fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
     let ab = sub(b, a);
     let ac = sub(c, a);
@@ -140,7 +142,8 @@ pub fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
         return b;
     }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+    // `d1 > d3` and its like below: an edge of no length is left to the other two, not divided by
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 && d1 > d3 {
         let v = d1 / (d1 - d3);
         return add(a, scale(ab, v));
     }
@@ -151,12 +154,12 @@ pub fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
         return c;
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 && d2 > d6 {
         let w = d2 / (d2 - d6);
         return add(a, scale(ac, w));
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 && (d4 - d3) + (d5 - d6) > 0.0 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         return add(b, scale(sub(c, b), w));
     }
@@ -242,6 +245,25 @@ mod tests {
         assert_eq!(closest_on_triangle([2.0, 0.0, 0.0], a, b, c), b);
         let p = closest_on_triangle([1.0, 1.0, 0.0], a, b, c);
         assert!((p[0] - 0.5).abs() < 1e-12 && (p[1] - 0.5).abs() < 1e-12);
+    }
+    #[test]
+    fn what_is_sane_has_a_closest_point() {
+        let m = f64::from(f32::MAX);
+        for s in [1.0, 1e25, m] {
+            let q = closest_on_triangle([s, s, s], [0.0; 3], [s, 0.0, 0.0], [0.0, s, 0.0]);
+            assert!(dist(scale(q, 1.0 / s), [0.5, 0.5, 0.0]) < 1e-12, "{s:e}: {q:?}");
+        }
+        assert!(sane([m, -m, 0.0]) && !sane([m * 1.001, 0.0, 0.0]) && !sane([1e99; 3]) && !sane([f64::NAN, 0.0, 0.0]));
+    }
+    #[test]
+    fn a_triangle_of_no_area_has_a_closest_point_too() {
+        let (o, x, y) = ([0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+        for [a, b, c] in [[o, o, x], [o, x, o], [x, o, o], [o, x, y], [y, o, x]] {
+            let far = if [a, b, c].contains(&y) { y } else { x };
+            assert_eq!(closest_on_triangle([3.0, 4.0, 0.0], a, b, c), far, "{a:?} {b:?} {c:?}");
+            assert_eq!(closest_on_triangle([0.5, 1.0, 0.0], a, b, c), [0.5, 0.0, 0.0], "{a:?} {b:?} {c:?}");
+        }
+        assert_eq!(closest_on_triangle([3.0, 4.0, 0.0], o, o, o), o);
     }
     #[test]
     fn ray_hits_front_and_back() {

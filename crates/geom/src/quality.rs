@@ -19,7 +19,11 @@ pub struct TriQuality {
     pub min_angle: f64,
 }
 
+/// A corner that is not `v3::sane` leaves no triangle to measure: it reads as one with no area.
 pub fn quality(a: V3, b: V3, c: V3) -> TriQuality {
+    if !(v3::sane(a) && v3::sane(b) && v3::sane(c)) {
+        return TriQuality { area: 0.0, longest: 0.0, aspect: f64::INFINITY, zero_area: true, min_angle: 0.0 };
+    }
     let (ab, bc, ca) = (v3::dist(a, b), v3::dist(b, c), v3::dist(c, a));
     let longest = ab.max(bc).max(ca);
     let area = v3::tri_area(a, b, c);
@@ -52,5 +56,17 @@ mod tests {
         // scale-free: the same shape at 1e-3 scale reads the same
         let t = quality([0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.001, 0.0]);
         assert!((t.aspect - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn no_triangle_reads_as_nan() {
+        for s in [1e30, f64::from(f32::MAX)] {
+            let q = quality([0.0; 3], [s, 0.0, 0.0], [0.0, s, 0.0]);
+            assert!(!q.zero_area && (q.aspect - 2.0).abs() < 1e-12 && (q.min_angle - 45.0).abs() < 1e-9, "{s:e}: {q:?}");
+        }
+        for far in [1e200, f64::INFINITY, f64::NAN] {
+            let q = quality([0.0; 3], [far, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            assert!(q.zero_area && !q.aspect.is_nan() && !q.area.is_nan(), "{far:e}: {q:?}");
+        }
     }
 }

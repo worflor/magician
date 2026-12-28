@@ -24,7 +24,7 @@ pub struct Mass {
     pub conditioning: f64,
 }
 
-/// None when the surface encloses no volume, or a corner of it is not a finite number.
+/// None when the surface encloses no volume, or a corner of it is not `v3::sane`.
 pub fn mass(pos: &[V3], tris: &[[u32; 3]]) -> Option<Mass> {
     let mut six = Exact::zero();
     let mut six_f = 0.0;
@@ -75,13 +75,32 @@ pub fn mass(pos: &[V3], tris: &[[u32; 3]]) -> Option<Mass> {
             inertia[i][j] = iorg - volume * shell;
         }
     }
-    let m = inertia;
+    let (char_poly, discriminant) = characteristic(inertia);
+    Some(Mass { volume, winding, centroid, inertia, char_poly, discriminant, conditioning: cond / 6.0 })
+}
+
+/// The coefficients of the principal moments' cubic, x^3 + a x^2 + b x + c, and its discriminant.
+fn cubic(m: [[f64; 3]; 3]) -> ([f64; 3], f64) {
     let a = -(m[0][0] + m[1][1] + m[2][2]);
     let b = m[0][0] * m[1][1] - m[0][1] * m[1][0] + m[0][0] * m[2][2] - m[0][2] * m[2][0] + m[1][1] * m[2][2] - m[1][2] * m[2][1];
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     let c = -det;
     let disc = 18.0 * a * b * c - 4.0 * a * a * a * c + a * a * b * b - 4.0 * b * b * b - 27.0 * c * c;
-    Some(Mass { volume, winding, centroid, inertia, char_poly: [a, b, c], discriminant: disc, conditioning: cond / 6.0 })
+    ([a, b, c], disc)
+}
+
+/// `cubic` of any finite tensor. The discriminant goes as the sixth power of the tensor, so a huge one is measured
+/// scaled down and scaled back: a term too large for a double is then an infinity, never infinity less infinity.
+fn characteristic(m: [[f64; 3]; 3]) -> ([f64; 3], f64) {
+    let largest = m.iter().flatten().fold(0.0f64, |l, x| l.max(x.abs()));
+    // 2^160: its sixth power is still a double, with room for the factor of 27
+    if largest <= f64::from_bits((1023 + 160) << 52) {
+        return cubic(m);
+    }
+    let unit = f64::from_bits(largest.to_bits() & (0x7ff << 52));
+    let ([a, b, c], disc) = cubic(m.map(|row| row.map(|x| x / unit)));
+    let back = |x: f64, power: i32| (0..power).fold(x, |x, _| if x == 0.0 { x } else { x * unit });
+    ([back(a, 1), back(b, 2), back(c, 3)], back(disc, 6))
 }
 
 #[cfg(test)]
@@ -108,5 +127,18 @@ mod tests {
         // an open fan encloses nothing exactly when it is flat
         let (p0, t0) = cube([0.0; 3], 1.0);
         assert!(mass(&p0, &t0[0..2]).is_none());
+    }
+
+    #[test]
+    fn a_huge_solid_has_numbers_not_nan() {
+        for s in [1e9, 1e30, f64::from(f32::MAX) / 2.0] {
+            let (p, t) = cube([0.0; 3], s);
+            let m = mass(&p, &t).unwrap();
+            assert!((m.volume / s / s / s - 1.0).abs() < 1e-12 && (m.centroid[0] / s - 0.5).abs() < 1e-12, "{s:e}: {m:?}");
+            assert!((m.inertia[0][0] / s.powi(5) * 6.0 - 1.0).abs() < 1e-9, "{s:e}: {m:?}");
+            assert!(!m.discriminant.is_nan() && m.char_poly.iter().all(|x| !x.is_nan()), "{s:e}: {m:?}");
+        }
+        let (p, t) = cube([0.0; 3], 1e80);
+        assert!(mass(&p, &t).is_none(), "beyond sane");
     }
 }
