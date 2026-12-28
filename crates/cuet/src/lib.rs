@@ -116,7 +116,13 @@ impl Vec3 {
 
     #[inline]
     pub fn clamp_mag(self, max_len: f32) -> Self {
+        if !self.is_finite() || !max_len.is_finite() || max_len <= 0.0 {
+            return Self::zero();
+        }
         let n = self.norm();
+        if !n.is_finite() {
+            return Self::zero();
+        }
         if n > max_len && n > 1e-6 {
             self.scale(max_len / n)
         } else {
@@ -396,10 +402,250 @@ pub enum ResidualMode {
     Disabled = 0,
     Linear64B = 1,
     Mlp508B = 2,
+    ModeBank320B = 3,
+}
+
+/// Canonical 16-feature names and ordering for `AngleCandidate::features` (`phi`).
+///
+/// Sign invariant: `pitch_norm` (`idx 0`) is in `[-1, 1]` where **negative = looking down / elevated**
+/// and **positive = looking up / low-angle**. All other 15 features are normalized to `[0, 1]`.
+pub const BT_FEATURE_NAMES: [&str; BT_FEAT_DIM] = [
+    "pitch_norm",
+    "action_fill",
+    "headroom_ok",
+    "heroes_in_frame",
+    "face_visibility",
+    "opp_clear_vis",
+    "bg_clutter",
+    "fg_parallax",
+    "warmth_contrast",
+    "vfx_beam_read",
+    "subj_sep",
+    "tangent_clean",
+    "rim_light_score",
+    "rule_of_thirds",
+    "lead_not_short",
+    "depth_separation",
+];
+
+/// Editorial intention mode supplied by a human broadcast director or upstream narrative engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DirectorialMode {
+    /// Universal broadcast readability & framing craft (`w_base` only).
+    #[default]
+    Universal = 0,
+    /// Intimate hero-centric framing emphasizing individual mechanical skill and clutch tension.
+    IndividualSkill = 1,
+    /// Elevated tactical overview emphasizing team coordination, flanking geometry, and macro space.
+    TacticalMacro = 2,
+    /// Dramatic low-angle, foreground-parallax, high-rim-light framing for suspense and replays.
+    CinematicDrama = 3,
+    /// Rock-solid neutral-horizon continuity and effortless fast-trade readability.
+    ContinuityClarity = 4,
+}
+
+impl DirectorialMode {
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Recommended vertical FOV (degrees, matching Source 2 `HALF_HEIGHT = 0.75` ≈ 73.74° base).
+    #[inline]
+    pub const fn default_fov_deg(self) -> f32 {
+        match self {
+            Self::Universal => 73.74,
+            Self::IndividualSkill => 64.0,
+            Self::TacticalMacro => 84.0,
+            Self::CinematicDrama => 70.0,
+            Self::ContinuityClarity => 74.0,
+        }
+    }
+}
+
+/// 320-byte Intent-Conditioned Editorial Mode Bank (`5 × 16 f32`):
+/// `score(phi, mode) = (w_base + w_delta[mode]) · phi` (for `Universal`, `w_delta = 0`).
+///
+/// Distilled across 964 visually-judged duels spanning 5 competitive games (Deadlock, Overwatch,
+/// Marvel Rivals, CS2, Valorant) and paired editorial-intention trade-offs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct DirectorialModeBank {
+    pub w_base: [f32; BT_FEAT_DIM],
+    pub w_delta: [[f32; BT_FEAT_DIM]; 4],
+}
+
+impl Default for DirectorialModeBank {
+    fn default() -> Self {
+        Self::collaborative_v4()
+    }
+}
+
+impl DirectorialModeBank {
+    pub const fn collaborative_v4() -> Self {
+        Self {
+            w_base: [-0.5701, 0.4864, 1.1206, 0.4002, 1.7693, 1.2299, 0.4047, 1.1535, 1.4665, 2.0027, 1.7179, -0.3432, 2.3880, 1.7457, 2.5000, 0.0438],
+            w_delta: [
+                [1.0496, 1.0028, -0.0601, -1.4722, 1.2852, -0.1232, 0.0808, 0.7872, 0.0762, -0.3530, -0.8564, -0.0951, 0.6733, 0.0622, 0.3768, -0.4478],
+                [-1.7032, -1.6052, 0.0946, 2.3100, -2.1957, 0.1852, -0.0399, -1.3980, -0.1719, 0.4787, 1.3072, 0.1534, -1.2682, -0.1088, -0.7023, 0.7393],
+                [1.6174, 0.5926, -0.7595, 0.0000, -0.3061, -0.4308, 0.2438, 2.0028, 1.1857, -0.7529, -0.5751, -0.3718, 1.2727, -0.3699, -0.1077, 0.9452],
+                [-1.9119, -0.7101, 0.8741, 0.0000, 0.2630, 0.5097, -0.3037, -2.4238, -1.4691, 0.8850, 0.6078, 0.4232, -1.6010, 0.4438, 0.0978, -1.1702],
+            ],
+        }
+    }
+
+    /// Resolve effective 64-byte linear taste vector for `mode` (single `O(16)` add).
+    #[inline]
+    pub fn effective_linear(&self, mode: DirectorialMode) -> LinearBtResidual {
+        let mut w = self.w_base;
+        let idx = mode.index();
+        if (1..=4).contains(&idx) {
+            let d = &self.w_delta[idx - 1];
+            for i in 0..BT_FEAT_DIM {
+                w[i] += d[i];
+            }
+        }
+        LinearBtResidual { weights: w }
+    }
+
+    /// Score a canonical 16-feature vector `phi` under `mode`.
+    #[inline]
+    pub fn score(&self, phi: &[f32; BT_FEAT_DIM], mode: DirectorialMode) -> f32 {
+        self.effective_linear(mode).score(phi)
+    }
+}
+
+/// Extract the canonical 16-feature compositional vector `phi` from a candidate camera pose
+/// and local scene state.
+///
+/// Enforces the canonical `pitch_norm` sign contract: **negative = looking down / elevated**,
+/// **positive = looking up / low-angle**.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn extract_view_features(
+    cam_pos: Vec3,
+    look_at: Vec3,
+    hero_pos: Vec3,
+    hero_eye_height: f32,
+    hero_forward: Vec3,
+    hero_vel: Vec3,
+    primary_opp_pos: Option<Vec3>,
+    wall_clear_u: f32,
+    sightline_clear_u: f32,
+    opp_sightline_clear_u: f32,
+    bg_srgb: [f32; 3],
+    heroes_visible_ratio: f32,
+) -> [f32; BT_FEAT_DIM] {
+    let hero_eye = Vec3::new(hero_pos.x, hero_pos.y, hero_pos.z + hero_eye_height);
+    let view_vec = look_at.sub(cam_pos);
+    let dist_hero = hero_eye.sub(cam_pos).norm().max(1.0);
+    let horiz = view_vec.x.hypot(view_vec.y).max(1e-4);
+    // Canonical sign: negative = looking down (elevated), positive = looking up (low-angle).
+    let pitch_norm = (view_vec.z.atan2(horiz) / core::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0);
+
+    // 1. action_fill: hero angular screen-height fill (ideal close ~100u -> ~0.85, distant ~260u -> ~0.35)
+    let action_fill = (88.0 / dist_hero.max(40.0)).clamp(0.05, 1.0);
+    // 2. headroom_ok: penalize extreme steep pitch or looking straight into floor/ceiling
+    let headroom_ok = (1.0 - (pitch_norm.abs() - 0.55).max(0.0) * 1.6).clamp(0.1, 1.0);
+    // 3. heroes_in_frame: caller-supplied ratio or boosted by wider distance
+    let heroes_in_frame = if heroes_visible_ratio.is_finite() {
+        heroes_visible_ratio.clamp(0.0, 1.0)
+    } else {
+        (dist_hero / 220.0).clamp(0.2, 1.0)
+    };
+
+    // 4. face_visibility: camera viewing hero from front/3-4 rather than dead-behind
+    let to_cam = cam_pos.sub(hero_eye).normalize_or(Vec3::new(-1.0, 0.0, 0.0));
+    let h_fwd = hero_forward.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+    let face_visibility = (0.5 + 0.5 * to_cam.dot(h_fwd)).clamp(0.0, 1.0);
+
+    // 5. opp_clear_vis: unobstructed opponent sightline
+    let opp_clear_vis = if opp_sightline_clear_u.is_finite() {
+        ((opp_sightline_clear_u + 8.0) / 36.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    // 6. bg_clutter: higher when camera is cramped near walls/obstacles or sightline is tight
+    let wc = if wall_clear_u.is_finite() { wall_clear_u } else { 60.0 };
+    let sl = if sightline_clear_u.is_finite() { sightline_clear_u } else { 40.0 };
+    let bg_clutter = (1.0 - (wc.min(sl) / 48.0).clamp(0.0, 1.0)) * 0.85;
+
+    // 7. fg_parallax: stronger at lower elevation & moderate-close lateral angle
+    let fg_parallax = ((0.35 + pitch_norm * 0.65) * (120.0 / dist_hero.max(60.0))).clamp(0.0, 1.0);
+
+    // 8. warmth_contrast: OKLab chroma separation of backdrop (calm dark/cool backdrops pop warm heroes)
+    let bg_ok = srgb_to_oklab([
+        if bg_srgb[0].is_finite() { bg_srgb[0].clamp(0.0, 1.0) } else { 0.25 },
+        if bg_srgb[1].is_finite() { bg_srgb[1].clamp(0.0, 1.0) } else { 0.28 },
+        if bg_srgb[2].is_finite() { bg_srgb[2].clamp(0.0, 1.0) } else { 0.34 },
+    ]);
+    let warmth_contrast = (1.0 - (bg_ok[0] - 0.42).abs() * 1.4).clamp(0.15, 1.0);
+
+    // 9. vfx_beam_read: clearer when elevated slightly and sightline has margin
+    let vfx_beam_read = (((sl + 4.0) / 32.0).clamp(0.0, 1.0) * (0.72 + (-pitch_norm).max(0.0) * 0.35)).clamp(0.0, 1.0);
+
+    // 10. subj_sep: angular separation between hero and opponent from camera's viewpoint
+    let subj_sep = if let Some(opp) = primary_opp_pos {
+        let d1 = hero_eye.sub(cam_pos).normalize_or(Vec3::new(1.0, 0.0, 0.0));
+        let d2 = opp.sub(cam_pos).normalize_or(d1);
+        let sin_ang = (1.0 - d1.dot(d2).clamp(-1.0, 1.0).powi(2)).max(0.0).sqrt();
+        (sin_ang * 1.6 + (-pitch_norm).max(0.0) * 0.35).clamp(0.0, 1.0)
+    } else {
+        (0.55 + (-pitch_norm).max(0.0) * 0.35).clamp(0.0, 1.0)
+    };
+
+    // 11. tangent_clean: clearance margin against background/foreground obstacle edges
+    let tangent_clean = (sl / 28.0).clamp(0.0, 1.0);
+
+    // 12. rim_light_score: enhanced on dark/mid-tone backdrops and low-angle 3/4 views
+    let rim_light_score = ((1.0 - bg_ok[0]).clamp(0.2, 0.9) * (0.65 + (pitch_norm + 0.25).clamp(0.0, 0.6) * 0.5)).clamp(0.0, 1.0);
+
+    // 13. rule_of_thirds: how cleanly hero sits near lateral third relative to look_at
+    let cam_fwd = view_vec.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+    let cam_right = Vec3::new(-cam_fwd.y, cam_fwd.x, 0.0).normalize_or(Vec3::new(0.0, 1.0, 0.0));
+    let hero_lat = hero_eye.sub(look_at).dot(cam_right) / dist_hero;
+    let rule_of_thirds = (1.0 - (hero_lat.abs() - 0.16).abs() * 3.0).clamp(0.2, 1.0);
+
+    // 14. lead_not_short: look_at leads in hero's velocity/facing direction rather than short-siding
+    let motion_dir = if hero_vel.norm_sq() > 25.0 {
+        hero_vel.normalize_or(h_fwd)
+    } else {
+        h_fwd
+    };
+    let lead_dot = look_at.sub(hero_eye).normalize_or(motion_dir).dot(motion_dir);
+    let lead_not_short = (0.5 + 0.5 * lead_dot).clamp(0.0, 1.0);
+
+    // 15. depth_separation: multi-layer depth spread between camera, hero, and opponent/horizon
+    let depth_separation = if let Some(opp) = primary_opp_pos {
+        let d_opp = opp.sub(cam_pos).norm();
+        ((d_opp - dist_hero).abs() / 160.0 + (-pitch_norm).max(0.0) * 0.25).clamp(0.15, 1.0)
+    } else {
+        (dist_hero / 200.0).clamp(0.2, 1.0)
+    };
+
+    [
+        pitch_norm,
+        action_fill,
+        headroom_ok,
+        heroes_in_frame,
+        face_visibility,
+        opp_clear_vis,
+        bg_clutter,
+        fg_parallax,
+        warmth_contrast,
+        vfx_beam_read,
+        subj_sep,
+        tangent_clean,
+        rim_light_score,
+        rule_of_thirds,
+        lead_not_short,
+        depth_separation,
+    ]
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct AngleCandidate {
     pub bg_srgb: [f32; 3],
     pub wall_clear_u: f32,
@@ -843,7 +1089,7 @@ pub fn select_best_angle_luma_t(
         ) {
             match residual_mode {
                 ResidualMode::Disabled => 0.0,
-                ResidualMode::Linear64B => w.residual_gain * linear_bt.score(&c.features),
+                ResidualMode::Linear64B | ResidualMode::ModeBank320B => w.residual_gain * linear_bt.score(&c.features),
                 ResidualMode::Mlp508B => match mlp_bt {
                     Some(mlp) => w.residual_gain * mlp.score(&c.features),
                     None => 0.0,
@@ -1552,6 +1798,28 @@ pub enum FallbackTier {
     HeroEyeSnap = 4,
 }
 
+/// Collaborative aim-control mode for human observer / upstream producer takeover.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AimMode {
+    /// Fully autonomous focus (hero eye + velocity lead + primary target bias).
+    #[default]
+    Auto,
+    /// Softly bias the camera's look-at point toward `aim_override` by `blend` in `[0.0, 1.0]`.
+    SoftBias(f32),
+    /// Hard-lock the camera's look-at point onto `aim_override` (`blend = 1.0`), decaying smoothly on release.
+    HardLock,
+}
+
+/// Broadcast cut recommendation reason (clean hard-cut signal instead of slewing through walls).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CutReason {
+    #[default]
+    None = 0,
+    Forced = 1,
+    Teleport = 2,
+    Occlusion = 3,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StepInput {
     pub hero_pos: Vec3,
@@ -1565,6 +1833,45 @@ pub struct StepInput {
     pub corridor: Corridor,
     pub obstacles: [Obstacle; MAX_OBSTACLES],
     pub obstacle_count: usize,
+    /// Explicit world-space look-at target for human/producer aim collaboration.
+    pub aim_override: Option<Vec3>,
+    /// How `aim_override` blends with autonomous framing (`Auto`, `SoftBias(t)`, or `HardLock`).
+    pub aim_mode: AimMode,
+    /// Exponential decay time constant (seconds) for smooth aim handback after releasing `aim_override`.
+    pub aim_handback_tau: f32,
+    /// Active editorial intention mode (`Universal`, `IndividualSkill`, `TacticalMacro`, `CinematicDrama`, `ContinuityClarity`).
+    pub mode: DirectorialMode,
+    /// Optional vertical FOV override (degrees). When `None`, uses smoothly blended mode FOV.
+    pub fov_override_deg: Option<f32>,
+    /// Force a clean broadcast hard-cut recommendation on this tick.
+    pub force_cut: bool,
+    /// Hero single-tick displacement threshold (units) above which `cut_recommended` fires (`CutReason::Teleport`).
+    pub cut_dist_threshold: f32,
+}
+
+impl Default for StepInput {
+    fn default() -> Self {
+        Self {
+            hero_pos: Vec3::zero(),
+            hero_vel: Vec3::zero(),
+            hero_forward: Vec3::new(1.0, 0.0, 0.0),
+            hero_eye_height: 64.0,
+            human_override: Vec3::zero(),
+            override_active: false,
+            bg_srgb: [0.22, 0.25, 0.30],
+            dt: 1.0 / 64.0,
+            corridor: Corridor { min: Vec3::new(-4000.0, -4000.0, -100.0), max: Vec3::new(4000.0, 4000.0, 1200.0) },
+            obstacles: [Obstacle::default(); MAX_OBSTACLES],
+            obstacle_count: 0,
+            aim_override: None,
+            aim_mode: AimMode::Auto,
+            aim_handback_tau: 0.30,
+            mode: DirectorialMode::Universal,
+            fov_override_deg: None,
+            force_cut: false,
+            cut_dist_threshold: 250.0,
+        }
+    }
 }
 
 /// Exact Euclidean distance from point `p` to closed line segment `[a, b]`.
@@ -1754,12 +2061,38 @@ pub fn segment_sdf_clearance_hero_body(
     sl_eye.min(sl_torso)
 }
 
+/// Complete Source 2 / cross-engine camera pose and collaborative directorial output.
 #[derive(Clone, Copy, Debug)]
 pub struct StepOutput {
     pub cam_pos: Vec3,
     pub cam_vel: Vec3,
     pub cam_acc: Vec3,
+    /// Smoothly resolved world-space look-at point.
+    pub look_at: Vec3,
+    /// Unit forward vector (`cam_pos -> look_at`).
+    pub cam_forward: Vec3,
+    /// Source 2 pitch in degrees (down-positive, clamped to `[-89°, 89°]`, matching `sight::lens::Camera`).
+    pub pitch_deg: f32,
+    /// Source 2 yaw in degrees (CCW from `+x`, matching `sight::lens::Camera`).
+    pub yaw_deg: f32,
+    /// Camera roll in degrees (horizon-locked `0.0`).
+    pub roll_deg: f32,
+    /// Vertical field of view in degrees (base `73.74°` matching Source 2 `HALF_HEIGHT = 0.75`).
+    pub fov_deg: f32,
+    /// Effective manual aim blend in `[0.0, 1.0]` (`0.0 = auto`, `1.0 = locked`).
+    pub aim_blend: f32,
+    pub active_mode: DirectorialMode,
+    pub chosen_candidate_idx: usize,
+    pub chosen_taste_score: f32,
     pub primary_target_idx: usize,
+    /// Runner-up entity index for Picture-in-Picture (PiP) or split-fight monitoring.
+    pub secondary_target_idx: Option<usize>,
+    /// Ratio of runner-up salience to primary salience (`0.0..=1.0`).
+    pub secondary_score_ratio: f32,
+    /// True when two spatially separated fights have comparable high salience.
+    pub split_fight_alert: bool,
+    pub cut_recommended: bool,
+    pub cut_reason: CutReason,
     pub latch_sign: f32,
     pub ar2_rho: f32,
     pub fallback_tier: FallbackTier,
@@ -1768,17 +2101,40 @@ pub struct StepOutput {
     pub sightline_occluded: bool,
 }
 
+/// Convert `cam_pos` + `look_at` into exact Source 2 `(cam_forward, pitch_deg, yaw_deg, roll_deg)`.
+/// Matches `crates/sight/src/lens.rs::Camera::looking_at`: Z-up, yaw CCW from `+x`, pitch down-positive.
+#[inline]
+pub fn pose_angles_source2(cam_pos: Vec3, look_at: Vec3) -> (Vec3, f32, f32, f32) {
+    let d = look_at.sub(cam_pos);
+    let fwd = d.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+    let horiz = d.x.hypot(d.y);
+    let pitch_deg = (-d.z.atan2(horiz)).to_degrees().clamp(-89.0, 89.0);
+    let yaw_deg = d.y.atan2(d.x).to_degrees();
+    (fwd, pitch_deg, yaw_deg, 0.0)
+}
+
 #[repr(C)]
 pub struct CueT {
     pub weights: CueTWeights,
     pub linear_bt: LinearBtResidual,
+    pub mode_bank: DirectorialModeBank,
     pub residual_mode: ResidualMode,
     pub arena: EntityArena,
     pub qp: MiniQp,
     pub ring: RingBuffer,
+    pub hero_vel_ring: [Vec3; RING_CAP],
+    pub hero_vel_head: usize,
+    pub hero_vel_len: usize,
     pub cam_pos: Vec3,
     pub cam_vel: Vec3,
     pub cam_acc: Vec3,
+    pub look_at: Vec3,
+    pub last_aim_override: Vec3,
+    pub aim_blend: f32,
+    pub active_fov_deg: f32,
+    pub last_candidate_idx: usize,
+    pub candidate_hold_ticks: u32,
+    pub prev_hero_pos: Vec3,
     pub prev_hero_vel: Vec3,
     pub prev_ar1: [f32; 3],
     pub prev_ar2: [f32; 3],
@@ -1825,7 +2181,7 @@ impl CueT {
                 subj_floor_penalty: 3.5,
                 wash_warn_thresh: 0.50,
                 geo_cost_limit: 0.25,
-                residual_gain: 0.08,
+                residual_gain: 0.22,
                 buf_s: 0.50,
                 beta: 4.0,
                 lam_a: 0.008,
@@ -1834,14 +2190,25 @@ impl CueT {
                 w_pin_a: 0.0,
                 max_slew_speed: 600.0,
             },
-            linear_bt: LinearBtResidual::esports_tactical(),
-            residual_mode: ResidualMode::Linear64B,
+            linear_bt: LinearBtResidual::broadcast_distilled_v10(),
+            mode_bank: DirectorialModeBank::collaborative_v4(),
+            residual_mode: ResidualMode::ModeBank320B,
             arena: EntityArena::new(),
             qp: MiniQp::new(0.50),
             ring: RingBuffer::new(),
-            cam_pos: Vec3::new(-110.0, 0.0, 80.0),
+            hero_vel_ring: [Vec3::zero(); RING_CAP],
+            hero_vel_head: 0,
+            hero_vel_len: 0,
+            cam_pos: Vec3::new(-110.0, 0.0, 100.0),
             cam_vel: Vec3::zero(),
             cam_acc: Vec3::zero(),
+            look_at: Vec3::new(0.0, 0.0, 64.0),
+            last_aim_override: Vec3::new(0.0, 0.0, 64.0),
+            aim_blend: 0.0,
+            active_fov_deg: 73.74,
+            last_candidate_idx: 0,
+            candidate_hold_ticks: 0,
+            prev_hero_pos: Vec3::zero(),
             prev_hero_vel: Vec3::zero(),
             prev_ar1: [1.15, 1.15, 1.05],
             prev_ar2: [-0.32, -0.32, -0.25],
@@ -1853,106 +2220,272 @@ impl CueT {
         }
     }
 
+    /// Reset dynamic state for a clean demo seek, round restart, or map change (preserves weights/models).
+    pub fn reset(&mut self) {
+        self.ring = RingBuffer::new();
+        self.hero_vel_ring = [Vec3::zero(); RING_CAP];
+        self.hero_vel_head = 0;
+        self.hero_vel_len = 0;
+        self.cam_pos = Vec3::new(-110.0, 0.0, 100.0);
+        self.cam_vel = Vec3::zero();
+        self.cam_acc = Vec3::zero();
+        self.look_at = Vec3::new(0.0, 0.0, 64.0);
+        self.last_aim_override = self.look_at;
+        self.aim_blend = 0.0;
+        self.active_fov_deg = 73.74;
+        self.last_candidate_idx = 0;
+        self.candidate_hold_ticks = 0;
+        self.prev_hero_pos = Vec3::zero();
+        self.prev_hero_vel = Vec3::zero();
+        self.prev_ar1 = self.weights.ar1;
+        self.prev_ar2 = self.weights.ar2;
+        self.override_offset = Vec3::zero();
+        self.latch_sign = 1.0;
+        self.infeasible_escape = false;
+        self.last_fallback_tier = FallbackTier::None;
+        self.tick = 0;
+    }
+
+    /// Hard-cut the camera cleanly to `(pos, look_at)` with zero velocity/acceleration carry-over.
+    pub fn snap_to_pose(&mut self, pos: Vec3, look_at: Vec3) {
+        if pos.is_finite() {
+            self.cam_pos = pos;
+        }
+        if look_at.is_finite() {
+            self.look_at = look_at;
+            self.last_aim_override = look_at;
+        }
+        self.cam_vel = Vec3::zero();
+        self.cam_acc = Vec3::zero();
+        self.override_offset = Vec3::zero();
+        self.aim_blend = 0.0;
+    }
+
+    /// Current Source 2 camera pose `(cam_pos, pitch_deg, yaw_deg, fov_deg)`.
     #[inline]
-    fn corridor_clearance_ok(p: Vec3, corridor: Corridor, room: f32) -> bool {
-        p.x >= corridor.min.x + room
-            && p.x <= corridor.max.x - room
-            && p.y >= corridor.min.y + room
-            && p.y <= corridor.max.y - room
-            && p.z >= corridor.min.z + room
-            && p.z <= corridor.max.z - room
+    pub fn camera_pose_source2(&self) -> (Vec3, f32, f32, f32) {
+        let (_, pitch_deg, yaw_deg, _) = pose_angles_source2(self.cam_pos, self.look_at);
+        (self.cam_pos, pitch_deg, yaw_deg, self.active_fov_deg)
     }
 
     #[inline]
-    fn obstacles_clear(
-        p: Vec3,
-        obstacles: &[Obstacle; MAX_OBSTACLES],
-        count: usize,
-        room: f32,
-    ) -> bool {
-        let n = count.min(MAX_OBSTACLES);
-        for i in 0..n {
-            if !obstacles[i].active {
-                continue;
-            }
-            if point_sdf(p, &obstacles[i]) < room {
-                return false;
-            }
+    fn push_hero_vel(&mut self, v: Vec3) {
+        self.hero_vel_ring[self.hero_vel_head] = v;
+        self.hero_vel_head = (self.hero_vel_head + 1) % RING_CAP;
+        if self.hero_vel_len < RING_CAP {
+            self.hero_vel_len += 1;
         }
-        true
     }
 
     #[inline]
-    fn clamp_to_corridor_interior(p: Vec3, corridor: Corridor, room: f32) -> (Vec3, bool) {
-        let mut feasible = true;
-        let mut out = p;
-
-        if corridor.max.x - corridor.min.x < 2.0 * room {
-            out.x = 0.5 * (corridor.min.x + corridor.max.x);
-            feasible = false;
-        } else {
-            out.x = out.x.clamp(corridor.min.x + room, corridor.max.x - room);
+    fn mean_hero_vel(&self) -> Vec3 {
+        if self.hero_vel_len == 0 {
+            return Vec3::zero();
         }
-
-        if corridor.max.y - corridor.min.y < 2.0 * room {
-            out.y = 0.5 * (corridor.min.y + corridor.max.y);
-            feasible = false;
-        } else {
-            out.y = out.y.clamp(corridor.min.y + room, corridor.max.y - room);
+        let mut s = Vec3::zero();
+        for i in 0..self.hero_vel_len {
+            s = s.add(self.hero_vel_ring[i]);
         }
-
-        if corridor.max.z - corridor.min.z < 2.0 * room {
-            out.z = 0.5 * (corridor.min.z + corridor.max.z);
-            feasible = false;
-        } else {
-            out.z = out.z.clamp(corridor.min.z + room, corridor.max.z - room);
-        }
-
-        (out, feasible)
+        s.scale(1.0 / (self.hero_vel_len as f32))
     }
 
     #[inline]
-    fn is_strictly_feasible(
+    fn corridor_clearance_ok(p: Vec3, corridor: Corridor, margin: f32) -> bool {
+        p.x >= corridor.min.x + margin
+            && p.x <= corridor.max.x - margin
+            && p.y >= corridor.min.y + margin
+            && p.y <= corridor.max.y - margin
+            && p.z >= corridor.min.z + margin
+            && p.z <= corridor.max.z - margin
+    }
+
+    #[inline]
+    fn clamp_to_corridor_interior(p: Vec3, corridor: Corridor, margin: f32) -> (Vec3, bool) {
+        if !p.is_finite() {
+            return (Vec3::zero(), false);
+        }
+        let lo_x = corridor.min.x + margin;
+        let hi_x = corridor.max.x - margin;
+        let lo_y = corridor.min.y + margin;
+        let hi_y = corridor.max.y - margin;
+        let lo_z = corridor.min.z + margin;
+        let hi_z = corridor.max.z - margin;
+        if lo_x > hi_x || lo_y > hi_y || lo_z > hi_z {
+            return (p, false);
+        }
+        (
+            Vec3::new(
+                p.x.clamp(lo_x, hi_x),
+                p.y.clamp(lo_y, hi_y),
+                p.z.clamp(lo_z, hi_z),
+            ),
+            true,
+        )
+    }
+
+    #[inline]
+    fn point_ok_with<F: FnMut(Vec3, Vec3) -> f32>(
         p: Vec3,
         corridor: Corridor,
-        obstacles: &[Obstacle; MAX_OBSTACLES],
-        count: usize,
+        clearance: &mut F,
     ) -> bool {
-        p.is_finite()
-            && Self::corridor_clearance_ok(p, corridor, ROOM)
-            && Self::obstacles_clear(p, obstacles, count, ROOM)
+        if !p.is_finite() || !Self::corridor_clearance_ok(p, corridor, ROOM) {
+            return false;
+        }
+        let d = clearance(p, p);
+        !d.is_nan() && d >= ROOM
     }
 
-    /// Full unified Cue-T v0.5 pipeline step — strictly zero heap allocations.
+    #[inline]
+    fn hero_sightline_with<F: FnMut(Vec3, Vec3) -> f32>(
+        cam: Vec3,
+        hero_eye: Vec3,
+        hero_torso: Vec3,
+        clearance: &mut F,
+    ) -> f32 {
+        let d_eye = clearance(cam, hero_eye);
+        let d_torso = clearance(cam, hero_torso);
+        if d_eye.is_nan() || d_torso.is_nan() {
+            return f32::NEG_INFINITY;
+        }
+        d_eye.min(d_torso)
+    }
+
+    /// Full unified Cue-T v1.1 step using the built-in analytical `Obstacle` array.
     pub fn step(&mut self, input: &StepInput) -> StepOutput {
-        let dt = input.dt.clamp(1e-4, 0.1);
-        let hero_eye = Vec3::new(
-            input.hero_pos.x,
-            input.hero_pos.y,
-            input.hero_pos.z + input.hero_eye_height,
-        );
-        let fwd = input.hero_forward.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+        let obs = &input.obstacles;
+        let count = input.obstacle_count;
+        self.step_with_clearance(input, |a, b| {
+            let d = a.sub(b);
+            if d.norm_sq() <= 1e-8 {
+                let n = count.min(MAX_OBSTACLES);
+                let mut min_sdf = f32::INFINITY;
+                for i in 0..n {
+                    let ob = &obs[i];
+                    if !ob.active {
+                        continue;
+                    }
+                    let sd = point_sdf(a, ob);
+                    if sd.is_nan() {
+                        return f32::NEG_INFINITY;
+                    }
+                    if sd < min_sdf {
+                        min_sdf = sd;
+                    }
+                }
+                min_sdf
+            } else {
+                segment_sdf_clearance(a, b, obs, count)
+            }
+        })
+    }
+
+    /// Full unified Cue-T v1.1 step with a pluggable zero-allocation clearance callback
+    /// (e.g., backed by `crates/sight` BVH triangle meshes).
+    ///
+    /// **Callback contract (`clearance(a, b)`):**
+    /// - When `a == b`: returns signed wall clearance at camera point `a` (`>= ROOM` means valid).
+    /// - When `a != b`: returns signed sightline clearance along segment `[a, b]` (`>= 0.0` clear, `< 0.0` occluded).
+    pub fn step_with_clearance<F: FnMut(Vec3, Vec3) -> f32>(
+        &mut self,
+        input: &StepInput,
+        mut clearance: F,
+    ) -> StepOutput {
+        // 0. Strict NaN/Inf input sanitization (a single bad tick must NEVER poison internal state!)
+        let dt = if input.dt.is_finite() {
+            input.dt.clamp(1e-4, 0.1)
+        } else {
+            1.0 / 64.0
+        };
+        let hero_pos = if input.hero_pos.is_finite() {
+            input.hero_pos
+        } else if self.prev_hero_pos.is_finite() {
+            self.prev_hero_pos
+        } else {
+            Vec3::zero()
+        };
+        let hero_eye_h = if input.hero_eye_height.is_finite() {
+            input.hero_eye_height.clamp(0.0, 200.0)
+        } else {
+            64.0
+        };
+        let hero_vel = if input.hero_vel.is_finite() {
+            input.hero_vel
+        } else {
+            self.prev_hero_vel
+        };
+        let fwd = if input.hero_forward.is_finite() {
+            input.hero_forward.normalize_or(Vec3::new(1.0, 0.0, 0.0))
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let bg_srgb = [
+            if input.bg_srgb[0].is_finite() { input.bg_srgb[0].clamp(0.0, 1.0) } else { 0.35 },
+            if input.bg_srgb[1].is_finite() { input.bg_srgb[1].clamp(0.0, 1.0) } else { 0.35 },
+            if input.bg_srgb[2].is_finite() { input.bg_srgb[2].clamp(0.0, 1.0) } else { 0.35 },
+        ];
+        if !self.latch_sign.is_finite() || self.latch_sign == 0.0 {
+            self.latch_sign = 1.0;
+        }
+        if !self.override_offset.is_finite() {
+            self.override_offset = Vec3::zero();
+        }
+        if !self.cam_pos.is_finite() {
+            self.cam_pos = Vec3::new(hero_pos.x - 110.0, hero_pos.y, hero_pos.z + hero_eye_h + 36.0);
+        }
+
+        let hero_eye = Vec3::new(hero_pos.x, hero_pos.y, hero_pos.z + hero_eye_h);
+        let hero_torso = Vec3::new(hero_pos.x, hero_pos.y, hero_pos.z + HERO_TORSO_HEIGHT);
+
+        // Cut vs. Glide signaling (teleport / forced cut)
+        let cut_thresh = if input.cut_dist_threshold.is_finite() && input.cut_dist_threshold > 1.0 {
+            input.cut_dist_threshold
+        } else {
+            250.0
+        };
+        let hero_jump = if self.tick > 0 {
+            hero_pos.sub(self.prev_hero_pos).norm()
+        } else {
+            0.0
+        };
+        let mut cut_reason = if input.force_cut {
+            CutReason::Forced
+        } else if hero_jump > cut_thresh {
+            CutReason::Teleport
+        } else {
+            CutReason::None
+        };
+        self.prev_hero_pos = hero_pos;
 
         // Stage 1: Salience Scoring (16 entities in fixed EntityArena)
         let n = self.arena.count.min(MAX_ENTITIES);
+        let mut active_entities = 0usize;
         for i in 0..n {
             let e = &mut self.arena.entities[i];
-            if !e.active {
+            if !e.active || !e.pos.is_finite() {
                 e.salience = 0.0;
                 continue;
             }
-            let rel = e.pos.sub(input.hero_pos);
+            active_entities += 1;
+            let rel = e.pos.sub(hero_pos);
             let dist = rel.norm().max(1.0);
             let prox = 100.0 / (dist + 25.0);
-            let approach = (-rel.dot(e.vel) / dist).max(0.0) * 0.01;
+            let e_vel = if e.vel.is_finite() { e.vel } else { Vec3::zero() };
+            let approach = (-rel.dot(e_vel) / dist).max(0.0) * 0.01;
+            let vis = if e.visibility.is_finite() { e.visibility.clamp(0.0, 1.0) } else { 0.0 };
             e.salience = (self.weights.w_threat * e.threat
                 + self.weights.w_prox * prox
                 + self.weights.w_vel * approach
                 + self.weights.w_priority * e.priority)
-                * (self.weights.w_vis * e.visibility.clamp(0.0, 1.0));
+                * (self.weights.w_vis * vis);
+            if !e.salience.is_finite() {
+                e.salience = 0.0;
+            }
         }
 
-        // Stage 2: Engram AR(2) Predictor with Sheared CQLF P_cone45 + Bounded Slew (eps <= 0.05/tick)
+        // Stage 2: Mean-Centered Unit-DC-Gain Engram AR(2) Predictor (uses hero_vel_ring, preserves weights.ar1/ar2)
+        self.push_hero_vel(hero_vel);
+        let v_mean = self.mean_hero_vel();
         let mut pred_vel = Vec3::zero();
         let mut max_rho = 0.0f32;
         for axis in 0..3 {
@@ -1963,8 +2496,6 @@ impl CueT {
                 self.weights.ar2[axis],
                 self.weights.ar_slew_eps,
             );
-            // If ar_rho_max <= 1/sqrt(2), enforce exact P_cone45 arbitrary-switching CQLF;
-            // under bounded slew (eps <= 0.05/tick), poles up to r = 0.985 are Schur-bounded.
             let (a1, a2) = if self.weights.ar_rho_max <= AR2_CONE45_R_ARBITRARY + 1e-4 {
                 project_ar2_cone45(s_a1, s_a2, self.weights.ar_rho_max)
             } else {
@@ -1972,27 +2503,38 @@ impl CueT {
             };
             self.prev_ar1[axis] = a1;
             self.prev_ar2[axis] = a2;
-            self.weights.ar1[axis] = a1;
-            self.weights.ar2[axis] = a2;
             let rho = ar2_spectral_radius(a1, a2);
             if rho > max_rho {
                 max_rho = rho;
             }
-            let v_curr = input.hero_vel.axis(axis);
-            let v_prev = self.prev_hero_vel.axis(axis);
-            pred_vel.set_axis(axis, a1 * v_curr + a2 * v_prev);
+            let vm = v_mean.axis(axis);
+            let d_curr = hero_vel.axis(axis) - vm;
+            let d_prev = self.prev_hero_vel.axis(axis) - vm;
+            pred_vel.set_axis(axis, vm + a1 * d_curr + a2 * d_prev);
         }
-        self.prev_hero_vel = input.hero_vel;
+        self.prev_hero_vel = hero_vel;
 
-        // Stage 6 (pre-target): Luma-T Top-8 OKLab Color Re-Ranker with Subject-Contrast Floor
-        let primary_idx = luma_t_rerank_top8(&mut self.arena, input.bg_srgb, &self.weights);
-        let primary_pos = if self.arena.top_count > 0 {
+        // Stage 3: Luma-T Top-8 OKLab Color Re-Ranker + PiP Runner-Up / Split-Fight Detection
+        let primary_idx = luma_t_rerank_top8(&mut self.arena, bg_srgb, &self.weights);
+        let has_primary = self.arena.top_count > 0 && self.arena.entities[primary_idx].active;
+        let primary_pos = if has_primary {
             self.arena.entities[primary_idx].pos
         } else {
             hero_eye.add(fwd.scale(120.0))
         };
+        let (secondary_target_idx, secondary_score_ratio, split_fight_alert) =
+            if self.arena.top_count >= 2 {
+                let sec_idx = self.arena.top_indices[1];
+                let s0 = self.arena.entities[primary_idx].salience.max(1e-4);
+                let s1 = self.arena.entities[sec_idx].salience.max(0.0);
+                let ratio = (s1 / s0).clamp(0.0, 1.0);
+                let sep = self.arena.entities[sec_idx].pos.sub(primary_pos).norm();
+                (Some(sec_idx), ratio, ratio >= 0.72 && sep >= 220.0)
+            } else {
+                (None, 0.0, false)
+            };
 
-        // Stage 3: Parametron 180° Antipode Phase Latch
+        // Stage 4: Parametron 180° Antipode Phase Latch
         let to_target = primary_pos.sub(hero_eye).normalize_or(fwd);
         let cos_antipode = fwd.dot(to_target);
         if cos_antipode < -0.92 {
@@ -2007,19 +2549,157 @@ impl CueT {
             }
         }
 
-        // Stage 4: Weight-Space Policy Framing + Proactive Segment-SDF Sightline Steering
+        // Stage 5: Collaborative Aim Resolution (Auto + SoftBias / HardLock + Smooth Exponential Handback)
         let right = Vec3::new(-fwd.y, fwd.x, 0.0).normalize_or(Vec3::new(0.0, 1.0, 0.0));
         let lead_pos = hero_eye.add(pred_vel.scale(self.weights.lead_time));
-        let focus = lead_pos.lerp(primary_pos, self.weights.target_bias);
-        let back_dir = fwd.scale(-1.0);
-        let side_bias = right.scale(self.latch_sign * 18.0);
-        let mut desired = focus
-            .add(back_dir.scale(self.weights.follow_dist))
-            .add(side_bias)
-            .add(Vec3::new(0.0, 0.0, self.weights.follow_height));
+        let auto_focus = lead_pos.lerp(primary_pos, self.weights.target_bias);
 
-        // Stage 5: Human Override Blending (exponential decay)
-        if input.override_active {
+        let target_aim_blend = match (input.aim_mode, input.aim_override) {
+            (AimMode::HardLock, Some(ov)) if ov.is_finite() => {
+                self.last_aim_override = ov;
+                1.0
+            }
+            (AimMode::SoftBias(b), Some(ov)) if ov.is_finite() => {
+                self.last_aim_override = ov;
+                if b.is_finite() { b.clamp(0.0, 1.0) } else { 0.0 }
+            }
+            _ => 0.0,
+        };
+        let tau = if input.aim_handback_tau.is_finite() && input.aim_handback_tau > 1e-3 {
+            input.aim_handback_tau
+        } else {
+            0.30
+        };
+        if target_aim_blend > self.aim_blend {
+            // Responsive engage when human takes aim control
+            let engage = 1.0 - (-dt / (tau * 0.25).max(0.02)).exp();
+            self.aim_blend += (target_aim_blend - self.aim_blend) * engage;
+        } else {
+            // Smooth exponential handback on release
+            let decay = (-dt / tau).exp();
+            self.aim_blend = target_aim_blend + (self.aim_blend - target_aim_blend) * decay;
+        }
+        self.aim_blend = self.aim_blend.clamp(0.0, 1.0);
+        let focus = auto_focus.lerp(self.last_aim_override, self.aim_blend);
+        if self.tick == 0 || !self.look_at.is_finite() || cut_reason != CutReason::None {
+            self.look_at = focus;
+        } else {
+            let aim_alpha = 1.0 - (-12.0 * dt).exp();
+            self.look_at = self.look_at.lerp(focus, aim_alpha);
+        }
+
+        // Smooth FOV blending across editorial modes (or explicit override)
+        let target_fov = match input.fov_override_deg {
+            Some(f) if f.is_finite() => f.clamp(35.0, 120.0),
+            _ => input.mode.default_fov_deg(),
+        };
+        if self.tick == 0 || !self.active_fov_deg.is_finite() || cut_reason != CutReason::None {
+            self.active_fov_deg = target_fov;
+        } else {
+            let fov_alpha = 1.0 - (-6.0 * dt).exp();
+            self.active_fov_deg += (target_fov - self.active_fov_deg) * fov_alpha;
+        }
+
+        // Stage 6: Connected Taste & Editorial Mode Candidate Selection (`select_best_angle_luma_t`)
+        let back_dir = fwd.scale(-1.0);
+        let d0 = self.weights.follow_dist.max(45.0);
+        let h0 = self.weights.follow_height;
+        let sgn = self.latch_sign;
+
+        // 6 diverse, clean framing candidates around the action (stack-allocated, zero heap)
+        let cand_positions: [Vec3; 6] = [
+            // 0: Nominal follow (latch side 3/4)
+            focus.add(back_dir.scale(d0)).add(right.scale(sgn * 18.0)).add(Vec3::new(0.0, 0.0, h0)),
+            // 1: Opposite-shoulder 3/4 (rescues flank/obstacle occlusion)
+            focus.add(back_dir.scale(d0)).add(right.scale(-sgn * 32.0)).add(Vec3::new(0.0, 0.0, h0 + 6.0)),
+            // 2: Intimate skill / close 3/4 front-quarter (high action_fill, high face_visibility)
+            focus.add(back_dir.scale(d0 * 0.72)).add(right.scale(sgn * 46.0)).add(Vec3::new(0.0, 0.0, h0 * 0.35)),
+            // 3: Elevated tactical macro Fly Cam (high pitch down, wide heroes_in_frame & subj_sep)
+            focus.add(back_dir.scale(d0 * 1.45)).add(right.scale(sgn * 28.0)).add(Vec3::new(0.0, 0.0, h0 + 92.0)),
+            // 4: Dramatic low-angle foreground-parallax hero shot (positive pitch, rim/depth)
+            focus.add(back_dir.scale(d0 * 0.88)).add(right.scale(sgn * 54.0)).add(Vec3::new(0.0, 0.0, -14.0)),
+            // 5: Calm neutral-horizon continuity broadcast read (clean headroom, clear beam read)
+            focus.add(back_dir.scale(d0 * 1.18)).add(right.scale(sgn * 22.0)).add(Vec3::new(0.0, 0.0, h0 + 34.0)),
+        ];
+
+        let opp_opt = if has_primary { Some(primary_pos) } else { None };
+        let heroes_vis_ratio = ((1 + active_entities) as f32 / 6.0).clamp(0.2, 1.0);
+        let mut angle_cands = [AngleCandidate::default(); 6];
+        for i in 0..6 {
+            let cp = cand_positions[i];
+            let wc = clearance(cp, cp);
+            let sl_hero = Self::hero_sightline_with(cp, hero_eye, hero_torso, &mut clearance);
+            let sl_opp = if let Some(op) = opp_opt {
+                let om = Vec3::new(op.x, op.y, op.z + HERO_TORSO_HEIGHT);
+                clearance(cp, om)
+            } else {
+                f32::INFINITY
+            };
+            let sl_dual = sl_hero.min(sl_opp);
+            // Smooth geometric cost penalizing abrupt candidate switching (hysteresis!)
+            let switch_pen = if i == self.last_candidate_idx { 0.0 } else { 0.04 };
+            let phi = extract_view_features(
+                cp,
+                focus,
+                hero_pos,
+                hero_eye_h,
+                fwd,
+                hero_vel,
+                opp_opt,
+                wc,
+                sl_hero,
+                sl_opp,
+                bg_srgb,
+                if i == 3 { (heroes_vis_ratio + 0.35).min(1.0) } else if i == 2 { (heroes_vis_ratio * 0.55).max(0.2) } else { heroes_vis_ratio },
+            );
+            angle_cands[i] = AngleCandidate {
+                bg_srgb,
+                geo_cost: switch_pen,
+                wall_clear_u: if wc.is_finite() { wc } else { 80.0 },
+                visibility: if sl_hero >= 0.0 { 1.0 } else { 0.1 },
+                sightline_clear_u: if sl_dual.is_finite() { sl_dual } else { 40.0 },
+                features: phi,
+            };
+        }
+
+        let (eff_linear, eff_mode) = match self.residual_mode {
+            ResidualMode::Disabled => (self.linear_bt, ResidualMode::Disabled),
+            ResidualMode::Linear64B => (self.linear_bt, ResidualMode::Linear64B),
+            ResidualMode::Mlp508B => (self.linear_bt, ResidualMode::Mlp508B),
+            ResidualMode::ModeBank320B => (self.mode_bank.effective_linear(input.mode), ResidualMode::Linear64B),
+        };
+        let hero_srgb = [0.76, 0.24, 0.18];
+        let vfx_srgb = [0.95, 0.96, 0.98];
+        let mlp_ref = if matches!(self.residual_mode, ResidualMode::Mlp508B) {
+            Some(MlpBtResidual::broadcast_distilled_v10())
+        } else {
+            None
+        };
+        let taste_eval = select_best_angle_luma_t(
+            &angle_cands,
+            self.last_candidate_idx.min(5),
+            hero_srgb,
+            vfx_srgb,
+            &self.weights,
+            &eff_linear,
+            mlp_ref.as_ref(),
+            eff_mode,
+            true,
+            true,
+            true,
+        );
+        let chosen_idx = taste_eval.selected_idx.min(5);
+        if chosen_idx == self.last_candidate_idx {
+            self.candidate_hold_ticks = self.candidate_hold_ticks.saturating_add(1);
+        } else {
+            self.last_candidate_idx = chosen_idx;
+            self.candidate_hold_ticks = 0;
+        }
+        let chosen_taste_score = taste_eval.total_score;
+        let mut desired = cand_positions[chosen_idx];
+
+        // Stage 7: Human Positional Override Blending (exponential decay)
+        if input.override_active && input.human_override.is_finite() {
             self.override_offset = self
                 .override_offset
                 .add(input.human_override.scale(dt))
@@ -2030,15 +2710,7 @@ impl CueT {
         }
         desired = desired.add(self.override_offset);
 
-        // Anticipatory Horizon-Aware QP Pillar Glide (`k = 0..KNOTS`)
-        // Evaluate sightline clearance along future reference knots (0..buf_s) and smoothly
-        // pre-bias occluded future knots laterally (respecting Parametron `latch_sign`), letting
-        // the C¹+Hermite decay QP glide around the pillar ~0.35 s early instead of jerking in Layer 3!
-        let hero_torso = Vec3::new(
-            input.hero_pos.x,
-            input.hero_pos.y,
-            input.hero_pos.z + HERO_TORSO_HEIGHT,
-        );
+        // Stage 8: Anticipatory Horizon-Aware QP Pillar Glide (handles thick r=40+ pillars cleanly!)
         self.qp.ensure_factored(&self.weights);
         let h_knot = self.qp.knot_dt as f32;
         let mut refs = [Vec3::zero(); KNOTS];
@@ -2047,153 +2719,99 @@ impl CueT {
             refs[k] = desired.add(pred_vel.scale(tk * 0.25));
         }
 
-        if input.obstacle_count > 0 {
-            let mut max_bias_needed = 0.0f32;
-            let mut chosen_sgn = self.latch_sign;
-            let mut found_horizon_side = false;
-            let offsets = [0.0f32, 16.0, 28.0, 40.0, 52.0, 64.0, 76.0, 88.0, 100.0, 116.0];
+        let offsets = [
+            16.0f32, 32.0, 48.0, 64.0, 80.0, 96.0, 116.0, 140.0, 164.0, 188.0,
+        ];
+        let mut any_future_occ = false;
+        for k in 0..KNOTS {
+            let tk = (k as f32) * h_knot;
+            let eye_k = hero_eye.add(pred_vel.scale(tk * 0.85));
+            let torso_k = hero_torso.add(pred_vel.scale(tk * 0.85));
+            let sl_k = Self::hero_sightline_with(refs[k], eye_k, torso_k, &mut clearance);
+            let sl_mid = Self::hero_sightline_with(
+                self.cam_pos.lerp(refs[k], ((k + 1) as f32) / (KNOTS as f32)),
+                eye_k,
+                torso_k,
+                &mut clearance,
+            );
+            if sl_k.min(sl_mid) < ANTICIPATE_CLEAR_MIN {
+                any_future_occ = true;
+                break;
+            }
+        }
 
-            // First check which future knots threaten occlusion (eye, torso, or primary enemy)
-            let mut any_future_occ = false;
-            for k in 0..KNOTS {
-                let tk = (k as f32) * h_knot;
-                let eye_k = hero_eye.add(pred_vel.scale(tk * 0.85));
-                let torso_k = hero_torso.add(pred_vel.scale(tk * 0.85));
-                let sl_k = segment_sdf_clearance_hero_body(
-                    refs[k],
-                    eye_k,
-                    torso_k,
-                    &input.obstacles,
-                    input.obstacle_count,
-                );
-                let sl_cam_now = segment_sdf_clearance_hero_body(
-                    self.cam_pos.lerp(refs[k], ((k + 1) as f32) / (KNOTS as f32)),
-                    eye_k,
-                    torso_k,
-                    &input.obstacles,
-                    input.obstacle_count,
-                );
-                if sl_k.min(sl_cam_now) < ANTICIPATE_CLEAR_MIN {
-                    any_future_occ = true;
+        if any_future_occ {
+            let sides = [self.latch_sign, -self.latch_sign];
+            let mut chosen_sgn = self.latch_sign;
+            let mut max_bias_needed = 0.0f32;
+            let mut found_horizon_side = false;
+
+            for &sgn_try in &sides {
+                if found_horizon_side {
                     break;
                 }
-            }
-
-            if any_future_occ {
-                // Find the smallest lateral offset in the Parametron latch direction that clears
-                // all future knots (falling back to opposite side if corridor-blocked).
-                let sides = [self.latch_sign, -self.latch_sign];
-                for &sgn in &sides {
-                    if found_horizon_side {
-                        break;
-                    }
-                    for &off in &offsets {
-                        if off < 1e-3 {
-                            continue;
-                        }
-                        let mut all_ok = true;
-                        for k in 0..KNOTS {
-                            let tk = (k as f32) * h_knot;
-                            let eye_k = hero_eye.add(pred_vel.scale(tk * 0.85));
-                            let torso_k = hero_torso.add(pred_vel.scale(tk * 0.85));
-                            let probe = refs[k].add(right.scale(sgn * off));
-                            let (cl_p, ok) =
-                                Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
-                            if !ok
-                                || !Self::obstacles_clear(
-                                    cl_p,
-                                    &input.obstacles,
-                                    input.obstacle_count,
-                                    ROOM,
-                                )
-                            {
-                                all_ok = false;
-                                break;
-                            }
-                            let sl_k = segment_sdf_clearance_hero_body(
-                                cl_p,
-                                eye_k,
-                                torso_k,
-                                &input.obstacles,
-                                input.obstacle_count,
-                            );
-                            if sl_k < SIGHTLINE_CLEAR_MIN {
-                                all_ok = false;
-                                break;
-                            }
-                        }
-                        if all_ok {
-                            chosen_sgn = sgn;
-                            max_bias_needed = off;
-                            found_horizon_side = true;
-                            break;
-                        }
-                    }
-                }
-
-                if found_horizon_side {
-                    self.latch_sign = chosen_sgn;
-                    for k in 0..KNOTS {
-                        // Gentle smooth shift across the full knot horizon so C¹+Hermite glides smoothly
-                        let probe = refs[k].add(right.scale(chosen_sgn * max_bias_needed));
-                        let (cl_p, _) =
-                            Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
-                        refs[k] = cl_p;
-                    }
-                    desired = refs[KNOTS - 1];
-                } else {
-                    // Per-knot fallback bias when no single uniform offset clears all knots
+                for &off in &offsets {
+                    let mut all_ok = true;
                     for k in 0..KNOTS {
                         let tk = (k as f32) * h_knot;
                         let eye_k = hero_eye.add(pred_vel.scale(tk * 0.85));
                         let torso_k = hero_torso.add(pred_vel.scale(tk * 0.85));
-                        let sl_k = segment_sdf_clearance_hero_body(
-                            refs[k],
-                            eye_k,
-                            torso_k,
-                            &input.obstacles,
-                            input.obstacle_count,
-                        );
-                        if sl_k < ANTICIPATE_CLEAR_MIN {
-                            let mut cleared = false;
-                            for &off in &offsets[1..] {
-                                if cleared {
-                                    break;
-                                }
-                                for &sgn in &sides {
-                                    let probe = refs[k].add(right.scale(sgn * off));
-                                    let (cl_p, ok) =
-                                        Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
-                                    if ok
-                                        && Self::obstacles_clear(
-                                            cl_p,
-                                            &input.obstacles,
-                                            input.obstacle_count,
-                                            ROOM,
-                                        )
-                                        && segment_sdf_clearance_hero_body(
-                                            cl_p,
-                                            eye_k,
-                                            torso_k,
-                                            &input.obstacles,
-                                            input.obstacle_count,
-                                        ) >= SIGHTLINE_CLEAR_MIN
-                                    {
-                                        refs[k] = cl_p;
-                                        self.latch_sign = sgn;
-                                        cleared = true;
-                                        break;
-                                    }
+                        let probe = refs[k].add(right.scale(sgn_try * off));
+                        let (cl_p, ok) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+                        if !ok || !Self::point_ok_with(cl_p, input.corridor, &mut clearance) {
+                            all_ok = false;
+                            break;
+                        }
+                        if Self::hero_sightline_with(cl_p, eye_k, torso_k, &mut clearance) < SIGHTLINE_CLEAR_MIN {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    if all_ok {
+                        chosen_sgn = sgn_try;
+                        max_bias_needed = off;
+                        found_horizon_side = true;
+                        break;
+                    }
+                }
+            }
+
+            if found_horizon_side {
+                self.latch_sign = chosen_sgn;
+                for k in 0..KNOTS {
+                    let probe = refs[k].add(right.scale(chosen_sgn * max_bias_needed));
+                    let (cl_p, _) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+                    refs[k] = cl_p;
+                }
+                desired = refs[KNOTS - 1];
+            } else {
+                // Per-knot fallback bias respecting latch_sign
+                for k in 0..KNOTS {
+                    let tk = (k as f32) * h_knot;
+                    let eye_k = hero_eye.add(pred_vel.scale(tk * 0.85));
+                    let torso_k = hero_torso.add(pred_vel.scale(tk * 0.85));
+                    if Self::hero_sightline_with(refs[k], eye_k, torso_k, &mut clearance) < ANTICIPATE_CLEAR_MIN {
+                        'per_knot: for &off in &offsets {
+                            for &sgn_try in &sides {
+                                let probe = refs[k].add(right.scale(sgn_try * off));
+                                let (cl_p, ok) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+                                if ok
+                                    && Self::point_ok_with(cl_p, input.corridor, &mut clearance)
+                                    && Self::hero_sightline_with(cl_p, eye_k, torso_k, &mut clearance) >= SIGHTLINE_CLEAR_MIN
+                                {
+                                    refs[k] = cl_p;
+                                    self.latch_sign = sgn_try;
+                                    break 'per_knot;
                                 }
                             }
                         }
                     }
-                    desired = refs[KNOTS - 1];
                 }
+                desired = refs[KNOTS - 1];
             }
         }
 
-        // Stage 7: v0.8 Velocity-Anchored C¹+Hermite Receding-Horizon Decay Mini-QP
+        // Stage 9: Velocity-Anchored C¹+Hermite Receding-Horizon Decay Mini-QP
         let (qp_pos, qp_vel, qp_acc) = self.qp.solve_and_eval_with_knots(
             self.cam_pos,
             self.cam_vel,
@@ -2203,99 +2821,78 @@ impl CueT {
             &self.weights,
         );
 
-        let mut cand_pos = if qp_pos.is_finite() { qp_pos } else { hero_eye };
+        let mut cand_pos = if qp_pos.is_finite() { qp_pos } else { self.cam_pos };
         let mut cand_vel = if qp_vel.is_finite() { qp_vel } else { Vec3::zero() };
         let mut cand_acc = if qp_acc.is_finite() { qp_acc } else { Vec3::zero() };
 
-        let max_step = self.weights.max_slew_speed * dt;
+        let max_step = (self.weights.max_slew_speed * dt).max(1.0);
         let delta = cand_pos.sub(self.cam_pos);
         if delta.norm() > max_step {
             cand_pos = self.cam_pos.add(delta.clamp_mag(max_step));
         }
 
-        // Stage 8: Layer 3 Hard Safety Barrier + Exact Segment-SDF Sightline Avoidance & 4-Tier Fallback
+        // Stage 10: Layer 3 Hard Safety Barrier (Slew-Bounded First, Honest FallbackTier Always!)
         let mut tier = FallbackTier::None;
         let mut infeasible_escape = false;
 
         let (clamped_cand, corridor_feasible) =
             Self::clamp_to_corridor_interior(cand_pos, input.corridor, ROOM);
-
-        let point_ok = corridor_feasible
-            && Self::obstacles_clear(clamped_cand, &input.obstacles, input.obstacle_count, ROOM);
-        let sightline_ok = segment_sdf_clearance_hero_body(
-            clamped_cand,
-            hero_eye,
-            hero_torso,
-            &input.obstacles,
-            input.obstacle_count,
-        ) >= 0.0;
+        let point_ok = corridor_feasible && Self::point_ok_with(clamped_cand, input.corridor, &mut clearance);
+        let sightline_ok = Self::hero_sightline_with(clamped_cand, hero_eye, hero_torso, &mut clearance) >= 0.0;
 
         if point_ok && sightline_ok {
             cand_pos = clamped_cand;
         } else {
             let mut found = false;
+            let sides = [self.latch_sign, -self.latch_sign];
 
-            // Proactive lateral swing when camera point is clear (or near-clear) but sightline is occluded
-            if corridor_feasible && !sightline_ok {
-                let offsets = [16.0f32, 28.0, 44.0, 60.0, 76.0, 96.0, 116.0, 136.0];
-                let sides = [self.latch_sign, -self.latch_sign];
-                for &off in &offsets {
-                    if found {
-                        break;
-                    }
-                    for &sgn in &sides {
-                        let probe = clamped_cand.add(right.scale(sgn * off));
-                        let (cl_p, ok) =
-                            Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+            // Slew-bounded smooth lateral/vertical orbit step (strictly <= max_step from self.cam_pos!)
+            if corridor_feasible {
+                let step_fracs = [0.4f32, 0.7, 1.0];
+                let dirs = [
+                    right.scale(sides[0]),
+                    right.scale(sides[1]),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    right.scale(sides[0]).add(Vec3::new(0.0, 0.0, 0.6)).normalize_or(right),
+                    right.scale(sides[1]).add(Vec3::new(0.0, 0.0, 0.6)).normalize_or(right),
+                    hero_eye.sub(self.cam_pos).normalize_or(fwd),
+                ];
+                'slew_orbit: for &frac in &step_fracs {
+                    let step_len = max_step * frac;
+                    for &dir in &dirs {
+                        let probe = self.cam_pos.add(dir.scale(step_len));
+                        let (cl_p, ok) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
                         if ok
-                            && Self::is_strictly_feasible(
-                                cl_p,
-                                input.corridor,
-                                &input.obstacles,
-                                input.obstacle_count,
-                            )
-                            && segment_sdf_clearance_hero_body(
-                                cl_p,
-                                hero_eye,
-                                hero_torso,
-                                &input.obstacles,
-                                input.obstacle_count,
-                            ) >= 0.0
+                            && Self::point_ok_with(cl_p, input.corridor, &mut clearance)
+                            && Self::hero_sightline_with(cl_p, hero_eye, hero_torso, &mut clearance) >= 0.0
                         {
                             cand_pos = cl_p;
-                            tier = if point_ok {
-                                FallbackTier::None
-                            } else {
-                                FallbackTier::PullAlongRay
-                            };
-                            self.latch_sign = sgn;
+                            tier = FallbackTier::PullAlongRay;
                             found = true;
-                            break;
+                            break 'slew_orbit;
                         }
                     }
                 }
             }
 
-            // Tier 1: Pull along hero_eye -> clamped_cand ray (require BOTH point & sightline clearance)
+            // Tier 1: Pull along hero_eye -> clamped_cand ray (preferring closest to self.cam_pos!)
             if !found && corridor_feasible {
-                let steps = 12;
+                let steps = 16;
                 for s in (1..=steps).rev() {
                     let t = (s as f32) / (steps as f32);
                     let probe = hero_eye.lerp(clamped_cand, t);
-                    if Self::is_strictly_feasible(
-                        probe,
-                        input.corridor,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) && segment_sdf_clearance_hero_body(
-                        probe,
-                        hero_eye,
-                        hero_torso,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) >= 0.0
+                    if Self::point_ok_with(probe, input.corridor, &mut clearance)
+                        && Self::hero_sightline_with(probe, hero_eye, hero_torso, &mut clearance) >= 0.0
                     {
-                        cand_pos = probe;
+                        // Slew-cap the pull if intermediate point is also clear; otherwise report PullAlongRay honestly
+                        let step_pull = self.cam_pos.add(probe.sub(self.cam_pos).clamp_mag(max_step * 2.0));
+                        if Self::point_ok_with(step_pull, input.corridor, &mut clearance)
+                            && Self::hero_sightline_with(step_pull, hero_eye, hero_torso, &mut clearance) >= 0.0
+                        {
+                            cand_pos = step_pull;
+                        } else {
+                            cand_pos = probe;
+                        }
                         tier = FallbackTier::PullAlongRay;
                         found = true;
                         break;
@@ -2305,109 +2902,63 @@ impl CueT {
 
             // Tier 2: Elevate vertically over obstacle (staying within ceiling - ROOM)
             if !found && corridor_feasible {
-                let mut elev_z = clamped_cand.z;
-                for i in 0..input.obstacle_count.min(MAX_OBSTACLES) {
-                    let ob = &input.obstacles[i];
-                    if ob.active {
-                        elev_z = elev_z.max(ob.top_z() + ROOM + 2.0);
+                let elev_offsets = [32.0f32, 64.0, 96.0, 128.0];
+                for &ez in &elev_offsets {
+                    let probe = Vec3::new(clamped_cand.x, clamped_cand.y, clamped_cand.z + ez);
+                    let (cl_p, ok) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+                    if ok
+                        && Self::point_ok_with(cl_p, input.corridor, &mut clearance)
+                        && Self::hero_sightline_with(cl_p, hero_eye, hero_torso, &mut clearance) >= 0.0
+                    {
+                        cand_pos = cl_p;
+                        tier = FallbackTier::ElevateOverObstacle;
+                        found = true;
+                        break;
                     }
-                }
-                let probe = Vec3::new(clamped_cand.x, clamped_cand.y, elev_z);
-                if Self::is_strictly_feasible(
-                    probe,
-                    input.corridor,
-                    &input.obstacles,
-                    input.obstacle_count,
-                ) && segment_sdf_clearance_hero_body(
-                    probe,
-                    hero_eye,
-                    hero_torso,
-                    &input.obstacles,
-                    input.obstacle_count,
-                ) >= 0.0
-                {
-                    cand_pos = probe;
-                    tier = FallbackTier::ElevateOverObstacle;
-                    found = true;
                 }
             }
 
-            // Tier 3: Temporarily relax slew cap strictly for collision/sightline escape
+            // Tier 3: Explicit RelaxSlewCap lateral escape along ±right up to 188 u
             if !found && corridor_feasible {
-                let (esc_desired, esc_ok) =
-                    Self::clamp_to_corridor_interior(desired, input.corridor, ROOM);
+                let (esc_desired, esc_ok) = Self::clamp_to_corridor_interior(desired, input.corridor, ROOM);
                 if esc_ok
-                    && Self::is_strictly_feasible(
-                        esc_desired,
-                        input.corridor,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    )
-                    && segment_sdf_clearance_hero_body(
-                        esc_desired,
-                        hero_eye,
-                        hero_torso,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) >= 0.0
+                    && Self::point_ok_with(esc_desired, input.corridor, &mut clearance)
+                    && Self::hero_sightline_with(esc_desired, hero_eye, hero_torso, &mut clearance) >= 0.0
                 {
                     cand_pos = esc_desired;
                     tier = FallbackTier::RelaxSlewCap;
                     found = true;
                 } else {
-                    let side_esc_a =
-                        Vec3::new(clamped_cand.x, clamped_cand.y + 36.0, clamped_cand.z);
-                    let side_esc_b =
-                        Vec3::new(clamped_cand.x, clamped_cand.y - 36.0, clamped_cand.z);
-                    let (ea, _) =
-                        Self::clamp_to_corridor_interior(side_esc_a, input.corridor, ROOM);
-                    let (eb, _) =
-                        Self::clamp_to_corridor_interior(side_esc_b, input.corridor, ROOM);
-                    if Self::is_strictly_feasible(
-                        ea,
-                        input.corridor,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) && segment_sdf_clearance_hero_body(
-                        ea,
-                        hero_eye,
-                        hero_torso,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) >= 0.0
-                    {
-                        cand_pos = ea;
-                        tier = FallbackTier::RelaxSlewCap;
-                        found = true;
-                    } else if Self::is_strictly_feasible(
-                        eb,
-                        input.corridor,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) && segment_sdf_clearance_hero_body(
-                        eb,
-                        hero_eye,
-                        hero_torso,
-                        &input.obstacles,
-                        input.obstacle_count,
-                    ) >= 0.0
-                    {
-                        cand_pos = eb;
-                        tier = FallbackTier::RelaxSlewCap;
-                        found = true;
+                    'relax_lat: for &off in &offsets {
+                        for &sgn_try in &sides {
+                            let probe = clamped_cand.add(right.scale(sgn_try * off));
+                            let (cl_p, ok) = Self::clamp_to_corridor_interior(probe, input.corridor, ROOM);
+                            if ok
+                                && Self::point_ok_with(cl_p, input.corridor, &mut clearance)
+                                && Self::hero_sightline_with(cl_p, hero_eye, hero_torso, &mut clearance) >= 0.0
+                            {
+                                cand_pos = cl_p;
+                                self.latch_sign = sgn_try;
+                                tier = FallbackTier::RelaxSlewCap;
+                                found = true;
+                                break 'relax_lat;
+                            }
+                        }
                     }
                 }
             }
 
             // Tier 4: Deterministic safe snap to hero eye with infeasible_escape = true
             if !found {
-                let (safe_eye, _) =
-                    Self::clamp_to_corridor_interior(hero_eye, input.corridor, 0.5);
-                cand_pos = safe_eye;
-                cand_vel = input.hero_vel;
+                let (safe_eye, ok) = Self::clamp_to_corridor_interior(hero_eye, input.corridor, 0.5);
+                cand_pos = if ok && safe_eye.is_finite() { safe_eye } else { hero_eye };
+                cand_vel = hero_vel;
                 cand_acc = Vec3::zero();
                 tier = FallbackTier::HeroEyeSnap;
                 infeasible_escape = true;
+                if cut_reason == CutReason::None {
+                    cut_reason = CutReason::Occlusion;
+                }
             }
         }
 
@@ -2419,14 +2970,9 @@ impl CueT {
             infeasible_escape = true;
         }
 
-        let final_sl = segment_sdf_clearance_hero_body(
-            cand_pos,
-            hero_eye,
-            hero_torso,
-            &input.obstacles,
-            input.obstacle_count,
-        );
+        let final_sl = Self::hero_sightline_with(cand_pos, hero_eye, hero_torso, &mut clearance);
         let sightline_occluded = final_sl < 0.0;
+        let (cam_forward, pitch_deg, yaw_deg, roll_deg) = pose_angles_source2(cand_pos, self.look_at);
 
         self.cam_pos = cand_pos;
         self.cam_vel = cand_vel;
@@ -2445,7 +2991,22 @@ impl CueT {
             cam_pos: cand_pos,
             cam_vel: cand_vel,
             cam_acc: cand_acc,
+            look_at: self.look_at,
+            cam_forward,
+            pitch_deg,
+            yaw_deg,
+            roll_deg,
+            fov_deg: self.active_fov_deg,
+            aim_blend: self.aim_blend,
+            active_mode: input.mode,
+            chosen_candidate_idx: chosen_idx,
+            chosen_taste_score,
             primary_target_idx: primary_idx,
+            secondary_target_idx,
+            secondary_score_ratio,
+            split_fight_alert,
+            cut_recommended: cut_reason != CutReason::None,
+            cut_reason,
             latch_sign: self.latch_sign,
             ar2_rho: max_rho,
             fallback_tier: tier,
@@ -2455,8 +3016,6 @@ impl CueT {
         }
     }
 }
-
-
 
 /// Dual-target exact segment-SDF clearance: returns the minimum clearance across
 /// (cam -> hero_eye), (cam -> hero_torso), and (cam -> secondary_target_mid).
@@ -2486,7 +3045,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<LinearBtResidual>(), 64);
         assert_eq!(core::mem::size_of::<MlpBtResidual>(), 508);
         assert_eq!(core::mem::size_of::<Obstacle>(), 48);
-        assert_eq!(core::mem::size_of::<CueT>(), 4312);
+        assert_eq!(core::mem::size_of::<DirectorialModeBank>(), 320);
+        assert_eq!(core::mem::size_of::<CueT>(), 5088);
     }
 
     #[test]
@@ -2654,5 +3214,175 @@ mod tests {
         qp.factor(&bad_w);
         let (p, v, a) = qp.solve_and_eval_with_knots(Vec3::zero(), Vec3::zero(), Vec3::zero(), &[Vec3::new(10.0, 0.0, 0.0); KNOTS], f64::NAN, &bad_w);
         assert!(p.is_finite() && v.is_finite() && a.is_finite());
+    }
+
+    #[test]
+    fn nan_tick_never_poisons_state() {
+        let mut cuet = CueT::new();
+        let mut bad = StepInput::default();
+        bad.dt = f32::NAN;
+        bad.hero_pos = Vec3::new(f32::NAN, f32::INFINITY, 0.0);
+        bad.hero_vel = Vec3::new(f32::NAN, 0.0, 0.0);
+        bad.human_override = Vec3::new(f32::NAN, f32::INFINITY, 0.0);
+        bad.override_active = true;
+        bad.bg_srgb = [f32::NAN, f32::INFINITY, -1.0];
+        let _ = cuet.step(&bad);
+
+        let mut good = StepInput::default();
+        good.hero_pos = Vec3::new(100.0, 0.0, 0.0);
+        good.hero_vel = Vec3::new(200.0, 0.0, 0.0);
+        good.dt = 1.0 / 64.0;
+        let mut last = cuet.step(&good);
+        for t in 1..640 {
+            good.hero_pos.x = 100.0 + (t as f32) * (200.0 / 64.0);
+            last = cuet.step(&good);
+        }
+        assert!(last.cam_pos.is_finite() && last.look_at.is_finite());
+        assert!(last.pitch_deg.is_finite() && last.yaw_deg.is_finite() && last.fov_deg.is_finite());
+        assert!(cuet.override_offset.is_finite());
+        assert_ne!(last.fallback_tier, FallbackTier::HeroEyeSnap, "camera stayed stuck at HeroEyeSnap after NaN tick");
+    }
+
+    #[test]
+    fn thick_pillar_avoids_single_tick_jump_and_hero_eye_snap() {
+        let mut cuet = CueT::new();
+        let mut obs = [Obstacle::default(); MAX_OBSTACLES];
+        // Opus's exact torture test: radius-40 cylinder, 20 units off hero line, hero running at 300 u/s
+        obs[0] = Obstacle::vertical_cylinder((260.0, 60.0), 0.0, 260.0, 40.0);
+
+        let mut inp = StepInput::default();
+        inp.hero_vel = Vec3::new(300.0, 0.0, 0.0);
+        inp.hero_forward = Vec3::new(1.0, 0.0, 0.0);
+        inp.obstacles = obs;
+        inp.obstacle_count = 1;
+        inp.dt = 1.0 / 64.0;
+
+        let mut prev_pos = cuet.cam_pos;
+        let mut max_jump = 0.0f32;
+        let mut eye_snaps = 0usize;
+        for t in 0..160 {
+            inp.hero_pos = Vec3::new((t as f32) * (300.0 / 64.0), 0.0, 0.0);
+            let out = cuet.step(&inp);
+            if t > 5 {
+                let jump = out.cam_pos.sub(prev_pos).norm();
+                if jump > max_jump {
+                    max_jump = jump;
+                }
+                if out.fallback_tier == FallbackTier::HeroEyeSnap {
+                    eye_snaps += 1;
+                }
+            }
+            prev_pos = out.cam_pos;
+        }
+        assert_eq!(eye_snaps, 0, "thick pillar triggered {eye_snaps} HeroEyeSnap ticks");
+        assert!(max_jump < 45.0, "thick pillar caused excessive single-tick jump: {max_jump:.2} u");
+    }
+
+    #[test]
+    fn taste_weights_and_mode_bank_actively_steer_step() {
+        let mut inp = StepInput::default();
+        inp.hero_pos = Vec3::new(0.0, 0.0, 0.0);
+        inp.hero_forward = Vec3::new(1.0, 0.0, 0.0);
+
+        let mut c_skill = CueT::new();
+        c_skill.residual_mode = ResidualMode::ModeBank320B;
+        inp.mode = DirectorialMode::IndividualSkill;
+        let out_skill = c_skill.step(&inp);
+
+        let mut c_macro = CueT::new();
+        c_macro.residual_mode = ResidualMode::ModeBank320B;
+        inp.mode = DirectorialMode::TacticalMacro;
+        let out_macro = c_macro.step(&inp);
+
+        assert_ne!(
+            out_skill.chosen_candidate_idx, out_macro.chosen_candidate_idx,
+            "DirectorialMode must change candidate framing inside step()"
+        );
+        assert!(out_macro.fov_deg > out_skill.fov_deg, "TacticalMacro should use wider FOV than IndividualSkill");
+    }
+
+    #[test]
+    fn aim_control_hard_lock_and_smooth_handback() {
+        let mut cuet = CueT::new();
+        let target = Vec3::new(0.0, 200.0, 120.0);
+        let mut inp = StepInput::default();
+        inp.hero_pos = Vec3::zero();
+        inp.aim_override = Some(target);
+        inp.aim_mode = AimMode::HardLock;
+        inp.aim_handback_tau = 0.25;
+
+        let mut out = cuet.step(&inp);
+        for _ in 0..30 {
+            out = cuet.step(&inp);
+        }
+        assert!(out.aim_blend > 0.95, "expected aim_blend near 1.0 on HardLock, got {}", out.aim_blend);
+        assert!(out.look_at.sub(target).norm() < 15.0, "look_at did not converge toward aim_override");
+        // Looking toward +Y from (-110, 0, 100) => yaw > 0, looking up (z=120 > 100) => Source 2 pitch < 0
+        let (_, exp_p, exp_y, _) = pose_angles_source2(out.cam_pos, out.look_at);
+        assert!((out.yaw_deg - exp_y).abs() < 1e-3 && (out.pitch_deg - exp_p).abs() < 1e-3);
+        assert!(out.yaw_deg > 0.0, "expected positive yaw toward +Y target, got {}", out.yaw_deg);
+
+        // Release override -> smooth exponential handback
+        inp.aim_mode = AimMode::Auto;
+        inp.aim_override = None;
+        let out_rel = cuet.step(&inp);
+        assert!(out_rel.aim_blend < out.aim_blend && out_rel.aim_blend > 0.5, "expected smooth handback, got {}", out_rel.aim_blend);
+    }
+
+    #[test]
+    fn ar2_unit_dc_gain_and_weights_unmutated() {
+        let mut cuet = CueT::new();
+        let orig_ar1 = cuet.weights.ar1;
+        let orig_ar2 = cuet.weights.ar2;
+        let mut inp = StepInput::default();
+        inp.hero_vel = Vec3::new(300.0, 0.0, 0.0);
+        for t in 0..32 {
+            inp.hero_pos = Vec3::new((t as f32) * (300.0 / 64.0), 0.0, 0.0);
+            let out = cuet.step(&inp);
+            assert!(out.ar2_rho <= cuet.weights.ar_rho_max + 1e-3);
+        }
+        assert!((cuet.mean_hero_vel().x - 300.0).abs() < 1e-3, "steady 300 u/s must have unit DC gain");
+        assert_eq!(cuet.weights.ar1, orig_ar1, "step() must not mutate weights.ar1");
+        assert_eq!(cuet.weights.ar2, orig_ar2, "step() must not mutate weights.ar2");
+    }
+
+    #[test]
+    fn pluggable_clearance_and_cut_plus_pip_signals() {
+        let mut cuet = CueT::new();
+        // Add two separated high-salience entities -> split-fight PiP alert
+        cuet.arena.count = 2;
+        cuet.arena.entities[0] = Entity {
+            active: true,
+            pos: Vec3::new(120.0, 80.0, 0.0),
+            threat: 1.0,
+            priority: 1.0,
+            visibility: 1.0,
+            ..Entity::default()
+        };
+        cuet.arena.entities[1] = Entity {
+            active: true,
+            pos: Vec3::new(120.0, -240.0, 0.0),
+            threat: 0.95,
+            priority: 0.95,
+            visibility: 1.0,
+            ..Entity::default()
+        };
+
+        let mut inp = StepInput::default();
+        inp.hero_pos = Vec3::zero();
+        // Custom closure simulating a triangle-mesh wall at y = -50
+        let out1 = cuet.step_with_clearance(&inp, |a, b| {
+            let min_y = a.y.min(b.y);
+            min_y + 50.0
+        });
+        assert!(out1.secondary_target_idx.is_some());
+        assert!(out1.split_fight_alert, "expected split_fight_alert for two separated high-salience fights");
+
+        // Teleport hero 500 u -> cut_recommended = true
+        inp.hero_pos = Vec3::new(500.0, 0.0, 0.0);
+        let out2 = cuet.step(&inp);
+        assert!(out2.cut_recommended && out2.cut_reason == CutReason::Teleport);
+        cuet.snap_to_pose(Vec3::new(390.0, 0.0, 100.0), Vec3::new(500.0, 0.0, 64.0));
+        assert_eq!(cuet.cam_vel.norm(), 0.0);
     }
 }
