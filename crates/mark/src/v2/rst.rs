@@ -251,6 +251,7 @@ pub fn compute_rst_spectrum(
             *v = v.clamp(-clip, clip);
         }
     }
+    crate::v2::sync::apply_local_variance_weighting(w, h, &mut hp, rgba);
 
     let cw = n.min(w);
     let ch = n.min(h);
@@ -1265,6 +1266,7 @@ pub fn compute_quadrant_spectra(ok: &OklabImage, rgba: &[u8]) -> Option<Quadrant
     for v in &mut hp {
         *v = v.clamp(-clip, clip);
     }
+    crate::v2::sync::apply_local_variance_weighting(w, h, &mut hp, rgba);
 
     let mut hann = vec![0.0f64; n];
     for i in 0..n {

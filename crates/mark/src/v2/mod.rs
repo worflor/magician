@@ -1,4 +1,4 @@
-//! Mark v2 (RC23) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC24) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -344,7 +344,9 @@ fn try_forensic_candidate(
     // Both `tf.sync_z` and `best_pz` are computed strictly on odd-cell sync pilots (sample-split
     // independent of even-cell payload `z_par`), and every hit is gated by a 24-bit role-bound MAC.
     let pz_thresh = if mode == CarrierMode::RaisedCosine16Super2 { 6.0 } else { 7.5 };
-    let z_gate = if tf.sync_z >= 8.0 || best_pz >= pz_thresh {
+    let z_gate = if tf.sync_z >= 9.0 && best_pz >= 7.0 {
+        4.75
+    } else if tf.sync_z >= 8.0 || best_pz >= pz_thresh {
         Z_PAR_FAST_GATE
     } else {
         Z_PAR_FORENSIC_GATE
@@ -703,9 +705,11 @@ pub fn detect(
                     salt_peaks.push((salt, tf));
                 }
                 salt_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+                let sync_med = salt_peaks[salt_peaks.len() / 2].1.sync_z;
+                let sync_floor = (sync_med + 0.45).clamp(5.2, 5.8);
 
                 for &(salt, tf) in salt_peaks.iter().take(4) {
-                    if tf.sync_z < 5.2 {
+                    if tf.sync_z < sync_floor {
                         break;
                     }
                     if let Some(attr) = try_forensic_candidate(
@@ -1183,6 +1187,7 @@ pub fn detect(
                 // - < 128px side cannot hold 128-bit P=8/P=16/Super2 crops (prevents 7.5s DoS on 15x17),
                 // - >= 512² is never a crop of P=8 (< 512²) or P=16 (since >= 1024² embeds as Super2).
                 if img.w.min(img.h) < 128
+                    || img.w.max(img.h) > 1024
                     || (mode == CarrierMode::RaisedCosine8 && img.w >= 512 && img.h >= 512)
                     || (mode == CarrierMode::RaisedCosine16 && img.w >= 512 && img.h >= 512)
                 {
@@ -1194,7 +1199,8 @@ pub fn detect(
                 }
                 let lin_penalty = penalty_forensic + 2.0f64.ln();
 
-                let mut lin_peaks: Vec<(u8, GeoTransform)> = Vec::new();
+                let mut lin_all: Vec<(u8, GeoTransform)> =
+                    Vec::with_capacity(SALT_PALETTE_SIZE as usize);
                 for salt in 0..SALT_PALETTE_SIZE {
                     let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                     let tf = lin_cache.match_salt(&k_tex);
@@ -1203,13 +1209,16 @@ pub fn detect(
                         best_for_salt = salt;
                         best_for_mode = mode;
                     }
-                    if tf.sync_z >= 5.5 {
-                        lin_peaks.push((salt, tf));
-                    }
+                    lin_all.push((salt, tf));
                 }
-                lin_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+                lin_all.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+                let lin_med = lin_all[lin_all.len() / 2].1.sync_z;
+                let lin_floor = (lin_med + 0.45).clamp(5.5, 6.0);
 
-                for &(salt, tf) in lin_peaks.iter().take(3) {
+                for &(salt, tf) in lin_all.iter().take(3) {
+                    if tf.sync_z < lin_floor {
+                        break;
+                    }
                     if let Some(attr) = try_forensic_candidate(
                         img,
                         k_author,

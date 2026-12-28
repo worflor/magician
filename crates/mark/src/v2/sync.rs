@@ -124,7 +124,7 @@ fn downsample_box(src: &[f64], w: usize, h: usize, ds: usize) -> (usize, usize, 
 /// Separable `17×17` (`radius = 8`) local variance down-weighting (`VAR-W`) over opaque pixels.
 /// Down-weights high-variance specular/edge regions before downsampling for `+3.5σ` to `+4.3σ`
 /// sync SNR gain.
-fn apply_local_variance_weighting(w: usize, h: usize, hp: &mut [f64], rgba: &[u8]) {
+pub(crate) fn apply_local_variance_weighting(w: usize, h: usize, hp: &mut [f64], rgba: &[u8]) {
     let radius = 8usize;
     let mut row_s = vec![0.0f64; w * h];
     let mut row_s2 = vec![0.0f64; w * h];
