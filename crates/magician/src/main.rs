@@ -3006,7 +3006,9 @@ pub(crate) fn no_addon(csdk: &Path, addon: &str) -> String {
     if !csdk.join("content").is_dir() {
         return format!("{} is not a CSDK: it has no content/ folder (--csdk, MAGICIAN_CSDK or `csdk =` in the config file says where it is)", csdk.display());
     }
-    format!("no addon {addon} in the CSDK: {} is not there", csdk.join("content").join("citadel_addons").join(addon).display())
+    let at = csdk.join("content").join("citadel_addons").join(addon).display().to_string();
+    let link = if cfg!(windows) { format!("mklink /J \"{at}\" \"<your mod folder>\\addon\"") } else { format!("ln -s \"<your mod folder>/addon\" \"{at}\"") };
+    format!("no addon {addon} in the CSDK: {at} is not there. Link your mod's addon folder to it once: {link}")
 }
 
 /// Compile one CSDK addon (unless `--no-compile`) and choose what ships. See `build.rs` for the rules.
