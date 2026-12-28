@@ -45,13 +45,13 @@ class Views:
         self.stills, self.waiting = [], []
         self.on, self.fov = False, LENS   # the camera overrides, as this scenario left them
         self.show = None                  # @show: what the stills from here are of
-        self.bots, self.new, self.still = {}, None, False   # entity: its hero, place and heading; the newest one; do they stand still
+        self.bots, self.new, self.still = {}, [], False   # entity: its hero, place and heading; the ones not named yet, oldest first; do they stand still
 
     def took(self, name, menu=False):
         """A still was just taken."""
         if menu or self.show == "nothing":
             return
-        bots = [{"hero": b["hero"], "at": b["at"] if self.still else None, "yaw": b["yaw"]} for b in [*self.bots.values(), *([self.new] if self.new else [])]]
+        bots = [{"hero": b["hero"], "at": b["at"] if self.still else None, "yaw": b["yaw"]} for b in [*self.bots.values(), *self.new]]
         s = {"name": name, "see": self.show, "zoom": zoom(self.fov) if self.on else 1.0, "bots": bots}
         self.stills.append(s)
         self.waiting.append(s)
@@ -63,6 +63,10 @@ class Views:
     def typing(self, line, log):
         """The line to type instead of `line`: it asks where everything is first when a still waits. `log`: the console
         log's size, after which the answer comes."""
+        if self.waiting:
+            for s in self.stills:
+                if "log" in s:
+                    s.setdefault("to", log)
         for s in self.waiting:
             s["log"] = log
         asked = ";".join(x for x in (ASK if self.waiting else "", line) if x)
@@ -81,10 +85,10 @@ class Views:
         elif op == "citadel_bot_brain_disable_movement" and n == 2:
             self.still = w[1] not in ("0", "false")
         elif op == "citadel_create_unit" and n >= 2:
-            self.new = {"hero": w[1], "at": None, "yaw": None}
+            self.new.append({"hero": w[1], "at": None, "yaw": None})
         elif op in ("ent_setpos", "ent_setang") and n >= 5 and numbers(w[2:5]):
             if w[1] not in self.bots and self.new:
-                self.bots[w[1]], self.new = self.new, None
+                self.bots[w[1]] = self.new.pop(0)
             if w[1] in self.bots:
                 b, at = self.bots[w[1]], numbers(w[2:5])
                 b.update({"at": at} if op == "ent_setpos" else {"yaw": at[1]})
@@ -92,12 +96,14 @@ class Views:
             self.bots.pop(w[1], None)
 
     def write(self, log_since):
-        """Read the answers (`log_since(offset)` is the console log from there) and keep the record."""
+        """Read the answers and keep the record. `log_since(offset, to)` is the console log between the two: a still's answer
+        comes before the next one is asked for, and one that never came is not known."""
         if not self.stills:
             return None
         out = []
-        for s in self.stills:
-            said = log_since(s.pop("log")) if "log" in s else ""
+        for s in map(dict, self.stills):
+            log, to = s.pop("log", None), s.pop("to", None)
+            said = "" if log is None else log_since(log, to)
             cam, at, z = CAMERA.search(said), STANDS.search(said), round(s.pop("zoom"), 4)
             known = bool(cam and at)
             x, y, height, _, yaw = map(float, at.groups()) if at else [0.0] * 5

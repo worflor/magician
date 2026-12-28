@@ -377,9 +377,10 @@ def log_bytes(offset):
         return b""
 
 
-def log_since(offset):
-    """`log_bytes` as text. Its length is not the log's: a byte that is not UTF-8 reads as a three-byte `\ufffd`."""
-    return log_bytes(offset).decode("utf-8", "replace")
+def log_since(offset, to=None):
+    """`log_bytes` as text, up to `to` when that is given. Its length is not the log's: a byte that is not UTF-8 reads as a three-byte `\ufffd`."""
+    said = log_bytes(offset)
+    return (said if to is None else said[:max(0, to - offset)]).decode("utf-8", "replace")
 
 
 def wait_log(text, timeout, offset, watch=None):
@@ -743,7 +744,7 @@ def _wrong(kind, word):
             n = int(word) if kind in ("whole", "count") else float(word)
         except ValueError:
             return f"{word!r} is not a {'whole ' if kind in ('whole', 'count') else ''}number"
-        if not math.isfinite(n) or (kind == "seconds" and n < 0) or (kind in ("fps", "count") and n <= 0):
+        if not clihelp.finite(n) or (kind == "seconds" and n < 0) or (kind in ("fps", "count") and n <= 0):
             return f"{word} can't be a number of {'pictures' if kind == 'count' else 'pictures a second' if kind == 'fps' else kind}"
     elif kind in ("key", "keys"):
         for k in word.split("+") if kind == "keys" else [word]:

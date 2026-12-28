@@ -142,14 +142,12 @@ def shot_line(name, k, flags, cam, feet, heading):
 
 
 def move_scene(name, take, tick, dur, path):
-    """A found move as a scene (scene.py): the camera's keys through the shot."""
-    step = max(1, (len(path) - 1) // 12)
-    keys = path[::step] + ([path[-1]] if (len(path) - 1) % step else [])
+    """A found move as a scene (scene.py): a key for every moment it was looked at, so what is filmed is what was judged."""
     name = re.sub(r"[^A-Za-z0-9_]", "_", name)     # all scene.py takes
     lines = [f'[scene]\nname = "{name}"\ntake = {json.dumps(take)}\nfps = 32\n',
              f'[[shot]]\nname = "{name}"\ntick = {tick}\nlength = {dur:g}\n[shot.camera]\ntype = "keys"\nease = "linear"\nkeys = [']
     yaw = None
-    for p in keys:
+    for p in path:
         c = p["cam"]
         yaw = c[4] if yaw is None else yaw + turn(c[4] - yaw)
         lines.append(f"  {{ t = {p['t']:g}, pos = [{c[0]:g}, {c[1]:g}, {c[2]:g}], ang = [{c[3]:g}, {yaw:g}] }},")
@@ -795,7 +793,7 @@ def stills_of(paths, hero, game_map, o):
         run = os.path.basename(os.path.dirname(os.path.abspath(path)))
         for v in j["stills"]:
             name = f"{run}/{v['name']}"
-            if not v["cam"]:
+            if not (v["cam"] and v["at"]):
                 lost += 1
                 continue
             x, y = v["at"][:2]

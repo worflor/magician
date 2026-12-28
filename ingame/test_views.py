@@ -31,11 +31,12 @@ class Kept(unittest.TestCase):
                 log[0] += "setpos into world, use noclip to unstick yourself!\n"
             if cmd == "getpos_exact":
                 log[0] += f"setpos_exact {float(at[-1][0]) + blocked:.6f} {float(at[-1][1]):.6f} -0.187500;setang_exact 0 0 0\n"
-            if cmd.startswith(V.ASK) and left:
-                log[0] += "12/27 21:06:31 spec_goto " + " ".join(f"{x:.1f}" for x in left.pop(0)) + "\n" + (
+            camera = left.pop(0) if cmd.startswith(V.ASK) and left else None
+            if camera:
+                log[0] += "12/27 21:06:31 spec_goto " + " ".join(f"{x:.1f}" for x in camera) + "\n" + (
                     "12/27 21:06:31 setpos_exact 7.500000 -8.000000 -0.187500;setang_exact -3.000000 54.000000 0.000000\n")
         with patch.object(C.Console, "__init__", lambda s, k: None), patch.object(C.Console, "run", run), \
-                patch.object(C, "log_size", lambda: len(log[0])), patch.object(C, "log_since", lambda at: log[0][at:]), \
+                patch.object(C, "log_size", lambda: len(log[0])), patch.object(C, "log_since", lambda at, to=None: log[0][at:to]), \
                 patch.object(C, "game_paused", lambda at: False), patch.object(C, "ensure_focus", lambda: True), \
                 patch.object(C, "D", lambda: SimpleNamespace(mouse_move=lambda *a: None, wheel=lambda *a: None)), \
                 patch.object(C.time, "sleep", lambda s: None), patch.object(C.subprocess, "run"), patch("builtins.print"):
@@ -63,6 +64,27 @@ class Kept(unittest.TestCase):
 
     def test_a_game_that_does_not_answer_gives_none(self):
         self.assertEqual([s["cam"] for s in self.play("@shot a", [])[1]], [None])
+
+    def test_an_answer_that_never_came_is_not_the_next_stills(self):
+        stills = self.play("@shot a\nsetang 0 90 0\n@shot b", [None, (1, 2, 3, 4, 5)])[1]
+        self.assertEqual([(s["cam"], s["at"] and s["at"][0]) for s in stills], [(None, None), ([1, 2, 3, 4, 5, 1], 7.5)])
+
+    def test_keeping_the_record_twice_keeps_the_same_record(self):
+        v, log = V.Views(self.d), "spec_goto 1 1 1 0 0\nsetpos_exact 2 2 2;setang_exact 0 0\n"
+        v.took("a")
+        v.typing("x", 0)
+        kept = []
+        for _ in range(2):
+            with open(v.write(lambda at, to: log[at:to]), encoding="utf-8") as f:
+                kept.append(json.load(f))
+        self.assertEqual(kept[0], kept[1])
+        self.assertEqual(kept[0]["stills"][0]["at"], [2, 2, 2, 0])
+
+    def test_two_bots_made_before_either_is_placed_are_both_known(self):
+        s = self.play("citadel_create_unit hero_priest\ncitadel_create_unit hero_magician\n@shot new\ncitadel_bot_brain_disable_movement 1\n"
+                      "ent_setpos 428 1 2 3\nent_setpos 429 4 5 6\n@shot put", [(0,) * 5] * 2)[1]
+        self.assertEqual([[(b["hero"], b["at"]) for b in x["bots"]] for x in s],
+                         [[("hero_priest", None), ("hero_magician", None)], [("hero_priest", [1, 2, 3]), ("hero_magician", [4, 5, 6])]])
 
     def test_the_lens_is_the_one_the_still_was_taken_with(self):
         s = self.play("citadel_camera_override_fov 60\n@shot off\ncitadel_camera_overrides_enabled 1\n@shot on\n"
@@ -97,6 +119,9 @@ class Kept(unittest.TestCase):
     def test_show_says_what_it_takes(self):
         self.assertEqual(C.mistakes("@show"), ["line 1: `@show`: @show takes <text>"])
         self.assertEqual(C.mistakes("@show bone hand_R 8"), [])
+
+    def test_a_number_too_long_to_count_with_is_said_not_a_crash(self):
+        self.assertIn("can't be a number of", C.mistakes("@orbit 1" + "0" * 400 + " 100 0 0 0 0 tag")[0])
 
 
 if __name__ == "__main__":

@@ -145,6 +145,9 @@ class CommandLines(unittest.TestCase):
                 clihelp.number(args, "--n", 1, int, lowest=1)
         with self.assertRaisesRegex(SystemExit, "wants a number"):
             clihelp.number(["--s", "nan"], "--s", 1.0, above=0)
+        with self.assertRaisesRegex(SystemExit, "wants a whole number"):
+            clihelp.number(["--n", "1" + "0" * 400], "--n", 0, int)
+        self.assertEqual(clihelp.value(["cmd", "--", "--key", "grave"], "--key", "x"), "x", "what follows a -- is someone else's")
 
     def test_every_tool_names_an_option_given_nothing(self):
         for script, args in (("capture.py", ["sheet", "d", "o.png", "--cols"]), ("capture.py", ["sheet", "d", "o.png", "--cols", "0"]),

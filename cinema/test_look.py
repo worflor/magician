@@ -88,7 +88,7 @@ class Lines(unittest.TestCase):
         # test_scene.py plays such a scene
         path = [{"t": i * 0.2, "cam": [i, 2 * i, 60, 5, a]} for i, a in enumerate([170, 175, 179, -178, -170] * 4)]
         keys = tomllib.loads(L.move_scene("hero shot/1", "t.dem", 700, 3.8, path))["shot"][0]["camera"]["keys"]
-        self.assertEqual((keys[0]["t"], keys[-1]["t"]), (0, 3.8))
+        self.assertEqual([k["t"] for k in keys], [round(i * 0.2, 6) for i in range(20)], "every moment that was judged")
         turns = [abs(b["ang"][1] - a["ang"][1]) for a, b in zip(keys, keys[1:])]
         self.assertLess(max(turns), 30, "over the back of the compass the short way")
 

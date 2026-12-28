@@ -86,7 +86,7 @@ def _number(word, whole=False):
         n = int(word) if whole else float(word)
     except ValueError:
         raise ValueError(f"{word!r} is not a {'whole ' if whole else ''}number") from None
-    if not math.isfinite(n) or n < 0 or (whole and n == 0):
+    if not clihelp.finite(n) or n < 0 or (whole and n == 0):
         raise ValueError(f"{word} can't be a number of {'pictures' if whole else 'seconds'}")
     return n
 

@@ -350,6 +350,9 @@ def main():
         ('{"jsonrpc":"2.0","id":94,"method":"tools/call","params":{"name":{"a":1}}}', -32602, "a tool name that is an object"),
         (b"\xff\xfe not utf-8 at all", -32700, "a line that is not UTF-8"),
         ("[]", -32600, "an empty batch"),
+        ('{"jsonrpc":"2.0"}', -32600, "no method and no id"),
+        ('{"params":{}}', -32600, "only params"),
+        ('{"jsonrpc":"2.0","method":123}', -32600, "a method that is a number"),
     ]:
         r = raw(line)
         check(r.get("error", {}).get("code") == code, "%s: error %s (%s)" % (what, code, r.get("error")))

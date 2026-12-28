@@ -168,6 +168,7 @@ class Source(unittest.TestCase):
         self.assertEqual(source.iso_date("2026-11-22").day, 22)
         for bad in ("2026-02-30", "2026-13-01", "20261122", "2026-W47-7", "\u0662\u0660\u0662\u0666-11-22", None):
             self.assertIsNone(source.iso_date(bad), repr(bad))
+        self.assertEqual([source.long_date(d) for d in ("2026-12-28T05:00:00Z", 20261228, None)], ["28 December 2026", "20261228", ""])
         self.assertIn("is not YYYY-MM-DD", self.run_source(self.source(self.bundle(date="2026-02-30"))).stderr)
 
     def test_a_long_date_is_written_only_for_a_real_day(self):

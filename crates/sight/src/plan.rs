@@ -8,6 +8,7 @@
 
 use crate::lens::{placing, Camera};
 use crate::see::{crowded, glance, glimpse, walled, Glance, Moment, Picture, Target};
+use crate::stage::Stage;
 use crate::taste::{judge, would_pick, Parts, Taste};
 use geom::v3::{add, dist, dot, len, scale, sub, V3};
 
@@ -113,6 +114,11 @@ pub fn review(s: &Subject, at: &[At], cameras: &[Camera]) -> Review {
         looks: Vec::new(),
     };
     r.wrong = wrong(&s.target.name, &looks, r.hidden_for);
+    // two places with room can still have a wall between them
+    let through = |w: &&[(&At, &Camera)]| crossed(w[0].0.moment.stage, w[0].1.pos, w[1].1.pos);
+    if let Some(w) = pairs.windows(2).find(through).filter(|_| looks.iter().all(|l| l.no_place.is_none())) {
+        r.wrong.insert(0, format!("the camera goes through a wall ({:.1} s in)", w[1].0.t));
+    }
     r.looks = looks;
     r
 }
@@ -261,6 +267,17 @@ fn tried(s: &Subject, at: &[&At], c: &Camera, every: usize) -> Vec<f64> {
         return vec![0.0; at.len()];
     }
     at.iter().map(|a| if crowded(&a.moment, c.pos, ROOM).is_some() { 0.0 } else { glimpse(&a.moment, s.target, &eye, every).0 }).collect()
+}
+
+/// Whether a wall stands between two places a camera goes from and to, or at either: a unit past each is looked at too, so
+/// a place right on a wall is no way through it.
+fn crossed(s: &Stage, a: V3, b: V3) -> bool {
+    let far = dist(a, b);
+    if far < 1e-6 {
+        return false;
+    }
+    let way = scale(sub(b, a), 1.0 / far);
+    s.walls.ray(sub(a, way), way, 0.0, far + 2.0, &|_| true).is_some()
 }
 
 /// The worst stretch: the average of the worst fifth of the moments, so one frame can't sink a place and a second can.
@@ -414,26 +431,64 @@ fn still(s: &Subject, at: &[At], few: &[usize], run: Vec<Camera>, middle: V3, w:
 /// Units a second a planned camera moves for choice: a brisk dolly. Past half as much again it never cuts across.
 pub const SPEED: f64 = 160.0;
 
-/// A move: the cheapest path through each moment's places.
+/// How far a camera that goes along with a subject may be from where it would be, as a share of how far off it stands.
+const LAG: f64 = 0.3;
+
+/// What the loveliest picture is worth to a move against the plainest, at one moment. Losing sight of a tenth of the
+/// target costs as much, so a move goes where the picture is better and never gives up seeing for it.
+const LIKES: f64 = 0.4;
+
+/// How lovely the picture is from each place of the grid at each moment, 0 to 1. Five moments are looked at and the ones
+/// between go from one to the next: a place goes along with the subject, so its picture changes slowly. A place that
+/// sees too little to be chosen is not looked at.
+fn liked(s: &Subject, at: &[At], cameras: &[Vec<Camera>], seen: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let few = thin(at);
+    let ask: Vec<(usize, usize)> = few.iter().flat_map(|&k| (0..seen[k].len()).filter(move |&j| seen[k][j] >= lines::HIDDEN).map(move |j| (k, j))).collect();
+    let tastes: Vec<Taste> = lint::par::map(&ask, |&(k, j)| {
+        let (m, eye) = (&at[k].moment, cameras[k][j].eye(s.aspect));
+        judge(m, &s.parts, &eye, &Picture::take(m, &eye, 80, 45))
+    });
+    let among = tastes.iter().map(|t| t.people).sum::<f64>() / tastes.len().max(1) as f64;
+    let mut looked = vec![vec![0.0; seen[0].len()]; at.len()];
+    for (&(k, j), t) in ask.iter().zip(&tastes) {
+        looked[k][j] = t.lovely(among);
+    }
+    (0..at.len())
+        .map(|k| {
+            let (a, b) = (few.iter().rev().find(|f| **f <= k).copied().unwrap_or(k), few.iter().find(|f| **f >= k).copied().unwrap_or(k));
+            let u = if a == b { 0.0 } else { (at[k].t - at[a].t) / (at[b].t - at[a].t).max(1e-6) };
+            looked[a].iter().zip(&looked[b]).map(|(x, y)| x * (1.0 - u) + y * u).collect()
+        })
+        .collect()
+}
+
+/// A move: the cheapest path through each moment's places that no wall stands across.
 fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<Found> {
     let yaws: Vec<f64> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.yaw)).collect();
     // the camera goes with the subject's travel, not its every step or turn
     let faces = mean_yaw(yaws.iter().copied());
     let times: Vec<f64> = at.iter().map(|a| a.t).collect();
-    let goes = smooth(mid, &times, 0.5);
+    // as gently as it can without being left behind: who bursts forward is past a camera that eases into it
+    let far = height / (2.0 * crate::lens::HALF_HEIGHT);
+    let behind = |p: &[V3]| p.iter().zip(mid).map(|(p, m)| dist(*p, *m)).fold(0.0, f64::max);
+    let (ease, goes) = [0.5, 0.25, 0.12].map(|wide| (wide, smooth(mid, &times, wide))).into_iter().find(|(_, p)| behind(p) <= far * LAG).unwrap_or((0.0, mid.to_vec()));
+    // the room in the picture is on the side the subject faces by then
+    let ways: Vec<V3> = yaws.iter().map(|y| [y.to_radians().cos(), y.to_radians().sin(), 0.0]).collect();
+    let facing: Vec<f64> = smooth(&ways, &times, 0.5).iter().map(|v| v[1].atan2(v[0]).to_degrees()).collect();
     let grid: Vec<V3> = places(w, height, [0.0; 3], faces);
     let steps: Vec<usize> = (0..at.len()).collect();
-    let layers: Vec<Vec<f64>> = lint::par::map(&steps, |&k| {
-        grid.iter()
-            .map(|g| {
-                let p = add(goes[k], *g);
-                let c = placing(p, mid[k], spot(p, mid[k], faces), s.aspect);
-                tried(s, &[&at[k]], &c, 6)[0]
-            })
-            .collect()
-    });
-    let hidden = |v: f64| if v <= 0.0 { 6.0 } else { (1.0 - v) * 4.0 };
-    let mut cost: Vec<f64> = layers[0].iter().map(|v| hidden(*v)).collect();
+    let stands = |k: usize, g: V3| {
+        let p = add(goes[k], g);
+        placing(p, mid[k], spot(p, mid[k], facing[k]), s.aspect)
+    };
+    let cameras: Vec<Vec<Camera>> = steps.iter().map(|&k| grid.iter().map(|g| stands(k, *g)).collect()).collect();
+    let layers: Vec<Vec<f64>> = lint::par::map(&steps, |&k| cameras[k].iter().map(|c| tried(s, &[&at[k]], c, 6)[0]).collect());
+    let lovely = liked(s, at, &cameras, &layers);
+    let costs = |k: usize, j: usize| {
+        let v = layers[k][j];
+        (if v <= 0.0 { 6.0 } else { (1.0 - v) * 4.0 }) + (1.0 - lovely[k][j]) * LIKES
+    };
+    let mut cost: Vec<f64> = (0..grid.len()).map(|j| costs(0, j)).collect();
     let mut from: Vec<Vec<usize>> = Vec::new();
     for k in 1..layers.len() {
         let dt = (times[k] - times[k - 1]).max(1e-3);
@@ -441,16 +496,17 @@ fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<F
         let mut back = vec![0; grid.len()];
         for (j, g) in grid.iter().enumerate() {
             for (i, h) in grid.iter().enumerate() {
-                let v = dist(add(goes[k], *g), add(goes[k - 1], *h)) / dt;
+                let (to, was) = (add(goes[k], *g), add(goes[k - 1], *h));
+                let v = dist(to, was) / dt;
                 if v > SPEED * 1.5 && i != j {
                     continue;
                 }
                 let c = cost[i] + (v / SPEED).powi(2) * 0.6 * dt.min(1.0);
-                if c < next[j] {
+                if c < next[j] && !crossed(at[k].moment.stage, was, to) {
                     (next[j], back[j]) = (c, i);
                 }
             }
-            next[j] += hidden(layers[k][j]);
+            next[j] += costs(k, j);
         }
         cost = next;
         from.push(back);
@@ -462,13 +518,14 @@ fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<F
         way.push(at_end);
     }
     way.reverse();
-    let rough: Vec<V3> = way.iter().zip(&goes).map(|(i, g)| add(*g, grid[*i])).collect();
+    let rough: Vec<V3> = way.iter().map(|i| grid[*i]).collect();
     let mut best: Option<Found> = None;
-    // the smoothest path that still sees: round it less until it does
+    // the smoothest path that still sees: round it less until it does. Only the way round the subject is rounded, or the
+    // rounding would leave the camera behind again
     for wide in [0.9, 0.5, 0.25] {
-        let pos = smooth(&rough, &times, wide);
-        let aim = smooth(mid, &times, wide.min(0.35));
-        let path: Vec<Camera> = pos.iter().zip(&aim).map(|(p, a)| placing(*p, *a, spot(*p, *a, faces), s.aspect)).collect();
+        let pos: Vec<V3> = smooth(&rough, &times, wide).iter().zip(&goes).map(|(p, g)| add(*p, *g)).collect();
+        let aim = if ease > 0.0 { smooth(mid, &times, wide.min(0.35).min(ease)) } else { mid.to_vec() };
+        let path: Vec<Camera> = pos.iter().zip(&aim).zip(&facing).map(|((p, a), f)| placing(*p, *a, spot(*p, *a, *f), s.aspect)).collect();
         let r = review(s, at, &path);
         let good = r.wrong.is_empty();
         if best.as_ref().is_none_or(|b| r.seen > b.review.seen + 0.02 || good && !b.review.wrong.is_empty()) {
@@ -523,7 +580,6 @@ mod tests {
     use super::*;
     use crate::body::{block, Body, Mark, Surface};
     use crate::see::Actor;
-    use crate::stage::Stage;
 
     const WIDE: f64 = 16.0 / 9.0;
     fn man() -> Body {
@@ -641,6 +697,89 @@ mod tests {
         let f = moving(&me, &at, &Wish { heights: vec![90.0], up: (0.0, 8.0), ..Wish::default() }, 90.0, &vec![[0.0, 0.0, 47.0]; at.len()]).expect("a move");
         let fast = (1..at.len()).map(|k| dist(f.path[k].pos, f.path[k - 1].pos) * 8.0).fold(0.0, f64::max);
         assert!(fast < 250.0, "{fast:.0} units/s");
+    }
+
+    #[test]
+    fn a_camera_that_goes_through_a_wall_is_sent_back() {
+        // a wall too thin for any moment to be near it
+        let wall = vec![[[60.0, 300.0, -10.0], [60.0, -300.0, -10.0], [60.0, 300.0, 300.0]], [[60.0, 300.0, 300.0], [60.0, -300.0, -10.0], [60.0, -300.0, 300.0]]];
+        let (b, s) = (man(), Stage::of(Vec::new(), wall));
+        let (t, w) = (gem(&b), Target::whole("Hero", &b).unwrap());
+        let me = Subject { target: &t, parts: Parts { body: &w, face: None, eyes: None }, aspect: WIDE };
+        let at = walk(&s, &b, [-90.0, -160.0, 0.0], [-90.0, 100.0, 0.0], 2.4);
+        let says = |step: f64| {
+            let path: Vec<Camera> = (0..at.len()).map(|k| Camera::looking_at([100.0 - step * f64::from(u8::from(k > 5)), 40.0, 50.0], [17.0, 0.0, 47.0])).collect();
+            review(&me, &at, &path).wrong.join("; ")
+        };
+        assert_eq!(says(0.0), "");
+        assert_eq!(says(55.0), "the camera goes through a wall (1.2 s in)");
+    }
+
+    #[test]
+    fn a_move_goes_round_no_wall_it_would_have_to_go_through() {
+        // two fences run out from the hero's sides, thin and high: every way round to the back goes through one
+        let fence = |x0: f64, x1: f64| vec![[[x0, 0.0, -10.0], [x1, 0.0, -10.0], [x0, 0.0, 400.0]], [[x1, 0.0, -10.0], [x1, 0.0, 400.0], [x0, 0.0, 400.0]]];
+        let mut walls = fence(25.0, 400.0);
+        walls.extend(fence(-400.0, -25.0));
+        let (b, s) = (man(), Stage::of(Vec::new(), walls));
+        let whole = Target::whole("Hero", &b).unwrap();
+        let screen = block([-300.0, 20.0, 0.0], [300.0, 24.0, 300.0]);
+        let of = vec![0; screen.len()];
+        let screen = Body::of(screen, of, vec![Surface { mesh: "screen".into(), material: "cloth".into(), two_sided: false }]);
+        let me = Subject { target: &whole, parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE };
+        // the screen shuts one side for the first half and the other for the second
+        let at: Vec<At> = (0..21)
+            .map(|k| {
+                let side = Mark { feet: [0.0; 3], yaw: f64::from(k / 11) * 180.0 };
+                let cast = vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }, Actor { name: "Screen", body: &screen, mark: side }];
+                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast } }
+            })
+            .collect();
+        let f = moving(&me, &at, &Wish { heights: vec![110.0], up: (0.0, 8.0), ..Wish::default() }, 110.0, &vec![whole.middle; at.len()]).expect("a move");
+        for k in 1..at.len() {
+            assert!(!crossed(&s, f.path[k - 1].pos, f.path[k].pos), "through a fence at {k}: {:?} to {:?}", f.path[k - 1].pos, f.path[k].pos);
+        }
+    }
+
+    #[test]
+    fn the_room_in_a_moving_picture_turns_with_the_subject() {
+        let (b, s) = (man(), Stage::bare(0.0));
+        let whole = Target::whole("Hero", &b).unwrap();
+        let me = Subject { target: &whole, parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE };
+        // out for two seconds, and back
+        let at: Vec<At> = (0..21)
+            .map(|k| {
+                let back = k > 10;
+                let x = if back { f64::from(20 - k) * 30.0 } else { f64::from(k) * 30.0 };
+                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: if back { 180.0 } else { 0.0 } } }] } }
+            })
+            .collect();
+        let mid: Vec<V3> = at.iter().map(|a| a.moment.cast[0].mark.to_world(whole.middle)).collect();
+        let f = moving(&me, &at, &Wish { heights: vec![160.0], from: (90.0, 20.0), up: (0.0, 8.0), ..Wish::default() }, 160.0, &mid).expect("a move");
+        // degrees the subject stands to the left of the picture's middle
+        let left = |k: usize| {
+            let (c, m) = (&f.path[k], mid[k]);
+            ((m[1] - c.pos[1]).atan2(m[0] - c.pos[0]).to_degrees() - c.yaw + 540.0).rem_euclid(360.0) - 180.0
+        };
+        // seen from the subject's left, the way out goes to the left of the picture and the way back to the right
+        assert!(left(3) < -2.0 && left(17) > 2.0, "{:.1} {:.1}", left(3), left(17));
+    }
+
+    #[test]
+    fn a_subject_that_bursts_forward_doesn_t_leave_the_camera_behind() {
+        let (b, s) = (man(), Stage::bare(0.0));
+        let t = gem(&b);
+        let w = Target::whole("Hero", &b).unwrap();
+        let me = Subject { target: &t, parts: Parts { body: &w, face: None, eyes: None }, aspect: WIDE };
+        // stands, covers 300 units in under half a second, and stands again
+        let at: Vec<At> = (0..16)
+            .map(|k| {
+                let x = (f64::from(k) - 6.0).clamp(0.0, 2.0) * 150.0;
+                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: 0.0 } }] } }
+            })
+            .collect();
+        let f = find(&me, &at, &Wish { heights: vec![75.0], ..Wish::default() });
+        assert!(f[0].path.len() > 1 && f[0].review.worst > 0.8 && f[0].review.wrong.is_empty(), "{} {:?}", f[0].review.worst, f[0].review.wrong);
     }
 
     #[test]

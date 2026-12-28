@@ -214,13 +214,16 @@ fn s(p: &Path) -> String {
 fn check_says_current_behind_ahead_or_unknown_with_the_exit_code_for_each() {
     let d = scratch("check");
     let tk = toolkit(&d);
-    // the release this build describes: current (exit 0)
+    // the release this build describes: current (exit 0). Source from outside a git checkout knows no commit, so a release
+    // of its own version can't be told from it, and that is an update
+    let known = !describe().contains("commit = unknown");
+    let (code, state) = if known { (0, "current") } else { (5, "behind") };
     let same = d.join("same");
     std::fs::create_dir_all(&same).unwrap();
     std::fs::write(same.join("VERSION"), describe()).unwrap();
     let o = magician(&d, &tk, &s(&same), &["update", "--check", "--json"]);
-    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
-    assert!(out(&o).starts_with("{\"schema\":\"magician.update/1\",\"action\":\"check\",\"state\":\"current\""), "{}", out(&o));
+    assert_eq!(o.status.code(), Some(code), "{}", text(&o));
+    assert!(out(&o).starts_with(&format!("{{\"schema\":\"magician.update/1\",\"action\":\"check\",\"state\":\"{state}\"")), "{}", out(&o));
     // a newer version: behind, exit 5, and the next step named
     let behind = Release::new("99.0.0", "aaaaaaaaaaaa").write(&d, "behind");
     let o = magician(&d, &tk, &s(&behind), &["update", "--check", "--json"]);
@@ -635,7 +638,7 @@ fn a_server_that_never_answers_is_could_not_check_not_a_hang() {
 fn only_update_and_doctor_updates_touch_the_network() {
     let d = scratch("offline");
     let tk = toolkit(&d);
-    let (url, seen) = server(Some(describe()));
+    let (url, seen) = server(Some(with_key(&describe(), "version", "0.0.1")));
     for args in [&["doctor", "--json"][..], &["paths"], &["rules"], &["--version"], &["help"], &["update", "--describe"], &["update", "--help"], &["lint", "x.vpk"]] {
         let _ = magician(&d, &tk, &url, args);
     }

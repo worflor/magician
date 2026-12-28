@@ -986,6 +986,9 @@ def dispatch(msg):
     if notification(msg):
         return   # notifications/initialized, cancelled, ...: nothing here acts on one
     method, id_, params = msg.get("method"), msg.get("id"), msg.get("params")
+    if not isinstance(method, str):
+        reply(id_, error={"code": -32600, "message": "invalid request: it names no method"})
+        return
     if params is None:
         params = {}
     if not isinstance(params, dict):
@@ -1009,7 +1012,7 @@ def dispatch(msg):
             reply(id_, error={"code": -32602, "message": "unknown tool: %s" % params.get("name")})
         else:
             reply(id_, res)
-    elif "id" in msg:
+    else:
         reply(id_, error={"code": -32601, "message": "method not found: %s" % method})
 
 

@@ -4,16 +4,29 @@ import math
 import sys
 
 
-def asked(args):
-    """Whether these arguments ask for help. What follows a `--` is someone else's command line."""
+def ours(args):
+    """The arguments that are this tool's: what follows a `--` is someone else's command line."""
     args = list(args)
-    if "--" in args:
-        args = args[:args.index("--")]
+    return args[:args.index("--")] if "--" in args else args
+
+
+def finite(n):
+    """Whether `n` is a number to count with. A whole number too long to be a float is none."""
+    try:
+        return math.isfinite(n)
+    except OverflowError:
+        return False
+
+
+def asked(args):
+    """Whether these arguments ask for help."""
+    args = ours(args)
     return "--help" in args or "-h" in args
 
 
 def value(args, name, default=None):
     """The word after `name`, else `default`. An option with nothing after it is an error, not the next option."""
+    args = ours(args)
     if name not in args:
         return default
     i = args.index(name)
@@ -32,7 +45,7 @@ def number(args, name, default, cast=float, lowest=None, above=None):
         n = cast(word)
     except ValueError:
         sys.exit(f"{name} wants {kind}, got {word!r}")
-    if not math.isfinite(n):
+    if not finite(n):
         sys.exit(f"{name} wants {kind}, got {word!r}")
     if lowest is not None and n < lowest:
         sys.exit(f"{name} is at least {lowest}, got {word}")

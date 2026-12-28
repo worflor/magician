@@ -137,6 +137,10 @@ class Names(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 T.parse_plan(bad, "live")
 
+    def test_a_number_too_long_to_count_with_is_said_with_its_line(self):
+        with self.assertRaisesRegex(ValueError, "line 1.*can't be a number of pictures"):
+            T.parse_plan("take t 1" + "0" * 400 + " 30 : 0:w", "live")
+
 
 if __name__ == "__main__":
     unittest.main()

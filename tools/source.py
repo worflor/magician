@@ -1470,8 +1470,9 @@ def pictures_line(made):
 
 def long_date(iso):
     """2026-11-24 (or a timestamp that starts with it) as 24 November 2026."""
-    d = iso_date((iso or "")[:10])   # what is not a real day is shown as it was written
-    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d else (iso or "")
+    iso = str(iso or "")
+    d = iso_date(iso[:10])   # what is not a real day is shown as it was written
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d else iso
 
 
 def md_text(t):

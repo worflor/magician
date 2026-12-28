@@ -3,6 +3,19 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## Unreleased
+
+- **`magician camera` keeps up with a dash.** A planned move was eased so much that a hero who burst forward ran past the lens. Now it is
+  eased as far as it can be without being left behind: on six shots of a running, jumping and dashing hero the old answers had
+  something wrong in every one, and the new ones in none. A face it saw 58% of the time in a dash it now sees all of it.
+  - A move also goes for the better picture, not only for a clear one, and leaves room on the side the hero faces when they turn.
+  - It never cuts through a wall between two moments, and `check` says when a shot you typed does.
+  - A found move is saved with every moment it was judged at, where a long one kept thirteen.
+- A still whose place the game never printed is unknown. It was given the next still's.
+- Two bots made before either is placed are both known to a pass.
+- The MCP server answers a message with no method. A whole number of 400 digits is a plain error everywhere, and an option after a
+  `--` is left to the command it belongs to.
+
 ## 0.12.0 (2026-12-28)
 
 **Judgement changed in the lint rules (M181 and M182 are new), in the grading rubric (3.5.0, one more fair-play rule) and in the
