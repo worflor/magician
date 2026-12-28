@@ -115,13 +115,24 @@ fn chain(parents: &[i32], local: &[(V3, Turn)]) -> Vec<(V3, Turn)> {
     out
 }
 
-/// The clip of a model whose file is named `name`: one made for a skeleton the model uses. `clips` is every clip of
+/// What a hero's standing clip is called where it isn't [`STANDING`], best first: gun up, then gun down.
+const OR_STANDING: [&str; 6] = ["weapon_idle", "primary_stand_idle", "out_of_combat_stand_idle", "item_stand_idle", "out_of_combat_idle", "stand_idle"];
+
+/// The clip of a model whose file is named `name`, or `<hero>_<name>`: one made for a skeleton the model uses. `clips` is every clip of
 /// the paks; a name with a slash is a path.
 fn find_clip(name: &str, skeletons: &[String], clips: &[String], read: Read) -> Result<(String, Vec<u8>), String> {
     let want = name.trim_end_matches("_c").trim_end_matches(".vnmclip").to_ascii_lowercase();
     let tail = format!("/{want}.vnmclip_c");
     let whole = format!("{want}.vnmclip_c");
-    let named: Vec<&String> = clips.iter().filter(|c| **c == whole || c.ends_with(&tail)).collect();
+    let mut named: Vec<&String> = clips.iter().filter(|c| **c == whole || c.ends_with(&tail)).collect();
+    if !want.contains('/') {
+        // Mina's are `vampirebat/clips/vampirebat_weapon_stand_idle`
+        named.extend(clips.iter().filter(|c| {
+            let mut parts = c.rsplit('/');
+            let (file, hero) = (parts.next().unwrap_or(""), parts.nth(1).unwrap_or(""));
+            file.strip_prefix(hero).is_some_and(|f| !hero.is_empty() && f.strip_prefix('_') == Some(whole.as_str()))
+        }));
+    }
     if named.is_empty() {
         return Err(format!("no clip is named {name}"));
     }
@@ -152,7 +163,7 @@ pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read)
         .map(|i| (sk.pos.get(i).copied().unwrap_or_default().map(f64::from), turn(sk.rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]).map(f64::from))))
         .collect();
     let mut local = made.clone();
-    let pose = find_clip(clip, &skeletons, clips, read).and_then(|(path, b)| {
+    let mut take = |clip: &str| find_clip(clip, &skeletons, clips, read).and_then(|(path, b)| {
         let p = lint::carry::clip_pose(&b, seconds).ok_or_else(|| format!("{path} can't be read"))?;
         if p.additive {
             return Err(format!("{path} is laid over another pose, so it is not one by itself"));
@@ -169,6 +180,10 @@ pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read)
         }
         Ok(path)
     });
+    let mut pose = take(clip);
+    if pose.is_err() && clip == STANDING {
+        pose = OR_STANDING.iter().find_map(|c| take(c).ok()).ok_or_else(|| "none of the game's standing clips is made for this model's skeleton".to_string());
+    }
     let (rest, posed) = (chain(&sk.parents, &made), chain(&sk.parents, &local));
     // where each bone takes the skin it holds: out of the pose the model was made in, into this one
     let moves: Vec<(Turn, V3)> = rest
@@ -321,6 +336,21 @@ mod tests {
         assert!(geom::v3::dist(b.bones["arm"], [0.0, 14.0, 60.0]) < 1e-3);
         // what is seen through is no part of it
         assert_eq!(b.surfaces.len(), 2);
+    }
+
+    #[test]
+    fn a_hero_whose_standing_clip_has_another_name_stands_in_it() {
+        for named in ["man/clips/man_weapon_stand_idle", "man/clips/weapon_idle", "man/clips/out_of_combat_stand_idle"] {
+            let mut f = files();
+            let c = f.remove("c/weapon_stand_idle.vnmclip_c").unwrap();
+            f.insert(format!("{named}.vnmclip_c"), c);
+            let mut clips: Vec<String> = f.keys().filter(|k| k.ends_with(".vnmclip_c")).cloned().collect();
+            clips.sort();
+            let get = |clip: &str| load("models/man.vmdl", clip, 0.0, &clips, &|p| f.get(p).cloned()).unwrap().pose;
+            assert_eq!(get(STANDING), Ok(format!("{named}.vnmclip_c")));
+            // a clip somebody asked for by name is that one or none
+            assert!(get("crouch_idle").is_err());
+        }
     }
 
     #[test]

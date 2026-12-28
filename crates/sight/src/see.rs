@@ -403,8 +403,7 @@ impl Picture {
 /// Why a camera can't stand at a place of the set, `None` when it can: too near a wall or in one, or outside the part of
 /// the map that was read.
 pub fn walled(s: &Stage, p: V3, room: f64) -> Option<String> {
-    let b = &s.bounds;
-    if (0..3).any(|k| p[k] < b.min[k] || p[k] > b.max[k]) {
+    if !s.bounds.iter().any(|b| (0..3).all(|k| p[k] >= b.min[k] && p[k] <= b.max[k])) {
         return Some("it is outside the part of the map that was read".into());
     }
     if let Some((tri, _, d)) = s.walls.nearest(p, room, &|_| true) {

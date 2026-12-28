@@ -1074,6 +1074,58 @@ fn patchday_follows_a_pak_a_mod_manager_renamed() {
 }
 
 #[test]
+fn patchday_checks_a_pak_magician_never_installed() {
+    let d = scratch("patchday-others");
+    // the mods of the folder it runs in are none: without this it finds the ones other tests are making beside it
+    std::fs::create_dir_all(d.join("mods")).unwrap();
+    std::fs::write(d.join("config.txt"), format!("mods = {}\n", d.join("mods").display())).unwrap();
+    let run = |game: &Path, json: bool| {
+        let g = game.to_string_lossy().into_owned();
+        let args = ["patchday", "--game", &g, "--json"];
+        let o = magician_in(&d, &d, &args[..if json { 4 } else { 3 }]);
+        (o.status.code(), text(&o))
+    };
+    let base = |game: &Path| assert_eq!(magician(&d, &["baseline", "--game", &game.to_string_lossy()]).status.code(), Some(0));
+    // a mod somebody copied in by hand: no ledger here says anything of it
+    let game = fake_install(&d, "6864", b"valve clip v1");
+    let addons = game.join("citadel").join("addons");
+    std::fs::remove_file(addons.join(".magician-installed.tsv")).unwrap();
+    base(&game);
+    let (code, out) = run(&game, false);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("1 more pak(s) that something else put there: pak10_dir.vpk") && out.contains("6864 is the only build on record"), "{out}");
+    // Valve changes the file it replaces: it loads, and somebody should look
+    let game = fake_install(&d, "6865", b"valve clip v2");
+    std::fs::remove_file(addons.join(".magician-installed.tsv")).unwrap();
+    base(&game);
+    let (code, out) = run(&game, false);
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("pak10_dir.vpk: RE-PROVE (compared from 6864)") && out.contains("look at it in game") && !out.contains("magician prove"), "{out}");
+    assert!(run(&game, true).1.contains("\"others\":[\"pak10_dir.vpk\"]"));
+    // the same mod in a mod manager's profile, a folder that gameinfo.gi mounts by itself
+    let profile = addons.join("profile_show");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::rename(addons.join("pak10_dir.vpk"), profile.join("pak10_dir.vpk")).unwrap();
+    let gi = game.join("citadel").join("gameinfo.gi");
+    let stock = std::fs::read_to_string(&gi).unwrap();
+    std::fs::write(&gi, stock.replace("citadel/addons", "citadel/addons/profile_show")).unwrap();
+    let (code, out) = run(&game, false);
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("mounts citadel/addons/profile_show (another tool's)") && out.contains("profile_show/pak10_dir.vpk: RE-PROVE"), "{out}");
+    // the update put the stock file back: nothing is mounted, and that is what is wrong
+    std::fs::write(&gi, stock.replace("\t\t\tGame\tcitadel/addons\n", "")).unwrap();
+    let (code, out) = run(&game, false);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("addons search path MISSING") && out.contains("profile_show/pak10_dir.vpk: RE-PROVE"), "{out}");
+    // a game with no mods at all has nothing wrong with it
+    std::fs::remove_dir_all(&profile).unwrap();
+    let (code, out) = run(&game, false);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("no mod to mount"), "{out}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn patchday_reports_a_pak_that_does_not_read_as_broken_and_finishes() {
     let d = scratch("patchday-damaged");
     let game = fake_install(&d, "6864", b"valve clip");

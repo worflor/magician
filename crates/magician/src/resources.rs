@@ -36,6 +36,39 @@ pub fn mounted_paks(dir: &Path) -> Result<Vec<PathBuf>, String> {
     }
 }
 
+/// A pak the game loads as a mod: its path under `addons/`, with forward slashes, and where it is.
+pub type Mounted = (String, PathBuf);
+
+/// Every pak the game loads as a mod, in the order it looks: `addons/` and the folders in it that `gameinfo.gi` mounts
+/// (a mod manager's profile is one). An update resets that file and mounts none of them, so then it is what was there
+/// to be mounted: `addons/` and each folder in it that holds a pak. The second value is the mounts the file names.
+pub fn addon_paks(citadel: &Path, gameinfo: &str) -> Result<(Vec<Mounted>, Vec<String>), String> {
+    let mut mounts: Vec<String> = Vec::new();
+    for (k, v) in super::gameinfo::search_paths(gameinfo) {
+        let v = v.replace('\\', "/").trim_end_matches('/').to_string();
+        let low = v.to_ascii_lowercase();
+        let new = !mounts.iter().any(|m| m.eq_ignore_ascii_case(&v));
+        if k.eq_ignore_ascii_case("Game") && (low == "citadel/addons" || low.starts_with("citadel/addons/")) && !low.split('/').any(|p| p == "..") && new {
+            mounts.push(v);
+        }
+    }
+    let addons = citadel.join("addons");
+    let folders: Vec<String> = if mounts.is_empty() {
+        let mut inside: Vec<String> = std::fs::read_dir(&addons).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        inside.sort();
+        std::iter::once(String::new()).chain(inside).collect()
+    } else {
+        mounts.iter().map(|m| m["citadel/addons".len()..].trim_start_matches('/').to_string()).collect()
+    };
+    let mut out = Vec::new();
+    for f in folders {
+        let mut paks = mounted_paks(&if f.is_empty() { addons.clone() } else { addons.join(super::build::native(&f)) })?;
+        paks.sort_by_key(|p| slot(p));
+        out.extend(paks.into_iter().map(|p| (if f.is_empty() { super::name_for_json(&p) } else { format!("{f}/{}", super::name_for_json(&p)) }, p)));
+    }
+    Ok((out, mounts))
+}
+
 /// Digest the winning bytes reachable from the project's resources. Unrelated mounts contribute nothing.
 /// The build binds stock bytes. Add-on overrides contribute exact contents, even when a stock file was expected.
 pub fn effective_digest(roots: &[PathBuf], overlays: &[PathBuf]) -> Result<String, String> {
@@ -88,6 +121,11 @@ impl View {
         let (view, unread) = Self::report(paks.to_vec());
         if let Some((_, error)) = unread.into_iter().next() { return Err(error); }
         Ok(view)
+    }
+
+    /// The same, and what doesn't read beside it.
+    pub fn open_report_in_order(paks: &[PathBuf]) -> (Self, Vec<(PathBuf, String)>) {
+        Self::report(paks.to_vec())
     }
 
     pub fn open_report(paks: &[PathBuf]) -> (Self, Vec<(PathBuf, String)>) {

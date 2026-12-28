@@ -17,7 +17,8 @@ magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix agai
 
 `check` and `find` start nothing: they need the take, the installed game's files and the mod's pak. Exit 0 when every
 shot shows what it is of, 1 when one doesn't, 2 for usage. Six shots of a take take 20 to 30 seconds, most of it
-reading the map and looking for other places.
+reading the map and looking for other places. Only the map within 1400 units of a shot is read, and whoever is farther than
+that from the line of sight is left out, so three places on the full `dl_midtown` with twelve heroes take 14 seconds.
 
 **What to see** is `all`, `upper` (hip to crown), `face`, a word of a mesh's or material's name (`hat|crown` for
 either), `bone hand_R 8` (what is within 8 units of a bone), `ahead 30 160` (the air in front of the hero, where shots
@@ -37,7 +38,7 @@ On a shot line it is `see=`, with commas for spaces. `size=` and `from=` say how
 |---|---|---|
 | The set | The map's own files: world nodes, props, breakables and their collision | What the game draws. Effects, decals and moving scenery are not in it |
 | Where everybody stands and looks | The take, through Boon | The take's own ticks |
-| How the cast is posed | One clip of the hero's own (`weapon_stand_idle`, or `--clip NAME[@S]`) on its compiled model, the mod's when it has one | A hand's width for somebody standing, a limb's for somebody casting or running |
+| How the cast is posed | One clip of the hero's own (`weapon_stand_idle` or what that hero calls it, or `--clip NAME[@S]`) on its compiled model, the mod's when it has one | A hand's width for somebody standing, a limb's for somebody casting or running |
 | The camera | The shot line or the scene | `spec_goto`'s |
 | What flies through | Nothing | Not forecast. The film says |
 

@@ -213,10 +213,17 @@ pub fn cmd_patchday(args: &[String]) -> R {
     let ip = install_paths(args)?;
     let gi_text = std::fs::read_to_string(ip.gameinfo()).map_err(|e| format!("{}: {e}", ip.gameinfo().display()))?;
     let search_path = install::add_addons_search_path(&gi_text)?.is_none();
+    // what the game loads, whoever put it there: Magician, a mod manager (its profiles are folders of their own) or a person
+    let (mounted, mounts) = resources::addon_paks(&ip.citadel, &gi_text)?;
+    let elsewhere: Vec<&str> = mounts.iter().map(String::as_str).filter(|m| !m.eq_ignore_ascii_case("citadel/addons")).collect();
     if search_path {
         say!("  gameinfo.gi: addons search path present");
+    } else if !elsewhere.is_empty() && !ip.ledger().is_file() {
+        say!("  gameinfo.gi: mounts {} (another tool's)", elsewhere.join(", "));
+    } else if mounted.is_empty() && !ip.ledger().is_file() {
+        say!("  gameinfo.gi: no addons search path, and no mod to mount");
     } else {
-        say!("  gameinfo.gi: addons search path MISSING (the update reset it). `magician install <pak>` for any one of the paks below re-applies the path and backs up the new stock file");
+        say!("  gameinfo.gi: addons search path MISSING (the update reset it), so no mod loads. `magician install <pak>` for any one of the paks below re-applies the path and backs up the new stock file; for mods a mod manager put there, start the game from it once");
         hard += 1;
     }
     let bak = ip.backup(&installed);
@@ -248,6 +255,11 @@ pub fn cmd_patchday(args: &[String]) -> R {
     }
     hard += problems.len();
     say!("  {} installed file(s) in the ledger, {} problem(s)", ledger.len(), problems.len());
+    // A pak Magician didn't install is no less in the game: it is checked too, by its own name.
+    let others: Vec<String> = mounted.iter().map(|(n, _)| n.clone()).filter(|n| !ledger.iter().any(|r| r.name == *n)).collect();
+    if !others.is_empty() {
+        say!("  {} more pak(s) that something else put there: {}", others.len(), others.join(", "));
+    }
     let ledger_json: Vec<String> = ledger
         .iter()
         .zip(&rows)
@@ -265,6 +277,8 @@ pub fn cmd_patchday(args: &[String]) -> R {
         .bool("search_path", search_path)
         .opt_str("backup", bak.exists().then(|| bak.display().to_string()).as_deref())
         .raw("ledger", jsonout::arr(ledger_json))
+        .strs("others", &others)
+        .strs("mounts", &mounts)
         .raw("problems", jsonout::arr(problems.iter().map(|(n, w)| jsonout::Obj::new().str("name", n).str("why", w).build())))
         .build();
     let doc = doc.raw("install", install_json);
@@ -311,16 +325,28 @@ pub fn cmd_patchday(args: &[String]) -> R {
     // Owners whose bytes are proven on the installed build and compared from the build proven before it (as check
     // does): a proof answers their re-prove, never a break.
     let mut proven_here: BTreeSet<String> = BTreeSet::new();
-    let mounted = resources::mounted_paks(&ip.addons())?;
-    let (view, unread) = resources::View::open_report(&mounted);
+    let (view, unread) = resources::View::open_report_in_order(&mounted.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
     for (path, e) in unread {
         say!("  {}: can't be read ({e}); BROKEN: reinstall it", path.display());
         hard += 1;
     }
     let (archives, groups, providers) = view.into_groups();
     let all_paths = providers.keys().map(String::as_str).collect();
-    let lookup: BTreeMap<_, _> = archives.iter().zip(&groups).map(|(a, f)| (a.name.as_str(), (a.len, f))).collect();
-    for r in ledger.iter().filter(|r| lookup.contains_key(r.name.as_str())) {
+    let named = |at: &Path| mounted.iter().find(|(_, p)| p == at).map_or("", |(n, _)| n.as_str());
+    let lookup: BTreeMap<_, _> = archives.iter().zip(&groups).map(|(a, f)| (named(&a.path), (a.len, f))).collect();
+    // a pak of somebody else's goes by its file and the heroes it changes: nothing here says what the mod is called
+    let table = if others.is_empty() { None } else { crate::heroes::Heroes::from_game(&game).ok() };
+    let strangers: Vec<install::Installed> = others
+        .iter()
+        .filter_map(|n| {
+            let (_, files) = lookup.get(n.as_str())?;
+            let theirs: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| now.contains(p)).collect();
+            let heroes: Vec<String> = table.as_ref().map(|t| crate::judgecmd::touched(t, &theirs).iter().map(|h| h.names[0].clone()).collect()).unwrap_or_default();
+            let owner = if heroes.is_empty() { n.clone() } else { format!("{n} ({})", heroes.join(", ")) };
+            Some(install::Installed { name: n.clone(), crc: String::new(), owner })
+        })
+        .collect();
+    for r in ledger.iter().filter(|r| lookup.contains_key(r.name.as_str())).chain(&strangers) {
         let era = owner_era
             .entry(r.owner.clone())
             .or_insert_with(|| match &forced {
@@ -336,6 +362,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
                         },
                         other => other,
                     },
+                    None if others.contains(&r.name) => (previous.clone(), None),
                     None => (previous.clone(), Some(format!("no mod.toml claims this owner; compared from {previous}"))),
                 },
             })
@@ -360,6 +387,8 @@ pub fn cmd_patchday(args: &[String]) -> R {
     }
     let doc = doc.raw("engine", jsonout::arr(engine_json));
     let mut reprove: Vec<String> = Vec::new();
+    let mut look: Vec<String> = Vec::new();
+    let stranger = |owner: &str| strangers.iter().any(|s| s.owner == owner);
     let mut mods_json: Vec<String> = Vec::new();
     for (owner, paks) in &by_owner {
         let (from, note) = &owner_era[owner];
@@ -370,6 +399,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
         let state = if bad > 0 { "BROKEN" } else if changed > 0 { "RE-PROVE" } else { "ok" };
         let since = match (note, forced.is_some()) {
             _ if here => format!("proven on {installed}; compared from {from}, proven before it"),
+            _ if stranger(owner) => format!("compared from {from}"),
             (None, false) if from == &installed => format!("proven on {installed}"),
             (None, false) => format!("last proven on {from}"),
             _ => format!("compared from {from}"),
@@ -402,7 +432,11 @@ pub fn cmd_patchday(args: &[String]) -> R {
         }
         hard += bad;
         if bad == 0 && changed > 0 {
-            reprove.push(owner.replace('_', "-"));
+            if stranger(owner) {
+                look.push(owner.clone());
+            } else {
+                reprove.push(owner.replace('_', "-"));
+            }
         }
         mods_json.push(
             jsonout::Obj::new()
@@ -424,7 +458,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     }
     hard += misread.len();
     if manifests.is_empty() && misread.is_empty() {
-        say!("  no mod.toml found (pass --mod <mod.toml>, or run from inside the workspace)");
+        say!("  no mod.toml found{}", if ledger.is_empty() { "" } else { " (pass --mod <mod.toml>, or run from inside the workspace)" });
     }
     let mut unproven: Vec<String> = Vec::new();
     // Mods found here with nothing installed: listed, never judged, and the verdict says so.
@@ -555,16 +589,21 @@ pub fn cmd_patchday(args: &[String]) -> R {
     say!("\nverdict");
     let installed_mods = manifests.len() - idle.len();
     // Installed owners no mod.toml here claims: their paks are drift-checked, but whether they are proven was not asked.
-    let unclaimed: Vec<String> = by_owner.keys().filter(|o| !manifests.iter().any(|m| m.owners.contains(o))).cloned().collect();
+    let unclaimed: Vec<String> = by_owner.keys().filter(|o| !stranger(o) && !manifests.iter().any(|m| m.owners.contains(o))).cloned().collect();
     let mut who: Vec<String> = reprove.into_iter().chain(unproven).collect();
     who.sort();
     who.dedup();
     let state = if hard > 0 {
         say!("  BROKEN: {hard} problem(s) above. Fix them first (docs/PATCH-DAY.md, \"What each failure means\").");
         "broken"
-    } else if !who.is_empty() {
-        say!("  loads, but re-prove in game: {}", who.join(", "));
-        say!("  then, per mod: `magician session qa --mod <its folder> --out <dir>`, look at the frames, and `magician prove <mod.toml> --evidence <dir>` to record its installed bytes on build {installed}");
+    } else if !who.is_empty() || !look.is_empty() {
+        if !look.is_empty() {
+            say!("  loads, but look at it in game, for the game's own files under it changed: {}", look.join(", "));
+        }
+        if !who.is_empty() {
+            say!("  loads, but re-prove in game: {}", who.join(", "));
+            say!("  then, per mod: `magician session qa --mod <its folder> --out <dir>`, look at the frames, and `magician prove <mod.toml> --evidence <dir>` to record its installed bytes on build {installed}");
+        }
         "re-prove"
     } else if unclaimed.is_empty() {
         say!("  clear: every installed pak holds on {installed}{}", if installed_mods > 0 { " and every installed mod is proven on it" } else { "" });
@@ -573,6 +612,9 @@ pub fn cmd_patchday(args: &[String]) -> R {
         say!("  clear: every installed pak holds on {installed}{}", if installed_mods > 0 { ", and every installed mod whose mod.toml was found is proven on it" } else { "" });
         "clear"
     };
+    if previous == installed && !by_owner.is_empty() && state != "broken" {
+        say!("  {installed} is the only build on record, so what the last update changed can't be told: from here on `patchday --capture` after each update can");
+    }
     if !unclaimed.is_empty() {
         say!(
             "  proofs not asked: {} (installed, and no mod.toml here claims {}: `--mod <its mod.toml>`, `[mod] owners` in the mod.toml that ships it, or run from the folder that holds the mods)",
@@ -586,7 +628,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     }
     if json_mode() {
         let listed: &[String] = if state == "re-prove" { &who } else { &[] };
-        let verdict = jsonout::Obj::new().str("state", state).int("problems", hard as i64).strs("reprove", listed).strs("not_installed", &idle).strs("unclaimed", &unclaimed);
+        let verdict = jsonout::Obj::new().str("state", state).int("problems", hard as i64).strs("reprove", listed).strs("not_installed", &idle).strs("unclaimed", &unclaimed).strs("look", &look);
         outln!("{}", doc.raw("verdict", verdict.build()).build());
     }
     Ok(state_code(if state == "clear" { "clean" } else { state }))

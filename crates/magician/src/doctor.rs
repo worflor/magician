@@ -163,6 +163,19 @@ pub fn checks(args: &[String]) -> Vec<Check> {
         (Err(e), _) => out.push(c("toolkit", State::Todo, format!("magician session, bundle, source and publish can't run: {e}"), Some("set MAGICIAN_HOME to the magician folder (or `home = ...` in the config file)".into()))),
         (_, Err(e)) => out.push(c("toolkit", State::Todo, format!("magician session, bundle, source and publish can't run: {e}"), Some("install Python 3, or set MAGICIAN_PYTHON (or `python = ...` in the config file)".into()))),
     }
+    // The camera reads recordings through a Python package of its own.
+    if let (Ok(t), Ok((py, pre))) = (paths::toolkit(), paths::python()) {
+        let asked = std::process::Command::new(&py.path).args(&pre).arg("-I").arg(t.path.join("cinema").join("track.py")).arg("ready").stdin(std::process::Stdio::null()).output();
+        out.push(match asked {
+            Ok(o) if o.status.success() => c("camera", State::Ok, format!("recordings are read by {}: magician camera runs", String::from_utf8_lossy(&o.stdout).trim()), None),
+            Ok(o) => {
+                let why = String::from_utf8_lossy(&o.stderr).trim().replace(['\r', '\n'], " ");
+                let (why, fix) = why.split_once(". ").map_or((why.clone(), None), |(a, b)| (a.to_string(), Some(b.to_string())));
+                c("camera", State::Skip, format!("magician camera can't read a recording: {why}"), fix)
+            }
+            Err(e) => c("camera", State::Skip, format!("magician camera can't run: {e}"), None),
+        });
+    }
     if let Some(b) = &build {
         let base = default_baseline_path(b);
         if base.is_file() {

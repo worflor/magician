@@ -90,8 +90,8 @@ pub struct Stage {
     pub two_sided: Vec<bool>,
     /// What stops a camera.
     pub walls: Bvh,
-    /// The part of the map that was read: nothing is known outside it.
-    pub bounds: Aabb,
+    /// The parts of the map that were read: nothing is known outside them.
+    pub bounds: Vec<Aabb>,
     /// What could not be read, never silent.
     pub notes: Vec<String>,
 }
@@ -114,7 +114,7 @@ impl Stage {
             materials: vec!["the set".into()],
             two_sided: vec![true],
             walls: Bvh::new(walls),
-            bounds: Aabb { min: [-1e6; 3], max: [1e6; 3] },
+            bounds: vec![Aabb { min: [-1e6; 3], max: [1e6; 3] }],
             notes: Vec::new(),
         }
     }
@@ -212,14 +212,14 @@ fn props(lump: &Value, kinds: Option<&Value>) -> Vec<Piece> {
     out
 }
 
-fn touches(t: &[V3; 3], b: &Aabb) -> bool {
+fn touches(t: &[V3; 3], keep: &[Aabb]) -> bool {
     let mut x = Aabb::empty();
     t.iter().for_each(|p| x.grow(*p));
-    x.overlaps(b, 0.0)
+    keep.iter().any(|b| x.overlaps(b, 0.0))
 }
 
-/// Read a map (`maps/<name>`) as far as `keep` reaches. `read` answers for the map's own pak and the game's.
-pub fn load(map: &str, read: Read, keep: &Aabb) -> Result<Stage, String> {
+/// Read a map (`maps/<name>`) as far as the boxes of `keep` reach. `read` answers for the map's own pak and the game's.
+pub fn load(map: &str, read: Read, keep: &[Aabb]) -> Result<Stage, String> {
     let base = format!("maps/{map}");
     let data = |p: &str, tag: &[u8; 4]| read(p).and_then(|b| resource::kv3_block(&b, tag)).and_then(Result::ok);
     let world = data(&format!("{base}/world.vwrld_c"), b"DATA").ok_or_else(|| format!("{base}/world.vwrld_c can't be read"))?;
@@ -292,12 +292,12 @@ pub fn load(map: &str, read: Read, keep: &Aabb) -> Result<Stage, String> {
             Vec::new()
         }
     };
-    Ok(Stage { map: map.into(), seen: Bvh::new(tris), material, materials, two_sided, walls: Bvh::new(walls), bounds: *keep, notes })
+    Ok(Stage { map: map.into(), seen: Bvh::new(tris), material, materials, two_sided, walls: Bvh::new(walls), bounds: keep.to_vec(), notes })
 }
 
 /// The triangles that stop a camera: the collision meshes and hulls whose layer is solid or made for cameras. A clip
 /// brush for players or troopers stops neither the eye nor the camera.
-fn collision(phys: &Value, keep: &Aabb) -> Vec<[V3; 3]> {
+fn collision(phys: &Value, keep: &[Aabb]) -> Vec<[V3; 3]> {
     let layers: Vec<bool> = phys
         .get("m_collisionAttributes")
         .map(Value::as_array)
@@ -492,7 +492,7 @@ pub(crate) mod tests {
     #[test]
     fn a_map_is_where_its_files_put_it() {
         let f = map();
-        let s = load("town", &|p| f.get(p).cloned(), &all()).unwrap();
+        let s = load("town", &|p| f.get(p).cloned(), &[all()]).unwrap();
         assert!(s.notes.is_empty(), "{:?}", s.notes);
         let near = |got: Option<(String, f64)>, name: &str, x: f64| {
             let (n, at) = got.unwrap();
@@ -514,7 +514,7 @@ pub(crate) mod tests {
     #[test]
     fn a_camera_is_stopped_by_what_is_solid_and_not_by_a_player_clip() {
         let f = map();
-        let s = load("town", &|p| f.get(p).cloned(), &all()).unwrap();
+        let s = load("town", &|p| f.get(p).cloned(), &[all()]).unwrap();
         // one floor triangle and the hull's six faces, two triangles each
         assert_eq!(s.walls.tris.len(), 13);
         let down = s.walls.ray([5.0, 5.0, 100.0], [0.0, 0.0, -1.0], 0.0, 1e3, &|_| true).unwrap();
@@ -526,15 +526,15 @@ pub(crate) mod tests {
         let mut f = map();
         f.remove("models/merged.vmdl_c");
         f.remove("maps/town/world_physics.vmdl_c");
-        let s = load("town", &|p| f.get(p).cloned(), &all()).unwrap();
+        let s = load("town", &|p| f.get(p).cloned(), &[all()]).unwrap();
         assert!(s.notes.iter().any(|n| n.contains("merged")) && s.notes.iter().any(|n| n.contains("world_physics")), "{:?}", s.notes);
-        assert!(load("nowhere", &|p| f.get(p).cloned(), &all()).is_err());
+        assert!(load("nowhere", &|p| f.get(p).cloned(), &[all()]).is_err());
     }
 
     #[test]
     fn only_the_part_asked_for_is_read() {
         let f = map();
-        let s = load("town", &|p| f.get(p).cloned(), &Aabb { min: [-50.0, 250.0, -50.0], max: [50.0, 350.0, 200.0] }).unwrap();
+        let s = load("town", &|p| f.get(p).cloned(), &[Aabb { min: [-50.0, 250.0, -50.0], max: [50.0, 350.0, 200.0] }]).unwrap();
         assert_eq!((s.seen.tris.len(), s.materials.len()), (12, 1));
     }
 }

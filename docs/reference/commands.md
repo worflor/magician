@@ -12,7 +12,7 @@ Commands are written once for both systems: `magician` is the program, paths use
 | `magician new <hero> [--slug NAME] [--dir DIR] [--author NAME]` | Start a mod from nothing: a folder with the `mod.toml`, addon layout, package and starter scenarios for that hero |
 | `magician init [<pak>... \| <archive>... \| <addon dir>]` | Write a `mod.toml` for paks, a download or an addon's sources (the hero from the files it replaces); paks from elsewhere are copied in and proven the same bytes |
 | `magician check [<folder> \| <mod.toml>]` | One mod's verdict on the installed build: lint and grade together, drift since its last proven build, its scene patches, and what `headless check` last found for these bytes (exit 1 broken, 4 re-prove) |
-| `magician patchday [--capture] [--from BUILD] [--mod mod.toml]...` | The patch-day check: baseline, install state, each mod's drift from its last proven build, whether the engine changed, a verdict (exit 1 broken, 4 re-prove) |
+| `magician patchday [--capture] [--from BUILD] [--mod mod.toml]...` | The patch-day check: baseline, install state, the drift of every mod the game loads, whoever installed it, from its last proven build, whether the engine changed, a verdict (exit 1 broken, 4 re-prove) |
 | `magician baseline` | Snapshot the installed build to `<reference>/<build>/baseline.tsv`, with `rig.tsv` and `engine.tsv` beside it |
 | `magician drift <mod.vpk>... --from BUILD [--to BUILD]` | What a patch changed under a mod, down to bones and anim graph parameters (exit 1 broken, 4 re-prove) |
 | `magician reprove [--mod FOLDER]... [--plan]` / `reprove accept <pass>` | Patch day in game: a pass for every mod that needs one and one report; `accept` records a pass that was looked at |

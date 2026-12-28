@@ -4,7 +4,7 @@
 
 use crate::cli::Stop;
 use crate::gamefiles::GameFiles;
-use geom::v3::{dist, dot, Aabb};
+use geom::v3::{dist, dot, sub, Aabb};
 use grade::json::{self, Obj};
 use mesh::glb::{parse_json, Json};
 use sight::body::{self, Body, Mark};
@@ -19,8 +19,36 @@ use std::process::ExitCode;
 
 pub const SCHEMA: &str = "magician.sight/1";
 
-/// How far round the action the map is read, in units.
+/// How far round a shot the map is read, and its passers-by are looked at, in units.
 const REACH: f64 = 1400.0;
+
+/// The part of the map a shot plays in: round its subject and its cameras, wherever else in the match the others are.
+fn ground(m: &Moments) -> Aabb {
+    let mut b = Aabb::empty();
+    m.cast.iter().filter_map(|marks| *marks.first()?).for_each(|s| b.grow(s.feet));
+    m.cameras.iter().flatten().for_each(|c| b.grow(c.pos));
+    Aabb { min: b.min.map(|v| v - REACH), max: b.max.map(|v| v + REACH) }
+}
+
+/// Leave out of each moment whoever is too far from its line of sight to be in the way: a match has twelve heroes, and
+/// ten of them are somewhere else.
+fn leave_out_the_far(m: &mut Moments) {
+    for (i, marks) in m.cast.iter_mut().enumerate() {
+        let Some(me) = marks.first().copied().flatten() else { continue };
+        let a = me.feet;
+        let along = m.cameras.as_ref().and_then(|c| c.get(i)).map_or([0.0; 3], |c| sub(c.pos, a));
+        for other in marks.iter_mut().skip(1) {
+            let far = other.is_some_and(|o| {
+                let to = sub(o.feet, a);
+                let k = (dot(to, along) / dot(along, along).max(1e-9)).clamp(0.0, 1.0);
+                dist(to, along.map(|v| v * k)) > REACH
+            });
+            if far {
+                *other = None;
+            }
+        }
+    }
+}
 
 fn at<'a>(j: &'a Json, k: &str) -> &'a [Json] {
     j.get(k).map(Json::arr).unwrap_or(&[])
@@ -572,23 +600,20 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         clips.extend(p.entries.iter().map(|e| e.path.clone()).filter(|p| p.ends_with(".vnmclip_c")));
     }
 
-    let mut round = Aabb::empty();
-    for s in &q.shots {
-        s.moments.cast.iter().flatten().flatten().for_each(|m| round.grow(m.feet));
-        s.moments.cameras.iter().flatten().for_each(|c| round.grow(c.pos));
-    }
-    let keep = Aabb { min: round.min.map(|v| v - REACH), max: round.max.map(|v| v + REACH) };
+    q.shots.iter_mut().for_each(|s| leave_out_the_far(&mut s.moments));
+    let keep: Vec<Aabb> = q.shots.iter().map(|s| ground(&s.moments)).collect();
     let mut notes = Vec::new();
     let set = match &q.map {
         Some(m) => stage::load(m, &read, &keep)?,
         None => {
             notes.push("no map was named: the set is a bare floor".to_string());
-            Stage::bare(round.min[2])
+            Stage::bare(keep.iter().map(|b| b.min[2] + REACH).fold(f64::INFINITY, f64::min))
         }
     };
     notes.extend(set.notes.iter().cloned());
     let heroes = crate::heroes::Heroes::from_game(&game)?;
-    for c in q.cast.iter_mut().filter(|c| c.model.is_empty()) {
+    let here: Vec<bool> = (0..q.cast.len()).map(|i| i == 0 || q.shots.iter().flat_map(|s| &s.moments.cast).any(|m| m.get(i).is_some_and(Option::is_some))).collect();
+    for (c, _) in q.cast.iter_mut().zip(&here).filter(|(c, here)| **here && c.model.is_empty()) {
         match heroes.resolve(&c.hero) {
             Ok(h) => c.model.clone_from(&h.model),
             Err(e) => notes.push(format!("{}: {e}", c.name)),
@@ -597,7 +622,11 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     // a hero in the same pose is one body, however many stand about
     let mut bodies: Vec<(String, Body)> = Vec::new();
     let mut which = Vec::new();
-    for c in &q.cast {
+    for (c, here) in q.cast.iter().zip(&here) {
+        if !here {
+            which.push(None);
+            continue;
+        }
         let key = format!("{}|{}|{}", c.model, c.clip, c.seconds);
         let i = bodies.iter().position(|b| b.0 == key).unwrap_or_else(|| {
             let b = body::load(&c.model, &c.clip, c.seconds, &clips, &read).unwrap_or_else(|e| Body::stand_in(format!("{e}; a box the size of a hero stands in")));
@@ -607,9 +636,9 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             bodies.push((key, b));
             bodies.len() - 1
         });
-        which.push(i);
+        which.push(Some(i));
     }
-    let me = &bodies[which[0]].1;
+    let me = &bodies[which[0].unwrap_or(0)].1;
     let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
     let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
     let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
@@ -644,7 +673,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
                 t,
                 moment: Moment {
                     stage: &set,
-                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: &bodies[*which.get(i)?].1, mark: (*m)? })).collect(),
+                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: &bodies[(*which.get(i)?)?].1, mark: (*m)? })).collect(),
                 },
             })
             .collect();
@@ -688,7 +717,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         }
         out.push(o.build());
     }
-    let poses = q.cast.iter().zip(&which).map(|(c, &i)| Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i].1.pose.as_deref().ok()).build());
+    let poses = q.cast.iter().zip(&which).filter_map(|(c, &i)| Some(Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i?].1.pose.as_deref().ok()).build()));
     say!("{}", Obj::new().str("schema", SCHEMA).raw("cast", json::arr(poses)).int("set_triangles", set.seen.tris.len() as i64).strs("notes", &notes).raw("shots", json::arr(out)).build());
     Ok(ExitCode::SUCCESS)
 }
@@ -700,6 +729,23 @@ mod tests {
 
     fn asked(shot: &str) -> String {
         format!(r#"{{"schema": "magician.sight.question/1", "map": "maps/street.vpk", "cast": [{{"name": "A", "hero": "A"}}, {{"name": "B", "model": "b"}}], "shots": [{shot}]}}"#)
+    }
+
+    #[test]
+    fn only_what_is_near_a_shot_is_looked_at() {
+        let row = |cam: &str, others: &str| format!(r#"{{"name": "s", "samples": [{{"t": 0{cam}, "at": [[100, 0, 0, 90], {others}]}}]}}"#);
+        let near = |json: &str| {
+            let mut m = question(&asked(json)).unwrap().shots.remove(0).moments;
+            leave_out_the_far(&mut m);
+            (m.cast[0][1].is_some(), ground(&m))
+        };
+        // somebody at the other end of the map is left out, and doesn't make the map that is read any bigger
+        let (seen, b) = near(&row(r#", "cam": [200, 0, 60, 0, 180]"#, "[9000, 0, 0, 0]"));
+        assert!(!seen);
+        assert_eq!((b.min[0], b.max[0]), (100.0 - REACH, 200.0 + REACH));
+        assert!(near(&row(r#", "cam": [200, 0, 60, 0, 180]"#, "[900, 0, 0, 0]")).0);
+        // halfway along a long view is in the way of it
+        assert!(near(&row(r#", "cam": [6000, 0, 60, 0, 180]"#, "[3000, 0, 0, 0]")).0);
     }
 
     #[test]

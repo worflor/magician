@@ -7,14 +7,15 @@ What each part of Magician needs, where it looks for things, what runs on which 
 | You want to | You need |
 |---|---|
 | Inspect a pak (`ls`, `diff`, `refs`, `dump`, `kv`, `textures`, `verify`), prove an expression (`expr`) | nothing else |
-| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `install`, `scene`, `new` | Deadlock installed (`check` grades too when the viewer below is there) |
+| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `judge`, `install`, `scene`, `new` | Deadlock installed (`check` grades too when the viewer below is there) |
 | `index` | Deadlock |
 | `footprint`, `grade` | Deadlock and the [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) CLI (21.1; flags change between versions, so pin it). The decompiled files are cached per build in the reference folder |
 | `build`, `release`, `sign` | Valve's CSDK 13, the community-distributed build that carries `resourcecompiler.exe` (setup notes in [docs/reference/engine.md](engine.md#the-compiler-csdk-13)); on Linux, Wine to run it |
 | `session`, `reprove` | Python 3.11 or newer, standard library only, and the desktop the game is shown on. On Linux that is an X display (XWayland under a Wayland desktop) with libX11 and libXtst (`libx11-6`, `libxtst6` on Debian and Ubuntu), and libXRes (`libxres1`) when Steam is sandboxed, as the Flatpak is; `python ingame/gameos.py` says what this machine has, and a harness tool that lacks a piece names it before it takes the game seat or launches anything |
 | `bundle`, `source`, `publish nexus`, the MCP server | Python 3.8 or newer, standard library only; `bundle` and `source` use Pillow for preview images, and `publish nexus` needs a Nexus Mods API key |
 | Offline visual QA (`qa/`, `harness/`) | Blender 5.2 and the Source 2 Viewer CLI; some scripts use Pillow, numpy and scipy |
-| The film kit (`cinema/`) | ffmpeg, a Python venv with Boon, and the CSDK; see its README |
+| `camera check`, `camera find` | Deadlock, and a Python venv with [Boon](https://pypi.org/project/boon-deadlock/), which reads the recording: `python -m venv <folder>`, `<folder>\Scripts\pip install boon-deadlock` (`<folder>/bin/pip` on Linux), then `cinema_venv = <folder>` in the config file. `doctor` says when it is there. `camera seen` also needs ffmpeg |
+| The film kit (`cinema/`) | the same, ffmpeg and the CSDK; see its README |
 
 ## Where it finds things
 
@@ -37,6 +38,7 @@ Magician finds Deadlock through Steam's own library list. Everything it derives 
 | The Windows half of a headless server, on Linux | | `MAGICIAN_HEADLESS_HOST` | `headless_host` | beside `magician` |
 | Steam, for the in-game harness to launch the game | | `MAGICIAN_STEAM` | `steam` | Windows: the `SteamExe` Steam records; Linux: `steam` on PATH, else the Flatpak's |
 | The toolkit folder | | `MAGICIAN_HOME` | `home` | the folder above the program that holds `ingame/mod_session.py`, else the checkout it was built from |
+| The Python that has Boon, for the camera | | `CINEMA_VENV_PY` (the program itself) | `cinema_venv` (the venv's folder) | the Python above, when it has Boon itself |
 | Python | | `MAGICIAN_PYTHON` | `python` | `python` or `python3` on PATH (or `py -3` on Windows) |
 | Update source ([below](#staying-current)) | `--source` | `MAGICIAN_UPDATE_SOURCE` | `update_source` | the latest release of this build's repository |
 

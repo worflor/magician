@@ -20,6 +20,13 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - **Nothing in a download hides from `judge`.** A pak named like a Mac's note or like a numbered part of another pak was dropped
   without a word, and so was one that a zip's own list left out. The first two are judged now, and such a zip is undecided.
 - `diff` names two paks of one name by the folders that tell them apart.
+- **`patchday` checks every mod the game loads.** A mod put there by hand or by a mod manager was passed over, and the verdict still said
+  that every installed pak holds. Now each is checked by its file and the heroes it changes, a manager's profile folders included,
+  and a game with no mods in it is no longer broken for lacking a place to mount them.
+- **`magician camera` finds a place on the full map in a third of the time**: 48 seconds became 14 for the same answers. It reads the map
+  round each shot, and leaves out whoever is too far off to be in the way.
+  - Ivy and Mina stand like everybody else. Their standing clips have names of their own, so both were filmed as they were modelled, arms out.
+  - `doctor` says whether the camera can read a recording, and how to set it up. On Linux it looked for the Windows program.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
   "the same". `judge` lists the SHA-256 of a split pak's numbered parts as well as its `_dir` file's.
 - **A policy's fingerprint says whether fair play was asked,** and an entry let by because it wasn't says what it would have been.

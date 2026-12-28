@@ -3,6 +3,7 @@
     python -I track.py extract <take.dem>          # Boon (its venv) -> work\\cinema\\tracks\\<take>.json
     python -I track.py list <take.dem>             # the actors in a take and the ticks they are seen at
     python -I track.py at <take.dem> <actor> <tick>  # position and heading of an actor at a tick
+    python -I track.py ready                       # the Python that reads takes, or how to get one (exit 2)
 
 The parser is Boon (`boon-deadlock`, MIT; Rust core, Python bindings) in its own venv, run as a subprocess, so the
 kit itself stays stdlib-only. Boon's `player_ticks` gives the pawn origin (the feet) and the camera angles of every
@@ -12,6 +13,7 @@ SourceTV records a frame every 64 / tv_snapshotrate ticks (3 at the default rate
 Actors are named `<Hero>` (the first pawn of that hero in the take) or `<Hero>#<n>` (n from 0, by first appearance):
 `Lash`, `Sinclair`, `Lash#1`. Hero names are Boon's display names (Sinclair is `hero_magician`).
 """
+import importlib.util
 import json
 import math
 import os
@@ -22,8 +24,20 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import gamepaths  # noqa: E402  (locations as magician.exe resolves them)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Boon (pip install boon-deadlock) lives in its own venv: CINEMA_VENV_PY, else the config's cinema_venv
-VENV_PY = os.environ.get("CINEMA_VENV_PY") or os.path.join(gamepaths.config("cinema_venv") or "cinema-venv", "Scripts", "python.exe")
+
+
+def boon_python():
+    """The Python that has Boon (pip install boon-deadlock): CINEMA_VENV_PY, else the venv the config's cinema_venv names,
+    on either system, else the one running this when it has Boon itself."""
+    if os.environ.get("CINEMA_VENV_PY"):
+        return os.environ["CINEMA_VENV_PY"]
+    venv = gamepaths.config("cinema_venv")
+    if not venv and importlib.util.find_spec("boon"):
+        return sys.executable
+    return os.path.join(venv or "cinema-venv", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")))
+
+
+VENV_PY = boon_python()
 WORK = os.environ.get("CINEMA_WORK") or gamepaths.work("cinema")
 REPLAYS = os.path.join(gamepaths.try_game(), "citadel", "replays")
 TICK_RATE = 64
@@ -57,6 +71,21 @@ class TrackError(RuntimeError):
     pass
 
 
+GET_BOON = ("Make it a venv: `python -m venv <folder>`, then `<folder>{0}pip install boon-deadlock`, then the line "
+            "`cinema_venv = <folder>` in Magician's config file (`magician paths` says where that is)"
+            ).format("\\Scripts\\" if os.name == "nt" else "/bin/")
+
+
+def ready():
+    """The Python that reads takes, once it has said that it has Boon."""
+    if not os.path.exists(VENV_PY):
+        raise TrackError(f"no Python at {VENV_PY}. {GET_BOON}")
+    r = subprocess.run([VENV_PY, "-I", "-c", "import boon"], capture_output=True, text=True)
+    if r.returncode:
+        raise TrackError(f"{VENV_PY} hasn't got Boon. {GET_BOON}")
+    return VENV_PY
+
+
 def take_path(take):
     if os.path.isabs(take) and os.path.exists(take):
         return take
@@ -78,8 +107,7 @@ def extract(take, force=False):
             if '"abilities"' in f.read():   # caches from before abilities were kept are read again
                 return out
     if not os.path.exists(VENV_PY):
-        raise TrackError(f"no Boon venv at {VENV_PY}: python -m venv <dir>; <dir>\\Scripts\\pip install boon-deadlock; "
-                         "then set CINEMA_VENV_PY or add `cinema_venv = <dir>` to the config file")
+        raise TrackError(f"reading a recording needs Boon, a small Python package, and there is no Python at {VENV_PY}. {GET_BOON}")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     r = subprocess.run([VENV_PY, "-I", "-c", EXTRACT, take, out], capture_output=True, text=True, env=env)
@@ -303,6 +331,13 @@ class Track:
 
 
 def main(a):
+    if a == ["ready"]:
+        try:
+            print(ready())
+        except TrackError as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
+        return
     if len(a) < 2:
         sys.exit(__doc__)
     if a[0] == "extract":
