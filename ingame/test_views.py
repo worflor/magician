@@ -31,8 +31,9 @@ class Kept(unittest.TestCase):
                 log[0] += "setpos into world, use noclip to unstick yourself!\n"
             if cmd == "getpos_exact":
                 log[0] += f"setpos_exact {float(at[-1][0]) + blocked:.6f} {float(at[-1][1]):.6f} -0.187500;setang_exact 0 0 0\n"
-            if cmd.split(";")[0] == V.ASK and left:
-                log[0] += "12/27 21:06:31 spec_goto " + " ".join(f"{x:.1f}" for x in left.pop(0)) + "\n"
+            if cmd.startswith(V.ASK) and left:
+                log[0] += "12/27 21:06:31 spec_goto " + " ".join(f"{x:.1f}" for x in left.pop(0)) + "\n" + (
+                    "12/27 21:06:31 setpos_exact 7.500000 -8.000000 -0.187500;setang_exact -3.000000 54.000000 0.000000\n")
         with patch.object(C.Console, "__init__", lambda s, k: None), patch.object(C.Console, "run", run), \
                 patch.object(C, "log_size", lambda: len(log[0])), patch.object(C, "log_since", lambda at: log[0][at:]), \
                 patch.object(C, "game_paused", lambda at: False), patch.object(C, "ensure_focus", lambda: True), \
@@ -48,12 +49,13 @@ class Kept(unittest.TestCase):
 
     def test_the_question_rides_on_the_next_command(self):
         typed, stills = self.play("setpos 1 2 3\n@shot a\n@wait 1\nsetang 0 90 0\n@shot b", [(1, 2, 3, 4, 5), (-6.5, 7, 8, -9, 10)])
-        self.assertEqual(typed, ["setpos 1 2 3", "spec_pos;setang 0 90 0", "spec_pos"])
+        self.assertEqual(typed, ["setpos 1 2 3", "spec_pos;getpos_exact;setang 0 90 0", "spec_pos;getpos_exact"])
         self.assertEqual([(s["name"], s["cam"]) for s in stills], [("a", [1, 2, 3, 4, 5, 1]), ("b", [-6.5, 7, 8, -9, 10, 1])])
+        self.assertEqual(stills[0]["at"], [7.5, -8.0, -0.1875, 54.0], "where the hero stands and the way they look")
 
     def test_two_stills_with_nothing_typed_between_share_a_camera(self):
         typed, stills = self.play("@shot a\n@shot b\nsv_cheats 1")
-        self.assertEqual((typed, [s["cam"][0] for s in stills]), (["spec_pos;sv_cheats 1"], [1, 1]))
+        self.assertEqual((typed, [s["cam"][0] for s in stills]), (["spec_pos;getpos_exact;sv_cheats 1"], [1, 1]))
 
     def test_a_camera_the_mouse_turned_is_not_known(self):
         typed, stills = self.play("@shot a\n@mouse 700 0\n@shot b\n@wheel 1\nsv_cheats 1")
@@ -66,6 +68,12 @@ class Kept(unittest.TestCase):
         s = self.play("citadel_camera_override_fov 60\n@shot off\ncitadel_camera_overrides_enabled 1\n@shot on\n"
                       "citadel_camera_override_fov 40\n@shot narrow\ncitadel_camera_overrides_enabled 0\n@shot back", [(0,) * 5] * 4)[1]
         self.assertEqual([x["cam"][5] for x in s], [1, 1.7321, 2.1445, 1])
+
+    def test_a_bot_is_known_while_it_is_told_to_stand_still(self):
+        s = self.play("citadel_create_unit hero_lash\n@shot new\ncitadel_bot_brain_disable_movement 1\nent_setpos 428 10 20 1\n@shot put\n"
+                      "ent_setang 428 0 90 0\n@shot turned\ncitadel_bot_brain_disable_movement 0\n@shot walks\nent_remove 428\n@shot alone", [(0,) * 5] * 5)[1]
+        lash = {"hero": "hero_lash", "at": None, "yaw": None}
+        self.assertEqual([x["bots"] for x in s], [[lash], [dict(lash, at=[10, 20, 1])], [dict(lash, at=[10, 20, 1], yaw=90)], [dict(lash, yaw=90)], []])
 
     def test_what_the_stills_are_of(self):
         s = self.play("@shot a\n@show hat|crown\n@shot b\n@show nothing\n@shot c\n@shot shop menu\n@show all\n@shot d\n@shot shop menu")[1]

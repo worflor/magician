@@ -341,7 +341,7 @@ mod here {
         let c = Config { run: system.path(&p.out), realtime: p.realtime, engine: launch::engine_args(s.port(), &p.map, &p.extra) };
         let console = p.out.join(CONSOLE);
         let broken = |e: std::io::Error| Stop::Broken(e.to_string());
-        std::fs::write(&config, c.text()).map_err(broken)?;
+        c.save(&config).map_err(broken)?;
         std::fs::write(p.out.join(headless::COMMANDS), "").map_err(broken)?;
         state("starting").map_err(broken)?;
         let log = std::fs::File::create(&console).map_err(broken)?;

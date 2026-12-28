@@ -1016,7 +1016,7 @@ def film(o, shots):
 def look(st, verb, args, take, marks, actor, w0=None):
     """`magician camera` on this session's shots: (exit code, what it said), or None when it couldn't look."""
     dressed = [] if st.get("vanilla") else ["--mod", st["mod"]] + [a for p in st.get("paks", []) for a in ("--pak", p)]
-    cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "look.py"), verb, *args, "--take", take, "--w0", str(w0 or "auto"),
+    cmd = [sys.executable, "-I", os.path.join(TOOLKIT, "cinema", "look.py"), verb, *args, *(["--take", take, "--w0", str(w0 or "auto")] if take else []),
            *dressed] + (["--marks", marks] if os.path.isfile(marks) else []) + (["--actor", actor] if actor else [])
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, cwd=st["out"])
@@ -1288,12 +1288,12 @@ def all_(o, items, qa=False, quick_of=None):
 
 
 def still_findings(st):
-    """Which stills don't show what they are of, for the index: worked out from where the camera was (views.py) and where
-    the take says everybody stood. Advice, and nothing when there is no take or it can't be read."""
+    """Which stills don't show what they are of, for the index: worked out from where the camera and the hero were
+    (views.py) and the map's own geometry. Advice."""
     kept = [f for r in st.get("runs", []) if os.path.isfile(f := os.path.join(st["out"], r["name"], views.FILE))]
-    if not kept or not st.get("take") or not os.path.isfile(st["take"]):
+    if not kept or not st.get("map") or not st.get("hero"):
         return []
-    got = look(st, "views", list(dict.fromkeys(kept)), st["take"], "", hero_display(st.get("hero")))
+    got = look(st, "views", [*dict.fromkeys(kept), "--map", st["map"]], None, "", hero_display(st["hero"]))
     return ["", "## What the stills show", ""] + [f"- {x}" for x in got[1].splitlines()] if got else []
 
 

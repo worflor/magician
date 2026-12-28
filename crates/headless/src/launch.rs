@@ -39,7 +39,7 @@ impl Config {
         std::fs::write(path, self.text())
     }
     /// The file's text. `save` writes it, having checked that it reads back the same.
-    pub fn text(&self) -> String {
+    fn text(&self) -> String {
         format!("run {}\nrealtime {}\nengine {}\n", self.run.display(), self.realtime, self.engine)
     }
     pub fn parse(t: &str) -> Config {

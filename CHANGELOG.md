@@ -33,7 +33,7 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - **The camera looks at a pass as a whole.** `camera check` and `camera seen` say when most of the shots of a thing don't show it and
   what is in the way, when they look at it from far above or below, and when they are all from one side. Advice, never a failure.
   - **A pass says which of its stills don't show the hero.** A camera offset with a slip in it films an empty street, and the pass
-    called that ok. A scenario keeps where its camera was, and `index.md` names the stills with nobody in them or something
+    called that ok. A scenario keeps where its camera and its hero were, and `index.md` names the stills with nobody in them or something
     in the way. `@show hat|crown` says what the next ones are of. `camera views` does the same for any pass.
   - `camera find --count` gives views that differ. The second and third used to be the first one a step to the side, or a poor picture.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
@@ -111,6 +111,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   94 curves in three finished skins do, by up to a fifth. Reach, size, brightness and time are measured on the bend now.
 - `expr` says when an expression can give something that isn't a number: the root of a negative, or a negative to a broken power. A value
   that grew past what a number holds is no longer taken for a finite one.
+- **An expression with the wrong number of arguments, or a swizzle letter that names nothing, is an error,** as it is in the game's
+  compiler. `min(5)` was read as if the rest were zeros.
+- A cloth rod of negative length no longer makes a chain shorter, and a count as big as a file can hold doesn't end the lint.
 - M160 says it couldn't compare a model whose physics it can't read (M144). It used to say the cloth was dropped.
 
 **In the game**
@@ -122,6 +125,8 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - A byte in the console's log that isn't UTF-8 no longer makes a scenario read old map loads again.
 - `@log build 1.2.3` waits for all of it. The version was read as the seconds to wait.
 - A step that isn't whole, a time that isn't finite, a bar of no beats, a negative `--retakes` and a film with no frame rate are named.
+- **`@turntable` and `@orbit` film every side the player can stand on.** The game says "setpos into world" of places where a hero then
+  stands perfectly well, and each of those was skipped. One that takes no picture at all fails.
 - A numbered pak is found when a folder above it has `_dir.vpk` in its name.
 - **A capture, an encode or a splice that fails leaves the film that was there.** Each is written beside its own file and takes its place
   once it is whole. A capture whose ffmpeg had died waited on it for good.
@@ -146,6 +151,7 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 
 - `update` follows no redirect from https to http. Old files a running program holds open no longer block the update after it.
 - A build lock that can't be taken obeys `--no-wait` and `--timeout`. A proof of two files with the same bytes holds both.
+- `headless` ends in a plain error when the game's own tables make no sense, and refuses a map or an argument with a line break in it.
 - Files made to break a reader (textures, sounds, models, compressed blocks, expressions) end in an error.
 - An install right after the game closes no longer thinks it is still open.
 

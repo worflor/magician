@@ -13,7 +13,7 @@ magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.t
 magician camera find "hat|crown" --take take.dem --beat heavy --at 0.5 --dur 3
 magician session film --out <dir> shots.txt --take take.dem            # says the same first, then films, then reads the films
 magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix again.txt --pictures <dir>/flaws
-magician camera views <dir>/*/views.json --take take.dem --mod <mod>   # the stills of a pass; `magician session qa` runs it
+magician camera views <dir>/*/views.json --actor Venator --map new_player_basics --mod <mod>   # the stills of a pass; `magician session` runs it
 ```
 
 `check` and `find` start nothing: they need the take, the installed game's files and the mod's pak. Exit 0 when every
@@ -92,16 +92,19 @@ written as a scene for [`film.py`](../../cinema/README.md).
 ## The stills of a pass
 
 A scenario's `@shot`, `@turntable` and `@orbit` pictures come from the player's own camera, and a camera offset with a slip in it
-films a street with nobody in it. So the scenario keeps where the camera was for each still (`views.json` in its folder), and at the end of
-a pass `camera views` says in `index.md` which stills don't show what they are of. It is advice: a pass is never failed for it.
+films a street with nobody in it. So the scenario keeps where the camera and the hero were for each still (`views.json` in its folder), and
+at the end of a pass `camera views` says in `index.md` which stills don't show what they are of. It is advice: a pass is never failed for it.
+It needs no take and no Boon.
 
-- **Where the camera was** is what `spec_pos` prints: the view with the camera overrides and the inspect orbit in it. It is typed in front
-  of the scenario's next command, so it takes no step of its own. A still whose view the mouse turned before anything was typed, or whose
-  hero had moved by the time the game answered (12 units, or 12 degrees), is counted as not known. Bursts aren't looked at.
-- **What a still is of** is the hero, or whichever of them it shows best when a bot of the same hero is there too. Close up, most of a hero is
-  outside the picture on purpose, so it is only missed when under 3% of them is in it, or when over half of what is in it is behind something.
-- **`@show hat|crown`** in a scenario says what the stills after it are of, in the words of `--see`. They are then held to all of that, as a
-  shot is, and three or more of one thing are spoken of as a pass (above). `@show nothing` is for stills of something
+- **Where they were** is what `spec_pos` and `getpos_exact` print: the view with the camera overrides and the inspect orbit in it, and
+  the hero's place and heading, both of one moment. They are typed in front of the scenario's next command, so they take no step of their
+  own. A still whose view the mouse turned before anything was typed is counted as not known. Bursts aren't looked at. A take
+  can't answer this: it runs on the game's time, and slow motion put one 22 seconds away from the clock.
+- **What a still is of** is the hero, or whichever of them it shows best when a bot of the same hero is there too. A bot counts where
+  `ent_setpos` put it, while `citadel_bot_brain_disable_movement 1` holds it there. A close-up crops on purpose, so a hero is
+  missed when under 3% of them is in the picture, or when over half of what is in it is behind something.
+- **`@show hat|crown`** in a scenario says what the stills after it are of, in the words of `--see`. A part is also missed when less than half of it is
+  in the picture and it fills less than a tenth of that. Three or more stills of one part are spoken of as a pass (above). `@show nothing` is for stills of something
   else, a menu or an effect, and `@show all` goes back to the hero.
 - **The lens** is the spectator's, 90 degrees across 4:3, unless the camera overrides are on. Then it is `citadel_camera_override_fov`, which
   the game holds to 50 to 150: a scenario that asks for 40 is filmed at 50. Both were read off stills by laying the set's
