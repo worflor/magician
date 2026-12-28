@@ -355,7 +355,8 @@ Every other command:
   magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force]
                                                 put the maker's mark into the addon's colour sources under the author's
                                                 key (--key, else the mod.toml's [mark] key, else its [mod] author, else
-                                                the key the addon was signed with before; no key, no mark); with
+                                                the key the addon was signed with before; no key, no mark), the mod
+                                                being --mod, else the mod.toml's slug, else the folder; with
                                                 MAGICIAN_MARK_SECRET set, a second mark keyed by it goes on top (Mark
                                                 v2; --legacy-v1 makes it the older kind); idempotent; writes the
                                                 magician.signed manifest beside them

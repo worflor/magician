@@ -203,14 +203,41 @@ fn collect_vmdl_bindings(root: &Path, k_author: &[u8; v2::KEY_LEN], mod_name: &s
     records
 }
 
-/// An addon given by CSDK name or by path; the mod name is the addon folder's name (a repo `addon` folder
-/// takes its mod folder's name).
+/// What the mod is called in the mark, when `--mod` doesn't say: the slug of the mod.toml at or above the addon
+/// (the name `verify` knows it by), else the addon folder's name (a repo `addon` folder takes its mod folder's name).
+fn addon_mod_name(root: &Path) -> Result<String, String> {
+    // absolute first: from inside the mod's folder the addon is just `addon`, which has no parent to be named for
+    let abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Some(t) = modctx::find_upward(&abs) {
+        if let Some(slug) = ModCtx::load(&t, "beside")?.slug() {
+            return Ok(slug.replace('-', "_"));
+        }
+    }
+    let file = |p: &Path| p.file_name().map(|s| s.to_string_lossy().into_owned());
+    let name = file(&abs).unwrap_or_default();
+    Ok(if name == "addon" { abs.parent().and_then(file).map(|s| s.replace('-', "_")).unwrap_or(name) } else { name })
+}
+
+/// `sign --mod` is the mod's name. A mod.toml (or its folder), as other commands take there, is read for its slug
+/// instead of being signed in as a name.
+fn given_mod_name(v: &str) -> Result<String, String> {
+    let p = Path::new(v);
+    let toml = if p.is_dir() { p.join(modctx::MANIFEST) } else { p.to_path_buf() };
+    if toml.file_name().is_some_and(|n| n == modctx::MANIFEST) && toml.is_file() {
+        let slug = ModCtx::load(&toml, "--mod")?.slug().ok_or(format!("{}: no [mod] slug to name the mod by", toml.display()))?;
+        return Ok(slug.replace('-', "_"));
+    }
+    if v.ends_with(".toml") || v.contains(['/', '\\']) {
+        return Err(format!("--mod {v}: want the mod's name, or its {}", modctx::MANIFEST));
+    }
+    Ok(v.to_string())
+}
+
+/// An addon given by CSDK name or by path, with the mod's name for it.
 fn resolve_addon(arg: &str, args: &[String]) -> Result<(PathBuf, String), String> {
     let p = Path::new(arg);
     if p.is_dir() {
-        let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = if name == "addon" { p.parent().and_then(|q| q.file_name()).map(|s| s.to_string_lossy().replace('-', "_")).unwrap_or(name) } else { name };
-        return Ok((p.to_path_buf(), name));
+        return Ok((p.to_path_buf(), addon_mod_name(p)?));
     }
     crate::paths::addon_name(arg)?;
     let csdk = crate::paths::csdk(flag(args, "--csdk"))?.path;
@@ -240,7 +267,7 @@ pub fn cmd_sign(args: &[String]) -> R {
     let o = addon::SignOptions {
         key: Key::new(&key_name),
         secret,
-        mod_name: flag(args, "--mod").unwrap_or(name),
+        mod_name: match flag(args, "--mod") { Some(v) => given_mod_name(&v)?, None => name },
         day,
         dry_run: args.iter().any(|a| a == "--dry-run"),
         force: args.iter().any(|a| a == "--force"),
@@ -937,5 +964,24 @@ mod tests {
         assert_eq!(recs[0].path, "models/heroes/lash.vmdl_c");
         assert_eq!(recs[0].helper_mask, 0xcafe);
         assert_eq!(recs[0].mod_id_26, 0x0123456);
+    }
+
+    #[test]
+    fn a_mod_is_named_by_its_slug_and_a_mod_toml_given_as_its_name_is_read() {
+        let d = std::env::temp_dir().join(format!("magician-mark-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let m = d.join("glass-hand");
+        std::fs::create_dir_all(m.join("addon")).unwrap();
+        std::fs::write(m.join("mod.toml"), "[mod]\nslug = \"lash-glass-hand\"\n").unwrap();
+        let bare = d.join("plain-skin").join("addon");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(addon_mod_name(&m.join("addon")).unwrap(), "lash_glass_hand");
+        assert_eq!(addon_mod_name(&bare).unwrap(), "plain_skin", "with no mod.toml, the folder's");
+        for given in [m.join("mod.toml"), m.clone()] {
+            assert_eq!(given_mod_name(&given.to_string_lossy()).unwrap(), "lash_glass_hand");
+        }
+        assert_eq!(given_mod_name("my_skin").unwrap(), "my_skin");
+        assert!(given_mod_name("nowhere/mod.toml").is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
