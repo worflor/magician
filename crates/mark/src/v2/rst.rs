@@ -229,7 +229,7 @@ pub fn compute_rst_spectrum(
 
     let max_abs_hp = hp
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .fold(0.0f64, f64::max);
     if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
@@ -240,7 +240,7 @@ pub fn compute_rst_spectrum(
     // the mid-frequency Fourier annulus with broadband noise.
     let mut abs_hp: Vec<f64> = hp
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .collect();
     if !abs_hp.is_empty() {
@@ -1254,7 +1254,7 @@ pub fn compute_quadrant_spectra(ok: &OklabImage, rgba: &[u8]) -> Option<Quadrant
     let mut hp = separable_highpass(w, h, &chan, rgba, 16);
     let max_abs_hp = hp
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .fold(0.0f64, f64::max);
     if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
@@ -1262,7 +1262,7 @@ pub fn compute_quadrant_spectra(ok: &OklabImage, rgba: &[u8]) -> Option<Quadrant
     }
     let mut abs_hp: Vec<f64> = hp
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .collect();
     if abs_hp.is_empty() {

@@ -11,19 +11,20 @@ Magician embeds an invisible, cryptographically authenticated authorship waterma
 ### Signing an addon (`magician sign`)
 
 ```bash
-# Mark v2 (automatic when MAGICIAN_MARK_SECRET is set)
+# The public mark, with Mark v2 on top of it
 export MAGICIAN_MARK_SECRET="your-private-author-secret"
 magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] \
                           [--profile stealth|fortress] [--dry-run] [--force]
 
-# Legacy Mark v1 (or omit MAGICIAN_MARK_SECRET)
+# The older second mark in place of Mark v2
+# (with MAGICIAN_MARK_SECRET unset, the public mark goes on alone)
 magician sign <addon|dir> --legacy-v1
 ```
 
 - **Key resolution**: `--key NAME`, else `[mark] key` in `mod.toml`, else `[mod] author`, else the key recorded in an existing `magician.signed` manifest. Magician has no default key.
 - **Profiles**:
-  - `stealth` (default): ~44.5 dB PSNR, mean $\Delta E_{2000} \approx 0.41$ — visually indistinguishable on hero textures.
-  - `fortress`: ~42.4 dB PSNR, mean $\Delta E_{2000} \approx 0.51$ — higher energy budget for heavy recompression, posterization, or aggressive crops.
+  - `stealth` (default): the lighter of the two. On real skin textures, both marks together measure 41 to 45 dB PSNR, a mean ΔE2000 under 0.8.
+  - `fortress`: more strength, for heavy recompression, posterization or aggressive crops.
 - **Idempotency**: Re-running `magician sign` without `--force` detects already-signed textures (requiring matching `mod_id_26` for v2) and skips them without double-embedding.
 - **Manifest (`magician.signed`)**: Records the signing engine, key, mod ID, date, per-texture FNV-64 hash, status, `normal_chirality` (when a paired `TextureNormal` is present), and `# mesh` `SE(3)` Plücker binding records for any `.vmdl_c` models found in the addon.
 
@@ -38,9 +39,20 @@ magician verify <pak.vpk> [--key NAME] [--prefix P] [--sample N] [--summary] \
 magician verify <pak.vpk> --forensic [--json]
 ```
 
-- When `MAGICIAN_MARK_SECRET` is set, `verify` runs Mark v2 first and falls back cleanly to Mark v1 on non-v2 textures.
+- `verify` reads the public mark with the author's key, and Mark v2 as well when `MAGICIAN_MARK_SECRET` is set. The secret must be long and random: everything else about the mark is public.
 - `magician build` and `magician release` automatically run fast-tier Mark v2 + v1 verification over every packaged colour texture via `mark_report`.
 - **JSON contract (`magician.verify/1`)**: All existing v1 fields are preserved; Mark v2 adds additive fields (`engine`, `z_par`, `ln_e_value`, `salt_index`, `carrier_mode`, `mod_id_26`, `v2_pooled`, `mesh_bindings`) so existing consumers (`mcp/server.py`, contract tests) remain unaffected.
+
+---
+
+## Two marks
+
+| | Made from | Who can check it | Survives |
+|---|---|---|---|
+| Public (v1) | the author's key, usually their name | anyone who knows the name | compression, shrinking to a quarter |
+| Keyed (v2) | `MAGICIAN_MARK_SECRET` | only whoever holds the secret | compression, and with `--forensic` crops, turns and warps |
+
+A texture that can't carry one still gets the other. Signing again adds only what is missing.
 
 ---
 
@@ -74,6 +86,7 @@ Watermarking operates in **OkLab** on the luminance-dominated projection $C = 0.
 | `RaisedCosine16` | 16 | 8 | 1×1 | $\min(W,H) \ge 768$ and $\ge 393{,}216$ opaque px | 36 (at 768²) |
 | `RaisedCosine16Super2` | 16 | 8 | 2×2 | $\min(W,H) \ge 1024$ and $\ge 524{,}288$ opaque px | 16 (24×24 flat-top plateaus, NLM-resilient) |
 
+- **Contrast masking**: a pixel takes 0.65 to all of the carrier by the spread of lightness in the 9×9 around it, because a pattern shows on flat paint and hides in detail. Where that leaves a texture under the forensic gate (`z_par` 6.40), `sign` raises the floor until it clears it, up to full strength.
 - **Quantization**: Unbiased Bernoulli delta-only rounding (`bernoulli_round_u8`) eliminates 8-bit sRGB rounding bias without dithering untouched pixels.
 - **Detection whitening**: Residuals are high-pass filtered, Huber-clipped at $2.2\times$ median, weighted by Neyman-Pearson inverse-variance $w_i = 1 / (1 + v_i / s)$ anchored at $s = \max(2 \cdot q_{25}(v), 10^{-5})$, and post-clipped at $2.0\times$ median. This suppresses high-contrast fur/seam outliers without starving moderately textured cells on `512²` organic or masonry assets.
 
@@ -116,12 +129,9 @@ Watermarking operates in **OkLab** on the luminance-dominated projection $C = 0.
 
 Measured in `--release` on realistic organic PBR and masonry PBR textures, plus 30 adversarial unmarked/wrong-key $H_0$ textures:
 
-### Fidelity & Invariants
+No alpha byte is changed, and a fast-tier check takes 65 to 170 ms for a 512² or 1024² texture.
 
-| Profile | Typical PSNR | Mean $\Delta E_{2000}$ | Alpha Pixels Modified | Fast Verify Latency (512²–1024²) |
-|---|---:|---:|---:|---:|
-| `Stealth` | 44.5 dB | 0.41 | **0** | 65–170 ms |
-| `Fortress` | 42.4 dB | 0.51 | **0** | 65–170 ms |
+The figures below are for Mark v2 alone at full strength on flat paint (`flat_share` 1.0).
 
 ### Robustness & Breaking Thresholds
 

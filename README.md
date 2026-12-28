@@ -102,7 +102,7 @@ That was the day Valve exported Lash's animations again. Every mod comes back as
 
 `magician sign` puts your name in the mod's own textures, as a pattern too faint to see. It survives the game's compression and being shrunk to a quarter of the size, so if somebody posts your skin as their own, `magician verify` finds your name in their copy.
 
-Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find.
+Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find, even in a cropped or turned copy (`verify --forensic`).
 
 ## How it compares
 

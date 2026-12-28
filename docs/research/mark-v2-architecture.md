@@ -1,7 +1,7 @@
 # Mark v2 Architecture, Cryptographic Specification & Implementation Blueprint
 
 > **Target crate:** `crates/mark/src/v2/` (`magician-mark`, `#![forbid(unsafe_code)]`, **zero third-party dependencies** beyond `magician-resource`, `overflow-checks = true` in release)
-> **Status:** Implemented in pure safe Rust on local branch `rd/mark-v2-rc9` (`38/38` unit tests + `3/3` fuzz tests + full 13-crate `cargo clippy --workspace --all-targets -- -D warnings` clean).
+> **Status:** implemented in `crates/mark/src/v2/`. `magician sign` lays it over the public mark ([mark.md](../reference/mark.md)).
 > **Epistemic Tag Legend:** Every major claim is tagged as **`[PROVEN]`** (mathematically proven under stated assumptions), **`[EMPIRICAL]`** (measured on specific tested assets/attacks), or **`[APPROXIMATION]`** (theoretical model / bound).
 
 ---
@@ -115,7 +115,7 @@ Mark v2 RC15.1 eliminates all three major post-RC14 architectural bottlenecks in
 
 ## RC20–RC25 Final Convergence Addendum (`3cd1f4c`)
 
-All adversarial, numerical, and geometric defects surfaced across Red-Team Rounds 10–15 were fixed at the root in **Mark v2 RC25** (local branch `rd/mark-v2-rc9`, commit `3cd1f4c`), culminating in **two consecutive independent clean-check rounds** (**Round 16** and **Round 17**: **`0 CRITICAL`, `0 HIGH`, `0 MEDIUM`**).
+All adversarial, numerical, and geometric defects surfaced across Red-Team Rounds 10–15 were fixed at the root in **Mark v2 RC25**, culminating in **two consecutive independent clean-check rounds** (**Round 16** and **Round 17**: **`0 CRITICAL`, `0 HIGH`, `0 MEDIUM`**).
 
 ### Root-Cause Fixes (RC21–RC25)
 

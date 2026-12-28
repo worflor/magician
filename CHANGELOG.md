@@ -5,6 +5,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- **Your secret's mark survives a crop or a turn.** With `MAGICIAN_MARK_SECRET` set, the second mark is now Mark v2, laid
+  over the public one: `verify --forensic` finds it in a cropped or turned copy, where the public mark is lost. Anyone who
+  knows your name can still check the public mark, and the new one eases off flat paint, where a pattern would show.
+  `--legacy-v1` signs with the old second mark ([mark.md](docs/reference/mark.md)).
 - **`magician camera` keeps up with a dash.** A planned move was eased so much that a hero who burst forward ran past the lens. Now it is
   eased as far as it can be without being left behind: on six shots of a running, jumping and dashing hero the old answers had
   something wrong in every one, and the new ones in none. A face it saw 58% of the time in a dash it now sees all of it.

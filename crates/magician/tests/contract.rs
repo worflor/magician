@@ -1970,5 +1970,24 @@ fn mark_v2_sign_and_verify_cli_round_trip() {
     assert!(vout.contains("\"marked\":true"), "expected marked=true: {vout}");
     assert!(vout.contains("\"v2_pooled\""), "expected v2_pooled in JSON: {vout}");
 
+    // the public mark is under it: the author's name alone still finds it
+    let run = |args: &[&str], secret: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_magician"));
+        c.args(args).current_dir(&d).env_remove("MAGICIAN_MARK_SECRET");
+        if let Some(s) = secret {
+            c.env("MAGICIAN_MARK_SECRET", s);
+        }
+        c.env("MAGICIAN_REFERENCE", d.join("reference")).env("MAGICIAN_CONFIG", d.join("config.txt")).env("DEADLOCK_GAME", d.join("no-game"));
+        String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
+    };
+    let public = run(&["verify", &pak.to_string_lossy(), "--key", "Jane Example", "--json"], None);
+    assert!(public.contains("\"engine\":\"v1\"") && public.contains("\"marked\":true"), "no public mark: {public}");
+
+    // signing again changes nothing
+    let before = std::fs::read(mats.join("hero_color.png")).unwrap();
+    let again = run(&["sign", &addon.to_string_lossy()], Some("cli-test-secret-key"));
+    assert!(again.contains("0 signed now, 1 already"), "{again}");
+    assert_eq!(std::fs::read(mats.join("hero_color.png")).unwrap(), before);
+
     let _ = std::fs::remove_dir_all(&d);
 }

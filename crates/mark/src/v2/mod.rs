@@ -73,6 +73,8 @@ pub struct EmbedOptions {
     pub skip_if_already_marked: bool,
     /// Optional per-pixel protection mask (`true` = zero delta, e.g. 32 px translucency/metalness edge guard).
     pub guard_mask: Option<Vec<bool>>,
+    /// How much of the carrier flat paint takes, from 0 to 1; detail always takes all of it.
+    pub flat_share: f64,
 }
 
 impl EmbedOptions {
@@ -86,6 +88,7 @@ impl EmbedOptions {
             salt_override: None,
             skip_if_already_marked: true,
             guard_mask: None,
+            flat_share: carrier::CALM_FLOOR,
         }
     }
 }
@@ -209,7 +212,7 @@ pub fn embed(
 
     let cw = ebch.encode_payload(k_author, opts.mod_id, &opts.role, salt)?;
     let out_rgba =
-        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile, opts.guard_mask.as_deref())?;
+        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile, opts.guard_mask.as_deref(), opts.flat_share)?;
     Ok((Image::new(img.w, img.h, out_rgba), salt, mode))
 }
 

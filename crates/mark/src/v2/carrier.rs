@@ -120,7 +120,7 @@ impl CarrierMode {
 
     /// Select adaptive carrier mode from image dimensions and opaque-pixel count (`alpha >= 16`).
     pub fn select_adaptive(w: usize, h: usize, rgba: &[u8]) -> Self {
-        let opaque_px = rgba.chunks_exact(4).filter(|p| p[3] >= 16).count();
+        let opaque_px = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] >= 16).count();
         if w.min(h) < 128 || opaque_px < 24_576 {
             CarrierMode::RaisedCosine4
         } else if w.min(h) >= 1024 && opaque_px >= 524_288 {
@@ -745,6 +745,43 @@ fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8], guard_mask: Option<&[bool
     mask
 }
 
+/// The share of the carrier flat paint takes unless asked for all of it.
+pub const CALM_FLOOR: f64 = 0.65;
+/// The spread of lightness around a pixel (OkLab, 9 by 9) from which it takes all of it.
+const CALM_FULL: f64 = 0.03;
+
+/// How much of the carrier each pixel takes by how busy its surroundings are: flat paint shows a pattern that detail
+/// hides. One at most, so it only takes strength away.
+fn contrast_gain(ok: &OklabImage, floor: f64) -> Vec<f64> {
+    let (full, r) = (CALM_FULL, 4usize);
+    let (w, h) = (ok.w, ok.h);
+    let stride = w + 1;
+    let mut sum = vec![(0.0f64, 0.0f64); stride * (h + 1)];
+    for y in 0..h {
+        let (mut a, mut b) = (0.0f64, 0.0f64);
+        for x in 0..w {
+            let l = ok.l[y * w + x];
+            (a, b) = (a + l, b + l * l);
+            let up = sum[y * stride + x + 1];
+            sum[(y + 1) * stride + x + 1] = (up.0 + a, up.1 + b);
+        }
+    }
+    let at = |x: usize, y: usize| sum[y * stride + x];
+    let mut out = vec![0.0f64; w * h];
+    for y in 0..h {
+        let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
+            let n = ((x1 - x0) * (y1 - y0)) as f64;
+            let a = at(x1, y1).0 - at(x0, y1).0 - at(x1, y0).0 + at(x0, y0).0;
+            let b = at(x1, y1).1 - at(x0, y1).1 - at(x1, y0).1 + at(x0, y0).1;
+            let t = ((b / n - (a / n) * (a / n)).max(0.0).sqrt() / full).min(1.0);
+            out[y * w + x] = floor + (1.0 - floor) * t * t * (3.0 - 2.0 * t);
+        }
+    }
+    out
+}
+
 /// Build the full-frame **aperiodic** raised-cosine modulation field `w × h`
 /// (supports `supercell = 1` and coherent `2×2` `supercell = 2`).
 #[allow(clippy::too_many_arguments)]
@@ -855,6 +892,7 @@ pub fn embed_spatial_carrier_from_oklab(
     mode: CarrierMode,
     profile: MarkProfile,
     guard_mask: Option<&[bool]>,
+    flat_share: f64,
 ) -> Result<Vec<u8>, String> {
     let w = ok.w;
     let h = ok.h;
@@ -871,6 +909,8 @@ pub fn embed_spatial_carrier_from_oklab(
     }
 
     let mask = build_pixel_gain_mask(ok, rgba, guard_mask);
+    // applied after the strength is set, so detail keeps what it had and flat paint gets less
+    let calm = contrast_gain(ok, flat_share);
     let active_cnt = mask.iter().filter(|&&g| g > 0.0).count();
     if active_cnt == 0 {
         return Ok(rgba.to_vec());
@@ -937,7 +977,7 @@ pub fn embed_spatial_carrier_from_oklab(
         let alpha_est = base_ok_scale / field_rms;
 
         for i in 0..(w * h) {
-            cand_chan[i] = host_chan[i] + alpha_est * field[i] * mask[i];
+            cand_chan[i] = host_chan[i] + alpha_est * field[i] * mask[i] * calm[i];
         }
         let hp = separable_highpass(w, h, &cand_chan, rgba, p);
         let pooled = PooledCells::pool_from_highpass(w, h, &hp, rgba, mode, 0, 0, 0, 0);
@@ -1025,7 +1065,7 @@ pub fn embed_spatial_carrier_from_oklab(
             if g == 0.0 {
                 continue;
             }
-            let d = combined_delta[i] * g * comb_scale;
+            let d = combined_delta[i] * g * comb_scale * calm[i];
             let (lr, lg, lb) = oklab_to_linear_srgb(
                 (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
                 ok.a[i] + 0.05 * d,

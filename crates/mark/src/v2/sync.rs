@@ -240,7 +240,7 @@ pub(crate) fn prepare_sync_highpass(ok: &OklabImage, rgba: &[u8], mode: CarrierM
 
     let max_abs_hp = hp0
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .fold(0.0f64, f64::max);
     if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
@@ -249,7 +249,7 @@ pub(crate) fn prepare_sync_highpass(ok: &OklabImage, rgba: &[u8], mode: CarrierM
 
     let mut abs_hp: Vec<f64> = hp0
         .iter()
-        .zip(rgba.chunks_exact(4))
+        .zip(rgba.as_chunks::<4>().0)
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .collect();
     if !abs_hp.is_empty() {

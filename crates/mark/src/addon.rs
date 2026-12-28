@@ -496,74 +496,41 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         de_mips: 0.0,
         max_abs: 0,
         note: String::new(),
-        engine: if o.v2_author_key.is_some() { "v2" } else { "v1" },
+        engine: "v1",
         v2_salt: None,
         v2_mode: None,
         v2_ln_e: 0.0,
         normal_chirality: None,
     };
-    if let Some(k_author) = o.v2_author_key {
-        let guard_mask = build_edge_guard_mask(src.w, src.h, guard, packed);
-        let mut eopts = crate::v2::EmbedOptions::new(crate::v2::mod_id_26(&o.mod_name), "color", path);
-        eopts.profile = o.v2_profile;
-        eopts.skip_if_already_marked = !o.force;
-        eopts.guard_mask = guard_mask;
-        let (img, salt, mode) = match crate::v2::embed(src, &k_author, &eopts) {
-            Ok(v) => v,
-            Err(err) => {
-                e.note = err;
-                return (None, e);
+    // the public mark goes in first, so anyone can check a signed skin by its author's name; the keyed one sits on top
+    let public = sign_public(src, guard, packed, format, o, &mut e);
+    let signed = match o.v2_author_key {
+        None => public,
+        Some(k_author) => match sign_keyed(public.as_ref().unwrap_or(src), guard, packed, format, o, &k_author, path, &mut e) {
+            Ok(img) => {
+                e.note = match &public {
+                    Ok(_) => format!("public mark z {:.0} under it", z_of(&img, o.key)),
+                    Err(why) => format!("no public mark: {why}"),
+                };
+                Ok(img)
             }
-        };
-        e.v2_salt = Some(salt);
-        e.v2_mode = Some(mode);
-        let d = metrics::diff(src, &img);
-        e.psnr = d.psnr;
-        e.de_mean = d.de_mean;
-        e.de_max = d.de_max;
-        e.max_abs = d.max_abs;
-        let (mut a, mut b) = (src.clone(), img.clone());
-        for _ in 0..3 {
-            if a.w < 2 || a.h < 2 {
-                break;
+            Err(why) => {
+                if public.is_ok() {
+                    e.note = format!("public mark only: {why}");
+                }
+                public.map_err(|_| why)
             }
-            a = metrics::mip(&a);
-            b = metrics::mip(&b);
-            e.de_mips = e.de_mips.max(metrics::diff(&a, &b).de_mean);
-        }
-        let dopts = crate::v2::DetectOptions::new("color", false);
-        let rep_raw = crate::v2::detect(&img, &k_author, &dopts).ok();
-        let rep_bc1 = crate::v2::detect(&crate::bc::round_trip(&img, crate::bc::Format::Bc1), &k_author, &dopts).ok();
-        let rep_bc7 = crate::v2::detect(&crate::bc::round_trip(&img, crate::bc::Format::Bc7), &k_author, &dopts).ok();
-        e.z = rep_raw.as_ref().map_or(0.0, |r| r.attribution.z_par);
-        e.z_bc1 = rep_bc1.as_ref().map_or(0.0, |r| r.attribution.z_par);
-        e.z_bc7 = rep_bc7.as_ref().map_or(0.0, |r| r.attribution.z_par);
-        e.v2_ln_e = rep_raw.as_ref().map_or(0.0, |r| r.attribution.ln_e_value);
-        e.cells = rep_raw.as_ref().map_or(0, |r| r.attribution.n_valid_llr);
-        let projected_ok = match format.map(|f| f.to_ascii_uppercase()) {
-            Some(f) if f == "DXT1" || f == "DXT5" => rep_bc1.as_ref().is_some_and(|r| r.attribution.detected),
-            Some(f) if f.contains("8888") => rep_raw.as_ref().is_some_and(|r| r.attribution.detected),
-            _ => rep_bc7.as_ref().is_some_and(|r| r.attribution.detected),
-        };
-        if !projected_ok {
-            e.note = format!("v2 did not survive projected codec round-trip (z_par={:.1}, z_bc7={:.1})", e.z, e.z_bc7);
-            return (None, e);
-        }
-        e.status = Status::Signed;
-        return (Some(img), e);
-    }
-    let mut img = src.clone();
-    let p = scheme::EmbedParams { key: o.key, secret: o.secret, payload: Payload { mod_id: scheme::mod_id(&o.mod_name), day: o.day }, target_rms: o.target_rms };
-    let r = match scheme::embed_guarded(&mut img, guard, packed, &p) {
-        Ok(r) => r,
-        Err(err) => {
-            e.note = err;
+        },
+    };
+    let img = match signed {
+        Ok(img) => img,
+        Err(why) => {
+            e.note = why;
             return (None, e);
         }
     };
-    e.cells = r.marked;
-    if r.marked < MIN_CELLS {
-        e.note = format!("{} markable cells (opaque, clear of alpha edges), {} needed: too small to carry the mark", r.marked, MIN_CELLS);
+    if img.rgba == src.rgba {
+        e.status = Status::Already;
         return (None, e);
     }
     let d = metrics::diff(src, &img);
@@ -580,6 +547,27 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         b = metrics::mip(&b);
         e.de_mips = e.de_mips.max(metrics::diff(&a, &b).de_mean);
     }
+    e.status = Status::Signed;
+    (Some(img), e)
+}
+
+/// The mark anyone who knows the author's name can check. The image is given back as it is when it carries it already.
+fn sign_public(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, e: &mut Entry) -> Result<Image, String> {
+    if o.v2_author_key.is_some() && !o.force {
+        if let Some(f) = scheme::detect(&src.rgba, src.w, src.h, o.key, None).filter(|f| f.step == 0 && f.z >= ALREADY_Z) {
+            (e.cells, e.z) = (f.cells, f.z);
+            return Ok(src.clone());
+        }
+    }
+    // the second keyed mark of v1 is left out under v2, whose whole mark is keyed
+    let secret = if o.v2_author_key.is_some() { None } else { o.secret };
+    let mut img = src.clone();
+    let p = scheme::EmbedParams { key: o.key, secret, payload: Payload { mod_id: scheme::mod_id(&o.mod_name), day: o.day }, target_rms: o.target_rms };
+    let r = scheme::embed_guarded(&mut img, guard, packed, &p)?;
+    e.cells = r.marked;
+    if r.marked < MIN_CELLS {
+        return Err(format!("{} markable cells (opaque, clear of alpha edges), {} needed: too small to carry the mark", r.marked, MIN_CELLS));
+    }
     e.z = z_of(&img, o.key);
     e.z_bc1 = z_of(&crate::bc::round_trip(&img, crate::bc::Format::Bc1), o.key);
     e.z_bc7 = z_of(&crate::bc::round_trip(&img, crate::bc::Format::Bc7), o.key);
@@ -590,12 +578,50 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         None => (e.z_bc7, "BC7".to_string()),
     };
     if projected < MIN_Z {
-        e.note = format!("projected z {projected:.1} after {as_} is under {MIN_Z}: too small, busy or flat to carry a mark provable on its own");
-        e.cells = r.marked;
-        return (None, e);
+        return Err(format!("projected z {projected:.1} after {as_} is under {MIN_Z}: too small, busy or flat to carry a mark provable on its own"));
     }
-    e.status = Status::Signed;
-    (Some(img), e)
+    Ok(img)
+}
+
+/// The Mark v2 layer, keyed by the author's secret. The entry's scores become this layer's only when it holds.
+#[allow(clippy::too_many_arguments)]
+fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, k_author: &[u8; crate::v2::KEY_LEN], path: &str, e: &mut Entry) -> Result<Image, String> {
+    let mut eopts = crate::v2::EmbedOptions::new(crate::v2::mod_id_26(&o.mod_name), "color", path);
+    eopts.profile = o.v2_profile;
+    eopts.skip_if_already_marked = !o.force;
+    eopts.guard_mask = build_edge_guard_mask(src.w, src.h, guard, packed);
+    let dopts = crate::v2::DetectOptions::new("color", false);
+    let found = |img: &Image| crate::v2::detect(img, k_author, &dopts).ok().map(|r| r.attribution);
+    let format = format.map(|f| f.to_ascii_uppercase());
+    let z = |a: &Option<crate::v2::AttributionResult>| a.as_ref().map_or(0.0, |a| a.z_par);
+    let detected = |a: &Option<crate::v2::AttributionResult>| a.as_ref().is_some_and(|a| a.detected);
+    // the mark eases off flat paint; where that leaves it too weak to be recovered from a crop or a warp, it takes
+    // more of the flat paint, up to all of it
+    let (img, salt, mode, raw, bc1, bc7, held) = loop {
+        let (img, salt, mode) = crate::v2::embed(src, k_author, &eopts)?;
+        let raw = found(&img);
+        let bc1 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc1));
+        let bc7 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc7));
+        let projected = match format.as_deref() {
+            Some("DXT1" | "DXT5") => &bc1,
+            Some(f) if f.contains("8888") => &raw,
+            _ => &bc7,
+        };
+        let strong = detected(projected) && z(projected) >= crate::v2::ecc::Z_PAR_FORENSIC_GATE;
+        if strong || eopts.flat_share >= 1.0 {
+            let held = detected(projected);
+            break (img, salt, mode, raw, bc1, bc7, held);
+        }
+        eopts.flat_share = (eopts.flat_share + 0.2).min(1.0);
+    };
+    if !held {
+        return Err(format!("the keyed mark didn't survive the texture's compression (z {:.1}, after BC7 {:.1})", z(&raw), z(&bc7)));
+    }
+    (e.z, e.z_bc1, e.z_bc7) = (z(&raw), z(&bc1), z(&bc7));
+    e.v2_ln_e = raw.as_ref().map_or(0.0, |a| a.ln_e_value);
+    e.cells = raw.as_ref().map_or(0, |a| a.n_valid_llr);
+    (e.engine, e.v2_salt, e.v2_mode) = ("v2", Some(salt), Some(mode));
+    Ok(img)
 }
 
 /// The coverage the compiled texture will carry: the image's own alpha, and every translucency map the
@@ -670,7 +696,8 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
             }
         };
         if !o.force {
-            if let Some(k_author) = o.v2_author_key {
+            let public = scheme::detect(&img.rgba, img.w, img.h, o.key, None).filter(|f| f.step == 0 && f.z >= ALREADY_Z);
+            if let Some(k_author) = o.v2_author_key.filter(|_| public.is_some()) {
                 let want_mod_id = crate::v2::mod_id_26(&o.mod_name);
                 if let Ok(rep) = crate::v2::detect(&img, &k_author, &crate::v2::DetectOptions::new("color", false)) {
                     if rep.attribution.detected && rep.attribution.mod_id == Some(want_mod_id) {
@@ -691,21 +718,19 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
                         continue;
                     }
                 }
-            } else if let Some(f) = scheme::detect(&img.rgba, img.w, img.h, o.key, None) {
-                if f.step == 0 && f.z >= ALREADY_Z {
-                    let mut e = blank(String::new());
-                    e.status = Status::Already;
-                    e.hash = fnv64(&bytes);
-                    e.size = (img.w, img.h);
-                    e.cells = f.cells;
-                    e.z = f.z;
-                    if let Some(p) = f.payload {
-                        e.note = format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value));
-                    }
-                    progress(&e);
-                    out.push(e);
-                    continue;
+            } else if let Some(f) = public.filter(|_| o.v2_author_key.is_none()) {
+                let mut e = blank(String::new());
+                e.status = Status::Already;
+                e.hash = fnv64(&bytes);
+                e.size = (img.w, img.h);
+                e.cells = f.cells;
+                e.z = f.z;
+                if let Some(p) = f.payload {
+                    e.note = format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value));
                 }
+                progress(&e);
+                out.push(e);
+                continue;
             }
         }
         let guard = guard_alpha(root, &img, &s.guards)?;
@@ -727,6 +752,9 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
         }
         if !s.packed.is_empty() {
             e.note = format!("{}{}clear of the edges of {} (packed into alpha)", e.note, if e.note.is_empty() { "" } else { "; " }, s.packed.join(", "));
+        }
+        if e.status == Status::Already {
+            e.hash = fnv64(&bytes);
         }
         if let Some(si) = signed {
             match image::encode(&si, &container) {
@@ -953,8 +981,8 @@ pub fn verify_vtex(path: &str, data: &[u8], key: Key, secret: Option<Key>) -> Op
     verify_vtex_with_v2(path, data, key, secret, None, false)
 }
 
-/// Decode a compiled texture's top mip and detect: tries Mark v2 first when `v2_author_key` is provided
-/// (skipping compiled sprite-sheet flipbooks cleanly), with automatic fallback to Mark v1.
+/// Decode a compiled texture's top mip and detect both marks: the public one, and Mark v2 when `v2_author_key` is
+/// given. Sprite-sheet flipbooks are left out.
 pub fn verify_vtex_with_v2(
     path: &str,
     data: &[u8],
@@ -986,13 +1014,7 @@ pub fn verify_vtex_with_v2(
             if let Some(k_author) = v2_author_key {
                 let img = Image::new(w, h, px.clone());
                 let dopts = crate::v2::DetectOptions::new("color", forensic);
-                if let Ok(rep) = crate::v2::detect(&img, k_author, &dopts) {
-                    let hit = rep.attribution.detected;
-                    r.v2 = Some(rep.attribution);
-                    if hit {
-                        return Some(r);
-                    }
-                }
+                r.v2 = crate::v2::detect(&img, k_author, &dopts).ok().map(|rep| rep.attribution);
             }
             r.found = scheme::detect(&px, w, h, key, secret);
             if r.found.is_none() && r.v2.is_none() {

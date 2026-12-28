@@ -355,14 +355,15 @@ Every other command:
   magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force]
                                                 put the maker's mark into the addon's colour sources under the author's
                                                 key (--key, else the mod.toml's [mark] key, else its [mod] author, else
-                                                the key the addon was signed with before; no key, no mark); uses Mark v2
-                                                when MAGICIAN_MARK_SECRET is set (unless --legacy-v1); idempotent;
-                                                writes the magician.signed manifest beside them
+                                                the key the addon was signed with before; no key, no mark); with
+                                                MAGICIAN_MARK_SECRET set, a second mark keyed by it goes on top (Mark
+                                                v2; --legacy-v1 makes it the older kind); idempotent; writes the
+                                                magician.signed manifest beside them
   magician verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]... [--forensic] [--json]
                                                 detect the mark in every compiled texture: z, p, payload, pooled p (the
                                                 key as for sign, from the mod.toml beside the pak or of this folder;
-                                                tries Mark v2 when MAGICIAN_MARK_SECRET is set, with --forensic for
-                                                geometric/elastic recovery, and falls back to v1)
+                                                with MAGICIAN_MARK_SECRET set it reads the keyed mark too, and
+                                                --forensic looks for it in a cropped, turned or warped copy)
   magician drift <mod.vpk>... --from <build> [--to <build>] [--json]
                                                 what changed under a mod since the build it was proven on (bones and graph
                                                 parameters too, when both builds have a rig.tsv); exit 1 broken, 4 re-prove

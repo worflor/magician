@@ -265,7 +265,7 @@ fn v2_end_to_end_bc7_bc3_arbitrary_crop_uv_wrap_and_d4() {
 
     // 2. Perceptual quality check
     let diff = metrics::diff(&img, &marked);
-    assert!(diff.psnr >= 40.5 && diff.psnr <= 44.5, "psnr={}", diff.psnr);
+    assert!(diff.psnr >= 40.5 && diff.psnr <= 50.0, "psnr={}", diff.psnr);
     let (de_mean, de_p99, _) = delta_e_ok_stats(&img.rgba, &marked.rgba);
     assert!(de_mean < 1.0 && de_p99 < 2.5, "de_mean={de_mean}, de_p99={de_p99}");
 
@@ -1154,4 +1154,40 @@ fn redteam_512_organic_and_masonry_clean_and_bc7_recovery() {
             rep_bc7.attribution.z_par, rep_bc7.attribution.pilot_z, rep_bc7.attribution.ln_e_value
         );
     }
+}
+
+#[test]
+fn v2_takes_less_from_flat_paint_than_from_detail() {
+    let k_author = derive_author_key("magician-v2-contrast-test-key-0123456789");
+    // the left half is flat paint with a little grain, the right half is busy
+    let mut img = make_textured_image(512, 512, false, false);
+    for y in 0..512usize {
+        for x in 0..256usize {
+            let i = (y * 512 + x) * 4;
+            let grain = ((x * 7 + y * 13) % 3) as u8;
+            img.rgba[i..i + 3].copy_from_slice(&[180 + grain, 130 + grain, 90 + grain]);
+        }
+        for x in 256..512usize {
+            let i = (y * 512 + x) * 4;
+            let v = if (x / 3 + y / 3) % 2 == 0 { 190 } else { 70 };
+            img.rgba[i..i + 3].copy_from_slice(&[v, v - 20, v - 40]);
+        }
+    }
+    let opts = EmbedOptions::new(77, "color", "halves_color.png");
+    let (marked, _, _) = embed(&img, &k_author, &opts).unwrap();
+    let change = |from: usize, to: usize| {
+        let mut sum = 0.0f64;
+        for y in 0..512usize {
+            for x in from..to {
+                let i = (y * 512 + x) * 4;
+                sum += (0..3).map(|c| (f64::from(marked.rgba[i + c]) - f64::from(img.rgba[i + c])).powi(2)).sum::<f64>();
+            }
+        }
+        (sum / (3.0 * 512.0 * (to - from) as f64)).sqrt()
+    };
+    // away from the seam between the halves
+    let (flat, busy) = (change(16, 240), change(272, 496));
+    assert!(flat < 0.85 * busy, "flat {flat:.2}, busy {busy:.2}");
+    let rep = detect(&marked, &k_author, &DetectOptions::default()).unwrap();
+    assert!(rep.attribution.detected, "{:?}", rep.attribution);
 }

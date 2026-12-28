@@ -597,12 +597,15 @@ pub fn cmd_verify(args: &[String]) -> R {
                         if let Some(mid) = a.mod_id {
                             o = o.str("mod_id_26", &format!("{mid:07x}"));
                         }
+                        if let Some(f) = &r.found {
+                            o = o.num("public_z", f.z).bool("public_marked", f.log10_p <= addon::SIGNED_LOG10_P);
+                        }
                         rows.push(o.build());
                     }
                     let pay = a.mod_id.map(|id| format!("{} [v2]", mod_name_of_v2(id, &extra))).unwrap_or_else(|| "[v2]".into());
                     let p_str = if log10_p <= -3.0 { format!("1e{}", log10_p.ceil() as i64) } else { format!("{:.3}", 10f64.powf(log10_p)) };
                     say!(
-                        "{:>7.1} {:>9} {:<9} {:>5} {:>7} {:<15}  {} (v2 {}, lnE {:.1})",
+                        "{:>7.1} {:>9} {:<9} {:>5} {:>7} {:<15}  {} (v2 {}, lnE {:.1}{})",
                         a.z_par,
                         format!("{}x{}", r.w, r.h),
                         r.format,
@@ -611,7 +614,8 @@ pub fn cmd_verify(args: &[String]) -> R {
                         pay,
                         r.path,
                         carrier_mode_name(a.carrier_mode),
-                        a.ln_e_value
+                        a.ln_e_value,
+                        r.found.as_ref().map_or(String::new(), |f| format!(", public mark z {:.1}", f.z))
                     );
                     if let (Some(o), Some(e)) = (&other, other.as_ref().and_then(|o| o.find(&r.path)).or_else(|| other_by_stem.get(&strip_hash(&r.path)).copied())) {
                         if let (Ok(ab), Ok(bb)) = (v.read(v.find(&r.path).unwrap()), o.read(e)) {
@@ -665,8 +669,13 @@ pub fn cmd_verify(args: &[String]) -> R {
             }
         }
     }
+    // a keyed hit is held to its own code, not to the public mark's threshold
+    let by = match res.v2_detected {
+        0 => "p < 1e-9 each".to_string(),
+        n => format!("{n} by the keyed mark, any other at p < 1e-9"),
+    };
     say!(
-        "{} texture(s) decoded in {:.1}s, {} carry the mark (p < 1e-9 each); {} not decodable or not colour",
+        "{} texture(s) decoded in {:.1}s, {} carry the mark ({by}); {} not decodable or not colour",
         decoded,
         started.elapsed().as_secs_f64(),
         signed,
@@ -686,13 +695,15 @@ pub fn cmd_verify(args: &[String]) -> R {
     }
     let (zp, lp) = res.pool.presence(key);
     say!("combined over {} texture(s) on their marked grid: z {zp:.1}, {}", res.pool.textures, p_text(lp));
-    if let Some(s) = secret {
+    // v1's second keyed mark is only there where Mark v2 isn't
+    if let Some(s) = secret.filter(|_| res.v2_detected == 0) {
         let (zs2, lp2) = res.pool.presence(s);
         say!("combined, secondary key: z {zs2:.1}, {}", p_text(lp2));
     }
     let v2_pooled_le = res.v2_pooled_log_e();
     if v2_key.is_some() && res.v2_checked > 0 {
-        let v2_lp = -(v2_pooled_le / std::f64::consts::LN_10);
+        // an e-value under 1 is no evidence at all, not a probability over 1
+        let v2_lp = (-v2_pooled_le / std::f64::consts::LN_10).min(0.0);
         say!(
             "combined Mark v2 over {} texture(s) ({} authenticated, {} salt bucket(s)): ln(E) {v2_pooled_le:.2}, {}",
             res.v2_checked,
