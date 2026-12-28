@@ -1103,6 +1103,7 @@ fn rc26_luma_ou_elastic_liquify_and_safety() {
             forensic: true,
             carrier_override: None,
             normal_map: None,
+            normal_encoding: crate::v2::NormalEncoding::TangentRgb,
             reference_dqft_signature: None,
         },
     )

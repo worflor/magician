@@ -57,6 +57,8 @@ pub struct Source {
     pub guards: Vec<String>,
     /// Non-coverage maps packed into its alpha (metalness).
     pub packed: Vec<String>,
+    /// Paired normal maps (`TextureNormal[N]`) from the same material, for DQFT & SU(2) chirality binding.
+    pub normals: Vec<String>,
     /// The `.vtex` output format it compiles to (`DXT1`, `DXT5`, `BC7`, `BGRA8888`...); materials compile
     /// colour to BC7.
     pub format: Option<String>,
@@ -117,11 +119,13 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
     let mut albedo: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut guards: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut packs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut normals_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut other_use: BTreeMap<String, String> = BTreeMap::new();
     let mut vtex_in: BTreeMap<String, String> = BTreeMap::new();
     let mut vtex_fmt: BTreeMap<String, String> = BTreeMap::new();
     let mut frames: BTreeMap<String, String> = BTreeMap::new();
     let mut cookies: BTreeSet<String> = BTreeSet::new();
+    let mut vfx_unsafe: BTreeMap<String, String> = BTreeMap::new();
     for f in &files {
         let lower = f.to_ascii_lowercase();
         if lower.ends_with(".vmat") {
@@ -129,34 +133,89 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
             let mut colour: BTreeMap<String, String> = BTreeMap::new();
             let mut trans: BTreeMap<String, String> = BTreeMap::new();
             let mut metal: BTreeMap<String, String> = BTreeMap::new();
-            for line in text.lines() {
-                if line.trim_start().starts_with("//") {
-                    continue;
-                }
-                let q = quoted(line);
-                if q.len() != 2 || !is_image(q[1]) {
-                    continue;
-                }
-                let (k, v) = (q[0].to_ascii_lowercase(), q[1].to_ascii_lowercase());
-                if let Some(sfx) = k.strip_prefix("texturecolor").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
-                    colour.insert(sfx.to_string(), v);
-                } else if let Some(sfx) = k.strip_prefix("texturetranslucency").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
-                    trans.insert(sfx.to_string(), v.clone());
-                    other_use.entry(v).or_insert_with(|| q[0].to_string());
-                } else if k.starts_with("texture") {
-                    if let Some(sfx) = k.strip_prefix("texturemetalness").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
-                        metal.insert(sfx.to_string(), v.clone());
+            let mut norm: BTreeMap<String, String> = BTreeMap::new();
+            let mut additive_shader = false;
+
+            if let Ok(mat) = resource::material::from_source(&text) {
+                let shader_low = mat.shader.to_ascii_lowercase();
+                let is_additive = mat.ints.iter().any(|(k, v)| {
+                    *v != 0 && (k.eq_ignore_ascii_case("F_ADDITIVE_BLEND") || k.eq_ignore_ascii_case("F_ADDITIVE"))
+                }) || shader_low.contains("additive");
+                additive_shader = is_additive;
+
+                for (raw_k, raw_v) in &mat.textures {
+                    if !is_image(raw_v) {
+                        continue;
                     }
-                    other_use.entry(v).or_insert_with(|| q[0].to_string());
+                    let k = raw_k.to_ascii_lowercase();
+                    let v = raw_v.to_ascii_lowercase();
+                    if let Some(sfx) = k.strip_prefix("texturecolor").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        if is_additive {
+                            vfx_unsafe.entry(v.clone()).or_insert_with(|| "additive-blend VFX material (dark lift risk)".into());
+                        } else if v.contains("ramp") || v.contains("_lut") || v.contains("/lut") || v.contains("gradient") || v.contains("color_curve") {
+                            vfx_unsafe.entry(v.clone()).or_insert_with(|| "VFX colour ramp / LUT texture (not safe to modulate)".into());
+                        }
+                        colour.insert(sfx.to_string(), v);
+                    } else if let Some(sfx) = k.strip_prefix("texturetranslucency").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        // Respect F_TRANSLUCENT / F_ALPHA_TEST slot routing on pbr.vfx when known
+                        let packs_into_color_a = resource::material::expected_slot(&mat, raw_k)
+                            .is_none_or(|(slot, ch, _)| slot == "g_tColor" && ch == "a");
+                        if packs_into_color_a {
+                            trans.insert(sfx.to_string(), v.clone());
+                        }
+                        other_use.entry(v).or_insert_with(|| raw_k.clone());
+                    } else if let Some(sfx) = k.strip_prefix("texturenormal").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        norm.insert(sfx.to_string(), v.clone());
+                        other_use.entry(v).or_insert_with(|| raw_k.clone());
+                    } else if k.starts_with("texture") {
+                        if let Some(sfx) = k.strip_prefix("texturemetalness").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                            let packs_into_color_a = resource::material::expected_slot(&mat, raw_k)
+                                .is_none_or(|(slot, ch, _)| slot == "g_tColor" && ch == "a");
+                            if packs_into_color_a {
+                                metal.insert(sfx.to_string(), v.clone());
+                            }
+                        }
+                        other_use.entry(v).or_insert_with(|| raw_k.clone());
+                    }
+                }
+            } else {
+                // Fallback for partial/shaderless KV1 fragments
+                for line in text.lines() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let q = quoted(line);
+                    if q.len() != 2 || !is_image(q[1]) {
+                        continue;
+                    }
+                    let (k, v) = (q[0].to_ascii_lowercase(), q[1].replace('\\', "/").to_ascii_lowercase());
+                    if let Some(sfx) = k.strip_prefix("texturecolor").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        colour.insert(sfx.to_string(), v);
+                    } else if let Some(sfx) = k.strip_prefix("texturetranslucency").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        trans.insert(sfx.to_string(), v.clone());
+                        other_use.entry(v).or_insert_with(|| q[0].to_string());
+                    } else if let Some(sfx) = k.strip_prefix("texturenormal").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        norm.insert(sfx.to_string(), v.clone());
+                        other_use.entry(v).or_insert_with(|| q[0].to_string());
+                    } else if k.starts_with("texture") {
+                        if let Some(sfx) = k.strip_prefix("texturemetalness").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                            metal.insert(sfx.to_string(), v.clone());
+                        }
+                        other_use.entry(v).or_insert_with(|| q[0].to_string());
+                    }
                 }
             }
+            let _ = additive_shader;
             for (sfx, img) in colour {
                 albedo.entry(img.clone()).or_default().push(f.clone());
                 if let Some(t) = trans.get(&sfx) {
                     guards.entry(img.clone()).or_default().insert(t.clone());
                 }
                 if let Some(m) = metal.get(&sfx) {
-                    packs.entry(img).or_default().insert(m.clone());
+                    packs.entry(img.clone()).or_default().insert(m.clone());
+                }
+                if let Some(n) = norm.get(&sfx) {
+                    normals_map.entry(img).or_default().insert(n.clone());
                 }
             }
         } else if lower.ends_with(".vtex") {
@@ -170,13 +229,18 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                     fmt = q[2].to_string();
                 }
                 if q.len() >= 3 && q[0] == "m_fileName" {
-                    inputs.push(q[2].to_ascii_lowercase());
+                    inputs.push(q[2].replace('\\', "/").to_ascii_lowercase());
                 }
                 if q.len() >= 3 && q[0] == "m_colorSpace" && q[2] == "srgb" {
                     srgb = true;
                 }
             }
             let cookie = lower.contains("gobo") || lower.contains("cookie");
+            let is_lut_or_ramp = lower.contains("ramp")
+                || lower.contains("_lut")
+                || lower.contains("/lut")
+                || lower.contains("gradient")
+                || lower.contains("color_curve");
             for inp in inputs {
                 if inp.ends_with(".mks") {
                     // frames named in the sheet, relative to its folder
@@ -191,6 +255,10 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                 } else if is_image(&inp) {
                     if cookie {
                         cookies.insert(inp.clone());
+                    } else if is_lut_or_ramp {
+                        vfx_unsafe.entry(inp.clone()).or_insert_with(|| "VFX colour ramp / LUT texture (not safe to modulate)".into());
+                        vtex_fmt.insert(inp.clone(), fmt.clone());
+                        vtex_in.insert(inp, f.clone());
                     } else if srgb {
                         vtex_fmt.insert(inp.clone(), fmt.clone());
                         vtex_in.insert(inp, f.clone());
@@ -204,10 +272,13 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
     let mut out = Vec::new();
     let mut add = |lower: &str, role: Role, skip: Option<String>, g: Vec<String>| {
         let Some(path) = on_disk.get(lower) else { return };
-        let skip = skip.or_else(|| other_use.get(lower).map(|u| format!("also used as {u} (not colour only)")));
+        let skip = skip
+            .or_else(|| vfx_unsafe.get(lower).cloned())
+            .or_else(|| other_use.get(lower).map(|u| format!("also used as {u} (not colour only)")));
         let packed = packs.get(lower).map(|s| s.iter().filter_map(|x| on_disk.get(x).cloned()).collect()).unwrap_or_default();
+        let normals = normals_map.get(lower).map(|s| s.iter().filter_map(|x| on_disk.get(x).cloned()).collect()).unwrap_or_default();
         let format = vtex_fmt.get(lower).cloned().filter(|f| !f.is_empty());
-        out.push(Source { path: path.clone(), role, guards: g.iter().filter_map(|x| on_disk.get(x).cloned()).collect(), packed, format, skip });
+        out.push(Source { path: path.clone(), role, guards: g.iter().filter_map(|x| on_disk.get(x).cloned()).collect(), packed, normals, format, skip });
     };
     for (img, vmats) in &albedo {
         let g: Vec<String> = guards.get(img).map(|s| s.iter().cloned().collect()).unwrap_or_default();
@@ -280,6 +351,11 @@ pub struct Entry {
     pub de_mips: f64,
     pub max_abs: u8,
     pub note: String,
+    pub engine: &'static str,
+    pub v2_salt: Option<u8>,
+    pub v2_mode: Option<crate::v2::CarrierMode>,
+    pub v2_ln_e: f64,
+    pub normal_chirality: Option<i8>,
 }
 
 pub struct SignOptions {
@@ -290,6 +366,9 @@ pub struct SignOptions {
     pub dry_run: bool,
     pub force: bool,
     pub target_rms: f64,
+    /// When `Some`, signs with Mark v2 using this 32-byte author key derived from `MAGICIAN_MARK_SECRET`.
+    pub v2_author_key: Option<[u8; crate::v2::KEY_LEN]>,
+    pub v2_profile: crate::v2::MarkProfile,
 }
 
 /// Presence z on the grid the image was marked on.
@@ -307,6 +386,86 @@ pub fn z_of(img: &Image, key: Key) -> f64 {
 
 /// Sign one image in memory: returns the signed image and its entry (status Signed or Skipped).
 /// `format`: what the source compiles to (None: a material's colour, BC7).
+/// Build a per-pixel 32-px mip-bleed protection mask for Mark v2 from external translucency (`guard`)
+/// and packed metalness (`packed`) maps so BC7 mips 0-3 never bleed across alpha/metalness edges.
+fn build_edge_guard_mask(w: usize, h: usize, guard: Option<&[u8]>, packed: Option<&[u8]>) -> Option<Vec<bool>> {
+    if guard.is_none() && packed.is_none() {
+        return None;
+    }
+    let n = w * h;
+    let mut bad = vec![false; n];
+    let mut any_bad = false;
+    if let Some(g) = guard {
+        if g.len() == n {
+            for i in 0..n {
+                if g[i] < 255 {
+                    bad[i] = true;
+                    any_bad = true;
+                }
+            }
+        }
+    }
+    if let Some(pk) = packed {
+        if pk.len() == n {
+            for y in 0..h {
+                for x in 0..w {
+                    let i = y * w + x;
+                    let v = pk[i];
+                    let right = if x + 1 < w { pk[i + 1] } else { v };
+                    let down = if y + 1 < h { pk[i + w] } else { v };
+                    if v.abs_diff(right) >= 8 || v.abs_diff(down) >= 8 {
+                        bad[i] = true;
+                        any_bad = true;
+                    }
+                }
+            }
+        }
+    }
+    if !any_bad {
+        return None;
+    }
+    // Separable O(W*H) dilation by 32 px (matches v1 scheme::GUARD = 32)
+    let r = scheme::GUARD;
+    let mut row_d = vec![false; n];
+    for y in 0..h {
+        let base = y * w;
+        let mut cnt = 0usize;
+        for x in 0..(r + 1).min(w) {
+            if bad[base + x] {
+                cnt += 1;
+            }
+        }
+        for x in 0..w {
+            row_d[base + x] = cnt > 0;
+            if x + r + 1 < w && bad[base + x + r + 1] {
+                cnt += 1;
+            }
+            if x >= r && bad[base + x - r] {
+                cnt -= 1;
+            }
+        }
+    }
+    let mut out = vec![false; n];
+    for x in 0..w {
+        let mut cnt = 0usize;
+        for y in 0..(r + 1).min(h) {
+            if row_d[y * w + x] {
+                cnt += 1;
+            }
+        }
+        for y in 0..h {
+            out[y * w + x] = cnt > 0;
+            if y + r + 1 < h && row_d[(y + r + 1) * w + x] {
+                cnt += 1;
+            }
+            if y >= r && row_d[(y - r) * w + x] {
+                cnt -= 1;
+            }
+        }
+    }
+    Some(out)
+}
+
 pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, path: &str, role: &str) -> (Option<Image>, Entry) {
     let mut e = Entry {
         path: path.into(),
@@ -324,7 +483,62 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         de_mips: 0.0,
         max_abs: 0,
         note: String::new(),
+        engine: if o.v2_author_key.is_some() { "v2" } else { "v1" },
+        v2_salt: None,
+        v2_mode: None,
+        v2_ln_e: 0.0,
+        normal_chirality: None,
     };
+    if let Some(k_author) = o.v2_author_key {
+        let guard_mask = build_edge_guard_mask(src.w, src.h, guard, packed);
+        let mut eopts = crate::v2::EmbedOptions::new(crate::v2::mod_id_26(&o.mod_name), "color", path);
+        eopts.profile = o.v2_profile;
+        eopts.skip_if_already_marked = !o.force;
+        eopts.guard_mask = guard_mask;
+        let (img, salt, mode) = match crate::v2::embed(src, &k_author, &eopts) {
+            Ok(v) => v,
+            Err(err) => {
+                e.note = err;
+                return (None, e);
+            }
+        };
+        e.v2_salt = Some(salt);
+        e.v2_mode = Some(mode);
+        let d = metrics::diff(src, &img);
+        e.psnr = d.psnr;
+        e.de_mean = d.de_mean;
+        e.de_max = d.de_max;
+        e.max_abs = d.max_abs;
+        let (mut a, mut b) = (src.clone(), img.clone());
+        for _ in 0..3 {
+            if a.w < 2 || a.h < 2 {
+                break;
+            }
+            a = metrics::mip(&a);
+            b = metrics::mip(&b);
+            e.de_mips = e.de_mips.max(metrics::diff(&a, &b).de_mean);
+        }
+        let dopts = crate::v2::DetectOptions::new("color", false);
+        let rep_raw = crate::v2::detect(&img, &k_author, &dopts).ok();
+        let rep_bc1 = crate::v2::detect(&crate::bc::round_trip(&img, crate::bc::Format::Bc1), &k_author, &dopts).ok();
+        let rep_bc7 = crate::v2::detect(&crate::bc::round_trip(&img, crate::bc::Format::Bc7), &k_author, &dopts).ok();
+        e.z = rep_raw.as_ref().map_or(0.0, |r| r.attribution.z_par);
+        e.z_bc1 = rep_bc1.as_ref().map_or(0.0, |r| r.attribution.z_par);
+        e.z_bc7 = rep_bc7.as_ref().map_or(0.0, |r| r.attribution.z_par);
+        e.v2_ln_e = rep_raw.as_ref().map_or(0.0, |r| r.attribution.ln_e_value);
+        e.cells = rep_raw.as_ref().map_or(0, |r| r.attribution.n_valid_llr);
+        let projected_ok = match format.map(|f| f.to_ascii_uppercase()) {
+            Some(f) if f == "DXT1" || f == "DXT5" => rep_bc1.as_ref().is_some_and(|r| r.attribution.detected),
+            Some(f) if f.contains("8888") => rep_raw.as_ref().is_some_and(|r| r.attribution.detected),
+            _ => rep_bc7.as_ref().is_some_and(|r| r.attribution.detected),
+        };
+        if !projected_ok {
+            e.note = format!("v2 did not survive projected codec round-trip (z_par={:.1}, z_bc7={:.1})", e.z, e.z_bc7);
+            return (None, e);
+        }
+        e.status = Status::Signed;
+        return (Some(img), e);
+    }
     let mut img = src.clone();
     let p = scheme::EmbedParams { key: o.key, secret: o.secret, payload: Payload { mod_id: scheme::mod_id(&o.mod_name), day: o.day }, target_rms: o.target_rms };
     let r = match scheme::embed_guarded(&mut img, guard, packed, &p) {
@@ -419,6 +633,11 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
             de_mips: 0.0,
             max_abs: 0,
             note,
+            engine: if o.v2_author_key.is_some() { "v2" } else { "v1" },
+            v2_salt: None,
+            v2_mode: None,
+            v2_ln_e: 0.0,
+            normal_chirality: None,
         };
         if let Some(why) = &s.skip {
             let e = blank(why.clone());
@@ -438,7 +657,27 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
             }
         };
         if !o.force {
-            if let Some(f) = scheme::detect(&img.rgba, img.w, img.h, o.key, None) {
+            if let Some(k_author) = o.v2_author_key {
+                if let Ok(rep) = crate::v2::detect(&img, &k_author, &crate::v2::DetectOptions::new("color", false)) {
+                    if rep.attribution.detected {
+                        let mut e = blank(String::new());
+                        e.status = Status::Already;
+                        e.hash = fnv64(&bytes);
+                        e.size = (img.w, img.h);
+                        e.cells = rep.attribution.n_valid_llr;
+                        e.z = rep.attribution.z_par;
+                        e.v2_salt = rep.attribution.salt_index;
+                        e.v2_mode = Some(rep.attribution.carrier_mode);
+                        e.v2_ln_e = rep.attribution.ln_e_value;
+                        if let Some(mid) = rep.attribution.mod_id {
+                            e.note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}", mid, rep.attribution.salt_index.unwrap_or(0), rep.attribution.ln_e_value);
+                        }
+                        progress(&e);
+                        out.push(e);
+                        continue;
+                    }
+                }
+            } else if let Some(f) = scheme::detect(&img.rgba, img.w, img.h, o.key, None) {
                 if f.step == 0 && f.z >= ALREADY_Z {
                     let mut e = blank(String::new());
                     e.status = Status::Already;
@@ -458,6 +697,15 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
         let guard = guard_alpha(root, &img, &s.guards)?;
         let packed = packed_map(root, &img, &s.packed)?;
         let (signed, mut e) = sign_image(&img, guard.as_deref(), packed.as_deref(), s.format.as_deref(), o, &s.path, &role);
+        if o.v2_author_key.is_some() {
+            if let Some(np) = s.normals.first() {
+                if let Ok((nimg, _)) = image::load(&root.join(np)) {
+                    if let Ok((_, sign)) = crate::v2::normal_holonomy_chirality(nimg.w, nimg.h, &nimg.rgba) {
+                        e.normal_chirality = Some(sign);
+                    }
+                }
+            }
+        }
         if !s.guards.is_empty() {
             e.note = format!("{}{}alpha guard from {}", e.note, if e.note.is_empty() { "" } else { "; " }, s.guards.join(", "));
         }
@@ -502,8 +750,17 @@ pub fn write_manifest(root: &Path, entries: &[Entry], o: &SignOptions, key_name:
     let mut t = String::new();
     t.push_str("# magician sign: the colour sources this addon's maker's mark lives in. Written by `magician sign`; read by\n");
     t.push_str("# `magician build` and `release` to check the sources are still signed. Do not hand-edit.\n");
+    let v2_tag = if o.v2_author_key.is_some() {
+        let prof = match o.v2_profile {
+            crate::v2::MarkProfile::Stealth => "stealth",
+            crate::v2::MarkProfile::Fortress => "fortress",
+        };
+        format!(" | engine v2 ({prof}) | mod26 {:07x}", crate::v2::mod_id_26(&o.mod_name))
+    } else {
+        String::new()
+    };
     t.push_str(&format!(
-        "# key {key_name} (public identity) | mod {} ({:04x}) | date {} | secondary key {}\n",
+        "# key {key_name} (public identity) | mod {} ({:04x}) | date {} | secondary key {}{v2_tag}\n",
         o.mod_name,
         scheme::mod_id(&o.mod_name),
         scheme::date_text(o.day),
@@ -618,12 +875,14 @@ pub struct TexResult {
     pub h: usize,
     pub format: &'static str,
     pub found: Option<Found>,
+    pub v2: Option<crate::v2::AttributionResult>,
     pub note: Option<String>,
 }
 
 impl TexResult {
     pub fn signed(&self) -> bool {
-        self.found.as_ref().is_some_and(|f| f.log10_p <= SIGNED_LOG10_P)
+        self.v2.as_ref().is_some_and(|a| a.detected)
+            || self.found.as_ref().is_some_and(|f| f.log10_p <= SIGNED_LOG10_P)
     }
 }
 
@@ -634,13 +893,23 @@ pub fn colour_format(f: u8) -> bool {
 
 /// The compiler's edit-info (the RED2 block, LZ4 KV3) names this conversion when it stored a DXT5 texture as YCoCg (Panorama's
 /// image-list route does it for small images such as the HUD's vertical portrait).
-const YCOCG_TAG: &[u8] = b"YCoCg Conversion";
-
 /// Mip 0 as RGBA8, undoing YCoCg storage (Y in alpha, Co and Cg in red and green, the scale in blue: van
 /// Waveren and Castaño's YCoCg-DXT5, as Source 2 Viewer decodes it).
+/// Inspects only parsed `RED2`/`REDI` KV3 metadata (never raw pixel payloads).
 pub fn is_ycocg(data: &[u8]) -> bool {
-    data.windows(YCOCG_TAG.len()).any(|x| x == YCOCG_TAG)
-        || [b"RED2", b"REDI"].iter().any(|t| matches!(resource::kv3_block(data, t), Some(Ok(kv)) if kv.to_text().contains("YCoCg Conversion")))
+    const NEEDLE: &[u8] = b"YCoCg Conversion";
+    if [b"RED2", b"REDI"]
+        .iter()
+        .any(|t| matches!(resource::kv3_block(data, t), Some(Ok(kv)) if kv.to_text().contains("YCoCg Conversion")))
+    {
+        return true;
+    }
+    let Ok(res) = resource::parse(data) else { return false };
+    [b"RED2", b"REDI"].iter().any(|t| {
+        res.block(t).is_some_and(|b| {
+            resource::block_bytes(data, b).windows(NEEDLE.len()).any(|w| w == NEEDLE)
+        })
+    })
 }
 
 pub fn decode_colour(data: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
@@ -663,18 +932,54 @@ pub fn decode_mip(data: &[u8], mip: u32) -> Option<(usize, usize, Vec<u8>)> {
     Some((w, h, px))
 }
 
-/// Decode a compiled texture's top mip and detect.
+/// Decode a compiled texture's top mip and detect (Mark v1).
 pub fn verify_vtex(path: &str, data: &[u8], key: Key, secret: Option<Key>) -> Option<TexResult> {
+    verify_vtex_with_v2(path, data, key, secret, None, false)
+}
+
+/// Decode a compiled texture's top mip and detect: tries Mark v2 first when `v2_author_key` is provided
+/// (skipping compiled sprite-sheet flipbooks cleanly), with automatic fallback to Mark v1.
+pub fn verify_vtex_with_v2(
+    path: &str,
+    data: &[u8],
+    key: Key,
+    secret: Option<Key>,
+    v2_author_key: Option<&[u8; crate::v2::KEY_LEN]>,
+    forensic: bool,
+) -> Option<TexResult> {
     let t = resource::texture::info(data)?;
-    let mut r = TexResult { path: path.into(), w: t.width as usize, h: t.height as usize, format: t.format_name(), found: None, note: None };
+    let mut r = TexResult {
+        path: path.into(),
+        w: t.width as usize,
+        h: t.height as usize,
+        format: t.format_name(),
+        found: None,
+        v2: None,
+        note: None,
+    };
     if !colour_format(t.format) {
         r.note = Some("not a colour format".into());
         return Some(r);
     }
+    if resource::sheet::sheet(data).ok().flatten().is_some() {
+        r.note = Some("sprite sheet (packed animation frames)".into());
+        return Some(r);
+    }
     match decode_colour(data) {
         Some((w, h, px)) => {
+            if let Some(k_author) = v2_author_key {
+                let img = Image::new(w, h, px.clone());
+                let dopts = crate::v2::DetectOptions::new("color", forensic);
+                if let Ok(rep) = crate::v2::detect(&img, k_author, &dopts) {
+                    let hit = rep.attribution.detected;
+                    r.v2 = Some(rep.attribution);
+                    if hit {
+                        return Some(r);
+                    }
+                }
+            }
             r.found = scheme::detect(&px, w, h, key, secret);
-            if r.found.is_none() {
+            if r.found.is_none() && r.v2.is_none() {
                 r.note = Some("too small for the cell grid".into());
             }
         }

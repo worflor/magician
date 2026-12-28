@@ -686,7 +686,7 @@ impl PooledCells {
 
 /// Conditional `4×4` BC-block alpha-edge mask: enables `min_a != max_a` guard only when uniform
 /// opaque `4×4` blocks contain `>= 4,096` pixels.
-fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8]) -> Vec<f64> {
+fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8], guard_mask: Option<&[bool]>) -> Vec<f64> {
     let w = ok.w;
     let h = ok.h;
     let bx_cnt = w.div_ceil(4);
@@ -723,6 +723,9 @@ fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8]) -> Vec<f64> {
         let by = y / 4;
         for x in 0..w {
             let i = y * w + x;
+            if guard_mask.is_some_and(|gm| gm.get(i).copied().unwrap_or(false)) {
+                continue;
+            }
             let a = rgba[i * 4 + 3];
             if a < 16 {
                 continue;
@@ -850,6 +853,7 @@ pub fn embed_spatial_carrier_from_oklab(
     codeword: u128,
     mode: CarrierMode,
     profile: MarkProfile,
+    guard_mask: Option<&[bool]>,
 ) -> Result<Vec<u8>, String> {
     let w = ok.w;
     let h = ok.h;
@@ -860,7 +864,7 @@ pub fn embed_spatial_carrier_from_oklab(
         return Ok(rgba.to_vec());
     }
 
-    let mask = build_pixel_gain_mask(ok, rgba);
+    let mask = build_pixel_gain_mask(ok, rgba, guard_mask);
     let active_cnt = mask.iter().filter(|&&g| g > 0.0).count();
     if active_cnt == 0 {
         return Ok(rgba.to_vec());

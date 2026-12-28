@@ -273,7 +273,8 @@ pub fn write(w: usize, h: usize, rgba: &[u8], ct: u8, ancillary: &[([u8; 4], Vec
     ihdr.extend_from_slice(&[8, ct, 0, 0, 0]);
     chunk(b"IHDR", &ihdr);
     for (ty, body) in ancillary {
-        if ty != b"tRNS" && ty != b"PLTE" {
+        // Palette-indexed chunks (PLTE, tRNS, hIST, bKGD) become invalid when writing non-indexed PNGs.
+        if ty != b"tRNS" && ty != b"PLTE" && ty != b"hIST" && ty != b"bKGD" {
             chunk(ty, body);
         }
     }

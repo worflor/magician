@@ -352,14 +352,17 @@ Every other command:
                                                 compiles and waits for its build lock as in build (its compiler from
                                                 its own .magician-compiler), and the lint and the grade judge against
                                                 --baseline when one is given
-  magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--dry-run] [--force]
+  magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force]
                                                 put the maker's mark into the addon's colour sources under the author's
                                                 key (--key, else the mod.toml's [mark] key, else its [mod] author, else
-                                                the key the addon was signed with before; no key, no mark); idempotent;
+                                                the key the addon was signed with before; no key, no mark); uses Mark v2
+                                                when MAGICIAN_MARK_SECRET is set (unless --legacy-v1); idempotent;
                                                 writes the magician.signed manifest beside them
-  magician verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]... [--json]
+  magician verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]... [--forensic] [--json]
                                                 detect the mark in every compiled texture: z, p, payload, pooled p (the
-                                                key as for sign, from the mod.toml beside the pak or of this folder)
+                                                key as for sign, from the mod.toml beside the pak or of this folder;
+                                                tries Mark v2 when MAGICIAN_MARK_SECRET is set, with --forensic for
+                                                geometric/elastic recovery, and falls back to v1)
   magician drift <mod.vpk>... --from <build> [--to <build>] [--json]
                                                 what changed under a mod since the build it was proven on (bones and graph
                                                 parameters too, when both builds have a rig.tsv); exit 1 broken, 4 re-prove
@@ -831,7 +834,7 @@ const COMMANDS: &[&str] = &[
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh", "--legacy-v1", "--forensic",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`

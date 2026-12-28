@@ -562,3 +562,14 @@ pub fn rounding_seed(k_tex: &[u8; KEY_LEN]) -> u64 {
     let d = blake3_keyed(k_tex, b"bernoulli-round-seed\0");
     u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
 }
+
+/// Deterministic 26-bit mod identifier derived from a mod name/slug via FNV-1a (matches v1's
+/// `scheme::mod_id` convention while using the full 26-bit `eBCH(128, 50)` payload space).
+pub fn mod_id_26(name: &str) -> u32 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.as_bytes() {
+        h ^= u64::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    ((h ^ (h >> 32)) as u32) & MAX_MOD_ID_26
+}

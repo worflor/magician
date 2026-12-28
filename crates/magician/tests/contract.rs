@@ -1902,3 +1902,73 @@ fn a_damaged_pak_is_never_written_out_as_a_whole_one() {
     assert!(o.status.code() == Some(2) && text(&o).contains("a folder; a pak is one .vpk file"), "{}", text(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn mark_v2_sign_and_verify_cli_round_trip() {
+    let d = scratch("markv2cli");
+    let m = d.join("hero-skin");
+    let addon = m.join("addon");
+    let mats = addon.join("materials");
+    std::fs::create_dir_all(&mats).unwrap();
+    std::fs::write(m.join("mod.toml"), "[mod]\nslug = \"hero-skin\"\nauthor = \"Jane Example\"\n").unwrap();
+
+    // Generate a 256x256 textured PNG
+    let mut rgba = vec![0u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let i = (y * 256 + x) * 4;
+            let n = ((x * 37 + y * 91) ^ (x * y)) & 0xff;
+            rgba[i] = (80 + (n % 90)) as u8;
+            rgba[i + 1] = (70 + ((n.wrapping_mul(3)) % 90)) as u8;
+            rgba[i + 2] = (90 + ((n.wrapping_mul(7)) % 90)) as u8;
+            rgba[i + 3] = 255;
+        }
+    }
+    let png_bytes = mark::png::write(256, 256, &rgba, 6, &[]);
+    std::fs::write(mats.join("hero_color.png"), &png_bytes).unwrap();
+    std::fs::write(
+        mats.join("hero.vmat"),
+        "Layer0\n{\n\tshader \"hero.vfx\"\n\tTextureColor \"materials/hero_color.png\"\n}\n",
+    ).unwrap();
+
+    // Sign with Mark v2 via MAGICIAN_MARK_SECRET
+    let o = Command::new(env!("CARGO_BIN_EXE_magician"))
+        .args(["sign", &addon.to_string_lossy(), "--profile", "stealth"])
+        .current_dir(&d)
+        .env("MAGICIAN_MARK_SECRET", "cli-test-secret-key")
+        .env("MAGICIAN_REFERENCE", d.join("reference"))
+        .env("MAGICIAN_CONFIG", d.join("config.txt"))
+        .env("DEADLOCK_GAME", d.join("no-game"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "sign failed: {}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("Mark v2 (stealth"), "expected Mark v2 header: {out}");
+    assert!(out.contains("1 signed now"), "expected 1 signed texture: {out}");
+
+    // Pack the signed PNG pixels into a synthetic RGBA8888 .vtex_c inside a VPK
+    let (sw, sh, srgba, _) = mark::png::read(&std::fs::read(mats.join("hero_color.png")).unwrap()).unwrap();
+    let mut vtex = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(sw as u16, sh as u16, 4))]);
+    vtex.extend_from_slice(&srgba);
+    let pak = m.join("pak99_dir.vpk");
+    vpk::write(&pak, &[("materials/hero_color.vtex_c".to_string(), vtex)]).unwrap();
+
+    // Verify with Mark v2 + --json
+    let v = Command::new(env!("CARGO_BIN_EXE_magician"))
+        .args(["verify", &pak.to_string_lossy(), "--json"])
+        .current_dir(&d)
+        .env("MAGICIAN_MARK_SECRET", "cli-test-secret-key")
+        .env("MAGICIAN_REFERENCE", d.join("reference"))
+        .env("MAGICIAN_CONFIG", d.join("config.txt"))
+        .env("DEADLOCK_GAME", d.join("no-game"))
+        .output()
+        .unwrap();
+    assert_eq!(v.status.code(), Some(0), "verify failed: {}", text(&v));
+    let vout = String::from_utf8_lossy(&v.stdout);
+    assert!(vout.contains("\"schema\":\"magician.verify/1\""), "missing schema: {vout}");
+    assert!(vout.contains("\"engine\":\"v2\""), "expected v2 engine in JSON: {vout}");
+    assert!(vout.contains("\"marked\":true"), "expected marked=true: {vout}");
+    assert!(vout.contains("\"v2_pooled\""), "expected v2_pooled in JSON: {vout}");
+
+    let _ = std::fs::remove_dir_all(&d);
+}

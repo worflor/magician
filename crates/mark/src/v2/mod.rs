@@ -28,10 +28,15 @@ pub mod sync;
 #[cfg(test)]
 mod tests;
 
-pub use binding::BindingIntegrity;
+pub use binding::{
+    cosine_similarity, dqft_albedo_normal_signature, dqft_albedo_normal_signature_encoded,
+    mesh_binding_hamming_errors, mesh_se3_plucker_bits, normal_holonomy_chirality,
+    normal_holonomy_chirality_encoded, BindingIntegrity, NormalEncoding,
+};
 pub use carrier::{CarrierMode, MarkProfile};
 pub use crypto::{
-    derive_author_key, derive_texture_key, pack_mac128, payload_mac24, select_salt, KEY_LEN,
+    derive_author_key, derive_texture_key, mod_id_26, pack_mac128, payload_mac24, select_salt,
+    KEY_LEN,
     MAX_MOD_ID_26, SALT_PALETTE_SIZE,
 };
 pub use ecc::{Ebch128_50, Z_PAR_FAST_GATE, Z_PAR_FORENSIC_GATE};
@@ -43,9 +48,6 @@ pub use stats::{
 pub use sync::GeoTransform;
 
 use crate::image::Image;
-use crate::v2::binding::{
-    cosine_similarity, dqft_albedo_normal_signature, normal_holonomy_chirality,
-};
 use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
@@ -69,6 +71,8 @@ pub struct EmbedOptions {
     /// When `true` (default), returns the image untouched (`0 px` drift) if it already decodes
     /// cleanly to `(mod_id, role, salt, mode)`. Set `false` when explicitly upgrading `Stealth -> Fortress`.
     pub skip_if_already_marked: bool,
+    /// Optional per-pixel protection mask (`true` = zero delta, e.g. 32 px translucency/metalness edge guard).
+    pub guard_mask: Option<Vec<bool>>,
 }
 
 impl EmbedOptions {
@@ -81,6 +85,7 @@ impl EmbedOptions {
             carrier_override: None,
             salt_override: None,
             skip_if_already_marked: true,
+            guard_mask: None,
         }
     }
 }
@@ -95,8 +100,16 @@ pub struct DetectOptions {
     pub forensic: bool,
     /// Optional paired tangent-space normal map (`RGBA8`, same dimensions) to populate `BindingIntegrity`.
     pub normal_map: Option<Image>,
+    pub normal_encoding: NormalEncoding,
     /// Optional reference Left-DQFT cross-spectrum signature for normal-swap verification.
     pub reference_dqft_signature: Option<Vec<f64>>,
+}
+
+impl DetectOptions {
+    /// Construct detection options for a given texture role and forensic tier setting.
+    pub fn new(role: impl Into<String>, forensic: bool) -> Self {
+        Self { role: role.into(), forensic, ..Self::default() }
+    }
 }
 
 impl Default for DetectOptions {
@@ -106,6 +119,7 @@ impl Default for DetectOptions {
             carrier_override: None,
             forensic: false,
             normal_map: None,
+            normal_encoding: NormalEncoding::TangentRgb,
             reference_dqft_signature: None,
         }
     }
@@ -135,17 +149,25 @@ fn compute_binding_integrity(img: &Image, opts: &DetectOptions) -> BindingIntegr
         return BindingIntegrity::default();
     };
     let mut bi = BindingIntegrity::default();
-    if let Ok((val, sign)) = normal_holonomy_chirality(norm.w, norm.h, &norm.rgba) {
+    if let Ok((val, sign)) =
+        normal_holonomy_chirality_encoded(norm.w, norm.h, &norm.rgba, opts.normal_encoding)
+    {
         bi.normal_chirality_value = Some(val);
         bi.normal_chirality_sign = Some(sign);
     }
-    if norm.w == img.w && norm.h == img.h {
-        if let (Some(ref_sig), Ok(cur_sig)) = (
-            opts.reference_dqft_signature.as_deref(),
-            dqft_albedo_normal_signature(img.w, img.h, &img.rgba, &norm.rgba),
-        ) {
-            bi.normal_dqft_cosine = Some(cosine_similarity(ref_sig, &cur_sig));
-        }
+    if let (Some(ref_sig), Ok(cur_sig)) = (
+        opts.reference_dqft_signature.as_deref(),
+        dqft_albedo_normal_signature_encoded(
+            img.w,
+            img.h,
+            &img.rgba,
+            norm.w,
+            norm.h,
+            &norm.rgba,
+            opts.normal_encoding,
+        ),
+    ) {
+        bi.normal_dqft_cosine = Some(cosine_similarity(ref_sig, &cur_sig));
     }
     bi
 }
@@ -187,7 +209,7 @@ pub fn embed(
 
     let cw = ebch.encode_payload(k_author, opts.mod_id, &opts.role, salt)?;
     let out_rgba =
-        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile)?;
+        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile, opts.guard_mask.as_deref())?;
     Ok((Image::new(img.w, img.h, out_rgba), salt, mode))
 }
 

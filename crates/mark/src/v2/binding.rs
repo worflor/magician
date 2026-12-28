@@ -7,7 +7,7 @@
 
 use crate::v2::ecc::Ebch128_50;
 use crate::v2::fft::{fft_2d, C64};
-use crate::v2::oklab::{validate_dimensions, OklabImage};
+use crate::v2::oklab::validate_dimensions;
 
 #[derive(Debug, Clone, Default)]
 pub struct BindingIntegrity {
@@ -61,17 +61,50 @@ impl Quat {
     }
 }
 
+/// Normal-map channel encoding: standard RGB tangent-space vs Source 2 compiled
+/// `g_tNormalRoughness` (hemi-octahedral `RG`, with roughness packed in `B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NormalEncoding {
+    #[default]
+    TangentRgb,
+    HemiOctahedralRg,
+}
+
 #[inline]
-fn decode_normal_pixel(rgba: &[u8], idx: usize) -> [f64; 3] {
+fn decode_normal_pixel(rgba: &[u8], idx: usize, enc: NormalEncoding) -> [f64; 3] {
     let base = idx * 4;
-    let nx = (rgba[base] as f64) / 127.5 - 1.0;
-    let ny = (rgba[base + 1] as f64) / 127.5 - 1.0;
-    let nz = (rgba[base + 2] as f64) / 127.5 - 1.0;
-    let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
-    [nx / len, ny / len, nz / len]
+    match enc {
+        NormalEncoding::TangentRgb => {
+            let nx = (rgba[base] as f64) / 127.5 - 1.0;
+            let ny = (rgba[base + 1] as f64) / 127.5 - 1.0;
+            let nz = (rgba[base + 2] as f64) / 127.5 - 1.0;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+            [nx / len, ny / len, nz / len]
+        }
+        NormalEncoding::HemiOctahedralRg => {
+            // Source 2 pbr.vfx hemi-octahedral RG normal encoding (B holds roughness, ignored here)
+            let u = (rgba[base] as f64) / 127.5 - 1.0;
+            let v = (rgba[base + 1] as f64) / 127.5 - 1.0;
+            let nx = (u + v) * 0.5;
+            let ny = (u - v) * 0.5;
+            let nz = (1.0 - nx.abs() - ny.abs()).max(0.0);
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-12);
+            [nx / len, ny / len, nz / len]
+        }
+    }
 }
 
 pub fn normal_holonomy_chirality(w: usize, h: usize, normal_rgba: &[u8]) -> Result<(f64, i8), String> {
+    normal_holonomy_chirality_encoded(w, h, normal_rgba, NormalEncoding::TangentRgb)
+}
+
+/// Exact `SU(2)` holonomy chirality with explicit normal encoding (`TangentRgb` or `HemiOctahedralRg`).
+pub fn normal_holonomy_chirality_encoded(
+    w: usize,
+    h: usize,
+    normal_rgba: &[u8],
+    enc: NormalEncoding,
+) -> Result<(f64, i8), String> {
     validate_dimensions(w, h, normal_rgba.len())?;
     if w < 2 || h < 2 {
         return Err("normal map must be at least 2x2".into());
@@ -80,10 +113,10 @@ pub fn normal_holonomy_chirality(w: usize, h: usize, normal_rgba: &[u8]) -> Resu
     let mut count = 0usize;
     for y in 0..(h - 1) {
         for x in 0..(w - 1) {
-            let n0 = decode_normal_pixel(normal_rgba, y * w + x);
-            let n1 = decode_normal_pixel(normal_rgba, y * w + x + 1);
-            let n2 = decode_normal_pixel(normal_rgba, (y + 1) * w + x + 1);
-            let n3 = decode_normal_pixel(normal_rgba, (y + 1) * w + x);
+            let n0 = decode_normal_pixel(normal_rgba, y * w + x, enc);
+            let n1 = decode_normal_pixel(normal_rgba, y * w + x + 1, enc);
+            let n2 = decode_normal_pixel(normal_rgba, (y + 1) * w + x + 1, enc);
+            let n3 = decode_normal_pixel(normal_rgba, (y + 1) * w + x, enc);
 
             let q01 = Quat::from_unit_vecs(n0, n1);
             let q12 = Quat::from_unit_vecs(n1, n2);
@@ -107,41 +140,62 @@ pub fn normal_holonomy_chirality(w: usize, h: usize, normal_rgba: &[u8]) -> Resu
     Ok((mean, sign))
 }
 
+/// Resolution-agnostic Dual-Quaternion Cross-Spectrum (`DQFT`) albedo-normal signature supporting
+/// mismatched dimensions (e.g. `2048²` albedo paired with `1024²` `g_tNormalRoughness`) and
+/// Source 2 hemi-octahedral normal decoding.
+pub fn dqft_albedo_normal_signature_encoded(
+    aw: usize,
+    ah: usize,
+    albedo_rgba: &[u8],
+    nw: usize,
+    nh: usize,
+    normal_rgba: &[u8],
+    enc: NormalEncoding,
+) -> Result<Vec<f64>, String> {
+    validate_dimensions(aw, ah, albedo_rgba.len())?;
+    validate_dimensions(nw, nh, normal_rgba.len())?;
+    if aw < 2 || ah < 2 || nw < 2 || nh < 2 {
+        return Err("images must be at least 2x2 for DQFT signature".into());
+    }
+    let sz = aw.min(ah).min(nw).min(nh).min(128);
+    let mut f_l = vec![C64::new(0.0, 0.0); sz * sz];
+    let mut f_n = vec![C64::new(0.0, 0.0); sz * sz];
+    for y in 0..sz {
+        let ay = ((y as f64 + 0.5) * (ah as f64) / (sz as f64)).floor().min((ah - 1) as f64) as usize;
+        let ny_i = ((y as f64 + 0.5) * (nh as f64) / (sz as f64)).floor().min((nh - 1) as f64) as usize;
+        for x in 0..sz {
+            let ax = ((x as f64 + 0.5) * (aw as f64) / (sz as f64)).floor().min((aw - 1) as f64) as usize;
+            let nx_i = ((x as f64 + 0.5) * (nw as f64) / (sz as f64)).floor().min((nw - 1) as f64) as usize;
+            let ai = (ay * aw + ax) * 4;
+            let luma = 0.2126 * (albedo_rgba[ai] as f64)
+                + 0.7152 * (albedo_rgba[ai + 1] as f64)
+                + 0.0722 * (albedo_rgba[ai + 2] as f64);
+            let n = decode_normal_pixel(normal_rgba, ny_i * nw + nx_i, enc);
+            f_l[y * sz + x] = C64::new(luma / 255.0, 0.0);
+            f_n[y * sz + x] = C64::new(n[0], n[1]);
+        }
+    }
+    let fl_fft = fft_2d(&f_l, sz, sz, false);
+    let fn_fft = fft_2d(&f_n, sz, sz, false);
+    let mut sig = Vec::with_capacity(sz * sz);
+    for i in 1..(sz * sz) {
+        let cross = fl_fft[i].c_mul(fn_fft[i].conj());
+        sig.push((cross.re * cross.re + cross.im * cross.im).sqrt());
+    }
+    let norm = sig.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
+    for v in &mut sig {
+        *v /= norm;
+    }
+    Ok(sig)
+}
+
 pub fn dqft_albedo_normal_signature(
     w: usize,
     h: usize,
     albedo_rgba: &[u8],
     normal_rgba: &[u8],
 ) -> Result<Vec<f64>, String> {
-    validate_dimensions(w, h, albedo_rgba.len())?;
-    validate_dimensions(w, h, normal_rgba.len())?;
-    if w < 2 || h < 2 {
-        return Err("images must be at least 2x2 for DQFT signature".into());
-    }
-    let ok = OklabImage::from_rgba8(w, h, albedo_rgba)?;
-    let cw = w.min(128);
-    let ch = h.min(128);
-    let x0 = (w - cw) / 2;
-    let y0 = (h - ch) / 2;
-
-    let mut primal = vec![C64::default(); cw * ch];
-    let mut dual = vec![C64::default(); cw * ch];
-    for y in 0..ch {
-        for x in 0..cw {
-            let idx = (y0 + y) * w + (x0 + x);
-            let n = decode_normal_pixel(normal_rgba, idx);
-            primal[y * cw + x] = C64::new(ok.l[idx], ok.a[idx]);
-            dual[y * cw + x] = C64::new(n[0], n[1]);
-        }
-    }
-    let fp = fft_2d(&primal, cw, ch, false);
-    let fd = fft_2d(&dual, cw, ch, false);
-
-    let mut sig = Vec::with_capacity(cw * ch - 1);
-    for i in 1..(cw * ch) {
-        sig.push(fp[i].c_mul(fd[i].conj()).abs());
-    }
-    Ok(sig)
+    dqft_albedo_normal_signature_encoded(w, h, albedo_rgba, w, h, normal_rgba, NormalEncoding::TangentRgb)
 }
 
 pub fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
