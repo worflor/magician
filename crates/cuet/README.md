@@ -5,7 +5,7 @@
 ## Contract & Guarantees
 - **Zero heap allocations** in the hot loop (`ALLOC_COUNT == 0` verified over `1,000,000` randomized release ticks).
 - **Zero external dependencies** and `#![forbid(unsafe_code)]`.
-- **Compact fixed footprint**: `AuHierarchyHead` = `408 B` (`102 f32`, pure `f32::sqrt`, no `exp()`/`tanh()`), `DirectorialModeBank` = `320 B`, full `CueT` runtime state = `5,504 B` (`5.38 KiB`).
+- **Compact fixed footprint**: `AuHierarchyHead` = `408 B` struct (`94` active `f32` / `376 B` active wedge-`k` weights; pure `f32::sqrt`, no `exp()`/`tanh()`), `DirectorialModeBank` = `320 B`, full `CueT` runtime state = `5,504 B` (`5.38 KiB`).
 - **Graceful degradation**: Non-finite (`NaN`/`Inf`) inputs (`dt`, `hero_pos`, `hero_vel`, `human_override`, `aim_override`, `bg_srgb`, `fov_override_deg`) are sanitized at entry and never poison internal state.
 
 ## Coordinate System & Units
@@ -17,7 +17,7 @@
   - `fov_deg`: vertical field of view in degrees (`73.74°` base matching Source 2 `HALF_HEIGHT = 0.75`).
 - **Canonical 16-feature vector (`BT_FEATURE_NAMES`, `extract_view_features`)**:
   - Index `0` (`pitch_norm`) is in `[-1, 1]` with **negative = looking down / elevated** and **positive = looking up / low-angle**.
-  - Indices `1..15` (`action_fill`, `headroom_ok`, `heroes_in_frame`, `face_visibility`, `opp_clear_vis`, `bg_clutter`, `fg_parallax`, `warmth_contrast`, `vfx_beam_read`, `subj_sep`, `tangent_clean`, `rim_light_score`, `rule_of_thirds`, `lead_not_short`, `depth_separation`) are normalized to `[0, 1]`.
+  - Indices `1..=15` (`action_fill`, `headroom_ok`, `heroes_in_frame`, `face_visibility`, `opp_clear_vis`, `bg_clutter`, `fg_parallax`, `warmth_contrast`, `vfx_beam_read`, `subj_sep`, `tangent_clean`, `rim_light_score`, `rule_of_thirds`, `lead_not_short`, `depth_separation`) are normalized to `[0, 1]`.
 
 ## Collaborative Controls
 - **Editorial intention (`DirectorialMode`)**: `Universal`, `IndividualSkill`, `TacticalMacro`, `CinematicDrama`, `ContinuityClarity`.
@@ -27,7 +27,7 @@
 
 ## Integration Example (`crates/sight::live::LiveDirector`)
 ```rust,ignore
-use sight::live::LiveDirector;
+use sight::live::{cuet, LiveDirector};
 
 let mut director = LiveDirector::new();
 let mut input = cuet::StepInput::default();

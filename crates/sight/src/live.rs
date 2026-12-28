@@ -6,10 +6,11 @@
 //! `see::walled`'s `String` formatting allocations, though `geom::Bvh` currently allocates a small
 //! traversal stack per query).
 
+pub use cuet;
+
 use crate::lens::{Camera, HALF_HEIGHT};
-use crate::see;
 use crate::stage::Stage;
-use geom::v3::V3;
+use geom::v3::{norm, tri_normal, V3};
 
 const PROBE_MARGIN: f64 = 64.0;
 
@@ -19,7 +20,7 @@ const INSIDE_DIRS: [V3; 7] = [
     [-0.991_454, 0.128_889, 0.019_829],
     [0.069_797, 0.997_106, 0.029_913],
     [0.108_916, -0.990_148, 0.089_113],
-    [0.610_847, 0.610_847, 0.509_039],
+    [0.609_208, 0.609_208, 0.507_673],
     [-0.609_208, -0.507_673, 0.609_208],
     [0.049_928, 0.019_971, 0.998_553],
 ];
@@ -66,7 +67,16 @@ pub fn stage_clearance(stage: &Stage, a: cuet::Vec3, b: cuet::Vec3) -> f32 {
         if point_inside_walls(stage, pa) {
             return -1.0;
         }
-        if let Some((_, dist)) = see::near_wall(stage, pa, PROBE_MARGIN) {
+        // Enforce the `cuet::ROOM * 0.4` (4.8 u) floor clearance on all surfaces first, then
+        // query non-floor geometry up to `PROBE_MARGIN` so a nearby floor never masks a vertical wall.
+        let floor_min = (cuet::ROOM as f64) * 0.4;
+        if let Some((_, _, dist)) = stage.walls.nearest(pa, floor_min, &|_| true) {
+            return dist as f32;
+        }
+        if let Some((_, _, dist)) = stage.walls.nearest(pa, PROBE_MARGIN, &|tri| {
+            let t = &stage.walls.tris[tri as usize];
+            norm(tri_normal(t[0], t[1], t[2]))[2] <= 0.7
+        }) {
             return dist as f32;
         }
         PROBE_MARGIN as f32
@@ -80,11 +90,12 @@ pub fn stage_clearance(stage: &Stage, a: cuet::Vec3, b: cuet::Vec3) -> f32 {
         }
         let inv = 1.0 / len;
         let dir = [dx * inv, dy * inv, dz * inv];
-        let tmax = (len - 1.0).max(1e-3);
-        if let Some(h) = stage.walls.ray(pa, dir, 1e-3, tmax, &|_| true) {
+        let tmax = (len - 1.0_f64.min(len * 0.1)).max(1e-4);
+        let tmin = 1e-4_f64.min(tmax * 0.5);
+        if let Some(h) = stage.walls.ray(pa, dir, tmin, tmax, &|_| true) {
             return -((len - h.t).max(1.0)) as f32;
         }
-        if let Some(h) = stage.seen.ray(pa, dir, 1e-3, tmax, &|_| true) {
+        if let Some(h) = stage.seen.ray(pa, dir, tmin, tmax, &|_| true) {
             return -((len - h.t).max(1.0)) as f32;
         }
         PROBE_MARGIN as f32
@@ -121,6 +132,13 @@ pub fn pose_to_camera(pose: cuet::CameraPoseSource2) -> Camera {
         pitch,
         yaw,
         zoom,
+    }
+}
+
+impl From<cuet::CameraPoseSource2> for Camera {
+    #[inline]
+    fn from(pose: cuet::CameraPoseSource2) -> Self {
+        pose_to_camera(pose)
     }
 }
 
@@ -289,5 +307,57 @@ mod tests {
         inp.hero_pos = cuet::Vec3::new(620.0, 200.0, 0.0);
         let (c_free, _) = dir.step_free(&inp);
         assert!(c_free.pos.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn stage_clearance_allows_low_angle_camera_above_floor_and_from_pose_matches() {
+        // Horizontal floor at z = 0 plus vertical wall at y = 100
+        let mut tris = Vec::new();
+        tris.extend_from_slice(&quad([-500.0, -500.0, 0.0], [500.0, -500.0, 0.0], [500.0, 500.0, 0.0], [-500.0, 500.0, 0.0]));
+        tris.extend_from_slice(&quad([-500.0, 100.0, 0.0], [500.0, 100.0, 0.0], [500.0, 100.0, 300.0], [-500.0, 100.0, 300.0]));
+        let stage = Stage::of(tris.clone(), tris);
+
+        // Low-angle camera 10 u above floor (above 4.8 u floor exemption, below 25.6 u inflated exemption)
+        let low_cam = cuet::Vec3::new(0.0, 0.0, 10.0);
+        let clear_floor = stage_clearance(&stage, low_cam, low_cam);
+        assert!(
+            clear_floor >= cuet::ROOM,
+            "low-angle camera 10 u above floor was falsely rejected: clear={clear_floor}"
+        );
+
+        // Camera 10 u above floor AND 11 u from vertical wall must report ~11 u (< cuet::ROOM),
+        // proving the closer floor does not mask the vertical wall.
+        let corner_cam = cuet::Vec3::new(0.0, 89.0, 10.0);
+        let clear_corner = stage_clearance(&stage, corner_cam, corner_cam);
+        assert!(
+            (clear_corner - 11.0).abs() < 0.25 && clear_corner < cuet::ROOM,
+            "floor at 10 u masked vertical wall at 11 u: clear={clear_corner}"
+        );
+
+        // Camera 10 u above floor AND 20 u from vertical wall must report exact ~20 u clearance.
+        let mid_cam = cuet::Vec3::new(0.0, 80.0, 10.0);
+        let clear_mid = stage_clearance(&stage, mid_cam, mid_cam);
+        assert!(
+            (clear_mid - 20.0).abs() < 0.25,
+            "expected ~20 u wall clearance above floor, got {clear_mid}"
+        );
+
+        // Camera 3 u above floor (< 4.8 u floor minimum) must be rejected (< cuet::ROOM).
+        let floor_clip_cam = cuet::Vec3::new(0.0, 0.0, 3.0);
+        let clear_floor_clip = stage_clearance(&stage, floor_clip_cam, floor_clip_cam);
+        assert!(
+            (clear_floor_clip - 3.0).abs() < 0.25 && clear_floor_clip < cuet::ROOM,
+            "camera 3 u above floor should be rejected: clear={clear_floor_clip}"
+        );
+
+        // Verify `Camera::from(CameraPoseSource2)` matches `LiveDirector::camera()`
+        let mut dir = LiveDirector::new();
+        dir.snap_to_pose([100.0, -50.0, 120.0], [200.0, 0.0, 64.0]);
+        let c1 = dir.camera();
+        let c2 = Camera::from(dir.cuet.to_source2_pose());
+        assert!((c1.pos[0] - c2.pos[0]).abs() < 1e-6);
+        assert!((c1.pitch - c2.pitch).abs() < 1e-6);
+        assert!((c1.yaw - c2.yaw).abs() < 1e-6);
+        assert!((c1.zoom - c2.zoom).abs() < 1e-6);
     }
 }

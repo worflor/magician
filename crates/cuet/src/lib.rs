@@ -1055,6 +1055,11 @@ pub fn compute_harmonic_de(subj_de: f32, vfx_de: f32) -> f32 {
 /// - Segment-SDF Sightline Occlusion Guard (`sightline_clear_u`)
 /// - Separated Warnings: `AllAnglesWashedOut`, `AllAnglesOccluded`, and `GeoCostLimit`
 /// - Frozen-Core-Gated Preference Residual.
+///
+/// Evaluates candidate camera angles using the frozen-core gate and optional preference residual.
+/// Note: `ResidualMode::ModeBank320B` and `ResidualMode::AuHierarchy408B` require mode/context-pool
+/// state and are evaluated directly inside `CueT::step_with_clearance`; passing them here falls back
+/// to `linear_bt`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn select_best_angle_luma_t(
@@ -2402,7 +2407,7 @@ impl CueT {
         self.tick = 0;
     }
 
-    /// Hard-cut the camera cleanly to `(pos, look_at)` with zero velocity/acceleration carry-over.
+    /// Hard-cut the camera cleanly to `(pos, look_at)` with zero velocity/acceleration or AR(2) carry-over.
     pub fn snap_to_pose(&mut self, pos: Vec3, look_at: Vec3) {
         if pos.is_finite() {
             self.cam_pos = pos;
@@ -2415,8 +2420,19 @@ impl CueT {
         self.cam_acc = Vec3::zero();
         self.override_offset = Vec3::zero();
         self.aim_blend = 0.0;
+        self.ring = RingBuffer::new();
+        self.prev_hero_pos = if look_at.is_finite() { look_at } else { Vec3::zero() };
+        self.hero_vel_ring = [Vec3::zero(); RING_CAP];
         self.hero_vel_head = 0;
         self.hero_vel_len = 0;
+        self.prev_hero_vel = Vec3::zero();
+        self.prev_ar1 = self.weights.ar1;
+        self.prev_ar2 = self.weights.ar2;
+        self.last_candidate_idx = 0;
+        self.candidate_hold_ticks = 0;
+        self.latch_sign = 1.0;
+        self.infeasible_escape = false;
+        self.last_fallback_tier = FallbackTier::None;
         self.tick = 0;
     }
 
@@ -2870,9 +2886,16 @@ impl CueT {
             let h_prot = srgb_to_oklab_protanopia(hero_srgb);
             let v_ok = srgb_to_oklab(vfx_srgb);
 
-            let mut best_i = self.last_candidate_idx.min(5);
+            let first_feasible = angle_cands
+                .iter()
+                .position(|c| c.sightline_clear_u >= 0.0 && c.wall_clear_u >= ROOM);
+            let any_feasible = first_feasible.is_some();
+            let mut best_i = first_feasible.unwrap_or_else(|| self.last_candidate_idx.min(5));
             let mut best_s = f32::NEG_INFINITY;
             for (i, c) in angle_cands.iter().enumerate() {
+                if any_feasible && (c.sightline_clear_u < 0.0 || c.wall_clear_u < ROOM) {
+                    continue;
+                }
                 let b_ok = srgb_to_oklab(c.bg_srgb);
                 let b_deut = srgb_to_oklab_deuteranopia(c.bg_srgb);
                 let b_prot = srgb_to_oklab_protanopia(c.bg_srgb);
@@ -2889,8 +2912,14 @@ impl CueT {
                 };
                 let color_term = self.weights.w_harmonic * harm - self.weights.w_wash_pen * wash - floor_pen;
                 let au_term = self.au_head.score(&c.features, &ctx_phi, input.mode);
-                let s_total = au_term + 0.35 * color_term - c.geo_cost;
-                if s_total > best_s {
+                let geo_pen = c.geo_cost.clamp(0.0, 0.5);
+                let infeas_tie = if any_feasible {
+                    0.0
+                } else {
+                    0.01 * (c.wall_clear_u.min(ROOM) + c.sightline_clear_u.min(0.0))
+                };
+                let s_total = au_term + 0.35 * color_term - geo_pen + infeas_tie;
+                if s_total.is_finite() && s_total > best_s {
                     best_s = s_total;
                     best_i = i;
                 }
@@ -3730,5 +3759,59 @@ mod tests {
             prev_blend = cur.aim_blend;
         }
         assert!(prev_blend < 0.35);
+    }
+
+    #[test]
+    fn au_hierarchy_hard_gates_infeasible_candidates_in_step() {
+        let mut cuet = CueT::new();
+        assert!(matches!(cuet.residual_mode, ResidualMode::AuHierarchy408B));
+        let mut inp = StepInput::default();
+        inp.hero_pos = Vec3::zero();
+        inp.mode = DirectorialMode::CinematicDrama;
+
+        // Force all camera candidates with y >= -10.0 to be wall-clipped (-5.0),
+        // leaving only negative-Y flank candidates (y < -10.0) feasible.
+        let mut last_y = 0.0_f32;
+        for _ in 0..32 {
+            let out = cuet.step_with_clearance(&inp, |a, b| {
+                if a.sub(b).norm_sq() <= 1e-8 {
+                    if a.y >= -10.0 { -5.0 } else { 40.0 }
+                } else if a.y >= -10.0 {
+                    -5.0
+                } else {
+                    40.0
+                }
+            });
+            assert!(out.cam_pos.is_finite());
+            last_y = out.cam_pos.y;
+        }
+        // Hard feasibility gate must steer camera strictly into the feasible y < -10.0 half-space.
+        assert!(
+            last_y < -10.0,
+            "AuHierarchy408B failed to stay in feasible y < -10.0 region: cam_pos.y={} idx={}",
+            last_y,
+            cuet.last_candidate_idx
+        );
+    }
+
+    #[test]
+    fn snap_to_pose_clears_ar2_temporal_state() {
+        let mut cuet = CueT::new();
+        let mut inp = StepInput::default();
+        inp.hero_vel = Vec3::new(350.0, -180.0, 20.0);
+        for t in 0..12 {
+            inp.hero_pos = Vec3::new((t as f32) * 5.0, -(t as f32) * 2.5, 0.0);
+            let _ = cuet.step(&inp);
+        }
+        assert!(cuet.hero_vel_len > 0);
+        assert!(cuet.prev_hero_vel.norm() > 1.0);
+
+        cuet.snap_to_pose(Vec3::new(500.0, 500.0, 140.0), Vec3::new(600.0, 500.0, 64.0));
+        assert_eq!(cuet.hero_vel_len, 0);
+        assert_eq!(cuet.prev_hero_vel.norm_sq(), 0.0);
+        assert_eq!(cuet.last_candidate_idx, 0);
+        assert_eq!(cuet.candidate_hold_ticks, 0);
+        assert_eq!(cuet.latch_sign, 1.0);
+        assert_eq!(cuet.tick, 0);
     }
 }
