@@ -546,6 +546,29 @@ impl PooledCells {
             (*p10_var * 2.0).max(1e-5)
         };
 
+        // Precompute Student-t / Huber M-estimated weighted residuals (1 / (1 + v/s)^1.5)
+        // with a post-weight 2.0× median Huber clamp to neutralize single-cell fur/edge spikes.
+        let n_cells = self.nx * self.ny;
+        let mut w_res = vec![0.0f64; n_cells];
+        let mut abs_wr: Vec<f64> = Vec::with_capacity(self.valid_count);
+        for idx in 0..n_cells {
+            if !self.valid[idx] {
+                continue;
+            }
+            let d = 1.0 + self.variance[idx] / var_scale;
+            let w_cell = 1.0 / (d * d.sqrt());
+            let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
+            w_res[idx] = r;
+            abs_wr.push(r.abs());
+        }
+        let post_clip = if abs_wr.is_empty() {
+            1.0
+        } else {
+            let mid = abs_wr.len() / 2;
+            let (_, med_wr, _) = abs_wr.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+            (*med_wr * 2.0).max(1e-7)
+        };
+
         let sc = self.mode.supercell();
         let scx0 = self.cx0 / sc;
         let scy0 = self.cy0 / sc;
@@ -569,8 +592,7 @@ impl PooledCells {
                         continue;
                     }
                     let gx = self.cx0.saturating_add(cx);
-                    let w_cell = 1.0 / (1.0 + self.variance[idx] / var_scale);
-                    let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
+                    let r = w_res[idx].clamp(-post_clip, post_clip);
                     if (gx + gy).is_multiple_of(2) {
                         let bit_idx = bit_grid[srow + (gx - scx0)] as usize;
                         llrs[bit_idx] += lat.sign_pay(gx, gy) * r;
@@ -601,8 +623,7 @@ impl PooledCells {
                     }
                     let gx = self.cx0.saturating_add(cx);
                     let scx = gx / sc;
-                    let w_cell = 1.0 / (1.0 + self.variance[idx] / var_scale);
-                    let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
+                    let r = w_res[idx].clamp(-post_clip, post_clip);
                     let sidx = srow + (scx - scx0);
                     sc_sum[sidx] += r;
                     sc_cnt[sidx] = sc_cnt[sidx].saturating_add(1);

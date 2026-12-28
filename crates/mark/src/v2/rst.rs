@@ -1252,6 +1252,14 @@ pub fn compute_quadrant_spectra(ok: &OklabImage, rgba: &[u8]) -> Option<Quadrant
         chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
     }
     let mut hp = separable_highpass(w, h, &chan, rgba, 16);
+    let max_abs_hp = hp
+        .iter()
+        .zip(rgba.chunks_exact(4))
+        .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
+        .fold(0.0f64, f64::max);
+    if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
+        return None;
+    }
     let mut abs_hp: Vec<f64> = hp
         .iter()
         .zip(rgba.chunks_exact(4))
