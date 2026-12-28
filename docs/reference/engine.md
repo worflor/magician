@@ -2,7 +2,7 @@
 
 Facts about the game, its compiler and the tools around it that Magician's code and docs depend on, with the scars that taught them. Everything here was checked on build 6861 or 6864 unless it says otherwise, read from Valve's files, from the compiler's output, or seen in game. **UNVERIFIED** marks a claim nobody has seen in the running game; a fact that comes from community guides and has not been checked here says so.
 
-Facts about Magician itself (its files, commands and gotchas in its own code) live in [../TDD.md](../TDD.md) and [../../CONTRIBUTING.md](../../CONTRIBUTING.md). What the game does under the in-game harness, in detail, is in [../../ingame/README.md](../../ingame/README.md), and what it does under the film kit's free camera in [../../cinema/README.md](../../cinema/README.md). This page is about the platform underneath.
+Facts about Magician itself (its files, commands and gotchas in its own code) live in [../TDD.md](../TDD.md) and [../DEVELOPMENT.md](../DEVELOPMENT.md). What the game does under the in-game harness, in detail, is in [../../ingame/README.md](../../ingame/README.md), and what it does under the film kit's free camera in [../../cinema/README.md](../../cinema/README.md). This page is about the platform underneath.
 
 ## How the game loads a mod
 
