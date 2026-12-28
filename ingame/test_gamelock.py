@@ -209,7 +209,7 @@ class Lock(unittest.TestCase):
         import subprocess, sys
         env = dict(os.environ, MAGICIAN_GAME_LOCK=self.path)
         here = os.path.dirname(os.path.abspath(__file__))
-        for args in (["acquire", "--wait", "abc"], ["acquire", "--hold", "inf"], ["acquire", "--hold"], ["acquire", "--wait", "-1"]):
+        for args in (["acquire", "--wait", "abc"], ["acquire", "--hold", "inf"], ["acquire", "--hold"], ["acquire", "--wait", "-1"], ["bind", "--pid", "\u00b2"]):
             r = subprocess.run([sys.executable, "-I", os.path.join(here, "gamelock.py")] + args, capture_output=True, text=True, env=env)
             self.assertNotEqual(r.returncode, 0, args)
             self.assertNotIn("Traceback", r.stderr, args)

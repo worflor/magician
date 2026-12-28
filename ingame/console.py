@@ -49,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
+import names  # noqa: E402
 import overlay  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
@@ -362,14 +363,19 @@ def log_size():
     return os.path.getsize(LOG) if os.path.exists(LOG) else 0
 
 
-def log_since(offset):
-    """console.log from `offset` on; "" when there is no log (no game on this machine, as log_size reads it)."""
+def log_bytes(offset):
+    """console.log from `offset` on; empty when there is no log (no game on this machine, as log_size reads it)."""
     try:
         with open(LOG, "rb") as f:
             f.seek(offset)
-            return f.read().decode("utf-8", "replace")
+            return f.read()
     except OSError:
-        return ""
+        return b""
+
+
+def log_since(offset):
+    """`log_bytes` as text. Its length is not the log's: a byte that is not UTF-8 reads as a three-byte `\ufffd`."""
+    return log_bytes(offset).decode("utf-8", "replace")
 
 
 def wait_log(text, timeout, offset, watch=None):
@@ -691,9 +697,10 @@ class MapWatch:
     def check(self):
         if log_size() < self.offset:      # a new game started a new log
             self.offset = 0
-        text = log_since(self.offset)
-        text = text[:text.rfind("\n") + 1]   # whole lines only
-        self.offset += len(text.encode("utf-8"))
+        data = log_bytes(self.offset)
+        data = data[:data.rfind(b"\n") + 1]   # whole lines only
+        self.offset += len(data)
+        text = data.decode("utf-8", "replace")
         for found in MAP_LOADED.finditer(text):
             name = map_name(found[1] or found[2])
             if name == self.map:
@@ -720,9 +727,9 @@ class MapWatch:
 # what each directive takes, for `mistakes`: a kind for each word (a trailing ? marks one that can be left out)
 DIRECTIVES = {
     "wait": "seconds", "log": "text ...", "shot": "name full|menu? full|menu?", "burst": "name count fps full?",
-    "hold": "keys name count fps", "down": "keys", "up": "keys", "entity": "name", "turntable": "count number name",
+    "hold": "keys name count fps", "down": "keys", "up": "keys", "entity": "bot", "turntable": "count number name",
     "orbit": "count number number number number number name", "clean": "", "hud": "",
-    "mouse": "whole whole seconds?", "wheel": "whole", "key": "key seconds?", "newmap": "name?", "walkunchecked": ""}
+    "mouse": "whole whole seconds?", "wheel": "whole", "key": "key seconds?", "newmap": "map?", "walkunchecked": ""}
 
 
 def _wrong(kind, word):
@@ -738,6 +745,8 @@ def _wrong(kind, word):
         for k in word.split("+") if kind == "keys" else [word]:
             if k not in SC and k not in BUTTONS and not (kind == "key" and k == "console"):
                 return f"no key named {k!r}"
+    elif kind == "name":   # a picture, or a folder of them, under the run's output folder
+        return names.outside(word)
     elif "|" in kind and word not in kind.split("|"):
         return f"{word!r} is not {' or '.join(kind.split('|'))}"
     return None
@@ -764,6 +773,18 @@ def mistakes(text):
             continue
         out += [f"line {n}: `{line}`: {why}" for k, w in zip(kinds, words) if (why := _wrong(k.rstrip("?"), w))]
     return out
+
+
+def log_wait(words):
+    """`@log <text ...> [seconds]` as (text, seconds). The last word is the wait only when it is a plain number after
+    some text: `@log build 1.2.3` waits for all of it."""
+    seconds = 60.0
+    if len(words) > 1 and re.fullmatch(r"[0-9]+(\.[0-9]*)?|\.[0-9]+", words[-1]):
+        words, seconds = words[:-1], float(words[-1])
+    text = " ".join(words)
+    if len(text) > 1 and text[0] == text[-1] == '"':   # @log "Playing Demo" 120: the quotes are not in the log
+        text = text[1:-1]
+    return text, seconds
 
 
 def run_script(lines, key, out_dir, probe=True, watch=None):
@@ -872,10 +893,7 @@ def _directives(lines, con, state, proven, out_dir, watch):
             elif op == "walkunchecked":
                 pass   # read by walk.py before the game opens
             elif op == "log":
-                timeout = float(parts[-1]) if parts[-1].replace(".", "").isdigit() and len(parts) > 2 else 60
-                text = " ".join(parts[1:-1] if len(parts) > 2 and parts[-1].replace(".", "").isdigit() else parts[1:])
-                if len(text) > 1 and text[0] == text[-1] == '"':   # @log "Playing Demo" 120: the quotes are not in the log
-                    text = text[1:-1]
+                text, timeout = log_wait(parts[1:])
                 print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start, watch) else 'TIMEOUT'}")
             elif op == "shot":   # @shot <name> [full] [menu]: `menu` when a menu is meant to be in it (the shop's card)
                 path = os.path.join(out_dir, parts[1] + ".png")

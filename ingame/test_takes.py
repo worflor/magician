@@ -1,6 +1,8 @@
 """Tests for takes.py's plan reader and frozen-hero check (no game needed): python test_takes.py"""
+import os
 import unittest
 
+import names as N
 import takes as T
 
 PLAN = """
@@ -100,6 +102,40 @@ class Maps(unittest.TestCase):
             with self.assertRaises(C.MapChanged):
                 driver.run([("cmd", "+forward"), ("cmd", "-forward")], "live")
         self.assertEqual(ran, ["+forward"])
+
+
+class Names(unittest.TestCase):
+    def test_a_name_stays_under_its_folder_and_may_use_subfolders(self):
+        for good in ("a1", "angles/up45", "look_void\\look_000", "./x", "v1..2"):
+            self.assertEqual(N.inside("out", good), os.path.join("out", good))
+        for bad in ("", "..", "../x", "a/../../x", "a\\..\\x", "/tmp/x", "\\x", "C:/x", "C:x", ".. /x", "a/.../x", "a\0b"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                N.inside("out", bad)
+
+    def test_a_pak_slot_is_two_ascii_digits(self):
+        self.assertEqual(N.slot_number("pak07_dir.vpk"), 7)
+        for bad in ("pak\u00b2\u00b2_dir.vpk", "pak\u0661\u0662_dir.vpk", "pak7_dir.vpk", "pak123_dir.vpk", "PAK10_dir.vpk", "x/pak10_dir.vpk"):
+            self.assertIsNone(N.slot_number(bad), repr(bad))
+        self.assertFalse(N.installable("pak00_dir.vpk"))
+
+    def test_a_shot_or_a_take_that_would_leave_the_out_dir_is_refused_with_the_plan(self):
+        for bad in ("shot ../x", "shot /tmp/x", "take ../x 5 5 : 0:+w", "take C:/x 5 5 : 0:+w"):
+            with self.assertRaises(ValueError, msg=bad) as e:
+                T.parse_plan(bad, "live")
+            self.assertIn("line 1", str(e.exception))
+        self.assertEqual(T.parse_plan("shot a/b", "live"), [("shot", "a/b")])
+
+    def test_a_mouse_move_is_whole_steps(self):
+        for bad in ("0:m+-10,5", "0:m10,++20", "0:m\u00b2,5"):
+            with self.assertRaises(ValueError, msg=bad) as e:
+                T.parse_events(bad)
+            self.assertIn("mouse move", str(e.exception))
+        self.assertEqual(T.parse_events("0:m+10,-20"), [(0.0, "m+10,-20")])
+
+    def test_home_takes_finite_numbers_only(self):
+        for bad in ("home nan 0 0 0 0", "home 0 inf 0 0 0", "home 0 0 -inf 0 0"):
+            with self.assertRaises(ValueError, msg=bad):
+                T.parse_plan(bad, "live")
 
 
 if __name__ == "__main__":

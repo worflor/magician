@@ -249,6 +249,21 @@ class Status(unittest.TestCase):
         verb, o, rest = S.parse(["all", "--out", "x", "--hero", "haze", "--no-tv", "angles", "motion"])
         self.assertEqual((verb, o, rest), ("all", {"out": "x", "hero": "haze", "no-tv": True}, ["angles", "motion"]))
 
+    def test_as_names_a_slot_in_any_case_and_nothing_else(self):
+        rows = S.status_rows(STATUS)
+        one = S.slots_for(["a/skin.vpk"], ["PAK10_dir.vpk"], rows, "example_skin", ["example_skin"])
+        self.assertEqual(one[0][1], "pak10_dir.vpk")
+        with self.assertRaises(S.Stop, msg="one slot, written two ways"):
+            S.slots_for(["a.vpk", "b.vpk"], ["PAK10_dir.vpk", "pak10_dir.vpk"], rows, "example_skin", ["example_skin"])
+        for bad in ("../other.vpk", "pak00_dir.vpk", "pak1_dir.vpk", "pak\u00b2\u00b2_dir.vpk", "x/pak10_dir.vpk"):
+            argv = ["up", "--out", "x", "--pak", "a.vpk", "--as", bad]
+            for call in (lambda: S.parse(argv), lambda: S.slots_for(["a.vpk"], [bad], rows, "example_skin", ["example_skin"])):
+                with self.assertRaises(S.Stop, msg=bad) as e:
+                    call()
+                self.assertEqual(e.exception.code, 2)
+                self.assertIn("pakNN_dir.vpk", str(e.exception))
+        self.assertEqual(S.parse(["up", "--out", "x", "--pak", "a.vpk", "--as", "Pak12_Dir.vpk"])[1]["as"], ["pak12_dir.vpk"])
+
     def test_a_verb_after_up_does_nothing_in_a_game_that_is_not_ours(self):
         import gamelock as G
         d = tempfile.mkdtemp()

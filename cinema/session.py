@@ -32,6 +32,7 @@ import gamelock  # noqa: E402
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 import launch  # noqa: E402
+import names  # noqa: E402
 
 GAME = gamepaths.try_game()
 CITADEL = os.path.join(GAME, "citadel")
@@ -271,8 +272,7 @@ def install_name():
             return os.path.basename(PAK)
     except OSError:
         return os.path.basename(PAK)
-    ok = name.startswith("pak") and name.endswith("_dir.vpk") and len(name) == 13 and name[3:5].isdigit()
-    if not ok:
+    if not names.installable(name):
         raise SessionError(f"{PAK}.install_as names no pak slot: {name!r}")
     return name
 
