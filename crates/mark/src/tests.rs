@@ -678,3 +678,71 @@ fn mark_v2_addon_sign_verify_and_vfx_guards() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A busy mid-size picture with a clear side (a card's bust) holds the finer carrier when its size's own does not:
+/// signing takes it, a verify finds it, and a second sign leaves it alone.
+#[test]
+fn a_keyed_mark_takes_a_finer_carrier_when_the_sizes_own_cannot_hold_it() {
+    let (w, h) = (240usize, 320usize);
+    let mut img = synth(Kind::Painted, w, h, 3);
+    for y in 0..h {
+        for x in 0..w {
+            if x * 3 > w * 2 + y / 4 {
+                let i = 4 * (y * w + x);
+                img.rgba[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    assert_eq!(crate::v2::CarrierMode::select_adaptive(w, h, &img.rgba), crate::v2::CarrierMode::RaisedCosine8);
+    let k_author = crate::v2::derive_author_key("integration-secret-key");
+    let opts = crate::addon::SignOptions {
+        key: key(),
+        secret: None,
+        mod_name: "test_v2_mod".into(),
+        day: 1000,
+        dry_run: false,
+        force: false,
+        target_rms: scheme::TARGET_RMS,
+        v2_author_key: Some(k_author),
+        v2_profile: crate::v2::MarkProfile::Stealth,
+    };
+    let (out, entry) = crate::addon::sign_image(&img, None, None, None, &opts, "card.png", "albedo");
+    let out = out.expect(&entry.note);
+    assert_eq!((entry.status, entry.engine, entry.v2_mode), (crate::addon::Status::Signed, "v2", Some(crate::v2::CarrierMode::RaisedCosine4)));
+    let found = crate::v2::detect(&out, &k_author, &crate::v2::DetectOptions::new("color", false)).unwrap().attribution;
+    assert!(found.detected);
+    assert_eq!(found.mod_id, Some(crate::v2::mod_id_26("test_v2_mod")));
+    let (again, entry) = crate::addon::sign_image(&out, None, None, None, &opts, "card.png", "albedo");
+    assert!(again.is_none());
+    assert_eq!(entry.status, crate::addon::Status::Already);
+}
+
+/// The compiler packs a material's metalness into its colour texture's alpha, mostly zero on anything that is not
+/// metal. The keyed mark is still in the colour, and a verify of the compiled texture reads it.
+#[test]
+fn a_keyed_mark_is_read_under_a_packed_metalness_alpha() {
+    let img = synth(Kind::Cloth, 256, 256, 77);
+    let k_author = crate::v2::derive_author_key("integration-secret-key");
+    let opts = crate::addon::SignOptions {
+        key: key(),
+        secret: None,
+        mod_name: "test_v2_mod".into(),
+        day: 1000,
+        dry_run: false,
+        force: false,
+        target_rms: scheme::TARGET_RMS,
+        v2_author_key: Some(k_author),
+        v2_profile: crate::v2::MarkProfile::Stealth,
+    };
+    let (signed, entry) = crate::addon::sign_image(&img, None, None, None, &opts, "cloth_color.png", "albedo");
+    let mut signed = signed.expect(&entry.note);
+    assert_eq!(entry.engine, "v2");
+    signed.rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
+    let mut vtex = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(256, 256, 4))]);
+    vtex.extend_from_slice(&signed.rgba);
+    let found = crate::addon::verify_vtex_with_v2("materials/cloth_color.vtex_c", &vtex, key(), None, Some(&k_author), false).unwrap();
+    let attr = found.v2.expect("v2 attribution present");
+    assert!(attr.detected, "z {}", attr.z_par);
+    assert_eq!(attr.mod_id, Some(crate::v2::mod_id_26("test_v2_mod")));
+}
+

@@ -595,33 +595,59 @@ fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: 
     let format = format.map(|f| f.to_ascii_uppercase());
     let z = |a: &Option<crate::v2::AttributionResult>| a.as_ref().map_or(0.0, |a| a.z_par);
     let detected = |a: &Option<crate::v2::AttributionResult>| a.as_ref().is_some_and(|a| a.detected);
-    // the mark eases off flat paint; where that leaves it too weak to be recovered from a crop or a warp, it takes
-    // more of the flat paint, up to all of it
-    let (img, salt, mode, raw, bc1, bc7, held) = loop {
-        let (img, salt, mode) = crate::v2::embed(src, k_author, &eopts)?;
-        let raw = found(&img);
-        let bc1 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc1));
-        let bc7 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc7));
-        let projected = match format.as_deref() {
-            Some("DXT1" | "DXT5") => &bc1,
-            Some(f) if f.contains("8888") => &raw,
-            _ => &bc7,
-        };
-        let strong = detected(projected) && z(projected) >= crate::v2::ecc::Z_PAR_FORENSIC_GATE;
-        if strong || eopts.flat_share >= 1.0 {
-            let held = detected(projected);
-            break (img, salt, mode, raw, bc1, bc7, held);
-        }
-        eopts.flat_share = (eopts.flat_share + 0.2).min(1.0);
+    let take = |e: &mut Entry, a: &Option<crate::v2::AttributionResult>, salt: u8, mode: crate::v2::CarrierMode| {
+        e.v2_ln_e = a.as_ref().map_or(0.0, |a| a.ln_e_value);
+        e.cells = a.as_ref().map_or(0, |a| a.n_valid_llr);
+        (e.engine, e.v2_salt, e.v2_mode) = ("v2", Some(salt), Some(mode));
     };
-    if !held {
-        return Err(format!("the keyed mark didn't survive the texture's compression (z {:.1}, after BC7 {:.1})", z(&raw), z(&bc7)));
+    // already carries this mod's keyed mark, whichever carrier holds it: leave it, never lay a second one over it
+    if !o.force {
+        let a = found(src);
+        if let Some(hit) = a.as_ref().filter(|a| a.detected && a.mod_id == Some(eopts.mod_id)) {
+            let (salt, mode) = (hit.salt_index.unwrap_or(0), hit.carrier_mode);
+            take(e, &a, salt, mode);
+            (e.z, e.z_bc1, e.z_bc7) = (z(&a), 0.0, 0.0);
+            return Ok(src.clone());
+        }
     }
-    (e.z, e.z_bc1, e.z_bc7) = (z(&raw), z(&bc1), z(&bc7));
-    e.v2_ln_e = raw.as_ref().map_or(0.0, |a| a.ln_e_value);
-    e.cells = raw.as_ref().map_or(0, |a| a.n_valid_llr);
-    (e.engine, e.v2_salt, e.v2_mode) = ("v2", Some(salt), Some(mode));
-    Ok(img)
+    // the carrier the texture's size calls for, then the other carriers a detector also tries: a small or mostly clear
+    // picture (a card, a weapon's HUD art) often holds the finer one when the size's own does not
+    let primary = crate::v2::CarrierMode::select_adaptive(src.w, src.h, &src.rgba);
+    let mut modes = vec![primary];
+    modes.extend_from_slice(primary.fallback_modes());
+    let start_share = eopts.flat_share;
+    let mut first_miss: Option<(f64, f64)> = None;
+    for carrier in modes {
+        eopts.carrier_override = Some(carrier);
+        eopts.flat_share = start_share;
+        // the mark eases off flat paint; where that leaves it too weak to be recovered from a crop or a warp, it takes
+        // more of the flat paint, up to all of it
+        let (img, salt, mode, raw, bc1, bc7, held) = loop {
+            let (img, salt, mode) = crate::v2::embed(src, k_author, &eopts)?;
+            let raw = found(&img);
+            let bc1 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc1));
+            let bc7 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc7));
+            let projected = match format.as_deref() {
+                Some("DXT1" | "DXT5") => &bc1,
+                Some(f) if f.contains("8888") => &raw,
+                _ => &bc7,
+            };
+            let strong = detected(projected) && z(projected) >= crate::v2::ecc::Z_PAR_FORENSIC_GATE;
+            if strong || eopts.flat_share >= 1.0 {
+                let held = detected(projected);
+                break (img, salt, mode, raw, bc1, bc7, held);
+            }
+            eopts.flat_share = (eopts.flat_share + 0.2).min(1.0);
+        };
+        if held {
+            take(e, &raw, salt, mode);
+            (e.z, e.z_bc1, e.z_bc7) = (z(&raw), z(&bc1), z(&bc7));
+            return Ok(img);
+        }
+        first_miss.get_or_insert((z(&raw), z(&bc7)));
+    }
+    let (raw, bc7) = first_miss.unwrap_or((0.0, 0.0));
+    Err(format!("the keyed mark didn't survive the texture's compression (z {raw:.1}, after BC7 {bc7:.1}) in any carrier"))
 }
 
 /// The coverage the compiled texture will carry: the image's own alpha, and every translucency map the
@@ -1012,9 +1038,18 @@ pub fn verify_vtex_with_v2(
     match decode_colour(data) {
         Some((w, h, px)) => {
             if let Some(k_author) = v2_author_key {
-                let img = Image::new(w, h, px.clone());
+                let mut img = Image::new(w, h, px.clone());
                 let dopts = crate::v2::DetectOptions::new("color", forensic);
-                r.v2 = crate::v2::detect(&img, k_author, &dopts).ok().map(|rep| rep.attribution);
+                let read = |img: &Image| crate::v2::detect(img, k_author, &dopts).ok().map(|rep| rep.attribution);
+                r.v2 = read(&img);
+                // a compiled colour texture's alpha is not always coverage: a material's metalness is packed there, and
+                // the keyed detector skips the colour under a low alpha. Where that finds nothing, read the colour whole
+                if !r.v2.as_ref().is_some_and(|a| a.detected) && img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 16) {
+                    img.rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+                    if let Some(whole) = read(&img).filter(|a| a.detected) {
+                        r.v2 = Some(whole);
+                    }
+                }
             }
             r.found = scheme::detect(&px, w, h, key, secret);
             if r.found.is_none() && r.v2.is_none() {
