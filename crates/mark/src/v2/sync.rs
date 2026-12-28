@@ -170,15 +170,11 @@ impl ForensicD4Cache {
         let w = ok.w;
         let h = ok.h;
 
-        // Hard FFT cap <= 256 for P >= 8; allow ds <= 2 for P=4 on larger images
+        // Hard FFT cap <= 256 for ALL modes (prevents 1024x1024 FFT DoS on sparse 2048x2048 P=4 cutouts)
         let mut ds = 1usize;
         let max_side = w.max(h);
-        if mode.period() >= 8 {
-            while max_side / ds > 256 {
-                ds *= 2;
-            }
-        } else if max_side > 256 {
-            ds = 2;
+        while max_side / ds > 256 {
+            ds *= 2;
         }
 
         let mut chan = vec![0.0f64; w * h];

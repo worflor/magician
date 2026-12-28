@@ -398,55 +398,49 @@ pub fn detect(
                     }
                 }
 
-                // Pass B: Far-origin crop recovery (non-overlapping quadrant tiles up to 1024×1024 source)
-                let step_x = img.w.next_power_of_two().max(mode.stride());
-                let step_y = img.h.next_power_of_two().max(mode.stride());
-                let stride = mode.stride();
-                let mut far_origins = Vec::new();
-                let max_orig = 1024usize;
-                for oy_raw in (0..max_orig).step_by(step_y) {
-                    let oy = (oy_raw / stride) * stride;
-                    for ox_raw in (0..max_orig).step_by(step_x) {
-                        let ox = (ox_raw / stride) * stride;
+                // Pass B: Bounded far-origin crop recovery (only the 3 remaining quadrant origins on
+                // primary_mode — keeps 256² forensic fast with exact `ln(1 + n_far)` multiplicity).
+                if img.w <= 512 && img.h <= 512 && matches!(mode, CarrierMode::RaisedCosine16 | CarrierMode::RaisedCosine8) {
+                    let stride = mode.stride();
+                    let qx = (img.w / stride) * stride;
+                    let qy = (img.h / stride) * stride;
+                    let far_origins = [(qx, 0), (0, qy), (qx, qy)];
+                    let far_penalty = penalty_forensic + ((1 + far_origins.len()) as f64).ln();
+                    for &(ox, oy) in &far_origins {
                         if ox == 0 && oy == 0 {
                             continue;
                         }
-                        if ox + img.w <= max_orig && oy + img.h <= max_orig {
-                            far_origins.push((ox, oy));
+                        let mut fp_peaks: Vec<(u8, GeoTransform)> = Vec::new();
+                        for salt in 0..SALT_PALETTE_SIZE {
+                            let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                            let tf = cache.match_salt_at(&k_tex, ox, oy);
+                            if tf.sync_z > best_sync_z {
+                                best_sync_z = tf.sync_z;
+                                best_for_salt = salt;
+                                best_for_mode = mode;
+                            }
+                            if tf.sync_z >= 5.0 {
+                                fp_peaks.push((salt, tf));
+                            }
                         }
-                    }
-                }
-                for (ox, oy) in far_origins {
-                    let mut fp_peaks: Vec<(u8, GeoTransform)> = Vec::new();
-                    for salt in 0..SALT_PALETTE_SIZE {
-                        let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                        let tf = cache.match_salt_at(&k_tex, ox, oy);
-                        if tf.sync_z > best_sync_z {
-                            best_sync_z = tf.sync_z;
-                            best_for_salt = salt;
-                            best_for_mode = mode;
-                        }
-                        if tf.sync_z >= 5.0 {
-                            fp_peaks.push((salt, tf));
-                        }
-                    }
-                    fp_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
-                    for &(salt, tf) in fp_peaks.iter().take(2) {
-                        if let Some(attr) = try_forensic_candidate(
-                            img,
-                            k_author,
-                            &opts.role,
-                            mode,
-                            salt,
-                            tf,
-                            cache.ds,
-                            ebch,
-                            penalty_forensic + 2.0,
-                        )? {
-                            return Ok(MarkReport {
-                                attribution: attr,
-                                binding_integrity,
-                            });
+                        fp_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
+                        for &(salt, tf) in fp_peaks.iter().take(2) {
+                            if let Some(attr) = try_forensic_candidate(
+                                img,
+                                k_author,
+                                &opts.role,
+                                mode,
+                                salt,
+                                tf,
+                                cache.ds,
+                                ebch,
+                                far_penalty,
+                            )? {
+                                return Ok(MarkReport {
+                                    attribution: attr,
+                                    binding_integrity,
+                                });
+                            }
                         }
                     }
                 }
