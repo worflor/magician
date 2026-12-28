@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/worflor/magician"   # where `magician update` looks for releases when no source is set
 
 # The rules every crate is built under (each crate's `[lints] workspace = true`). CI-like runs add
-# `RUSTFLAGS=-D warnings` and `cargo clippy --workspace --all-targets -- -D warnings` (CONTRIBUTING.md).
+# `RUSTFLAGS=-D warnings` and `cargo clippy --workspace --all-targets -- -D warnings` (docs/DEVELOPMENT.md).
 [workspace.lints.rust]
 unsafe_code = "deny"                 # every library crate forbids it; the exceptions (lock.rs, fuzz, headless) say why where they are
 unused_must_use = "deny"
