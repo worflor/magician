@@ -744,6 +744,25 @@ fn m124_judges_what_bullets_can_hit() {
 }
 
 #[test]
+fn m183_a_shape_thinner_only_from_an_angle() {
+    // three thin slabs through the middle of Valve's box, one facing each axis: straight on, each view still has a
+    // whole face of the box; from a corner there are gaps between them
+    let slabs = [
+        boxd([-0.25, -10.0, 0.0], [0.25, 10.0, 60.0], BODY, 1),
+        boxd([-10.0, -0.25, 0.0], [10.0, 0.25, 60.0], BODY, 1),
+        boxd([-10.0, -10.0, 29.75], [10.0, 10.0, 30.25], BODY, 1),
+    ];
+    let f = run_ours(&hero(slabs.to_vec(), Some(vec![body()])));
+    assert!(has(&f, "M183", "harder to see from here") && has(&f, "M183", "other angles"), "{f:#?}");
+    assert!(!has(&f, "M124", ""), "the straight views pass: {f:#?}");
+    assert_eq!(rule("M183").severity, Severity::Warn);
+    // what M124 already says is not said twice, and Valve's own shape says nothing
+    let thin = hero(vec![boxd([-8.0, -8.0, 0.0], [8.0, 8.0, 60.0], BODY, 1)], Some(vec![body()]));
+    assert!(!has(&run_ours(&thin), "M183", ""));
+    assert!(!has(&run_ours(&valve()), "M183", ""));
+}
+
+#[test]
 fn m125_seam_crack() {
     let strip = |x0: f32, x1: f32| {
         let mut d = SynthDraw { material: CLOTH.into(), ..Default::default() };

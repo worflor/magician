@@ -556,7 +556,7 @@ mod tests {
         assert!(spelled.overrides().is_empty());
         let moved = parse("[groups]\ncovered = 0.9\n", "x").unwrap();
         assert_ne!(moved.fingerprint(), d);
-        let other = parse("[compliance]\nadvisory = [\"M130\", \"M081\"]\n", "x").unwrap();
+        let other = parse("[compliance]\nadvisory = [\"M183\", \"M130\", \"M081\"]\n", "x").unwrap();
         assert_eq!(other.fingerprint(), d, "a rule list is a set: its order is not a value");
     }
 

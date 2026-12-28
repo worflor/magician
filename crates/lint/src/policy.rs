@@ -85,7 +85,7 @@ pub struct Key {
 
 /// The `[fair_play]` keys, in the order `magician policy` prints them.
 pub const KEYS: &[Key] = &[
-    Key { name: "silhouette_min", rules: "M124", min: 0.5, max: 1.0, what: "our in-game silhouette may not fall below this share of Valve's in any view" },
+    Key { name: "silhouette_min", rules: "M124, M183", min: 0.5, max: 1.0, what: "our in-game silhouette may not fall below this share of Valve's in any view" },
     Key { name: "hitbox_warn_units", rules: "M130", min: 0.0, max: 100.0, what: "distance beyond every hitbox capsule the wide-envelope share is measured past" },
     Key { name: "hitbox_warn_share", rules: "M130", min: 0.0, max: 1.0, what: "share of the surface past hitbox_warn_units that warns" },
     Key { name: "hitbox_taste_units", rules: "M140", min: 0.0, max: 100.0, what: "visible surface past this distance needs a written reason (the taste tier)" },

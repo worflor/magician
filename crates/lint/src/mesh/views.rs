@@ -52,8 +52,17 @@ pub fn drawn_mask(r: &Raster) -> Vec<bool> {
 
 /// Our in-game silhouette against Valve's in the five named views, same frames.
 pub fn silhouettes(ours: &Census, valve: &Census) -> Vec<ViewCompare> {
+    compare_in(ours, valve, &NAMED)
+}
+
+/// The same from the other side and from sixteen angles above and below (`raster::probe_views` past the named five).
+pub fn angled(ours: &Census, valve: &Census) -> Vec<ViewCompare> {
+    compare_in(ours, valve, &raster::probe_views()[NAMED.len()..])
+}
+
+fn compare_in(ours: &Census, valve: &Census, views: &[View]) -> Vec<ViewCompare> {
     let bb = union_bounds(ours, Some(valve));
-    crate::par::map(&NAMED, |v| {
+    crate::par::map(views, |v| {
             let f = Frame::fit(*v, &bb, VIEW_UNIT, 4);
             let a = drawn_mask(&render(ours, &ours.geo, f));
             let b = drawn_mask(&render(valve, &valve.geo, f));

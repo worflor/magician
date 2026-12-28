@@ -98,7 +98,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `scan` | `magician.scan/1` | `parsed`, `failed`, `parse_errors[]`, `references`, `unresolved`, `targets[]` |
 | `dump` | `magician.dump/1` | `vpk`, `path`, `block` and `text`, or `texture`, or `sound` (its length, whether it loops, how loud it is). `--hitboxes` is `magician.hitboxes/1` |
 | `textures` | `magician.textures/1` | `vpk`, `prefix`, `folders[]` (`folder`, `format`, `textures`, `non_pow2`), `non_pow2[]` |
-| `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `silhouettes[]`, `findings[]`; `--json-out FILE` writes the same |
+| `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `silhouettes[]` (the five straight views), `angled[]` (seventeen other angles), `findings[]`; `--json-out FILE` writes the same |
 | `cloth` | `magician.cloth/1` | `vpk`, `model`, `cloth`, `valve`, `summary[]`, `chains`, `shapes` with `--shapes` |
 | `footprint` | `magician.footprint/1` | `hero`, `tokens[]`, `abilities[]`, `groups[]`, `files[]` with `--list` |
 | `rubric` | `magician.rubric/1` | `rules_version`, `policy`, `groups`, `criteria[]`, `kinds[]`, `fair_play` |

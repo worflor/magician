@@ -5,7 +5,8 @@
 //! bone (`m_boneNames`). A model built from a Source 2 Viewer decompile has no cloth simulation (a modder's report on
 //! the community's model tutorial, 2026-07-12), and one mod builder re-injects ragdoll joints after a decompile because
 //! they are lost the same way. Like distance fields (M142), the compile says nothing. A skin's own cloth with other
-//! node counts is its design and is judged by M141; only cloth gone altogether is said here.
+//! node counts is its design and is judged by M141; only cloth gone altogether is said here, and (from `cloth`) a group
+//! the body stops on Valve's model and not on ours.
 
 use resource::kv3::Value;
 

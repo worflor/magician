@@ -378,6 +378,27 @@ pub fn airborne(c: &Cloth) -> Vec<Airborne> {
 /// Render-mesh area bound to a set of nodes, by group label: filled in by the caller from the decoded meshes.
 pub type BoundArea<'a> = &'a dyn Fn(&[String]) -> Option<f64>;
 
+/// The M160 messages for collision ours lost: a group the body stops on Valve's model at this path, and does not on
+/// ours. Both are read from the compiled data, so a group that doesn't flutter (M141) is judged too.
+pub fn lost_collision(ours: &[u8], valve: &[u8]) -> Vec<String> {
+    let (Some(o), Some(v)) = (read(ours), read(valve)) else { return Vec::new() };
+    let theirs = verdicts(&v);
+    verdicts(&o)
+        .iter()
+        .filter_map(|o| {
+            let v = counterpart(o, &theirs)?;
+            let why = if v.shapes_on_layer && !o.shapes_on_layer {
+                "shares no collision shape's layer, where Valve's shares one: nothing stops it at the body, and it passes through"
+            } else if v.shapes_on_layer && v.has_radius && !o.has_radius {
+                "carries no collision radius, where Valve's does: the cloth between its nodes passes into the body's capsules"
+            } else {
+                return None;
+            };
+            Some(format!("cloth {} {why}; give it Valve's collision layers and radius, or accept this with a reason in magician.allow", o.label))
+        })
+        .collect()
+}
+
 /// The M141 findings for our model against Valve's at the same path. `ours_area`/`valve_area` give the render mesh
 /// area (square units, LOD0) bound to a group's nodes, when the meshes decode.
 pub fn judge(ours: &[u8], valve: Option<&[u8]>, ours_area: BoundArea, valve_area: BoundArea) -> Vec<String> {

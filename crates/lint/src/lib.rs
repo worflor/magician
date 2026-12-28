@@ -253,7 +253,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M142", name: "distance-field-dropped", severity: Severity::Warn,
         in_game: "Valve's model carries distance fields (one voxel grid per bone, the ambient occlusion the body casts on itself and the world) and ours has none or fewer: the model loses that occlusion and its contact shadowing, silently (a model built from a Source 2 Viewer decompile always drops them). Fair-play neutral: accept it with a reason in magician.allow." },
     Rule { code: "M160", name: "physics-dropped", severity: Severity::Warn,
-        in_game: "Valve's model simulates cloth and ours has none, or Valve's carries physics parts (a hero's ragdoll, a prop's body) that ours lacks: the pieces Valve's cloth swings hang stiff, and when the model dies, falls or breaks the lost parts are not simulated: they keep their last pose (seen on 6880, a hero's gun left hanging in the air after his death). A model built from a Source 2 Viewer decompile has no cloth, and its ragdoll joints are lost the same way; the compile says nothing. A skin's own cloth with other node counts is its design (M141 judges how it moves); only cloth gone altogether is said. Fair-play neutral: accept it with a reason in magician.allow." },
+        in_game: "Valve's model simulates cloth and ours has none, ours lets cloth through the body where Valve's is stopped by it, or Valve's carries physics parts (a hero's ragdoll, a prop's body) that ours lacks: the pieces Valve's cloth swings hang stiff, and when the model dies, falls or breaks the lost parts are not simulated: they keep their last pose (seen on 6880, a hero's gun left hanging in the air after his death). A model built from a Source 2 Viewer decompile has no cloth, and its ragdoll joints are lost the same way; the compile says nothing. A skin's own cloth with other node counts is its design (M141 judges how it moves); only cloth gone altogether is said. Fair-play neutral: accept it with a reason in magician.allow." },
     Rule { code: "M143", name: "pbr-combo-invalid", severity: Severity::Error,
         in_game: "A pbr material whose static combo breaks the shader's own rules (F_SHEEN with F_DETAIL, F_GLASS, F_CLOAK, F_TRANSLUCENT, F_UNLIT; F_DETAIL with F_UNLIT; the status proxy without NPR, unlit or self-illum or with F_CLOAK; front-face normals without alpha test and backfaces): the compiler exits 0 and keeps the flags but silently drops the inputs of one feature (F_SHEEN + F_DETAIL loses g_tDetail), and the game has no such shader variant, so the material renders without it." },
     Rule { code: "M144", name: "fair-play-unchecked", severity: Severity::Warn,
@@ -312,6 +312,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more." },
     Rule { code: "M182", name: "sound-cue-boosted", severity: Severity::Error,
         in_game: "One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064." },
+    Rule { code: "M183", name: "silhouette-fair-play-angle", severity: Severity::Warn,
+        in_game: "Our in-game silhouette is smaller than Valve's seen at an angle, above, below or from the other side, though not in the five straight views (M124): a target is harder to see from there." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -2038,6 +2040,7 @@ fn model_findings(input: &Input, f: &ModFile, by_path: &HashMap<&str, &ModFile>,
             Ok(lost) => out.extend(lost.into_iter().map(|m| ("M160", m))),
             Err(why) => out.push(("M144", format!("{why}, so its cloth and ragdoll were not compared with Valve's (M160)"))),
         }
+        out.extend(cloth::lost_collision(&f.data, valve).into_iter().map(|m| ("M160", m)));
     }
     let ours_read = |q: &str| {
         if let Ok(mut d) = deps.lock() {

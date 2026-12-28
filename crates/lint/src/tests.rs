@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -1886,6 +1886,24 @@ fn crunchy(names: &[&'static str], capsule: Option<u32>) -> Vec<u8> {
 fn heavy(names: &[&'static str]) -> Vec<u8> {
     let n: Vec<(&str, f64, f64, f64)> = names.iter().map(|n| (*n, 0.0106, 0.11, 1.0)).collect();
     cloth_model(&n, Some(2))
+}
+
+#[test]
+fn m160_cloth_the_body_no_longer_stops() {
+    let mut g = game();
+    let mut fake = Fake::default();
+    fake.files.insert(MODEL.into(), heavy(&TAIL));
+    with(&mut g, &[MODEL]);
+    let said = |ours: Vec<u8>, fake: &Fake| run_game(vec![file(MODEL, ours)], &g, fake).into_iter().filter(|x| x.code == "M160").map(|x| x.message).collect::<Vec<_>>();
+    let m = said(crunchy(&TAIL, None), &fake);
+    assert!(m.len() == 1 && m[0].contains("shares no collision shape's layer, where Valve's shares one"), "{m:?}");
+    // on Valve's layer but with no radius of its own: between the nodes it goes in
+    let m = said(crunchy(&TAIL, Some(2)), &fake);
+    assert!(m.len() == 1 && m[0].contains("carries no collision radius, where Valve's does"), "{m:?}");
+    assert!(said(heavy(&TAIL), &fake).is_empty(), "Valve's own collision");
+    // and where Valve's passes through too, ours may
+    fake.files.insert(MODEL.into(), crunchy(&TAIL, None));
+    assert!(said(crunchy(&TAIL, None), &fake).is_empty());
 }
 
 #[test]

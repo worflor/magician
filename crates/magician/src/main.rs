@@ -217,8 +217,9 @@ Every other command:
                                                 is damaged or doesn't parse
   magician mesh <vpk> <model path> [--against valve|none] [--with <vpk>]... [--out DIR] [--glb FILE] [--no-png]
                 [--fairplay VIEW] [--fairplay-unit U] [--json-out FILE] [--json]
-                                                a compiled model's mesh verdict against Valve's (mesh rules M100-M148),
-                                                silhouettes, x-ray sheet; --glb proves the native decode against an
+                                                a compiled model's mesh verdict against Valve's (mesh rules M100-M148 and M183),
+                                                silhouettes (the five straight views, and the least of
+                                                seventeen other angles), x-ray sheet; --glb proves the native decode against an
                                                 export; --json-out writes the verdict to a file as JSON; --fairplay
                                                 draws one view twice from the same camera, the model shaded and what
                                                 fair play tests (the hitboxes, both outlines, the surface past the

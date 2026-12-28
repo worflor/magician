@@ -109,10 +109,14 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
         );
     }
     let silhouettes = valve.as_ref().map(|v| views::silhouettes(&ours, v)).unwrap_or_default();
+    let angled = valve.as_ref().map(|v| views::angled(&ours, v)).unwrap_or_default();
     if valve.is_some() {
         say!("\nfair-play silhouettes (in-game, 6 mm pixels, same frames)");
         for c in &silhouettes {
             say!("  {:<6} {:>6.1}% of Valve's   IoU {:.3}   ours adds {} px, loses {} px", c.view, 100.0 * c.ratio(), c.iou, c.added, c.lost);
+        }
+        if let Some(c) = angled.iter().min_by(|a, b| a.ratio().total_cmp(&b.ratio())) {
+            say!("  least from another angle: {:.1}% of Valve's ({}), of {} angles above, below and across", 100.0 * c.ratio(), c.view, angled.len());
         }
     }
     if let Some(s) = &ours.symmetry {
@@ -143,7 +147,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     say!("\nverdict: {grade}  ({} findings over {} rules)", findings.len(), codes.len());
     // `--json` prints and `--json-out` writes the same document
     let flat: Vec<(&'static str, String)> = codes.iter().flat_map(|(c, ms)| ms.iter().map(move |m| (*c, m.clone()))).collect();
-    let document = crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &flat);
+    let document = crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &angled, &flat);
     if let Some(out) = flag("--json-out") {
         crate::write_output("--json-out", &out, &document).map_err(|e| e.text().to_string())?;
     }

@@ -123,7 +123,7 @@ impl Applicable {
     fn rules(&self) -> Vec<(&'static str, bool)> {
         let mut out = Vec::new();
         if self.models {
-            out.extend([("M062", false), ("M124", true), ("M129", true), ("M130", true), ("M131", false), ("M140", true), ("M152", false)]);
+            out.extend([("M062", false), ("M124", true), ("M183", true), ("M129", true), ("M130", true), ("M131", false), ("M140", true), ("M152", false)]);
         }
         if self.particles {
             out.extend([("M081", false), ("M082", false), ("M174", false)]);
@@ -263,7 +263,7 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         }
     };
     match code {
-        "M124" => one("silhouette_share_of_valves", before(message, "% of Valve's").map(|x| x / 100.0), f.silhouette_min, "fair_play.silhouette_min"),
+        "M124" | "M183" => one("silhouette_share_of_valves", before(message, "% of Valve's").map(|x| x / 100.0), f.silhouette_min, "fair_play.silhouette_min"),
         "M129" => {
             let Some((worst, share)) = lint::mesh::rules::envelope_measures(message) else { return Vec::new() };
             let mut v = one("worst_units", Some(worst), f.hitbox_egregious_units, "fair_play.hitbox_egregious_units");
@@ -430,7 +430,7 @@ mod tests {
     fn nothing_found_on_a_deep_run_is_a_pass_naming_the_checks_that_ran() {
         let r = judge(&[], &[], Depth::Deep, Applicable { models: true, particles: true, sounds: true, materials: true, effects: true, stacks: true, data: true, ..Default::default() }, &Policy::default());
         assert_eq!(r.state, State::Pass);
-        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180", "M182"]);
+        assert_eq!(r.checks_run, vec!["M062", "M063", "M081", "M082", "M124", "M129", "M130", "M131", "M140", "M152", "M174", "M175", "M176", "M177", "M180", "M182", "M183"]);
         assert_eq!(r.state.mark(), Some("ranked-safe"));
     }
 
@@ -546,7 +546,7 @@ mod tests {
         // a light lint over a model: the mesh rules did not run
         let r = judge(&[], &[], Depth::Light, MODELS, &Policy::default());
         assert_eq!(r.state, State::Unknown);
-        assert_eq!(r.unknown[0].rules, vec!["M124", "M129", "M130", "M140"]);
+        assert_eq!(r.unknown[0].rules, vec!["M124", "M129", "M130", "M140", "M183"]);
         assert_eq!(r.checks_run, vec!["M062", "M131", "M152"]);
         // a light lint of a mod with no model is complete: nothing deep was called for
         assert_eq!(judge(&[], &[], Depth::Light, Applicable { sounds: true, ..Default::default() }, &Policy::default()).state, State::Pass);

@@ -647,9 +647,23 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
         // hitboxes for (heroes, troopers, bosses, a turret, a summoned skeleton). A model with none is an effect (an
         // ability's prop, a trooper's break-off pieces, a companion no one can shoot), which its own measures judge.
         if !v.model.hitboxes.is_empty() {
+            let mut straight = true;
             for c in sil {
                 if c.ratio() < fp.silhouette_min {
+                    straight = false;
                     out.push(("M124", format!("{} view: our in-game silhouette is {:.1}% of Valve's ({} vs {} px at 6 mm, {} px lost): the target is harder to see than the original", c.view, 100.0 * c.ratio(), c.ours, c.valve, c.lost)));
+                }
+            }
+            // M183 what the five straight views can't show: a shape thinner only from above, below or a corner
+            if straight {
+                let under: Vec<views::ViewCompare> = views::angled(o, v).into_iter().filter(|c| c.ratio() < fp.silhouette_min).collect();
+                if let Some(c) = under.iter().min_by(|a, b| a.ratio().total_cmp(&b.ratio())) {
+                    let others = match under.len() - 1 {
+                        0 => String::new(),
+                        1 => ", and under it from one other angle".into(),
+                        n => format!(", and under it from {n} other angles"),
+                    };
+                    out.push(("M183", format!("{} view: our in-game silhouette is {:.1}% of Valve's ({} vs {} px at 6 mm, {} px lost){others}, though the five straight views pass: the target is harder to see from here", c.view, 100.0 * c.ratio(), c.ours, c.valve, c.lost)));
                 }
             }
         }

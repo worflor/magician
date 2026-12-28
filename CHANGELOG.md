@@ -27,6 +27,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   texture's pixels are off, which bones a clip holds elsewhere, a model's surfaces, hitboxes and cloth. `--verbose` and `--json` have them all.
 - **`magician cloth` shows what was typed, and what to type.** The way the compiler turns `goal_damping` into what the game uses is worked out exactly, so
   every joint of any finished model shows its `goal_strength` and `goal_damping`, Valve's too. `--zeta 0.35` gives the damping that swings once and settles. M141 says it as well.
+- **A target that is only harder to see from an angle is said (M183).** The fair-play silhouette was compared straight on, from five sides. It's now also
+  compared from seventeen angles above, below and across, and one that is under the limit only there is a warning. `magician mesh` shows the least of them.
+- **Cloth the body no longer stops is said (M160).** Where Valve's model has a group that collides with the body and yours doesn't, lint says so,
+  whether or not the group flutters.
 - **`magician build --json`.** One document with what the build did: which compiler and why, what compiled, the compiler's own lines when it didn't, what
   was left out, and the lint run inside. The MCP `build` tool gives it instead of the last lines of the text.
 - **The console is read one way.** What counts as a complaint, and what never is the mod's, is one table that both the headless check and the in-game
