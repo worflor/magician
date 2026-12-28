@@ -2415,6 +2415,9 @@ impl CueT {
         self.cam_acc = Vec3::zero();
         self.override_offset = Vec3::zero();
         self.aim_blend = 0.0;
+        self.hero_vel_head = 0;
+        self.hero_vel_len = 0;
+        self.tick = 0;
     }
 
     /// Current Source 2 camera pose `(cam_pos, pitch_deg, yaw_deg, fov_deg)`.
@@ -2573,8 +2576,10 @@ impl CueT {
         };
         let hero_vel = if input.hero_vel.is_finite() {
             input.hero_vel
-        } else {
+        } else if self.prev_hero_vel.is_finite() {
             self.prev_hero_vel
+        } else {
+            Vec3::zero()
         };
         let fwd = if input.hero_forward.is_finite() {
             input.hero_forward.normalize_or(Vec3::new(1.0, 0.0, 0.0))
@@ -2890,7 +2895,7 @@ impl CueT {
                     best_i = i;
                 }
             }
-            (best_i, best_s)
+            (best_i, if best_s.is_finite() { best_s } else { 0.0 })
         } else {
             let (eff_linear, eff_mode) = match self.residual_mode {
                 ResidualMode::Disabled => (self.linear_bt, ResidualMode::Disabled),
@@ -3652,5 +3657,78 @@ mod tests {
         let pose = out.to_source2_pose();
         assert!(pose.pos.is_finite() && pose.pitch_deg.is_finite() && pose.yaw_deg.is_finite());
         assert_eq!(pose.roll_deg, 0.0);
+    }
+
+    #[test]
+    fn lifecycle_reset_entity_churn_and_graceful_degradation() {
+        let mut cuet = CueT::new();
+        let mut inp = StepInput::default();
+
+        // Populate entities, step, then abruptly deactivate/remove all targets (disappearing target!)
+        cuet.arena.count = 3;
+        for i in 0..3 {
+            cuet.arena.entities[i] = Entity {
+                active: true,
+                pos: Vec3::new(100.0 * (i + 1) as f32, 40.0, 0.0),
+                threat: 1.0,
+                visibility: 1.0,
+                ..Entity::default()
+            };
+        }
+        let _ = cuet.step(&inp);
+        for i in 0..3 {
+            cuet.arena.entities[i].active = false;
+        }
+        cuet.arena.count = 0;
+        let out_empty = cuet.step(&inp);
+        assert!(out_empty.cam_pos.is_finite() && out_empty.look_at.is_finite());
+
+        // Extreme invalid inputs (negative dt, NaN fov, NaN aim_override, NaN clearance callback!)
+        inp.dt = -5.0;
+        inp.fov_override_deg = Some(f32::NAN);
+        inp.aim_override = Some(Vec3::new(f32::NAN, f32::INFINITY, 0.0));
+        inp.aim_mode = AimMode::HardLock;
+        let out_bad = cuet.step_with_clearance(&inp, |_, _| f32::NAN);
+        assert!(out_bad.cam_pos.is_finite() && out_bad.look_at.is_finite() && out_bad.fov_deg.is_finite());
+
+        // Clean reset() restores tick=0, aim_blend=0, finite default pose
+        cuet.reset();
+        assert_eq!(cuet.tick, 0);
+        assert_eq!(cuet.aim_blend, 0.0);
+        assert!(cuet.to_source2_pose().pos.is_finite());
+    }
+
+    #[test]
+    fn collaboration_invariants_soft_bias_persistent_lock_and_monotonic_handback() {
+        let mut cuet = CueT::new();
+        let mut inp = StepInput::default();
+        inp.hero_pos = Vec3::zero();
+        inp.aim_override = Some(Vec3::new(0.0, 300.0, 140.0));
+        inp.aim_mode = AimMode::SoftBias(0.5);
+        inp.aim_handback_tau = 0.30;
+
+        let mut last = cuet.step(&inp);
+        for _ in 0..40 {
+            last = cuet.step(&inp);
+        }
+        assert!((last.aim_blend - 0.5).abs() < 0.05, "SoftBias(0.5) should converge to ~0.5, got {}", last.aim_blend);
+
+        // Escalate to HardLock and verify persistence
+        inp.aim_mode = AimMode::HardLock;
+        for _ in 0..40 {
+            last = cuet.step(&inp);
+        }
+        assert!(last.aim_blend > 0.98);
+
+        // Release and assert strictly monotonic handback over 30 ticks
+        inp.aim_mode = AimMode::Auto;
+        inp.aim_override = None;
+        let mut prev_blend = last.aim_blend;
+        for _ in 0..30 {
+            let cur = cuet.step(&inp);
+            assert!(cur.aim_blend <= prev_blend + 1e-6, "non-monotonic handback: {} -> {}", prev_blend, cur.aim_blend);
+            prev_blend = cur.aim_blend;
+        }
+        assert!(prev_blend < 0.35);
     }
 }

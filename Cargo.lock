@@ -95,6 +95,7 @@ dependencies = [
 name = "magician-sight"
 version = "0.12.0"
 dependencies = [
+ "magician-cuet",
  "magician-geom",
  "magician-lint",
  "magician-mesh",
