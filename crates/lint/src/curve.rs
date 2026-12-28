@@ -19,7 +19,8 @@ pub struct Point {
 pub struct Curve(pub Vec<Point>);
 
 impl Curve {
-    /// The curve of a float input, or none when the file holds no points or one that is not a number.
+    /// The curve of a float input, or none when the file holds no points or one that is not a number (to the game, which
+    /// keeps them in 32 bits: a larger one is none).
     pub fn of(v: &Value) -> Curve {
         let points = v.at("m_Curve.m_spline").map(Value::as_array).unwrap_or(&[]);
         let read = |p: &Value| {
@@ -33,7 +34,13 @@ impl Curve {
         for (p, r) in c.0.iter_mut().zip(&read) {
             (p.into, p.out) = (r.2.unwrap_or(p.into), r.3.unwrap_or(p.out));
         }
-        if c.0.iter().any(|p| ![p.x, p.y, p.into, p.out].iter().all(|n| n.is_finite())) { Curve::default() } else { c }
+        c.within(f64::from(f32::MAX))
+    }
+
+    /// The curve, or none when a number of it is past `most`. What is worked out of two of them has to be a number too: a
+    /// square of a product of theirs is the most there is.
+    fn within(self, most: f64) -> Curve {
+        if self.0.iter().all(|p| [p.x, p.y, p.into, p.out].iter().all(|n| n.abs() <= most)) { self } else { Curve::default() }
     }
 
     /// Straight lines through points in the order they are met.
@@ -70,9 +77,9 @@ impl Curve {
         self.0.iter().map(|p| p.y).chain(between).map(|y| (y, y)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
     }
 
-    /// The same curve over `(x - from) / wide`.
+    /// The same curve over `(x - from) / wide`, or none where that leaves no numbers to work with.
     pub fn over(&self, from: f64, wide: f64) -> Curve {
-        Curve(self.0.iter().map(|p| Point { x: (p.x - from) / wide, y: p.y, into: p.into * wide, out: p.out * wide }).collect())
+        Curve(self.0.iter().map(|p| Point { x: (p.x - from) / wide, y: p.y, into: p.into * wide, out: p.out * wide }).collect()).within(1e75)
     }
 }
 
@@ -153,6 +160,15 @@ mod tests {
             let c = resource::kv3::parse_text(&format!("{{ m_Curve = {{ m_spline = [ {bad} ] }} }}")).map(|v| Curve::of(&v)).unwrap_or_default();
             assert_eq!((c.span(), c.at(0.5)), (None, None), "{bad}");
         }
+        // numbers, and what is worked out of them is not: they are infinite to the game
+        for far in ["{ x = -1e308 y = 0 }, { x = 1e308 y = 1 }", "{ x = 0 y = 0 m_flSlopeOutgoing = 1e308 }, { x = 10 y = 1 }"] {
+            assert_eq!(read(far), Curve::default(), "{far}");
+        }
+        let hill = read("{ x = 0 y = 0 m_flSlopeOutgoing = 4 }, { x = 1 y = 0 m_flSlopeIncoming = -4 }");
+        assert_eq!((hill.span(), hill.over(0.0, 1e308)), (Some((0.0, 1.0)), Curve::default()));
+        assert!(hill.over(0.0, 1e30).span().is_some_and(|(a, b)| a == 0.0 && (b - 1.0).abs() < 1e-9));
+        let steep = read("{ x = -3e38 y = -3e38 m_flSlopeOutgoing = 3e38 }, { x = 3e38 y = 3e38 m_flSlopeIncoming = -3e38 }");
+        assert!(steep.span().is_some_and(|(a, b)| a.is_finite() && b.is_finite() && b > 1e76) && steep.at(0.0).is_some_and(f64::is_finite));
         let nan = Value::Object(vec![("m_Curve".into(), Value::Object(vec![("m_spline".into(), Value::Array(vec![Value::Object(vec![("x".into(), Value::Double(0.0)), ("y".into(), Value::Double(f64::NAN))])]))]))]);
         assert_eq!(Curve::of(&nan), Curve::default());
     }

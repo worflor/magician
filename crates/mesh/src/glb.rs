@@ -278,6 +278,30 @@ impl Glb {
 
     /// An accessor's values as floats (normalised integer types scaled), `n` components each.
     pub fn accessor(&self, i: usize) -> Result<(usize, Vec<f32>), String> {
+        self.each(i, |ct, norm, b| match ct {
+            5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
+            5123 => {
+                let x = u16::from_le_bytes([b[0], b[1]]) as f32;
+                if norm { x / 65535.0 } else { x }
+            }
+            5122 => {
+                let x = i16::from_le_bytes([b[0], b[1]]) as f32;
+                if norm { (x / 32767.0).max(-1.0) } else { x }
+            }
+            5121 => {
+                let x = b[0] as f32;
+                if norm { x / 255.0 } else { x }
+            }
+            _ => {
+                let x = b[0] as i8 as f32;
+                if norm { (x / 127.0).max(-1.0) } else { x }
+            }
+        })
+    }
+
+    /// An accessor's components, each made of its type, whether it is normalised, and its bytes.
+    fn each<T>(&self, i: usize, of: impl Fn(u32, bool, &[u8]) -> T) -> Result<(usize, Vec<T>), String> {
         let a = self.json.get("accessors").and_then(|x| x.at(i)).ok_or("accessor out of range")?;
         // offsets, strides and counts are the file's numbers: each is read as an index, and past the buffer is an error
         let given = |of: &Json, key: &str| of.get(key).map(|v| v.index().ok_or_else(|| format!("{key} is not a whole number from 0 up"))).transpose();
@@ -314,28 +338,7 @@ impl Glb {
         let mut out = Vec::with_capacity(count * n);
         for e in 0..count {
             for c in 0..n {
-                let b = &self.bin[base + e * stride + c * csize..][..csize];
-                let v = match ct {
-                    5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                    5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
-                    5123 => {
-                        let x = u16::from_le_bytes([b[0], b[1]]) as f32;
-                        if norm { x / 65535.0 } else { x }
-                    }
-                    5122 => {
-                        let x = i16::from_le_bytes([b[0], b[1]]) as f32;
-                        if norm { (x / 32767.0).max(-1.0) } else { x }
-                    }
-                    5121 => {
-                        let x = b[0] as f32;
-                        if norm { x / 255.0 } else { x }
-                    }
-                    _ => {
-                        let x = b[0] as i8 as f32;
-                        if norm { (x / 127.0).max(-1.0) } else { x }
-                    }
-                };
-                out.push(v);
+                out.push(of(ct, norm, &self.bin[base + e * stride + c * csize..][..csize]));
             }
         }
         Ok((n, out))
@@ -343,11 +346,16 @@ impl Glb {
 
     /// Accessor indices as u32 (index buffers).
     pub fn indices(&self, i: usize) -> Result<Vec<u32>, String> {
-        let values = self.accessor(i)?.1;
-        if values.iter().any(|x| *x < 0.0 || x.fract() != 0.0) {
-            return Err(format!("accessor {i} holds values that are not indices"));
-        }
-        Ok(values.into_iter().map(|x| x as u32).collect())
+        // a whole number past 2^24 is another one as a float: each is read as what it is
+        let values = self.each(i, |ct, _, b| match ct {
+            5126 => Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|x| *x >= 0.0 && x.fract() == 0.0 && *x < 4_294_967_296.0).map(|x| x as u32),
+            5125 => Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            5123 => Some(u32::from(u16::from_le_bytes([b[0], b[1]]))),
+            5122 => u32::try_from(i16::from_le_bytes([b[0], b[1]])).ok(),
+            5121 => Some(u32::from(b[0])),
+            _ => u32::try_from(b[0] as i8).ok(),
+        })?;
+        values.1.into_iter().collect::<Option<Vec<u32>>>().ok_or_else(|| format!("accessor {i} holds values that are not indices"))
     }
 }
 
@@ -362,6 +370,11 @@ mod depth_tests {
         assert_eq!(glb("", good).accessor(0).unwrap(), (1, vec![1.0]));
         assert_eq!(glb("", good).indices(0).unwrap(), [1]);
         assert!(glb("", "\"bufferView\":0,\"count\":2").indices(0).is_err(), "-1 is no index");
+        // read as they are kept: a large one is not its neighbour, and one no index can be is refused
+        let one = |ct: u32, bytes: [u8; 4]| Glb { json: parse_json(&format!("{{\"bufferViews\":[{{}}],\"accessors\":[{{\"componentType\":{ct},\"type\":\"SCALAR\",{good}}}]}}")).unwrap(), bin: bytes.to_vec() }.indices(0);
+        assert_eq!(one(5125, (u32::MAX - 1).to_le_bytes()), Ok(vec![u32::MAX - 1]));
+        assert_eq!((one(5126, 7f32.to_le_bytes()), one(5121, [200, 0, 0, 0])), (Ok(vec![7]), Ok(vec![200])));
+        assert!([1e20f32, 4_294_967_296.0, f32::NAN, 0.5, -1.0].iter().all(|x| one(5126, x.to_le_bytes()).is_err()));
         for (view, accessor) in [
             ("\"byteOffset\":-10", good),
             ("\"byteStride\":-4", good),

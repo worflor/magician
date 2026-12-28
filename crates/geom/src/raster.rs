@@ -208,16 +208,10 @@ pub fn ascii(mask: &[bool], w: usize, h: usize, cols: usize) -> String {
         for cx in 0..cols {
             let (x0, x1) = ((cx as f64 * cell) as usize, (((cx + 1) as f64 * cell) as usize).min(w));
             let (y0, y1) = ((ry as f64 * cell * 2.0) as usize, (((ry + 1) as f64 * cell * 2.0) as usize).min(h));
-            let mut c = 0;
-            let mut t = 0;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    t += 1;
-                    // a mask that stops short covers nothing there
-                    c += usize::from(mask.get(y * w + x) == Some(&true));
-                }
-            }
-            s.push(if t == 0 || c == 0 { '.' } else if c * 2 >= t { '#' } else { '+' });
+            let t = x1.saturating_sub(x0).saturating_mul(y1.saturating_sub(y0));
+            // a mask that stops short covers nothing there
+            let c: usize = (y0..y1.min(mask.len().div_ceil(w.max(1)))).map(|y| mask.iter().skip(y * w + x0).take(x1 - x0).filter(|m| **m).count()).sum();
+            s.push(if t == 0 || c == 0 { '.' } else if c >= t.div_ceil(2) { '#' } else { '+' });
         }
         s.push('\n');
     }
@@ -248,6 +242,12 @@ mod tests {
         assert_eq!(r.any.iter().filter(|&&x| x != NONE).count(), 400);
         let r2 = rasterize(f, &open, &|_| true);
         assert_eq!(r2.silhouette(), 400, "double-sided draws the inside");
+    }
+
+    #[test]
+    fn a_picture_wider_than_its_mask_is_drawn_from_the_mask() {
+        assert_eq!(ascii(&[], usize::MAX, 2, 10), "..........\n");
+        assert_eq!(ascii(&[true, true, false, true], 2, 4, 2), "##\n..\n");
     }
 
     #[test]

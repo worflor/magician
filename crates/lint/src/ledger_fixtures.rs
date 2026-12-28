@@ -375,6 +375,15 @@ fn m182_what_an_event_leaves_to_its_base_is_the_bases() {
     one("volume_falloff_max = 100.0", "M063", "volume_falloff_max 100, Valve's 1000");
     one("volume = 6.0", "M182", "12.0 dB louder");
     one("volume = -6.0 Volume = 20.0", "M144", "sets Volume twice");
+    one("volume_rand_max = nan", "M144", "volume_rand_max not as in Valve's");
+    one("volume_falloff_max = nan", "M144", "volume_falloff_max not as in Valve's");
+    // the last of a long line of bases, changed
+    let line = |end: &str| {
+        let steps: String = (0..69).map(|i| format!("B{i} = {{ base = \"B{}\" }} ", i + 1)).collect();
+        kv(&format!(r#"{{ {steps} B69 = {{ volume_falloff_max = {end} }} Lash.Cast = {{ base = "B0" vsnd_files = "sounds/abilities/lash/cast.vsnd" }} }}"#))
+    };
+    let f = heard(line("100.0"), line("99999.0"), &[]);
+    assert!(f.iter().any(|x| x.code == "M144" && x.message.contains("more than 64 other events")), "{f:?}");
     // a base's sound swapped for a shorter one of the event's own is judged by the sounds, not by what they are said to last
     let whole = |more: &str| kv(&format!(r#"{{ Base.Move = {{ type = "x" vsnd_files = "sounds/abilities/lash/cast.vsnd" vsnd_duration = 2.0 }} Lash.Cast = {{ base = "Base.Move" {more} }} }}"#));
     let short = |says: f64| heard(whole(""), whole(&format!(r#"vsnd_files = "sounds/mine/a.vsnd" vsnd_duration = {says:.2}"#)), &[("sounds/mine/a.vsnd_c", tone(1.96, 0.5, 0.0))]);

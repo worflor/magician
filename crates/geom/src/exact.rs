@@ -38,6 +38,9 @@ fn two_diff(a: f64, b: f64) -> (f64, f64) {
 
 #[inline]
 fn split(a: f64) -> (f64, f64) {
+    if a.is_infinite() {
+        return (a, 0.0); // no scale brings it down
+    }
     if a.abs() > SPLIT_SAFE {
         let (hi, lo) = split(a / SPLIT_SCALE);
         return (hi * SPLIT_SCALE, lo * SPLIT_SCALE);
@@ -378,6 +381,14 @@ mod tests {
         let above = [500.0, 0.25, f64::from_bits(500.0f64.to_bits() - 1)];
         assert_ne!(orient3d(p, q, r, above), 0);
         assert_eq!(orient3d(p, q, r, [500.0, 0.25, 500.0]), 0);
+    }
+
+    #[test]
+    fn a_number_without_an_end_is_answered() {
+        for a in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::MAX] {
+            let _ = (Exact::product(a, 1.0), Exact::product(a, a), orient2d([a, 0.0], [1.0, 0.0], [0.0, 1.0]), orient3d([a, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
+        }
+        assert_eq!(Exact::product(f64::INFINITY, 2.0).0.last(), Some(&f64::INFINITY));
     }
 
     #[test]

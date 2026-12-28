@@ -610,19 +610,22 @@ fn stays_inside(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains(':') && Path::new(&rel).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-/// An absolute path with its `..` followed the way the disk does: up from where a link leads, not from its name.
+/// Where an absolute path is on the disk: its links followed, and its `..` from where they lead, not from their names.
 fn plain(abs: &Path) -> std::path::PathBuf {
     let mut out = std::path::PathBuf::new();
     for c in abs.components() {
         match c {
             std::path::Component::ParentDir => {
-                if out.is_symlink() {
-                    out = out.canonicalize().unwrap_or(out);
-                }
                 out.pop();
             }
             std::path::Component::CurDir => {}
-            c => out.push(c),
+            c => {
+                out.push(c);
+                if out.is_symlink() {
+                    // (Windows answers with its long form, which no other path here is in)
+                    out = out.canonicalize().map(|p| p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| !s.starts_with("UNC")).map_or_else(|| p.clone(), Into::into)).unwrap_or(out);
+                }
+            }
         }
     }
     out
@@ -1257,6 +1260,30 @@ fn verify_one(rel: &str, content: &Path, read_compiled: &dyn Fn(&str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_into_a_mod_is_no_way_round_where_its_images_go() {
+        let d = std::env::temp_dir().join(format!("magician-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("mod").join("art")).unwrap();
+        std::fs::write(d.join("mod").join("mod.toml"), "name = \"x\"\n").unwrap();
+        let link = d.join("out");
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(d.join("mod").join("art")).output().is_ok_and(|o| o.status.success());
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(d.join("mod").join("art"), &link).is_ok();
+        if made {
+            assert!(super::plain(&link.join("new")).ends_with("mod/art/new"));
+            assert!(super::plain(&link.join("..").join("source")).ends_with("mod/source"), "`..` is from where the link leads");
+            assert!(super::images_folder(&link.join("new")).is_err() && !d.join("mod").join("art").join("new").exists());
+            // the link goes first, so removing the folder doesn't follow it
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(&link);
+            #[cfg(not(windows))]
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_preset_carries_a_setup_to_another_material() {

@@ -114,7 +114,8 @@ fn under(table: &str, parts: &[String]) -> String {
         if !name.is_empty() {
             name.push('.');
         }
-        if part.is_empty() || part.contains('.') {
+        // (`clip#2` is the second `[[clip]]`)
+        if part.is_empty() || part.contains(['.', '#']) {
             name = name + "\"" + part + "\"";
         } else {
             name += part;
@@ -231,14 +232,29 @@ impl<'a> Reader<'a> {
     fn shown(&self) -> String {
         self.rest().lines().next().unwrap_or("").trim().chars().take(40).collect()
     }
+    /// Spaces and line ends, as many as there are. TOML has two of each: other blanks of Unicode's, and a CR alone, are
+    /// not among them, and Python's reader stops at one.
+    fn lines(&mut self) {
+        loop {
+            self.spaces();
+            if !self.eat("\n") && !self.eat("\r\n") {
+                return;
+            }
+        }
+    }
     /// Spaces and comments, over as many lines as there are.
     fn blank(&mut self) -> Result<(), Bad> {
         loop {
-            self.skip(char::is_whitespace);
-            if self.peek() != Some('#') {
-                return Ok(());
+            self.lines();
+            match self.peek() {
+                Some('#') => self.comment()?,
+                Some(c) if c.is_whitespace() => {
+                    let at = self.at;
+                    self.next();
+                    return Err((at, format!("a blank that TOML has no use for (U+{:04X}): only spaces, tabs and line ends stand between things", u32::from(c))));
+                }
+                _ => return Ok(()),
             }
-            self.comment()?;
         }
     }
     /// A comment, up to its line's end. A control character in one is refused: a lone CR would hide what follows it.
@@ -391,7 +407,7 @@ impl<'a> Reader<'a> {
                 if !self.eat("\n") && !self.eat("\r\n") {
                     return None;
                 }
-                self.skip(char::is_whitespace);
+                self.lines();
                 return Some(None);
             }
             _ => return None,
@@ -630,6 +646,22 @@ mod tests {
         ] {
             assert_eq!(read(good).problem, None, "{good:?}");
         }
+    }
+
+    #[test]
+    fn a_blank_that_is_not_tomls_is_said_and_the_rest_is_read() {
+        for c in ['\u{b}', '\u{c}', '\u{a0}', '\u{85}', '\r'] {
+            let d = read(&format!("a = 1\n{c}b = 2\nc = [ 1,\n 2 ]\n"));
+            assert!(d.problem.as_ref().is_some_and(|p| p.0 == 6 && p.1.contains(&format!("U+{:04X}", u32::from(c)))), "{c:?}: {:?}", d.problem);
+            assert!(d.get("", "b").is_some() && d.get("", "c").is_some(), "{c:?}");
+        }
+        assert_eq!(read("a = 1\r\n\t \r\n[b]\r\nc = \"\"\"x \\  \r\n\r\n  y\"\"\"").problem, None);
+    }
+
+    #[test]
+    fn a_table_that_is_called_like_the_first_of_many_is_not_it() {
+        let d = read("[[clip]]\nname = \"a\"\n[\"clip#1\"]\nname = \"b\"\n");
+        assert_eq!((text(&d, "clip#1", "name"), text(&d, "\"clip#1\"", "name")), ("a".into(), "b".into()));
     }
 
     #[test]

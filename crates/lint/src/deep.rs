@@ -460,7 +460,7 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, m
             less.push(format!("{name}: event removed"));
             continue;
         };
-        let (o, v) = (crate::soundkeys::whole(oe, mine), crate::soundkeys::whole(ve, theirs));
+        let (o, v) = (crate::soundkeys::whole(oe, mine).0, crate::soundkeys::whole(ve, theirs).0);
         let num = |e: &BTreeMap<String, Value>, k: &str| e.get(k).and_then(Value::as_f64);
         let (ov, vv) = (num(&o, "volume").unwrap_or(0.0), num(&v, "volume").unwrap_or(0.0));
         if ov < vv - fp.sound_volume_slack_db {
@@ -483,7 +483,7 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, m
             }
             less.extend(a.difference(&b).filter(|e| keeps && mine(e).is_none()).map(|e| format!("{on}: {e} is not a sound event the game defines")));
             // of two bases that set one key, which one counts is the game's to say
-            let given: Vec<BTreeMap<String, Value>> = ob.iter().filter_map(|b| mine(b)).map(|e| crate::soundkeys::whole(&e, mine)).collect();
+            let given: Vec<BTreeMap<String, Value>> = ob.iter().filter_map(|b| mine(b)).map(|e| crate::soundkeys::whole(&e, mine).0).collect();
             let own: BTreeSet<String> = oe.members().iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
             let heard = |k: &str| k == "volume" || k.starts_with("volume_offset") || is_reach_key(k);
             for k in given.iter().flat_map(BTreeMap::keys).filter(|k| heard(k) && !own.contains(*k)).collect::<BTreeSet<_>>() {

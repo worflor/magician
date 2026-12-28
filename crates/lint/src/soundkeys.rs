@@ -90,22 +90,29 @@ fn kind(k: &str) -> Kind {
     }
 }
 
-/// An event with what its bases give it, nearest first. `events` gives an event of the side it is on.
-pub fn whole(event: &Value, events: &dyn Fn(&str) -> Option<Value>) -> BTreeMap<String, Value> {
+/// The most other events one stands on that are read. Valve's stand on a handful.
+const BASES: usize = 64;
+
+/// An event with what its bases give it, nearest first, and whether all of them were read. `events` gives an event of the
+/// side it is on.
+pub fn whole(event: &Value, events: &dyn Fn(&str) -> Option<Value>) -> (BTreeMap<String, Value>, bool) {
     let mut out: BTreeMap<String, Value> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut next = std::collections::VecDeque::from([event.clone()]);
+    let mut all = true;
     while let Some(e) = next.pop_front() {
         for (k, v) in e.members() {
             out.entry(k.to_ascii_lowercase()).or_insert_with(|| v.clone());
         }
         for b in crate::deep::bases(e.get("base")) {
-            if seen.len() < 64 && seen.insert(b.clone()) {
+            if seen.len() == BASES {
+                all &= seen.contains(&b);
+            } else if seen.insert(b.clone()) {
                 next.extend(events(&b));
             }
         }
     }
-    out
+    (out, all)
 }
 
 /// Two values that say the same: numbers by what a 32-bit float holds.
@@ -137,7 +144,10 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
     let mut changed = 0;
     for (name, ve) in valve.members() {
         let Some(oe) = ours.get(name) else { continue };
-        let (o, v) = (whole(oe, mine), whole(ve, theirs));
+        let ((o, whole_o), (v, whole_v)) = (whole(oe, mine), whole(ve, theirs));
+        if !(whole_o && whole_v) {
+            out.unread.push(format!("{name}: it stands on more than {BASES} other events, and what the rest give it was not read"));
+        }
         let keys: BTreeSet<&String> = o.keys().chain(v.keys()).filter(|k| !same(o.get(*k), v.get(*k))).collect();
         let mut unread: Vec<&str> = Vec::new();
         let mut cues: BTreeSet<String> = BTreeSet::new();
@@ -148,10 +158,15 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
         for k in keys {
             // a switch that keeps it from someone, and how far it carries, are held to Valve's by `deep::sound_events`
             let switch = |m: &BTreeMap<String, Value>| m.get(k).is_none_or(|x| x.as_bool().is_some() || matches!(x.as_f64(), Some(0.0 | 1.0)));
+            // a number that is none is neither more nor less than any other, whatever is asked of it below
+            if !HARMLESS.contains(&k.as_str()) && [&o, &v].iter().any(|m| m.get(k).and_then(Value::as_f64).is_some_and(|n| !n.is_finite())) {
+                unread.push(k);
+                continue;
+            }
             if HARMLESS.contains(&k.as_str()) || k.ends_with(".vsnd_selection_type") || crate::deep::reach_is_ordered(k) || (k.starts_with("block_") && k != "block_duration" && switch(&o) && switch(&v)) {
                 continue;
             }
-            let num = |m: &BTreeMap<String, Value>| m.get(k).map_or(Some(0.0), Value::as_f64);
+            let num = |m: &BTreeMap<String, Value>| m.get(k).map_or(Some(0.0), Value::as_f64).filter(|n| n.is_finite());
             // a level written for sounds that neither side names is one more level
             let named = |cue: &str| cue.is_empty() || [&o, &v].iter().any(|m| m.contains_key(&format!("vsnd_files_{cue}")));
             match kind(k) {

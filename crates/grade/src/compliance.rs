@@ -281,7 +281,7 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
         "M182" if message.contains("it is heard ") => one("db_louder", after(message, "it is heard "), f.sound_louder_db, "fair_play.sound_louder_db"),
         // a floor is a level, below nothing: how far over Valve's is a difference, not a share
-        "M182" if message.contains("it carries further") && valves.is_some_and(|v| v < 0.0) => one("db_louder", before(message, ", Valve's ").zip(valves).map(|(a, b)| a - b), f.sound_louder_db, "fair_play.sound_louder_db"),
+        "M182" if message.contains("it carries further") && (message.contains("_floor ") && valves.is_some_and(|v| v <= 0.0)) => one("db_louder", before(message, ", Valve's ").zip(valves).map(|(a, b)| a - b), f.sound_louder_db, "fair_play.sound_louder_db"),
         "M182" if message.contains("it carries further") => one("times_as_far", times(before(message, ", Valve's "), valves.or(Some(0.0))), f.sound_reach_ratio, "fair_play.sound_reach_ratio"),
         "M082" if message.contains(" lumens, ") => one("times_valves_lumens", times(before(message, " lumens, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
         "M082" if message.contains(" intensity, ") => one("times_valves_intensity", times(before(message, " intensity, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
@@ -468,6 +468,7 @@ mod tests {
         let p = Policy::default();
         let of = |a: f64, b: f64| measured("M182", &format!("X: it carries further (volume_falloff_floor {a}, Valve's {b})"), &p).into_iter().map(|m| (m.name, m.value)).collect::<Vec<_>>();
         assert_eq!(of(-5.0, -20.0), [("db_louder", 15.0)]);
+        assert_eq!(of(5.0, 0.0), [("db_louder", 5.0)], "0 dB is a level like any other");
         assert_eq!(of(3000.0, 1000.0), [("times_as_far", 3.0)]);
     }
 
