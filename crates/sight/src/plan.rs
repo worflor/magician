@@ -208,7 +208,7 @@ fn wrong(name: &str, looks: &[Look], hidden_for: f64) -> Vec<String> {
 }
 
 /// What a search may choose from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Wish {
     /// How much of the world the picture's height holds, in units: the shot's size. A place that has no room at the
     /// first is looked for at the next.
@@ -226,6 +226,42 @@ pub struct Wish {
 impl Default for Wish {
     fn default() -> Wish {
         Wish { heights: vec![110.0], from: (0.0, 180.0), up: (-8.0, 40.0), count: 3, moves: true }
+    }
+}
+
+/// Framing archetype for targeting a specific phase of a Deadlock VFX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VfxFraming {
+    CastWindup,
+    MuzzleFlash,
+    Beam,
+    ProjectileTrail,
+    GroundAoE,
+    ImpactBurst,
+    LingeringSmokeSparks,
+}
+
+/// Build a [`Wish`] tailored to the geometry and duration of a specific VFX phase.
+pub fn wish_for_vfx(framing: VfxFraming, span: f64, height_override: Option<f64>) -> Wish {
+    let s = if span.is_finite() && span > 0.0 { span } else { 80.0 };
+    let base_h = match height_override {
+        Some(h) if h.is_finite() && h > 10.0 => h.clamp(10.0, 10_000.0),
+        _ => match framing {
+            VfxFraming::GroundAoE => (s * 2.4).clamp(90.0, 480.0),
+            VfxFraming::Beam | VfxFraming::ProjectileTrail => (s * 1.6).clamp(85.0, 420.0),
+            VfxFraming::MuzzleFlash => (s * 2.2).clamp(45.0, 120.0),
+            VfxFraming::CastWindup | VfxFraming::ImpactBurst => (s * 2.0).clamp(70.0, 260.0),
+            VfxFraming::LingeringSmokeSparks => (s * 2.3).clamp(90.0, 300.0),
+        },
+    };
+    let heights = vec![base_h, base_h * 1.35];
+    match framing {
+        VfxFraming::GroundAoE => Wish { heights, from: (0.0, 180.0), up: (50.0, 82.0), count: 2, moves: false },
+        VfxFraming::Beam => Wish { heights, from: (90.0, 28.0), up: (5.0, 35.0), count: 2, moves: false },
+        VfxFraming::ProjectileTrail => Wish { heights, from: (90.0, 30.0), up: (5.0, 35.0), count: 2, moves: true },
+        VfxFraming::MuzzleFlash => Wish { heights, from: (35.0, 25.0), up: (-5.0, 20.0), count: 2, moves: false },
+        VfxFraming::CastWindup | VfxFraming::ImpactBurst => Wish { heights, from: (25.0, 45.0), up: (5.0, 35.0), count: 2, moves: false },
+        VfxFraming::LingeringSmokeSparks => Wish { heights, from: (15.0, 60.0), up: (10.0, 40.0), count: 2, moves: true },
     }
 }
 

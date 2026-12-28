@@ -45,11 +45,67 @@ pub struct Surface {
     pub two_sided: bool,
 }
 
+/// Broad subject archetype for universal non-hero framing (weapons, minions, props, heroes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectKind {
+    Humanoid,
+    WeaponProp,
+    CreatureMinion,
+    StaticProp,
+}
+
+/// Showcase role of a `.vnmclip_c` animation clip inferred from its name/path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ClipRole {
+    Idle,
+    Inspect,
+    Reload,
+    Fire,
+    Melee,
+    Locomotion,
+    Ability,
+    Other,
+}
+
+fn has_word(s: &str, words: &[&str]) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| !tok.is_empty() && words.iter().any(|w| tok.eq_ignore_ascii_case(w)))
+}
+
+/// Classify a Deadlock `.vnmclip_c` clip name into a showcase role using token boundaries.
+pub fn classify_clip_role(name: &str) -> ClipRole {
+    if has_word(name, &["inspect", "flourish", "twirl"]) {
+        ClipRole::Inspect
+    } else if has_word(name, &["reload", "reloading"]) {
+        ClipRole::Reload
+    } else if has_word(name, &["melee", "punch", "slash", "swing"]) {
+        ClipRole::Melee
+    } else if has_word(name, &["fire", "firing", "shoot", "attack"]) {
+        ClipRole::Fire
+    } else if has_word(name, &["ability", "cast", "ult", "ultimate", "channel"]) {
+        ClipRole::Ability
+    } else if has_word(name, &["run", "walk", "sprint", "dash", "jump", "zipline"]) {
+        ClipRole::Locomotion
+    } else if has_word(name, &["idle", "stand", "standing", "ref"]) {
+        ClipRole::Idle
+    } else {
+        ClipRole::Other
+    }
+}
+
 impl Surface {
     /// Whether a word (a part of its mesh's or material's name) names this surface.
     pub fn named(&self, word: &str) -> bool {
         let w = word.to_ascii_lowercase();
         self.mesh.to_ascii_lowercase().contains(&w) || self.material.to_ascii_lowercase().contains(&w)
+    }
+
+    /// Parse this surface's compiled `.vmat_c` into a [`resource::material::PbrProfile`].
+    pub fn pbr_profile(&self, read: Read) -> resource::material::PbrProfile {
+        read(&lint::deep::compiled(&self.material))
+            .and_then(|b| resource::material::from_compiled(&b).ok())
+            .map(|m| m.pbr_profile())
+            .unwrap_or_default()
     }
 }
 
@@ -57,6 +113,32 @@ impl Body {
     /// How many triangles it has, the ones seen through included.
     pub fn count(&self) -> usize {
         self.mesh.tris.len() + self.glass.len()
+    }
+
+    /// Classify whether this body is a humanoid hero, weapon/viewmodel, minion/creature, or static prop.
+    pub fn classify_subject(&self, model_path: &str) -> SubjectKind {
+        let low = model_path.replace('\\', "/").to_ascii_lowercase();
+        let file = low.rsplit('/').next().unwrap_or(&low);
+        if has_word(&low, &["weapon", "weapons", "gun", "viewmodel"]) || file.starts_with("v_") {
+            return SubjectKind::WeaponProp;
+        }
+        if has_word(&low, &["npc", "trooper", "guardian", "walker", "midboss", "patron"]) {
+            return SubjectKind::CreatureMinion;
+        }
+        if has_word(&low, &["props", "prop", "pickup", "urn", "crate"]) {
+            return SubjectKind::StaticProp;
+        }
+        let has_head = self.bones.keys().any(|k| {
+            let b = k.to_ascii_lowercase();
+            b == "head" || b.ends_with("_head") || b.contains("neck")
+        });
+        if has_head && self.height >= 40.0 {
+            SubjectKind::Humanoid
+        } else if self.bones.len() <= 2 {
+            SubjectKind::StaticProp
+        } else {
+            SubjectKind::WeaponProp
+        }
     }
 
     pub fn tri(&self, i: usize) -> Option<&[V3; 3]> {

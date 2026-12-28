@@ -40,6 +40,22 @@ pub struct Log {
     /// Camera pivots the game found turned the wrong way (`Camera Pivot found (standing_pivot) ... its orientation is
     /// wrong`), with how many times it said so: the hero camera reads them every frame.
     pub pivot_wrong: BTreeMap<String, usize>,
+    /// Panorama SVG paths that failed to parse (`Unable to parse SVG '<path>'` or `Error parsing SVG`).
+    pub svg_errors: BTreeSet<String>,
+    /// Panorama SVG path commands skipped by the renderer (`arc`, `quadratic`), with occurrence counts.
+    pub svg_unsupported: BTreeMap<String, usize>,
+    /// Panorama layout child IDs missing at runtime (`FATAL ERROR: Unable to find child '<id>'`).
+    pub layout_missing_child: BTreeSet<String>,
+    /// Unrecognized Panorama panel types logged at runtime (`Unrecognized panel type ...`).
+    pub layout_unknown_type: BTreeSet<String>,
+    /// Panorama layout files that failed to load (`FATAL ERROR: Unable to load layout file ...`).
+    pub layout_load_failed: BTreeSet<String>,
+}
+
+fn single_quoted_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let rest = &line[line.find(marker)? + marker.len()..];
+    let rest = rest.strip_prefix('\'')?;
+    Some(&rest[..rest.find('\'')?])
 }
 
 fn quoted_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
@@ -85,6 +101,47 @@ pub fn parse_log(text: &str) -> Log {
             let rest = &line[j + ": Attempted to attach attachment ".len()..];
             if let Some((a, b)) = rest.split_once(" to an unknown bone ") {
                 l.no_bone.insert((model.to_string(), a.to_string(), b.trim_end_matches('!').trim().to_string()));
+            }
+        } else if let Some(p) = single_quoted_after(line, "Unable to parse SVG ").or_else(|| quoted_after(line, "Unable to parse SVG ")) {
+            l.svg_errors.insert(p.replace('\\', "/").to_ascii_lowercase());
+        } else if line.contains("Error parsing SVG") {
+            l.svg_errors.insert("<svg>".to_string());
+        } else if line.contains("Don't yet support elliptical arc rendering") {
+            *l.svg_unsupported.entry("arc".to_string()).or_default() += 1;
+        } else if line.contains("Don't yet support quadratic bezier rendering") {
+            *l.svg_unsupported.entry("quadratic".to_string()).or_default() += 1;
+        } else if line.contains("FATAL ERROR:") && line.contains("Unable to find child ") {
+            if let Some(id) = single_quoted_after(line, "Unable to find child ").or_else(|| quoted_after(line, "Unable to find child ")) {
+                if !id.is_empty() {
+                    l.layout_missing_child.insert(id.to_string());
+                }
+            }
+        } else if let Some(i) = line.find("Unrecognized panel type") {
+            let rest = line[i + "Unrecognized panel type".len()..].trim().trim_start_matches(':').trim();
+            let ty = rest
+                .strip_prefix('\'')
+                .and_then(|r| r.split('\'').next())
+                .or_else(|| rest.strip_prefix('"').and_then(|r| r.split('"').next()))
+                .or_else(|| rest.split_whitespace().next())
+                .unwrap_or("")
+                .trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';' | '.'));
+            if !ty.is_empty() {
+                l.layout_unknown_type.insert(ty.to_string());
+            }
+        }
+        if let Some(i) = line.find("Unable to load layout file") {
+            let rest = line[i + "Unable to load layout file".len()..].trim().trim_start_matches(':').trim();
+            let p = rest
+                .strip_prefix('\'')
+                .and_then(|r| r.split('\'').next())
+                .or_else(|| rest.strip_prefix('"').and_then(|r| r.split('"').next()))
+                .or_else(|| rest.split_whitespace().next())
+                .unwrap_or("")
+                .trim_matches(|c: char| matches!(c, '\'' | '"' | ',' | ';' | '.' | '!' | ')'))
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if !p.is_empty() {
+                l.layout_load_failed.insert(p);
             }
         }
     }
@@ -264,6 +321,69 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
         }
         "M124" | "M183" | "M129" | "M140" | "M130" => (Outcome::Frame, "the silhouette: measured in frames against vanilla (a still of the hero beside a vanilla still from the same place)".into()),
         "M137" | "M136" | "M135" | "M147" | "M138" | "M139" => (Outcome::Frame, "how the surface reads in the game's light (a still in the world)".into()),
+        "M074" => {
+            let low = { let base = path.strip_suffix("_c").unwrap_or(&path); base.strip_suffix(".vsvg").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.svg").to_ascii_lowercase()) };
+            let stem = low.rsplit('/').next().unwrap_or("");
+            if !stem.is_empty() {
+                if let Some(hit) = ev.log.svg_errors.iter().find(|p| {
+                    *p != "<svg>"
+                        && !ev.vanilla.is_some_and(|v| v.svg_errors.contains(*p))
+                        && (*p == stem || p.ends_with(&format!("/{stem}")))
+                }) {
+                    return (Outcome::Confirmed, format!("the game failed to parse the SVG ({hit})"));
+                }
+            }
+            let msg_low = f.message.to_ascii_lowercase();
+            for kind in ["arc", "quadratic"] {
+                let wants_kind = (kind == "arc" && msg_low.contains("arc")) || (kind == "quadratic" && msg_low.contains("quad"));
+                if !wants_kind {
+                    continue;
+                }
+                let n = ev.log.svg_unsupported.get(kind).copied().unwrap_or(0);
+                let vn = ev.vanilla.and_then(|v| v.svg_unsupported.get(kind).copied()).unwrap_or(0);
+                if n > vn {
+                    return (Outcome::Confirmed, format!("the game skipped {kind} SVG path rendering ({n} times vs {vn} vanilla)"));
+                }
+            }
+            (Outcome::NotReached, "nothing in the pass loaded this SVG or logged an unsupported path command".into())
+        }
+        "M042" => {
+            let low = { let base = path.strip_suffix("_c").unwrap_or(&path); base.strip_suffix(".vxml").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.xml").to_ascii_lowercase()) };
+            let stem = low.rsplit('/').next().unwrap_or("");
+            let msg_has_tok = |tok: &str| {
+                !tok.is_empty()
+                    && f.message
+                        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                        .any(|w| w == tok)
+            };
+            if let Some(child) = ev
+                .log
+                .layout_missing_child
+                .iter()
+                .find(|id| !ev.vanilla.is_some_and(|v| v.layout_missing_child.contains(*id)) && msg_has_tok(id))
+            {
+                return (Outcome::Confirmed, format!("the game: FATAL ERROR: Unable to find child '{child}'"));
+            }
+            if let Some(ty) = ev
+                .log
+                .layout_unknown_type
+                .iter()
+                .find(|t| !ev.vanilla.is_some_and(|v| v.layout_unknown_type.contains(*t)) && msg_has_tok(t))
+            {
+                return (Outcome::Confirmed, format!("the game: Unrecognized panel type '{ty}'"));
+            }
+            if !stem.is_empty() {
+                if let Some(hit) = ev
+                    .log
+                    .layout_load_failed
+                    .iter()
+                    .find(|p| !ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(*p)) && (*p == stem || p.ends_with(&format!("/{stem}"))))
+                {
+                    return (Outcome::Confirmed, format!("the game: Unable to load layout file {hit}"));
+                }
+            }
+            (Outcome::NotReached, "nothing in the pass loaded this layout or looked up its missing panel".into())
+        }
         _ => (Outcome::FileFact, "the files settle it; the game's log has nothing to add".into()),
     }
 }
@@ -302,6 +422,69 @@ pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
             continue;
         }
         out.push(format!("Model {m}: attachment {a} on an unknown bone {b}"));
+    }
+    let m074_paths: Vec<String> = findings
+        .iter()
+        .filter(|f| f.code == "M074")
+        .filter_map(|f| f.path.as_deref())
+        .map(|p| { let base = p.strip_suffix("_c").unwrap_or(p); base.strip_suffix(".vsvg").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.svg").to_ascii_lowercase()) })
+        .collect();
+    let m042_msgs: Vec<&str> = findings.iter().filter(|f| f.code == "M042").map(|f| f.message.as_str()).collect();
+    let m042_paths: Vec<String> = findings
+        .iter()
+        .filter(|f| f.code == "M042")
+        .filter_map(|f| f.path.as_deref())
+        .map(|p| { let base = p.strip_suffix("_c").unwrap_or(p); base.strip_suffix(".vxml").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.xml").to_ascii_lowercase()) })
+        .collect();
+    let m042_mentions = |tok: &str| {
+        m042_msgs.iter().any(|m| {
+            m.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.')).any(|w| w == tok)
+        })
+    };
+
+    for p in &ev.log.svg_errors {
+        if ev.vanilla.is_some_and(|v| v.svg_errors.contains(p)) {
+            continue;
+        }
+        let stem = p.rsplit('/').next().unwrap_or("");
+        if *p != "<svg>" && !stem.is_empty() && m074_paths.iter().any(|mp| mp == stem || mp.ends_with(&format!("/{stem}"))) {
+            continue;
+        }
+        if *p == "<svg>" && !m074_paths.is_empty() {
+            continue;
+        }
+        out.push(format!("Panorama SVG parse error: {p}"));
+    }
+    for (kind, &n) in &ev.log.svg_unsupported {
+        let vn = ev.vanilla.and_then(|v| v.svg_unsupported.get(kind).copied()).unwrap_or(0);
+        let predicted = findings.iter().any(|f| {
+            f.code == "M074"
+                && ((kind == "arc" && f.message.to_ascii_lowercase().contains("arc"))
+                    || (kind == "quadratic" && f.message.to_ascii_lowercase().contains("quad")))
+        });
+        if n <= vn || predicted {
+            continue;
+        }
+        out.push(format!("Panorama skipped unsupported SVG {kind} rendering ({n} times)"));
+    }
+    for id in &ev.log.layout_missing_child {
+        if ev.vanilla.is_some_and(|v| v.layout_missing_child.contains(id)) || m042_mentions(id) {
+            continue;
+        }
+        out.push(format!("FATAL ERROR: Unable to find child '{id}'"));
+    }
+    for ty in &ev.log.layout_unknown_type {
+        if ev.vanilla.is_some_and(|v| v.layout_unknown_type.contains(ty)) || m042_mentions(ty) {
+            continue;
+        }
+        out.push(format!("Unrecognized panel type '{ty}'"));
+    }
+    for p in &ev.log.layout_load_failed {
+        let stem = p.rsplit('/').next().unwrap_or("");
+        if ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(p)) || (!stem.is_empty() && m042_paths.iter().any(|mp| mp == stem || mp.ends_with(&format!("/{stem}")))) {
+            continue;
+        }
+        out.push(format!("FATAL ERROR: Unable to load layout file {p}"));
     }
     out
 }
@@ -462,5 +645,31 @@ mod tests {
         let t = tally(&j);
         assert_eq!(t[0].0, "M030");
         assert_eq!(t[0].2.get(&Outcome::Confirmed), Some(&1));
+    }
+
+    #[test]
+    fn panorama_svg_and_layout_logs_confirm_m074_and_m042_and_surface_unpredicted() {
+        let log = parse_log(
+            "[Panorama] Error parsing SVG\n             [Panorama] Unable to parse SVG 'panorama/images/hud/crosshair_arc.svg'\n             [Panorama] Don't yet support elliptical arc rendering\n             [Panorama] Don't yet support elliptical arc rendering\n             [Panorama] FATAL ERROR: Unable to find child 'UnitHealthbar'\n             [Panorama] Unrecognized panel type 'CitadelOldBar'\n             [Panorama] FATAL ERROR: Unable to load layout file panorama/layout/hud.xml\n",
+        );
+        assert!(log.svg_errors.contains("panorama/images/hud/crosshair_arc.svg"));
+        assert_eq!(log.svg_unsupported.get("arc"), Some(&2));
+        assert!(log.layout_missing_child.contains("UnitHealthbar"));
+        assert!(log.layout_unknown_type.contains("CitadelOldBar"));
+        assert!(log.layout_load_failed.contains("panorama/layout/hud.xml"));
+
+        let none = BTreeMap::new();
+        let ev = Evidence { log: &log, vanilla: None, ours: &none, valve: &none, models: &[] };
+        assert_eq!(judge(&f("M074", "panorama/images/hud/crosshair_arc.vsvg_c", "2 elliptical arcs"), &ev).0, Outcome::Confirmed);
+        assert_eq!(judge(&f("M042", "panorama/layout/unit_status_overlay_v2.vxml_c", "lacks UnitHealthbar"), &ev).0, Outcome::Confirmed);
+        assert_eq!(judge(&f("M042", "panorama/layout/hud.vxml_c", "unknown panel type CitadelOldBar"), &ev).0, Outcome::Confirmed);
+
+        let miss = unpredicted(&ev, &[]);
+        assert!(miss.iter().any(|m| m.contains("UnitHealthbar")));
+        assert!(miss.iter().any(|m| m.contains("CitadelOldBar")));
+        assert!(miss.iter().any(|m| m.contains("crosshair_arc.svg")));
+
+        // Hostile/truncated lines must never panic
+        let _ = parse_log("Unable to parse SVG '\nUnrecognized panel type\nUnable to find child '\nUnable to load layout file\n");
     }
 }

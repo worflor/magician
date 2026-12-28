@@ -88,6 +88,48 @@ pub fn info(data: &[u8]) -> Option<TexInfo> {
     })
 }
 
+/// The four `f32` reflectivity channels stored in bytes `4..20` of a compiled `.vtex_c` `DATA` block.
+/// Non-finite channels are sanitized to `0.0`.
+pub fn reflectivity(data: &[u8]) -> Option<[f32; 4]> {
+    let r = crate::parse(data).ok()?;
+    let b = r.block(b"DATA")?;
+    let d = crate::block_bytes(data, b);
+    if d.len() < 28 || crate::kv3::is_kv3(d) {
+        return None;
+    }
+    let f32_at = |p: usize| {
+        let v = f32::from_le_bytes([d[p], d[p + 1], d[p + 2], d[p + 3]]);
+        if v.is_finite() { v } else { 0.0 }
+    };
+    Some([f32_at(4), f32_at(8), f32_at(12), f32_at(16)])
+}
+
+/// Rec.709 perceptual luminance of a texture's RGB reflectivity, clamped to `[0.0, 1.0]`.
+#[inline]
+pub fn mean_luma(refl: [f32; 4]) -> f32 {
+    let c = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    (0.2126 * c(refl[0]) + 0.7152 * c(refl[1]) + 0.0722 * c(refl[2])).clamp(0.0, 1.0)
+}
+
+/// A texture header for fixtures with explicit reflectivity channels.
+pub fn synth_header_with_reflectivity(width: u16, height: u16, format: u8, refl: [f32; 4]) -> Vec<u8> {
+    let mut d = Vec::new();
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&0u16.to_le_bytes());
+    for v in refl {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(&width.to_le_bytes());
+    d.extend_from_slice(&height.to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.push(format);
+    d.push(1);
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d
+}
+
 /// A texture header for fixtures.
 pub fn synth_header(width: u16, height: u16, format: u8) -> Vec<u8> {
     let mut d = Vec::new();
@@ -118,5 +160,28 @@ mod tests {
         assert_eq!((t.width, t.height, t.format_name()), (74, 74, "DXT1"));
         assert!(!t.pow2());
         assert!(t.is_block_compressed());
+    }
+}
+
+#[cfg(test)]
+mod reflectivity_tests {
+    use super::*;
+
+    #[test]
+    fn reads_reflectivity_and_sanitizes_non_finite() {
+        let h = synth_header_with_reflectivity(512, 512, 20, [0.8, 0.4, 0.2, 1.0]);
+        let r = crate::synth_with(&[], &[(*b"DATA", h)]);
+        let refl = reflectivity(&r).unwrap();
+        assert!((refl[0] - 0.8).abs() < 1e-6);
+        assert!((refl[1] - 0.4).abs() < 1e-6);
+        assert!((refl[2] - 0.2).abs() < 1e-6);
+        assert!((mean_luma(refl) - (0.2126 * 0.8 + 0.7152 * 0.4 + 0.0722 * 0.2)).abs() < 1e-5);
+
+        let bad = synth_header_with_reflectivity(64, 64, 20, [f32::NAN, f32::INFINITY, -0.5, 1.0]);
+        let rbad = crate::synth_with(&[], &[(*b"DATA", bad)]);
+        let rb = reflectivity(&rbad).unwrap();
+        assert_eq!(rb[0], 0.0);
+        assert_eq!(rb[1], 0.0);
+        assert!(mean_luma(rb).is_finite());
     }
 }

@@ -10,6 +10,10 @@ fn row(name: impl Into<String>, a: Option<String>, b: Option<String>) -> Change 
     Change { path: name.into(), ours: a, valve: b, art: false }
 }
 
+fn art_row(name: impl Into<String>, a: Option<String>, b: Option<String>) -> Change {
+    Change { path: name.into(), ours: a, valve: b, art: true }
+}
+
 /// Every named thing that is on one side only, or other on the two.
 fn named<T, S: Fn(&T) -> String>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, what: &str, say: S, out: &mut Vec<Change>) {
     let names: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
@@ -49,8 +53,15 @@ fn texture(a: &[u8], b: &[u8]) -> Vec<Change> {
     if x.as_ref().map(|t| &t.1) != y.as_ref().map(|t| &t.1) {
         out.push(row("texture", x.map(|t| t.1), y.map(|t| t.1)));
     }
+    if let (Some(ra), Some(rb)) = (resource::texture::reflectivity(a), resource::texture::reflectivity(b)) {
+        let (la, lb) = (resource::texture::mean_luma(ra), resource::texture::mean_luma(rb));
+        if (la - lb).abs() > 0.01 {
+            out.push(art_row("reflectivity luma", Some(format!("{la:.3}")), Some(format!("{lb:.3}"))));
+        }
+    }
     let (Some((w, h, p)), Some((v, k, q))) = (mark::addon::decode_mip(a, 0), mark::addon::decode_mip(b, 0)) else { return out };
     if (w, h) != (v, k) {
+        out.push(row("dimensions changed (pixel diff skipped)", Some(format!("{w}x{h}")), Some(format!("{v}x{k}"))));
         return out;
     }
     let pixels = (w * h).max(1);
@@ -64,7 +75,7 @@ fn texture(a: &[u8], b: &[u8]) -> Vec<Change> {
         }
         if most > 0 {
             let mean = |x: &[u8]| format!("mean level {:.1}", x.iter().skip(c).step_by(4).map(|v| f64::from(*v)).sum::<f64>() / pixels as f64);
-            out.push(row(format!("{name}, off by {:.1} on average and {most} at most over {:.0}% of the picture", sum as f64 / pixels as f64, 100.0 * n as f64 / pixels as f64), Some(mean(&p)), Some(mean(&q))));
+            out.push(art_row(format!("{name}, off by {:.1} on average and {most} at most over {:.0}% of the picture", sum as f64 / pixels as f64, 100.0 * n as f64 / pixels as f64), Some(mean(&p)), Some(mean(&q))));
         }
     }
     out
@@ -121,10 +132,65 @@ fn model(a: &[u8], b: &[u8]) -> Vec<Change> {
             out.push(row(format!("mesh {n}, {held} of {} vertices held by other bones or weights", s.vertices), None, None));
         }
     }
-    let bones = |m: &mesh::model::Model| m.skeleton.names.iter().cloned().zip(m.skeleton.pos.iter().map(|p| format!("at {:.2} {:.2} {:.2} from its parent", p[0], p[1], p[2]))).collect::<BTreeMap<_, _>>();
-    named(&bones(&x), &bones(&y), "bone", String::clone, &mut out);
-    let boxes = |m: &mesh::model::Model| m.hitboxes.iter().map(|h| (format!("{} {}", h.set, h.name), hitbox(h))).collect::<BTreeMap<_, _>>();
-    named(&boxes(&x), &boxes(&y), "hitbox", String::clone, &mut out);
+    let bone_map = |m: &mesh::model::Model| {
+        m.skeleton
+            .names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| Some((n.clone(), (*m.skeleton.pos.get(i)?, *m.skeleton.rot.get(i)?))))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (ba, bb) = (bone_map(&x), bone_map(&y));
+    for n in ba.keys().chain(bb.keys()).collect::<std::collections::BTreeSet<_>>() {
+        match (ba.get(n), bb.get(n)) {
+            (Some((pa, qa)), Some((pb, qb))) => {
+                let finite_a = pa.iter().all(|v| v.is_finite()) && qa.iter().all(|v| v.is_finite());
+                let finite_b = pb.iter().all(|v| v.is_finite()) && qb.iter().all(|v| v.is_finite());
+                if !finite_a || !finite_b {
+                    out.push(row(
+                        format!("bone {n} (non-finite transform)"),
+                        Some(if finite_a { format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2]) } else { "non-finite".into() }),
+                        Some(if finite_b { format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2]) } else { "non-finite".into() }),
+                    ));
+                } else {
+                    let dpos = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
+                    let na = (qa[0] * qa[0] + qa[1] * qa[1] + qa[2] * qa[2] + qa[3] * qa[3]).sqrt();
+                    let nb = (qb[0] * qb[0] + qb[1] * qb[1] + qb[2] * qb[2] + qb[3] * qb[3]).sqrt();
+                    let drot_deg = if na > 1e-6 && nb > 1e-6 {
+                        let dot_q = ((qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]) / (na * nb))
+                            .abs()
+                            .clamp(0.0, 1.0);
+                        2.0 * dot_q.acos().to_degrees()
+                    } else if (na > 1e-6) != (nb > 1e-6) {
+                        180.0
+                    } else {
+                        0.0
+                    };
+                    if dpos > 0.01 || drot_deg > 0.5 {
+                        out.push(row(
+                            format!("bone {n} (moved {dpos:.2} u, rotated {drot_deg:.1} deg)"),
+                            Some(format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2])),
+                            Some(format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2])),
+                        ));
+                    }
+                }
+            }
+            (Some((pa, _)), None) => out.push(row(format!("bone {n}"), Some(format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2])), None)),
+            (None, Some((pb, _))) => out.push(row(format!("bone {n}"), None, Some(format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2])))),
+            (None, None) => {}
+        }
+    }
+    let boxes = |m: &mesh::model::Model| {
+        let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for h in &m.hitboxes {
+            map.entry(format!("{}/{}", h.set, h.name)).or_default().push(hitbox(h));
+        }
+        for v in map.values_mut() {
+            v.sort();
+        }
+        map
+    };
+    named(&boxes(&x), &boxes(&y), "hitbox", |v| v.join(" | "), &mut out);
     if let (Ok(c), Ok(d)) = (mesh::cloth::read(a), mesh::cloth::read(b)) {
         let chains = |c: Option<mesh::cloth::Cloth>| c.map(|c| crate::clothcmd::in_words(&c)).unwrap_or_default();
         named(&chains(c), &chains(d), "cloth", String::clone, &mut out);

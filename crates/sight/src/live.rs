@@ -213,6 +213,54 @@ impl LiveDirector {
         let cam = pose_to_camera(out.to_source2_pose());
         (cam, out)
     }
+
+    /// Causal VFX-phase director adapter: biases `cuet::StepInput` mode and aim focus toward a specific
+    /// VFX anchor or `CP0 -> CP1` midpoint without altering Cue-T model weights.
+    pub fn step_vfx(&mut self, stage: &Stage, base_input: &cuet::StepInput, vfx: &VfxCueState) -> (Camera, cuet::StepOutput) {
+        let mut inp = *base_input;
+        inp.mode = match vfx.framing {
+            crate::plan::VfxFraming::GroundAoE | crate::plan::VfxFraming::Beam => cuet::DirectorialMode::TacticalMacro,
+            crate::plan::VfxFraming::MuzzleFlash | crate::plan::VfxFraming::ImpactBurst => cuet::DirectorialMode::CinematicDrama,
+            crate::plan::VfxFraming::CastWindup => cuet::DirectorialMode::IndividualSkill,
+            crate::plan::VfxFraming::ProjectileTrail | crate::plan::VfxFraming::LingeringSmokeSparks => cuet::DirectorialMode::ContinuityClarity,
+        };
+        let in_f32 = |v: &V3| v.iter().all(|x| x.is_finite() && x.abs() <= (f32::MAX as f64) * 0.5);
+        let anchor_ok = in_f32(&vfx.anchor);
+        let focus = match (anchor_ok, vfx.endpoint.filter(in_f32)) {
+            (true, Some(ep)) => Some([
+                0.5 * vfx.anchor[0] + 0.5 * ep[0],
+                0.5 * vfx.anchor[1] + 0.5 * ep[1],
+                0.5 * vfx.anchor[2] + 0.5 * ep[2],
+            ]),
+            (true, None) => Some(vfx.anchor),
+            (false, Some(ep)) => Some(ep),
+            (false, None) => None,
+        };
+        if let Some(f) = focus {
+            inp.aim_override = Some(cuet::Vec3::new(f[0] as f32, f[1] as f32, f[2] as f32));
+            inp.aim_mode = if vfx.snap_beat {
+                cuet::AimMode::HardLock
+            } else {
+                cuet::AimMode::SoftBias(0.65)
+            };
+        }
+        if inp.fov_override_deg.is_none() && vfx.span.is_finite() && vfx.span > 220.0 {
+            let wide = (74.0 + ((vfx.span - 220.0) / 300.0).clamp(0.0, 1.0) * 14.0) as f32;
+            inp.fov_override_deg = Some(wide);
+        }
+        self.step(stage, &inp)
+    }
+}
+
+/// Active VFX phase telemetry passed to [`LiveDirector::step_vfx`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VfxCueState {
+    pub framing: crate::plan::VfxFraming,
+    pub anchor: V3,
+    pub endpoint: Option<V3>,
+    pub span: f64,
+    pub t_since_spawn: f64,
+    pub snap_beat: bool,
 }
 
 /// Ticks a second the director is stepped at.
@@ -509,5 +557,58 @@ mod tests {
         assert!((c1.pitch - c2.pitch).abs() < 1e-6);
         assert!((c1.yaw - c2.yaw).abs() < 1e-6);
         assert!((c1.zoom - c2.zoom).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod vfx_target_and_director_tests {
+    use super::*;
+    use crate::plan::{wish_for_vfx, VfxFraming};
+    use crate::see::Target;
+
+    #[test]
+    fn vfx_targets_validate_geometry_and_reject_degenerate_inputs() {
+        let d = Target::disk("aoe", [10.0, 20.0, 5.0], 120.0, 10.0).unwrap();
+        assert!(d.air && d.points.len() == 200);
+        assert!(Target::disk("bad", [f64::NAN, 0.0, 0.0], 10.0, 2.0).is_none());
+        assert!(Target::disk("bad_r", [0.0; 3], 0.0, 2.0).is_none());
+
+        let c = Target::capsule("beam", [0.0, 0.0, 64.0], [300.0, 0.0, 64.0], 16.0).unwrap();
+        assert!(c.air && (c.middle[0] - 150.0).abs() < 1e-6);
+        // Coincident endpoints degrade cleanly to a sphere without NaN
+        let c_deg = Target::capsule("point", [5.0, 5.0, 5.0], [5.0, 5.0, 5.0], 12.0).unwrap();
+        assert!(c_deg.points.iter().all(|(p, _, _)| p.iter().all(|v| v.is_finite())));
+
+        let b = Target::burst("impact", [0.0, 0.0, 80.0], 10.0, 80.0).unwrap();
+        assert!(b.air && b.points.len() == 200);
+        assert!(Target::burst("bad_in", [0.0; 3], 90.0, 80.0).is_none());
+
+        let w_aoe = wish_for_vfx(VfxFraming::GroundAoE, 150.0, None);
+        assert!(w_aoe.up.0 >= 50.0 && !w_aoe.moves);
+        let w_beam = wish_for_vfx(VfxFraming::Beam, 300.0, None);
+        assert!((w_beam.from.0 - 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn live_director_step_vfx_tracks_beam_midpoint_and_handles_nan() {
+        let stage = Stage::bare(0.0);
+        let mut dir = LiveDirector::new();
+        let inp = cuet::StepInput::default();
+        let vfx = VfxCueState {
+            framing: VfxFraming::Beam,
+            anchor: [100.0, 0.0, 64.0],
+            endpoint: Some([400.0, 0.0, 64.0]),
+            span: 300.0,
+            t_since_spawn: 0.25,
+            snap_beat: false,
+        };
+        for _ in 0..16 {
+            let (cam, out) = dir.step_vfx(&stage, &inp, &vfx);
+            assert!(cam.pos.iter().all(|v| v.is_finite()) && out.look_at.is_finite());
+        }
+        // NaN anchor/endpoint must degrade safely
+        let bad = VfxCueState { anchor: [f64::NAN, 0.0, 0.0], endpoint: Some([f64::INFINITY, 0.0, 0.0]), snap_beat: true, ..vfx };
+        let (cam_bad, out_bad) = dir.step_vfx(&stage, &inp, &bad);
+        assert!(cam_bad.pos.iter().all(|v| v.is_finite()) && out_bad.cam_pos.is_finite());
     }
 }
