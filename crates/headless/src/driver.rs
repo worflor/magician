@@ -517,6 +517,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_longer_than_any_run_is_a_wait_not_an_overflow() {
+        for line in ["@wait 18446744073709551615", "@step 18446744073709551615"] {
+            let (m, w) = world();
+            let mut r = rig(&["", line, "go"], Ok(w));
+            for _ in 0..4 {
+                r.d.tick(&m.mem).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn what_a_build_no_longer_has_is_a_plain_failure() {
         let (m, w) = world();
         let mut r = rig(&["@watch player m_iMana"], Ok(w));
