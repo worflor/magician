@@ -366,6 +366,211 @@ pub struct Cue {
     systems: usize,
 }
 
+
+/// Semantic phase of a Deadlock `.vpcf_c` particle layer for automated timing, isolation, and framing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VfxPhaseKind {
+    CastWindup,
+    MuzzleFlash,
+    Beam,
+    ProjectileTrail,
+    GroundAoE,
+    ImpactBurst,
+    LingeringSmokeSparks,
+}
+
+impl VfxPhaseKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CastWindup => "cast",
+            Self::MuzzleFlash => "muzzle",
+            Self::Beam => "beam",
+            Self::ProjectileTrail => "trail",
+            Self::GroundAoE => "aoe",
+            Self::ImpactBurst => "impact",
+            Self::LingeringSmokeSparks => "smoke",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cast" | "windup" | "cast_windup" => Some(Self::CastWindup),
+            "muzzle" | "flash" | "muzzle_flash" => Some(Self::MuzzleFlash),
+            "beam" | "rope" | "cable" => Some(Self::Beam),
+            "trail" | "projectile" | "projectile_trail" => Some(Self::ProjectileTrail),
+            "aoe" | "ground" | "ground_aoe" | "ring" | "decal" => Some(Self::GroundAoE),
+            "impact" | "burst" | "impact_burst" | "endcap" => Some(Self::ImpactBurst),
+            "smoke" | "sparks" | "lingering" | "linger" => Some(Self::LingeringSmokeSparks),
+            _ => None,
+        }
+    }
+}
+
+/// Temporal, spatial, and overdraw profile of one classified VFX layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhaseSpan {
+    pub system: String,
+    pub class: String,
+    pub phase: VfxPhaseKind,
+    pub is_endcap: bool,
+    pub t_start: f64,
+    pub t_peak: f64,
+    pub t_end: f64,
+    pub infinite: bool,
+    pub span: f64,
+    pub overdraw_ratio: f64,
+    pub additive_bloom: f64,
+    pub energy: f64,
+    pub through_walls: bool,
+    pub sized_by_cps: Vec<i64>,
+}
+
+/// Decomposed timeline across all layers (including endcaps) of a `.vpcf_c` tree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct VfxTimeline {
+    pub phases: Vec<PhaseSpan>,
+    pub total_duration: f64,
+    pub peak_time: f64,
+    pub max_span: f64,
+    pub max_overdraw: f64,
+    pub max_bloom: f64,
+}
+
+fn has_vfx_token(s: &str, words: &[&str]) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| !tok.is_empty() && words.iter().any(|w| tok.eq_ignore_ascii_case(w)))
+}
+
+fn classify_layer_phase(l: &Layer, is_endcap: bool, total_cps: usize) -> VfxPhaseKind {
+    let cls = l.class.to_ascii_lowercase();
+    let sys = &l.system;
+    if is_endcap || has_vfx_token(sys, &["impact", "hit", "detonate", "detonation", "explode", "explosion", "burst"]) {
+        return VfxPhaseKind::ImpactBurst;
+    }
+    if cls.contains("projected") || has_vfx_token(sys, &["aoe", "ring", "ground", "decal", "zone"]) {
+        return VfxPhaseKind::GroundAoE;
+    }
+    if cls.contains("rope") || cls.contains("cable") || (cls.contains("trail") && total_cps >= 2 && l.drift <= 1.0) || has_vfx_token(sys, &["beam", "tether", "laser"]) {
+        return VfxPhaseKind::Beam;
+    }
+    if cls.contains("trail") || has_vfx_token(sys, &["trail", "proj", "projectile", "bullet"]) || l.drift > 60.0 {
+        return VfxPhaseKind::ProjectileTrail;
+    }
+    if has_vfx_token(sys, &["muzzle", "flash"]) || (l.lived <= 0.25 && l.seconds <= 0.35 && l.span() <= 70.0 && (l.glow > 1.0 || l.light)) {
+        return VfxPhaseKind::MuzzleFlash;
+    }
+    if has_vfx_token(sys, &["cast", "windup", "charge", "telegraph"]) || (l.begins < 0.05 && l.seconds <= 0.65 && l.lived <= 0.65 && l.glow >= 0.5) {
+        return VfxPhaseKind::CastWindup;
+    }
+    if l.begins > 0.08 && l.lived <= 0.5 && l.glow >= 1.2 {
+        return VfxPhaseKind::ImpactBurst;
+    }
+    VfxPhaseKind::LingeringSmokeSparks
+}
+
+impl VfxTimeline {
+    /// Decompose a parsed [`Cue`] (and any endcap cue) into a classified, time-ordered phase timeline.
+    pub fn from_cue(cue: &Cue) -> Self {
+        let mut out = Self::default();
+        let total_cps = cue.reads.len();
+        let mut best_energy = -1.0_f64;
+
+        let mut push_layers = |layers: &[Layer], is_endcap: bool| {
+            let base_offset = if is_endcap { out.total_duration } else { 0.0 };
+            for l in layers {
+                if !l.draws() {
+                    continue;
+                }
+                let phase = classify_layer_phase(l, is_endcap, total_cps);
+                let t_start = (if l.begins.is_finite() { l.begins.max(0.0) } else { 0.0 }) + base_offset;
+                let infinite = !l.seconds.is_finite() || l.seconds > 30.0;
+                let dur = if infinite {
+                    if l.lived.is_finite() && l.lived > 0.0 { l.lived.clamp(0.25, 6.0) } else { 2.0 }
+                } else {
+                    l.seconds.clamp(0.01, 30.0)
+                };
+                let t_end = t_start + dur;
+                let peak_frac = match phase {
+                    VfxPhaseKind::MuzzleFlash | VfxPhaseKind::ImpactBurst => 0.20,
+                    VfxPhaseKind::CastWindup => 0.70,
+                    VfxPhaseKind::LingeringSmokeSparks => 0.35,
+                    _ => 0.45,
+                };
+                let t_peak = t_start + dur * peak_frac;
+                let span = if l.span().is_finite() { l.span().max(0.0) } else { 0.0 };
+                let r = if l.radius.is_finite() { l.radius.max(0.0) } else { 0.0 };
+                let count = if l.count.is_finite() { l.count.max(0.0) } else { 0.0 };
+                let overdraw_ratio = if span > 1e-3 {
+                    ((count * r * r) / (span * span)).min(10_000.0)
+                } else {
+                    count.min(10_000.0)
+                };
+                let additive_bloom = if l.glow.is_finite() { l.glow.max(0.0) } else { 0.0 };
+                let energy = l.ink().max(0.0) * (1.0 + additive_bloom);
+                if energy > best_energy {
+                    best_energy = energy;
+                    out.peak_time = t_peak;
+                }
+                out.total_duration = out.total_duration.max(t_end);
+                out.max_span = out.max_span.max(span);
+                out.max_overdraw = out.max_overdraw.max(overdraw_ratio);
+                out.max_bloom = out.max_bloom.max(additive_bloom);
+                out.phases.push(PhaseSpan {
+                    system: l.system.clone(),
+                    class: l.class.clone(),
+                    phase,
+                    is_endcap,
+                    t_start,
+                    t_peak,
+                    t_end,
+                    infinite,
+                    span,
+                    overdraw_ratio,
+                    additive_bloom,
+                    energy,
+                    through_walls: l.through,
+                    sized_by_cps: l.sized_by.iter().copied().collect(),
+                });
+            }
+        };
+
+        push_layers(&cue.layers, false);
+        if let Some(end) = &cue.ends {
+            push_layers(&end.layers, true);
+        }
+        out.phases.sort_by(|a, b| {
+            a.t_start
+                .total_cmp(&b.t_start)
+                .then_with(|| a.t_peak.total_cmp(&b.t_peak))
+                .then_with(|| a.phase.cmp(&b.phase))
+        });
+        out
+    }
+
+    /// Return all layers matching a requested VFX phase.
+    pub fn filter(&self, phase: VfxPhaseKind) -> Vec<&PhaseSpan> {
+        self.phases.iter().filter(|p| p.phase == phase).collect()
+    }
+
+    /// Suggested `(t_start, t_peak, t_end)` capture window for the whole effect or a single phase.
+    pub fn sample_window(&self, phase: Option<VfxPhaseKind>) -> (f64, f64, f64) {
+        let items: Vec<&PhaseSpan> = match phase {
+            Some(p) => self.filter(p),
+            None => self.phases.iter().collect(),
+        };
+        if items.is_empty() {
+            return (0.0, 0.0, 0.0);
+        }
+        let t_start = items.iter().map(|p| p.t_start).fold(f64::INFINITY, f64::min);
+        let t_end = items.iter().map(|p| p.t_end).fold(0.0_f64, f64::max);
+        let t_peak = items
+            .iter()
+            .max_by(|a, b| a.energy.total_cmp(&b.energy).then_with(|| a.additive_bloom.total_cmp(&b.additive_bloom)))
+            .map_or((t_start + t_end) * 0.5, |p| p.t_peak);
+        (t_start, t_peak, t_end)
+    }
+}
+
 impl Cue {
     /// Every layer, the ones that play at the end as well.
     fn all(&self) -> Vec<&Layer> {
@@ -1854,4 +2059,67 @@ pub fn what(c: &Cue) -> String {
     let strong = read.iter().map(|l| l.strength).fold(0.0, f64::max);
     let time = if c.seconds().is_infinite() { "until the game ends it".to_string() } else { format!("{} s", show(c.seconds())) };
     format!("{} layer(s) out to {} units, the strongest {:.0}% solid, {time}", read.len(), show(c.span()), 100.0 * strong)
+}
+
+#[cfg(test)]
+mod vfx_timeline_tests {
+    use super::*;
+
+    fn mk_layer(sys: &str, cls: &str, begins: f64, seconds: f64, lived: f64, radius: f64, reach: f64, glow: f64) -> Layer {
+        Layer {
+            system: sys.into(),
+            class: cls.into(),
+            count: 20.0,
+            radius,
+            reach,
+            strength: 0.8,
+            glow,
+            through: false,
+            seconds,
+            begins,
+            away: 0.0,
+            drift: 0.0,
+            lived,
+            far: f64::INFINITY,
+            screen: 1.0,
+            sized_by: BTreeSet::new(),
+            only: BTreeSet::new(),
+            unsure: BTreeSet::new(),
+            moved: BTreeMap::new(),
+            given: BTreeSet::new(),
+            light: false,
+        }
+    }
+
+    #[test]
+    fn decomposes_ability_tree_into_ordered_phases_with_peak_and_overdraw() {
+        let mut cue = Cue::default();
+        cue.reads.insert(0);
+        cue.reads.insert(1);
+        cue.layers.push(mk_layer("particles/hero/muzzle_flash.vpcf_c", "C_OP_RenderSprites", 0.0, 0.15, 0.12, 12.0, 20.0, 3.5));
+        cue.layers.push(mk_layer("particles/hero/laser_beam.vpcf_c", "C_OP_RenderRopes", 0.05, 1.2, 1.2, 8.0, 400.0, 2.2));
+        let mut aoe = mk_layer("particles/hero/ground_ring.vpcf_c", "C_OP_RenderProjected", 0.4, 2.0, 2.0, 180.0, 0.0, 1.4);
+        aoe.sized_by.insert(2);
+        cue.layers.push(aoe);
+        cue.layers.push(mk_layer("particles/hero/smoke_linger.vpcf_c", "C_OP_RenderSprites", 0.5, 3.5, 2.5, 45.0, 90.0, 0.3));
+        let mut end = Cue::default();
+        end.layers.push(mk_layer("particles/hero/detonate.vpcf_c", "C_OP_RenderSprites", 0.0, 0.4, 0.3, 60.0, 120.0, 5.0));
+        cue.ends = Some(Box::new(end));
+
+        let tl = VfxTimeline::from_cue(&cue);
+        assert_eq!(tl.phases.len(), 5);
+        assert_eq!(tl.filter(VfxPhaseKind::MuzzleFlash).len(), 1);
+        assert_eq!(tl.filter(VfxPhaseKind::Beam).len(), 1);
+        assert_eq!(tl.filter(VfxPhaseKind::GroundAoE).len(), 1);
+        assert_eq!(tl.filter(VfxPhaseKind::LingeringSmokeSparks).len(), 1);
+        assert_eq!(tl.filter(VfxPhaseKind::ImpactBurst).len(), 1);
+        assert!(tl.filter(VfxPhaseKind::ImpactBurst)[0].is_endcap);
+        assert!(tl.max_bloom >= 5.0);
+        assert!(tl.max_overdraw > 0.0 && tl.max_overdraw.is_finite());
+
+        let (s, p, e) = tl.sample_window(Some(VfxPhaseKind::GroundAoE));
+        assert!((s - 0.4).abs() < 1e-6 && p > s && (e - 2.4).abs() < 1e-6);
+        assert_eq!(VfxPhaseKind::parse("aoe"), Some(VfxPhaseKind::GroundAoE));
+        assert_eq!(VfxPhaseKind::parse("endcap"), Some(VfxPhaseKind::ImpactBurst));
+    }
 }

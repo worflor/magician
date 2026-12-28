@@ -131,6 +131,50 @@ pub fn judge(m: &Moment, s: &Parts, eye: &Eye, p: &Picture) -> Taste {
     out
 }
 
+/// Subject- and PBR-aware wrapper over [`judge`]: relaxes humanoid eye-level/headroom constraints for
+/// weapons and props, and rewards oblique grazing elevation when the target carries metallic, sheen,
+/// glass, or glossy normal/roughness PBR channels.
+pub fn judge_subject(
+    m: &Moment,
+    s: &Parts,
+    eye: &Eye,
+    p: &Picture,
+    kind: crate::body::SubjectKind,
+    pbr: Option<resource::material::PbrProfile>,
+) -> Taste {
+    let mut out = judge(m, s, eye, p);
+    let Some(me) = m.cast.first() else { return out };
+    let middle = me.mark.to_world(s.body.middle);
+    let v = sub(eye.pos, middle);
+    let from_top = (v[2] / len(v).max(1e-9)).clamp(-1.0, 1.0).acos();
+    let up = 90.0 - from_top.to_degrees();
+
+    if !up.is_finite() {
+        return out;
+    }
+    if matches!(kind, crate::body::SubjectKind::WeaponProp | crate::body::SubjectKind::StaticProp) {
+        // Weapons and props read well across a wider showcase elevation band (-25..55 deg)
+        out.level = (1.0 - (up - 55.0).max(-25.0 - up).max(0.0) / 30.0).max(0.0);
+        let visible_in_frame = p.cells.iter().any(|c| matches!(c, Some((Thing::Cast(0, _), _))));
+        if visible_in_frame {
+            if let Some((x, y, _)) = eye.project(middle) {
+                if x.abs() <= 1.0 && y.abs() <= 0.75 {
+                    out.headroom = out.headroom.max(0.85);
+                }
+            }
+        }
+    }
+
+    if let Some(prof) = pbr {
+        if prof.wants_grazing_angle() {
+            // Reward oblique elevation around ~32 deg where specular/normal/sheen highlights separate from base albedo
+            let grazing = (1.0 - ((up - 32.0).abs() / 35.0)).clamp(0.0, 1.0);
+            out.people += 0.08 * grazing;
+        }
+    }
+    out
+}
+
 /// How much of a face a picture has, against the most any picture could: its points in sight, each by how squarely it is
 /// met, over the same with the lens straight in front.
 fn faced(m: &Moment, t: &Target, eye: &Eye) -> f64 {

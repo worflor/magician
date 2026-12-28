@@ -20,6 +20,8 @@
 #![forbid(unsafe_code)]
 
 pub mod body;
+pub mod brief;
+pub mod hud;
 pub mod change;
 pub mod film;
 pub mod lens;

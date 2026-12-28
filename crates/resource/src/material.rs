@@ -203,6 +203,133 @@ pub fn from_compiled(data: &[u8]) -> Result<Material, String> {
     Ok(m)
 }
 
+/// Structured PBR / shader-feature summary of a Deadlock material for framing, lighting, and diffing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PbrProfile {
+    pub has_metalness: bool,
+    pub has_normal_roughness: bool,
+    pub has_self_illum: bool,
+    pub self_illum_scale: f32,
+    pub has_sheen: bool,
+    pub has_alt_reveal: bool,
+    pub has_dynamic_params: bool,
+    pub is_npr: bool,
+    pub is_translucent: bool,
+    pub is_glass: bool,
+    pub roughness_scale: f32,
+    pub color_tint: [f32; 3],
+}
+
+impl Default for PbrProfile {
+    fn default() -> Self {
+        Self {
+            has_metalness: false,
+            has_normal_roughness: false,
+            has_self_illum: false,
+            self_illum_scale: 0.0,
+            has_sheen: false,
+            has_alt_reveal: false,
+            has_dynamic_params: false,
+            is_npr: false,
+            is_translucent: false,
+            is_glass: false,
+            roughness_scale: 1.0,
+            color_tint: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl PbrProfile {
+    /// True when the surface relies on specular/grazing cues (metal, sheen, normal/roughness, or glass)
+    /// that read best from oblique angles rather than flat front-on clay framing.
+    #[inline]
+    pub fn wants_grazing_angle(&self) -> bool {
+        self.has_metalness || self.has_sheen || self.is_glass || (self.has_normal_roughness && self.roughness_scale < 0.7)
+    }
+
+    /// True when the surface emits light strongly enough to warrant dark-region / bloom verification.
+    #[inline]
+    pub fn wants_dark_check(&self) -> bool {
+        self.has_self_illum && self.self_illum_scale > 0.15
+    }
+}
+
+impl Material {
+    /// Summarize PBR channels and shader features from this material's parameters.
+    pub fn pbr_profile(&self) -> PbrProfile {
+        let non_default_tex = |slot: &str| {
+            self.texture(slot).is_some_and(|p| {
+                let low = p.to_ascii_lowercase();
+                !low.is_empty() && !low.starts_with("materials/default/")
+            })
+        };
+        let flag = |k: &str| self.int(k).unwrap_or(0) != 0;
+        let is_translucent = flag("F_TRANSLUCENT") || flag("F_ALPHA_TEST") || flag("F_ADVANCED_TRANSLUCENCY");
+        let is_glass = flag("F_GLASS") || non_default_tex("g_tGlass");
+        let is_npr = flag("F_USE_NPR_LIGHTING");
+        let has_sheen = flag("F_SHEEN") || non_default_tex("g_tSheen");
+        let has_alt_reveal = flag("F_USE_STATUS_EFFECTS_PROXY") || non_default_tex("g_tAltColor_Reveal");
+        let has_normal_roughness = non_default_tex("g_tNormalRoughness") || non_default_tex("TextureNormal1");
+        let has_metalness = non_default_tex("g_tMetalness")
+            || non_default_tex("TextureMetalness1")
+            || (!is_translucent && self.floats.iter().any(|(k, v)| k.to_ascii_lowercase().contains("metalness") && v.is_finite() && *v > 0.15));
+        let mut explicit_si: Option<f32> = None;
+        for (k, v) in &self.floats {
+            let low = k.to_ascii_lowercase();
+            if low.contains("selfillum") && (low.contains("scale") || low.contains("bright") || low.contains("amount")) && v.is_finite() {
+                let clamped = (*v as f32).clamp(0.0, 100.0);
+                explicit_si = Some(explicit_si.map_or(clamped, |prev| prev.max(clamped)));
+            }
+        }
+        let has_self_illum = flag("F_SELF_ILLUM")
+            || non_default_tex("g_tSelfIllumMask")
+            || non_default_tex("TextureSelfIllumMask1")
+            || explicit_si.is_some_and(|v| v > 0.0)
+            || self.shader.to_ascii_lowercase().contains("emissive");
+        let self_illum_scale = match explicit_si {
+            Some(v) => v,
+            None => if has_self_illum { 1.0 } else { 0.0 },
+        };
+        let roughness_scale = self
+            .floats
+            .iter()
+            .find(|(k, _)| {
+                let low = k.to_ascii_lowercase();
+                low == "g_flroughnessscalefactor" || low == "g_flroughness"
+            })
+            .or_else(|| self.floats.iter().find(|(k, _)| k.to_ascii_lowercase().contains("roughness")))
+            .map(|(_, v)| if v.is_finite() { (*v as f32).clamp(0.0, 2.0) } else { 1.0 })
+            .unwrap_or(1.0);
+        let color_tint = self
+            .vectors
+            .iter()
+            .find(|(k, _)| {
+                let low = k.to_ascii_lowercase();
+                low == "g_vcolortint" || low == "g_vtint" || low.starts_with("g_vcolortint")
+            })
+            .map(|(_, v)| {
+                let c = |x: f64| if x.is_finite() { (x as f32).clamp(0.0, 4.0) } else { 1.0 };
+                [c(v[0]), c(v[1]), c(v[2])]
+            })
+            .unwrap_or([1.0, 1.0, 1.0]);
+
+        PbrProfile {
+            has_metalness,
+            has_normal_roughness,
+            has_self_illum,
+            self_illum_scale,
+            has_sheen,
+            has_alt_reveal,
+            has_dynamic_params: !self.dynamic.is_empty(),
+            is_npr,
+            is_translucent,
+            is_glass,
+            roughness_scale,
+            color_tint,
+        }
+    }
+}
+
 /// One token of KeyValues 1 text.
 #[derive(Debug, PartialEq)]
 enum Tok {
@@ -500,5 +627,25 @@ mod tests {
         assert!(from_source("\"Layer0\" { \"x\" \"1\" }").is_err());
         assert_eq!(parse_vector("[1, 2,3]"), Some([1.0, 2.0, 3.0, 0.0]));
         assert_eq!(parse_vector("1 2"), None);
+    }
+
+    #[test]
+    fn pbr_profile_detects_metal_sheen_emissive_and_grazing_intent() {
+        let mut m = Material { shader: "pbr.vfx".into(), compiled: true, ..Material::default() };
+        m.ints.push(("F_SHEEN".into(), 1));
+        m.ints.push(("F_USE_NPR_LIGHTING".into(), 1));
+        m.floats.push(("g_flSelfIllumScale".into(), 2.5));
+        m.floats.push(("g_flRoughnessScaleFactor".into(), 0.35));
+        m.textures.push(("g_tNormalRoughness".into(), "materials/x/gun_nr.vtex".into()));
+        m.textures.push(("g_tSelfIllumMask".into(), "materials/x/gun_emissive.vtex".into()));
+        m.vectors.push(("g_vColorTint".into(), [0.9, 0.7, 0.2, 1.0]));
+        m.sort();
+
+        let p = m.pbr_profile();
+        assert!(p.has_sheen && p.is_npr && p.has_normal_roughness && p.has_self_illum);
+        assert!((p.self_illum_scale - 2.5).abs() < 1e-5);
+        assert!((p.roughness_scale - 0.35).abs() < 1e-5);
+        assert!(p.wants_grazing_angle());
+        assert!(p.wants_dark_check());
     }
 }

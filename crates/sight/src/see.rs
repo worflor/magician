@@ -130,6 +130,118 @@ impl Target {
         Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: bounds.center(), bounds, area: 0.0, air: true })
     }
 
+    /// Horizontal disk / ring volume in air (ground AoE, `RingWave`, projected decals).
+    pub fn disk(name: &str, center: V3, radius: f64, thickness: f64) -> Option<Target> {
+        if !center.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            || !radius.is_finite()
+            || radius <= 0.0
+            || radius > 1e6
+            || !(0.0..=1e6).contains(&thickness)
+        {
+            return None;
+        }
+        let half_h = (thickness * 0.5).max(0.5);
+        let n_pts = POINTS / 2;
+        let mut points = Vec::with_capacity(n_pts);
+        for n in 1..=n_pts {
+            let u1 = (0.5 + n as f64 * 0.819_172_513_396_164_4).fract();
+            let u2 = (0.5 + n as f64 * 0.671_043_606_703_789_2).fract();
+            let u3 = (0.5 + n as f64 * 0.549_700_477_901_970_4).fract();
+            let r = radius * u1.sqrt();
+            let theta = std::f64::consts::TAU * u2;
+            let z = center[2] + (u3 * 2.0 - 1.0) * half_h;
+            points.push(([center[0] + r * theta.cos(), center[1] + r * theta.sin(), z], [0.0, 0.0, 1.0], true));
+        }
+        let bounds = Aabb {
+            min: [center[0] - radius, center[1] - radius, center[2] - half_h],
+            max: [center[0] + radius, center[1] + radius, center[2] + half_h],
+        };
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: center, bounds, area: std::f64::consts::PI * radius * radius, air: true })
+    }
+
+    /// Oriented capsule volume along segment `[a, b]` (beams, ropes, cables, projectile trails).
+    /// Degrades cleanly to a sphere around `a` when `a == b`.
+    pub fn capsule(name: &str, a: V3, b: V3, radius: f64) -> Option<Target> {
+        if !a.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            || !b.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            || !radius.is_finite()
+            || radius <= 0.0
+            || radius > 1e6
+        {
+            return None;
+        }
+        let seg = sub(b, a);
+        let len = dot(seg, seg).sqrt();
+        if !len.is_finite() {
+            return None;
+        }
+        if len <= 1e-6 {
+            return Self::burst(name, a, 0.0, radius);
+        }
+        let axis = scale(seg, 1.0 / len);
+        let ref_up = if axis[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        let u_ax = norm([
+            axis[1] * ref_up[2] - axis[2] * ref_up[1],
+            axis[2] * ref_up[0] - axis[0] * ref_up[2],
+            axis[0] * ref_up[1] - axis[1] * ref_up[0],
+        ]);
+        let v_ax = [
+            axis[1] * u_ax[2] - axis[2] * u_ax[1],
+            axis[2] * u_ax[0] - axis[0] * u_ax[2],
+            axis[0] * u_ax[1] - axis[1] * u_ax[0],
+        ];
+        let n_pts = POINTS / 2;
+        let mut points = Vec::with_capacity(n_pts);
+        for n in 1..=n_pts {
+            let t = (0.5 + n as f64 * 0.819_172_513_396_164_4).fract();
+            let u1 = (0.5 + n as f64 * 0.671_043_606_703_789_2).fract();
+            let u2 = (0.5 + n as f64 * 0.549_700_477_901_970_4).fract();
+            let base = add(a, scale(seg, t));
+            let r = radius * u1.sqrt();
+            let theta = std::f64::consts::TAU * u2;
+            let off = add(scale(u_ax, r * theta.cos()), scale(v_ax, r * theta.sin()));
+            points.push((add(base, off), [0.0; 3], true));
+        }
+        let lo = [0, 1, 2].map(|k| a[k].min(b[k]) - radius);
+        let hi = [0, 1, 2].map(|k| a[k].max(b[k]) + radius);
+        let bounds = Aabb { min: lo, max: hi };
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: bounds.center(), bounds, area: 0.0, air: true })
+    }
+
+    /// Spherical shell / burst volume in air (muzzle flashes, impact bursts, lingering smoke/sparks).
+    pub fn burst(name: &str, center: V3, inner: f64, outer: f64) -> Option<Target> {
+        if !center.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            || !inner.is_finite()
+            || !outer.is_finite()
+            || inner < 0.0
+            || outer <= 0.0
+            || outer > 1e6
+            || inner > outer
+        {
+            return None;
+        }
+        let n_pts = POINTS / 2;
+        let mut points = Vec::with_capacity(n_pts);
+        let r0_3 = inner * inner * inner;
+        let r1_3 = outer * outer * outer;
+        for n in 1..=n_pts {
+            let u1 = (0.5 + n as f64 * 0.819_172_513_396_164_4).fract();
+            let u2 = (0.5 + n as f64 * 0.671_043_606_703_789_2).fract();
+            let u3 = (0.5 + n as f64 * 0.549_700_477_901_970_4).fract();
+            let r = (r0_3 + (r1_3 - r0_3) * u1).cbrt();
+            let z = 2.0 * u2 - 1.0;
+            let xy = (1.0 - z * z).max(0.0).sqrt();
+            let phi = std::f64::consts::TAU * u3;
+            let p = [center[0] + r * xy * phi.cos(), center[1] + r * xy * phi.sin(), center[2] + r * z];
+            points.push((p, [0.0; 3], true));
+        }
+        let bounds = Aabb {
+            min: [center[0] - outer, center[1] - outer, center[2] - outer],
+            max: [center[0] + outer, center[1] + outer, center[2] + outer],
+        };
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: center, bounds, area: 0.0, air: true })
+    }
+
     /// All of a body.
     pub fn whole(name: &str, body: &Body) -> Option<Target> {
         Target::new(name, body, &|_| true)
