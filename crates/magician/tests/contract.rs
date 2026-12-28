@@ -23,6 +23,7 @@ fn magician(dir: &Path, args: &[&str]) -> Output {
         .env("DEADLOCK_GAME", dir.join("no-game"))
         .env("MAGICIAN_NO_CACHE", "1")
         .env_remove("MAGICIAN_POLICY")
+        .env_remove("MAGICIAN_MARK_SECRET")
         .output()
         .unwrap()
 }
@@ -959,6 +960,7 @@ fn scene_make_with_an_empty_out_touches_nothing_in_the_working_folder() {
         .env("MAGICIAN_REFERENCE", d.join("reference"))
         .env("MAGICIAN_CONFIG", d.join("config.txt"))
         .env_remove("MAGICIAN_POLICY")
+        .env_remove("MAGICIAN_MARK_SECRET")
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
@@ -1182,6 +1184,7 @@ fn magician_in(d: &Path, cwd: &Path, args: &[&str]) -> Output {
         .env("DEADLOCK_GAME", d.join("game"))
         .env("MAGICIAN_NO_CACHE", "1")
         .env_remove("MAGICIAN_POLICY")
+        .env_remove("MAGICIAN_MARK_SECRET")
         .output()
         .unwrap()
 }
@@ -1580,7 +1583,7 @@ fn the_mark_key_comes_from_the_mod_and_there_is_no_default() {
     std::fs::create_dir_all(&lone).unwrap();
     std::fs::copy(&pak, lone.join("pak33_dir.vpk")).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_magician")).args(["verify", &lone.join("pak33_dir.vpk").to_string_lossy()]).current_dir(&lone)
-        .env("MAGICIAN_REFERENCE", d.join("reference")).env("MAGICIAN_CONFIG", d.join("config.txt")).env("DEADLOCK_GAME", d.join("no-game")).output().unwrap();
+        .env("MAGICIAN_REFERENCE", d.join("reference")).env("MAGICIAN_CONFIG", d.join("config.txt")).env("DEADLOCK_GAME", d.join("no-game")).env_remove("MAGICIAN_MARK_SECRET").output().unwrap();
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("no maker's mark key"), "{}", text(&o));
     let _ = std::fs::remove_dir_all(&d);

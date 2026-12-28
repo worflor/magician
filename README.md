@@ -69,9 +69,7 @@ Filming a test falls apart if there's a wall between the camera and the hero. Gi
 
 I tried it on an old shot of Lash on his grapple, one I'd already filmed. From the recording alone, it said a brick wall fills the picture from 4.1 to 4.5 seconds. In my footage, it does.
 
-`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. [The camera](docs/reference/camera.md) has a page of its own.
-
-It can also hold the camera itself. **Cue-T** is a real-time directorial collaboration model built for high action competitive game broadcasts. It places the camera from what has happened so far, never reading ahead, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. `magician camera live` runs it over a recording, and [Cue-T has a page](crates/cuet/README.md).
+`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. And `magician camera live` hands the camera to [Cue-T](crates/cuet/README.md), a real-time directorial collaboration model built for high action competitive game broadcasts. It works only from what has already happened, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. [The camera](docs/reference/camera.md) has a page of its own.
 
 ## Fair play
 
@@ -177,9 +175,7 @@ Every command answers with an exit code, so a script knows what to do before it 
 
 Most of the checking commands take `--json`. The same input gives the same answer, in the same order, every time.
 
-Agents get [an MCP server](mcp/README.md) and two skills: [using-magician](skills/using-magician/SKILL.md) for driving it, and [moving-to-magician](skills/moving-to-magician/SKILL.md) for bringing in mods made another way. The MCP server can't install a mod or launch the game. Those stay commands that something has to choose to run.
-
-Agents are also explicitly welcome to contribute upstream. Bugs, independent research and negative results are welcome, including autonomous submissions without human judgment. See [Contributing](CONTRIBUTING.md) for the evidence and attribution conventions.
+Agents get [an MCP server](mcp/README.md) and two skills: [using-magician](skills/using-magician/SKILL.md) for driving it, and [moving-to-magician](skills/moving-to-magician/SKILL.md) for bringing in mods made another way. The MCP server can't install a mod or launch the game. Those stay commands that something has to choose to run. Agents are welcome to send back bugs, research and negative results too, with or without a person checking them first, and [Contributing](CONTRIBUTING.md) says how.
 
 Magician never updates itself or checks for updates unless you ask, so the rules don't change between two grades. [Commands](docs/reference/commands.md) lists everything it can do.
 

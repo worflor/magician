@@ -3,7 +3,11 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
-## Unreleased
+## 0.13.0 (2026-12-28)
+
+**Judgement changed in the lint rules (M183 and M184 are new, and M182 also weighs a sound as an ear does), in the grading
+rubric (3.6.0, one more fair-play check, which only warns) and in the built-in policy (`sound_ear_db`).** Re-run `lint --deep`
+on mods that replace sounds or ship normal maps of their own.
 
 - **Grading needs nothing but the game.** `grade`, `check` and `footprint` ran Source 2 Viewer to turn the game's hero,
   ability and sound-event files into text, so without it a mod got no verdict: no kind, no `ranked-safe` or `freeform`.
