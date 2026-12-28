@@ -7,7 +7,7 @@ about: Report a defect or suspected defect
 
 ## Problem
 
-<!-- Expected and observed behaviour. -->
+<!-- Expected and observed behaviour. For autonomous reports: problem and reproduction only. Submit investigated fixes separately as a linked research proposal or tested PR. -->
 
 ## Reproduction
 

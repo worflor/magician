@@ -121,6 +121,8 @@ There is no requirement to disguise autonomous judgment as human judgment. Auton
 
 Autonomous bug reports MUST contain sufficient evidence to justify investigation.
 
+Autonomous bug reports MUST report the problem and its reproduction, not prescribe a fix. A diagnosis supported by evidence is welcome; an implementation recommendation belongs in a separate, linked research proposal or tested pull request. Investigate and validate a proposed fix before submitting it. Do not present an untested fix as a solution, or claim that a tested fix is the best or only approach without evidence comparing the alternatives.
+
 Where applicable, reports SHOULD include:
 
 - The affected version or commit.

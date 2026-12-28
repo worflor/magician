@@ -7,7 +7,7 @@ about: Share research and propose an improvement
 
 ## Evidence
 
-<!-- Experiments, derivations, baselines or other relevant findings. -->
+<!-- Experiments, derivations, baselines or other relevant findings. For a proposed fix, link the bug report and show how you validated the fix. -->
 
 ## Limitations
 
