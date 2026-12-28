@@ -252,12 +252,18 @@ fn try_forensic_candidate(
     let mut best_llrs = [0.0f64; 128];
     let mut best_pz = f64::NEG_INFINITY;
     let mut best_nvalid = 0usize;
-    let r_fine = if ds > 1 { (ds as isize) - 1 } else { 0 };
-    for dy_f in -r_fine..=r_fine {
+    let r_fine = if ds > 1 { ((ds as isize) - 1).min(3) } else { 0 };
+    // Fast 2-step coarse-to-fine neighborhood search (step 2, then ±1 around best)
+    let mut c_sx = tf.sx;
+    let mut c_sy = tf.sy;
+    let step_c: isize = if r_fine >= 2 { 2 } else { 1 };
+    let mut dy_f = -r_fine;
+    while dy_f <= r_fine {
         let cand_sy = (tf.sy as isize + dy_f).max(0) as usize;
         let oy = (stride - (cand_sy % stride)) % stride;
         let cy0 = cand_sy.saturating_add(oy) / stride;
-        for dx_f in -r_fine..=r_fine {
+        let mut dx_f = -r_fine;
+        while dx_f <= r_fine {
             let cand_sx = (tf.sx as isize + dx_f).max(0) as usize;
             let ox = (stride - (cand_sx % stride)) % stride;
             let cx0 = cand_sx.saturating_add(ox) / stride;
@@ -265,10 +271,38 @@ fn try_forensic_candidate(
             let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
             if pz > best_pz {
                 best_pz = pz;
+                c_sx = cand_sx;
+                c_sy = cand_sy;
                 best_sx = cand_sx;
                 best_sy = cand_sy;
                 best_llrs = l;
                 best_nvalid = nv;
+            }
+            dx_f += step_c;
+        }
+        dy_f += step_c;
+    }
+    if step_c == 2 {
+        for dy2 in -1isize..=1 {
+            let cand_sy = (c_sy as isize + dy2).max(0) as usize;
+            let oy = (stride - (cand_sy % stride)) % stride;
+            let cy0 = cand_sy.saturating_add(oy) / stride;
+            for dx2 in -1isize..=1 {
+                if dx2 == 0 && dy2 == 0 {
+                    continue;
+                }
+                let cand_sx = (c_sx as isize + dx2).max(0) as usize;
+                let ox = (stride - (cand_sx % stride)) % stride;
+                let cx0 = cand_sx.saturating_add(ox) / stride;
+                let ap = PooledCells::pool_from_highpass(aw, ah, &hp, &aligned_rgba, mode, ox, oy, cx0, cy0);
+                let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+                if pz > best_pz {
+                    best_pz = pz;
+                    best_sx = cand_sx;
+                    best_sy = cand_sy;
+                    best_llrs = l;
+                    best_nvalid = nv;
+                }
             }
         }
     }
@@ -377,7 +411,7 @@ pub fn detect(
                 salt_peaks.sort_by(|a, b| b.1.sync_z.total_cmp(&a.1.sync_z));
 
                 for &(salt, tf) in salt_peaks.iter().take(4) {
-                    if tf.sync_z < 4.2 {
+                    if tf.sync_z < 5.2 {
                         break;
                     }
                     if let Some(attr) = try_forensic_candidate(
@@ -419,7 +453,7 @@ pub fn detect(
                                 best_for_salt = salt;
                                 best_for_mode = mode;
                             }
-                            if tf.sync_z >= 5.0 {
+                            if tf.sync_z >= 5.8 {
                                 fp_peaks.push((salt, tf));
                             }
                         }
@@ -448,7 +482,8 @@ pub fn detect(
 
             // Conservative +2.0 nat tail-calibration margin on unverified periodic/forensic fallback sync_z
             let fallback_z = if best_sync_z.is_finite() { best_sync_z } else { 0.0 };
-            let ln_e = z_to_log_evalue(fallback_z, penalty_forensic + 2.0);
+            // Cap unverified pilot-only miss e-value at 0.0 (E <= 1.0) so misses never outrank verified MAC decodes
+            let ln_e = z_to_log_evalue(fallback_z, penalty_forensic + 2.0).min(0.0);
             return Ok(MarkReport {
                 attribution: AttributionResult {
                     detected: false,

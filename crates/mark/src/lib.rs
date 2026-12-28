@@ -7,7 +7,7 @@
 //!
 //! - `scheme`: the maths (grid, patterns, embedding, blind detection, Hoeffding bounds, payload by Hadamard
 //!   code division, pooling across a pack).
-//! - `v2`: Mark v2 (RC9.1) — adaptive overlapping raised-cosine Oklab carrier, official KAT-verified BLAKE3,
+//! - `v2`: Mark v2 (RC14) — adaptive overlapping raised-cosine Oklab carrier, official KAT-verified BLAKE3,
 //!   `eBCH(128, 50)` + OSD-2/3(16) with 24-bit role-bound MAC, sample-split FFT/D4 sync, dependence-aware
 //!   E-value pooling, and optional PBR/mesh binding.
 //! - `png`, `tga`, `psd`, `zlib`, `image`: the source containers, read and written natively.

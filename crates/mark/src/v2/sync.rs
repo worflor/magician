@@ -170,10 +170,11 @@ impl ForensicD4Cache {
         let w = ok.w;
         let h = ok.h;
 
-        // Hard FFT cap <= 256 for ALL modes (prevents 1024x1024 FFT DoS on sparse 2048x2048 P=4 cutouts)
+        // Hard FFT cap <= 256 (<= 512 for 2048px P=16 so ds never aliases the 16px carrier onto Nyquist)
         let mut ds = 1usize;
         let max_side = w.max(h);
-        while max_side / ds > 256 {
+        let max_ds = (mode.stride() / 2).max(2);
+        while max_side / ds > 256 && ds < max_ds {
             ds *= 2;
         }
 
@@ -323,14 +324,18 @@ impl ForensicD4Cache {
                 .sum::<f64>()
                 / nf;
             let std_var = var.max(1e-18).sqrt();
+            let peak_z_var = (best_val - mean) / std_var;
 
-            // Robust MAD floor guards against heavy-tailed periodic spikes (`brick_grid`)
-            let mut abs_dev: Vec<f64> = buf.iter().map(|c| (c.re - mean).abs()).collect();
-            let mid = abs_dev.len() / 2;
-            let (_, mad, _) = abs_dev.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-            let std_mad = (*mad) * 1.4826;
-            let std = std_var.max(std_mad).max(1e-18);
-            let peak_z = (best_val - mean) / std;
+            // Only compute expensive MAD floor when variance-based peak exceeds 4.5 sigma
+            let peak_z = if peak_z_var > 4.5 {
+                let mut abs_dev: Vec<f64> = buf.iter().map(|c| (c.re - mean).abs()).collect();
+                let mid = abs_dev.len() / 2;
+                let (_, mad, _) = abs_dev.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+                let std_mad = (*mad) * 1.4826;
+                (best_val - mean) / std_var.max(std_mad).max(1e-18)
+            } else {
+                peak_z_var
+            };
 
             if peak_z > best_tf.sync_z {
                 let py = best_idx / fw;
