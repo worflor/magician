@@ -250,7 +250,7 @@ def shot(name, k, flags, t0, tick, dur, take, o, find, typed):
     cam = R.camera(k, take.tr, t0, tick, who) if typed else None
     hints = {**wish({**({"size": o["size"]} if o.get("size") else {}), **({"from": o["from"]} if o.get("from") else {}), **k})}
     words = k.get("see") or o.get("see") or "all"
-    d = dict(name=name, see=target_of(words, o["regions"]), actor=who, find=find, count=int(o.get("count") or 1), **hints,
+    d = dict(name=name, see=target_of(words, o["regions"]), actor=who, find=find, count=whole(o, "count", 1, 1), **hints,
              samples=[(t, tick + t * R.TICKS, cam) for t in moments(dur)])
     return {"ask": d, "line": (name, k, flags), "t0": t0, "tick": tick, "dur": dur, "who": who, "said": words}
 
@@ -266,7 +266,7 @@ def scened(path, take, o, find):
         frames = s.frames(sh)
         pick = [frames[round(i * (len(frames) - 1) / (max(2, min(61, len(frames))) - 1))] for i in range(max(2, min(61, len(frames))))]
         t = [(f.k - frames[0].k) / s.fps for f in pick]
-        d = dict(name=sh.name, see=target_of(o.get("see") or "all", o["regions"]), actor=take.actor, find=find, count=int(o.get("count") or 1),
+        d = dict(name=sh.name, see=target_of(o.get("see") or "all", o["regions"]), actor=take.actor, find=find, count=whole(o, "count", 1, 1),
                  samples=[(a, f.ft if f.ft is not None else f.tick, [*f.pos, f.pitch, f.yaw, f.zoom]) for a, f in zip(t, pick)])
         out.append({"ask": d, "line": None, "tick": frames[0].tick, "dur": t[-1], "who": take.actor, "said": d["see"]})
     return out
@@ -380,7 +380,7 @@ def find(a, o):
         t0, tick, dur = R.shot_ticks(k, take.beats, take.w0)
     except KeyError as e:
         raise LookError(f"the marks have no beat {e}") from None
-    s = shot(o.get("name") or "found", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, dict(o, count=o.get("count") or 3), True, typed=False)
+    s = shot(o.get("name") or "found", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, dict(o, count=whole(o, "count", 3, 1)), True, typed=False)
     got = ask(take, [s["ask"]], o)[0]
     if o.get("json"):
         print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": [got]}))
@@ -394,6 +394,16 @@ def find(a, o):
     return 0 if good else 1
 
 
+def whole(o, key, default, lowest):
+    """An option that counts something."""
+    v = o.get(key)
+    if v is None:
+        return default
+    if not re.fullmatch(r"[0-9]+", str(v)) or int(v) < lowest:
+        raise LookError(f"--{key} is a whole number from {lowest}, got {v!r}")
+    return int(v)
+
+
 def probe(path):
     """(width, height, frames a second) of a film."""
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", path],
@@ -402,6 +412,8 @@ def probe(path):
     if not m:
         raise LookError(f"{path}: not a film ffprobe reads ({r.stderr.strip() or r.stdout.strip()})")
     w, h, a, b = map(int, m.groups())
+    if not a or not b:
+        raise LookError(f"{path}: ffprobe reads no frame rate from it ({a}/{b}): not a whole film?")
     return w, h, a / b
 
 
@@ -504,6 +516,7 @@ def seen(a, o):
     folder = a[1]
     if not os.path.isdir(folder):
         raise LookError(f"{folder} is not a folder of films")
+    budget = whole(o, "retakes", RETAKES, 0)
     take = opened(o)
     shots, unfilmed = [], []
     # a region that must stay dark is watched in every film, whatever that shot is of
@@ -519,7 +532,6 @@ def seen(a, o):
         raise LookError(f"{folder} has no film of any of these shots ({', '.join(unfilmed)}.mkv)")
     answers = ask(take, [s["ask"] for s in shots], o)
     said = [judged(x) for x in answers]
-    budget = int(o["retakes"]) if o.get("retakes") is not None else RETAKES
     # the shots that show least come first in the budget
     worst = sorted((i for i, (r, _, _) in enumerate(said) if r), key=lambda i: answers[i]["film"].get("shown", answers[i]["typed"]["seen"]) - len(said[i][0]))
     go, left = worst[:budget], worst[budget:]

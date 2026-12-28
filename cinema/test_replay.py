@@ -1,4 +1,8 @@
 """Tests for replay.py's shot list and demo-end check, offline: python test_replay.py"""
+import json
+import os
+import shutil
+import tempfile
 import unittest
 
 import replay as R
@@ -45,6 +49,29 @@ class Shots(unittest.TestCase):
         ended, up = "[Demo] Demo playback finished ( 9.0 seconds, 90 render frames, 10.00 fps).\n", "[HostStateManager] Host activate: Playing Demo (replays/x.dem)\n"
         self.assertFalse(R.demo_ended(up + ended + up))
         self.assertTrue(R.demo_ended(up + ended + up + ended))
+
+
+class ShotNames(unittest.TestCase):
+    def test_a_shot_is_a_film_inside_the_out_folder(self):
+        for bad in ("../x beat=dash", "/tmp/x tick=1", "C:/x tick=1"):
+            with self.assertRaises(ValueError, msg=bad) as e:
+                R.read_shots(bad)
+            self.assertIn("inside the output folder", str(e.exception))
+        self.assertEqual(R.read_shots("maid/face tick=1")[0][0], "maid/face")
+
+    def test_a_shot_files_name_stays_in_the_addon(self):
+        import shoot
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        p = os.path.join(d, "s.json")
+        for name in ("../x", ""):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"name": name}, f)
+            with self.assertRaises(ValueError, msg=name):
+                shoot.read_shot(p)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"name": "lash_orbit"}, f)
+        self.assertEqual(shoot.read_shot(p)["name"], "lash_orbit")
 
 
 class Frames(unittest.TestCase):

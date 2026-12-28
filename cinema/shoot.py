@@ -50,6 +50,7 @@ KEY_NEXT = "scrolllock"   # the key the alias-chain route taps per frame (consol
 SPEC_EYE = 0.0    # spec_goto z is the eye (2026-11-21: z 2 puts the lens at street level); the old 61 was the fly-up drift
 INGAME = os.path.join(os.path.dirname(HERE), "ingame")
 sys.path.insert(0, INGAME)
+import names  # noqa: E402
 
 
 def ease(u, kind):
@@ -156,6 +157,16 @@ def plan(shot):
     return lines
 
 
+def read_shot(path):
+    """A shot file. Its name becomes the addon's cfg file and the default output folder, so it stays inside them."""
+    with open(path, encoding="utf-8") as f:
+        shot = json.load(f)
+    why = names.outside(str(shot.get("name", "")))
+    if why:
+        raise ValueError(f"{path}: name: {why}")
+    return shot
+
+
 def chain_cfg(shot):
     """The frames as an alias chain: bind a key to cin_next and every press is the next frame (no typing)."""
     name = shot["name"]
@@ -254,7 +265,10 @@ if __name__ == "__main__":
     if a[0] == "encode":
         encode(a[1], opt("--fps", 30, int), "--keep-frames" in a)
         sys.exit(0)
-    shot = json.load(open(a[1], encoding="utf-8"))
+    try:
+        shot = read_shot(a[1])
+    except ValueError as e:
+        sys.exit(f"shoot: {e}")
     if a[0] == "plan":
         print("\n".join(plan(shot)))
     elif a[0] == "cfg":

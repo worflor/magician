@@ -270,6 +270,22 @@ class Asked(unittest.TestCase):
         self.assertAlmostEqual(abs(L.turn(bad["from"][0] - 90)), 100, delta=1)
         self.assertNotIn("film", bad)
 
+    def test_a_count_below_its_lowest_is_refused(self):
+        for o in ({"retakes": "-1"}, {"retakes": "two"}):
+            with self.assertRaises(L.LookError, msg=o) as e:
+                self.seen({}, **o)
+            self.assertIn("--retakes is a whole number from 0", str(e.exception))
+        with self.assertRaises(L.LookError):
+            self.go("check", [self.shots], {}, count="-1")
+        rc, said = self.seen({"bad": {"typed": review(0.1, ["behind a wall"])}}, retakes="0")
+        self.assertIn("over the budget (--retakes 0)", said)
+
+    def test_a_film_with_no_frame_rate_is_said_so(self):
+        with patch.object(L.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="1920,1080,0/0\n", stderr="")):
+            with self.assertRaises(L.LookError) as e:
+                L.probe("cut.mkv")
+        self.assertIn("frame rate", str(e.exception))
+
     def test_a_camera_that_was_elsewhere_is_filmed_again_as_it_is(self):
         fix = os.path.join(self.d, "again.txt")
         self.seen({"bad": {"film": film(camera="elsewhere")}}, fix=fix)

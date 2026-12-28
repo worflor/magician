@@ -507,6 +507,8 @@ class Scene:
         """A time: seconds (a number), or with a [music] tempo map "2 bars", "3 beats", "1 bar 2 beats" (a
         duration), or "bar 5" / "bar 5 beat 3" (a position on the film clock: bar 1 beat 1 is [music] start)."""
         if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if not math.isfinite(v):
+                raise SceneError(f"{where}: {what} must be a finite time, not {v}")
             return float(v)
         if not isinstance(v, str):
             raise SceneError(f"{where}: {what} must be seconds or a musical time, not {v!r}")
@@ -580,7 +582,7 @@ class Scene:
             raise SceneError(f'{where}: tick must be a number, "after" or "cast <ability>", not {v!r}')
         words = v.replace("+", " +").replace(" - ", " -").split()
         off = 0
-        if words and words[-1][:1] in "+-" and words[-1][1:].isdigit():
+        if words and words[-1][:1] in "+-" and words[-1][1:].isdecimal():
             off = int(words.pop())
         if words == ["after"]:
             if prev is None:
@@ -743,9 +745,14 @@ class Music:
         if not isinstance(d, dict) or not isinstance(d.get("bpm"), (int, float)) or not 20 <= d["bpm"] <= 300:
             raise SceneError("[music] needs bpm (20..300)")
         self.bpm = float(d["bpm"])
-        self.meter = int(d.get("meter", 4))
+        meter = d.get("meter", 4)
+        if not isinstance(meter, (int, float)) or isinstance(meter, bool) or meter < 1 or meter % 1:
+            raise SceneError(f"[music] meter is the beats in a bar, a whole number from 1, not {meter!r}")
+        self.meter = int(meter)
         self.start = float(d.get("start", 0.0))
         self.gain = float(d.get("gain", 0.0))
+        if not (math.isfinite(self.start) and math.isfinite(self.gain)):
+            raise SceneError(f"[music] start {self.start} and gain {self.gain} must be finite numbers")
         self.snap = bool(d.get("snap", True))
         self.grid = str(d.get("grid", "beat"))
         if self.grid not in ("beat", "bar", "half"):
