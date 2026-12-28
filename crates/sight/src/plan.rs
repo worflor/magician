@@ -7,7 +7,7 @@
 //! hidden, against how far the camera must travel), smoothed, and looked at again before it is offered.
 
 use crate::lens::{placing, Camera};
-use crate::see::{crowded, glance, glimpse, walled, Glance, Moment, Picture, Target};
+use crate::see::{crowded, glance, glimpse, near_wall, walled, Glance, Moment, Picture, Target};
 use crate::stage::Stage;
 use crate::taste::{judge, would_pick, Parts, Taste};
 use geom::v3::{add, dist, dot, len, scale, sub, V3};
@@ -497,6 +497,9 @@ pub const SPEED: f64 = 160.0;
 /// How far a camera that goes along with a subject may be from where it would be, as a share of how far off it stands.
 const LAG: f64 = 0.3;
 
+/// How gently a camera goes along with its subject, in seconds, the gentlest first: the first that isn't left behind is it.
+const EASES: [f64; 10] = [0.9, 0.7, 0.5, 0.42, 0.35, 0.3, 0.25, 0.2, 0.16, 0.12];
+
 /// What the loveliest picture is worth to a move against the plainest, at one moment. Losing sight of a tenth of the
 /// target costs as much, so a move goes where the picture is better and never gives up seeing for it.
 const LIKES: f64 = 0.4;
@@ -534,7 +537,7 @@ fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<F
     // as gently as it can without being left behind: who bursts forward is past a camera that eases into it
     let far = height / (2.0 * crate::lens::HALF_HEIGHT);
     let behind = |p: &[V3]| p.iter().zip(mid).map(|(p, m)| dist(*p, *m)).fold(0.0, f64::max);
-    let (ease, goes) = [0.5, 0.25, 0.12].map(|wide| (wide, smooth(mid, &times, wide))).into_iter().find(|(_, p)| behind(p) <= far * LAG).unwrap_or((0.0, mid.to_vec()));
+    let (ease, goes) = EASES.map(|wide| (wide, glide(mid, &times, wide))).into_iter().find(|(_, p)| behind(p) <= far * LAG).unwrap_or((0.0, mid.to_vec()));
     // the room in the picture is on the side the subject faces by then
     let ways: Vec<V3> = yaws.iter().map(|y| [y.to_radians().cos(), y.to_radians().sin(), 0.0]).collect();
     let facing: Vec<f64> = smooth(&ways, &times, 0.5).iter().map(|v| v[1].atan2(v[0]).to_degrees()).collect();
@@ -586,8 +589,8 @@ fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<F
     // the smoothest path that still sees: round it less until it does. Only the way round the subject is rounded, or the
     // rounding would leave the camera behind again
     for wide in [0.9, 0.5, 0.25] {
-        let pos: Vec<V3> = smooth(&rough, &times, wide).iter().zip(&goes).map(|(p, g)| add(*p, *g)).collect();
-        let aim = if ease > 0.0 { smooth(mid, &times, wide.min(0.35).min(ease)) } else { mid.to_vec() };
+        let pos = with_room(at, &rough, &goes, stiff(&times, wide));
+        let aim = if ease > 0.0 { glide(mid, &times, wide.min(0.35).min(ease)) } else { mid.to_vec() };
         let path: Vec<Camera> = pos.iter().zip(&aim).zip(&facing).map(|((p, a), f)| placing(*p, *a, spot(*p, *a, *f), s.aspect)).collect();
         let r = review(s, at, &path);
         let good = r.wrong.is_empty();
@@ -600,6 +603,83 @@ fn moving(s: &Subject, at: &[At], w: &Wish, height: f64, mid: &[V3]) -> Option<F
         }
     }
     best
+}
+
+/// The path nearest to `p` that jerks least. It keeps as much of what changes slowly as [`smooth`] with the same `wide`, and
+/// lets less of what changes fast through, so a camera can follow as close and ride softer. It may swing a little past a
+/// sudden stop, which a camera's place can and a direction can't.
+fn glide(p: &[V3], t: &[f64], wide: f64) -> Vec<V3> {
+    calmest(p, &vec![1.0; p.len()], stiff(t, wide))
+}
+
+/// What a jerk costs against being off, for a path to be as smooth as one averaged with a bell `wide` seconds across: a
+/// movement both halve is what they are matched by.
+fn stiff(t: &[f64], wide: f64) -> f64 {
+    let long = t.first().zip(t.last()).map_or(0.0, |(a, b)| b - a);
+    let step = (long / t.len().saturating_sub(1).max(1) as f64).max(1e-3);
+    (wide / step / (2.0 * 2f64.ln()).sqrt()).powi(6)
+}
+
+/// The way round a subject, smoothed and put where they go by then, and kept off walls and people: where it comes too near
+/// one it is wanted further off, more each time, and the whole path is smoothed again with that.
+fn with_room(at: &[At], round: &[V3], goes: &[V3], stiff: f64) -> Vec<V3> {
+    let (mut want, mut weight) = (round.to_vec(), vec![1.0; round.len()]);
+    for again in 0.. {
+        let pos: Vec<V3> = calmest(&want, &weight, stiff).iter().zip(goes).map(|(p, g)| add(*p, *g)).collect();
+        let mut near = false;
+        for (k, p) in pos.iter().enumerate() {
+            let m = &at[k].moment;
+            let wall = near_wall(m.stage, *p, ROOM);
+            let who = m.cast.iter().filter_map(|a| a.body.mesh.nearest(a.mark.to_body(*p), ROOM, &|_| true).map(|n| (a.mark.to_world(n.1), n.2)));
+            if let Some((q, d)) = wall.into_iter().chain(who).min_by(|a, b| a.1.total_cmp(&b.1)).filter(|n| n.1 > 1e-6) {
+                near = true;
+                want[k] = sub(add(q, scale(sub(*p, q), ROOM * 1.2 / d)), goes[k]);
+                weight[k] *= 3.0;
+            }
+        }
+        if !near || again == 6 {
+            return pos;
+        }
+    }
+    unreachable!("the loop ends by itself")
+}
+
+/// Of all paths, the one with the least of `weight` times the square of how far it is from `p` and `stiff` times the square
+/// of its jerk. Only neighbours up to three moments apart have to do with each other, so it is solved in one pass there and
+/// one back.
+fn calmest(p: &[V3], weight: &[f64], stiff: f64) -> Vec<V3> {
+    let n = p.len();
+    if n < 4 {
+        return p.to_vec();
+    }
+    // the diagonal and the three beside it
+    let mut a: Vec<[f64; 4]> = weight.iter().map(|w| [*w, 0.0, 0.0, 0.0]).collect();
+    let jerk = [-1.0, 3.0, -3.0, 1.0];
+    for k in 0..n - 3 {
+        for i in 0..4 {
+            for j in 0..=i {
+                a[k + i][i - j] += stiff * jerk[i] * jerk[j];
+            }
+        }
+    }
+    let mut x: Vec<V3> = p.iter().zip(weight).map(|(p, w)| scale(*p, *w)).collect();
+    for i in 0..n {
+        for b in (1..=3.min(i)).rev() {
+            let known: f64 = (b + 1..=3.min(i)).map(|c| a[i][c] * a[i - b][c - b] * a[i - c][0]).sum();
+            a[i][b] = (a[i][b] - known) / a[i - b][0];
+        }
+        for b in 1..=3.min(i) {
+            a[i][0] -= a[i][b] * a[i][b] * a[i - b][0];
+            x[i] = sub(x[i], scale(x[i - b], a[i][b]));
+        }
+    }
+    for i in (0..n).rev() {
+        x[i] = scale(x[i], 1.0 / a[i][0]);
+        for b in 1..=3.min(n - 1 - i) {
+            x[i] = sub(x[i], scale(x[i + b], a[i + b][b]));
+        }
+    }
+    x
 }
 
 /// A path averaged over time with a bell `wide` seconds across. Past its ends it is taken to go on as it was going
@@ -833,6 +913,46 @@ mod tests {
         for k in 1..at.len() {
             assert!(!crossed(&s, f.path[k - 1].pos, f.path[k].pos), "through a fence at {k}: {:?} to {:?}", f.path[k - 1].pos, f.path[k].pos);
         }
+    }
+
+    #[test]
+    fn a_calm_path_is_the_least_there_is_and_follows_what_is_steady() {
+        let wobbly: Vec<V3> = (0..40).map(f64::from).map(|k| [k * 3.0 + (k * 2.1).sin() * 4.0, (k * 0.2).sin() * 60.0, if k > 20.0 { 50.0 } else { 0.0 }]).collect();
+        let t: Vec<f64> = (0..40).map(|k| f64::from(k) * 0.1).collect();
+        let weight: Vec<f64> = (0..40).map(|k| 1.0 + f64::from(k % 3)).collect();
+        let jerk = |p: &[V3]| p.windows(4).map(|q| (0..3).map(|i| (q[3][i] - 3.0 * q[2][i] + 3.0 * q[1][i] - q[0][i]).powi(2)).sum::<f64>()).sum::<f64>();
+        for hard in [0.5, 300.0, 1e6] {
+            let costs = |p: &[V3]| p.iter().zip(&wobbly).zip(&weight).map(|((a, b), w)| w * dist(*a, *b).powi(2)).sum::<f64>() + hard * jerk(p);
+            let calm = calmest(&wobbly, &weight, hard);
+            let least = costs(&calm);
+            for k in 0..40 {
+                for (axis, by) in [(0, 0.01), (1, -0.01), (2, 0.01)] {
+                    let mut other = calm.clone();
+                    other[k][axis] += by;
+                    assert!(costs(&other) > least, "moment {k} is better elsewhere");
+                }
+            }
+        }
+        // at the same width it is calmer than a bell, and no further from the path
+        let off = |p: &[V3]| p.iter().zip(&wobbly).map(|(a, b)| dist(*a, *b)).fold(0.0, f64::max);
+        let (calm, bell) = (glide(&wobbly, &t, 0.25), smooth(&wobbly, &t, 0.25));
+        assert!(jerk(&calm) < jerk(&bell) && off(&calm) < off(&bell) * 1.1, "{} {} / {} {}", jerk(&calm), jerk(&bell), off(&calm), off(&bell));
+        // who speeds up steadily is followed to the letter, ends and all
+        let steady: Vec<V3> = t.iter().map(|t| [t * t * 90.0, t * 40.0, 7.0]).collect();
+        assert!(glide(&steady, &t, 0.9).iter().zip(&steady).all(|(a, b)| dist(*a, *b) < 1e-4));
+        assert_eq!((glide(&steady[..3], &t[..3], 0.9), glide(&[], &[], 0.9)), (steady[..3].to_vec(), vec![]));
+    }
+
+    #[test]
+    fn a_smoothed_path_is_pushed_off_a_wall_it_would_come_too_near() {
+        // the way goes round the corner of a house, and rounding it off cuts the corner
+        let (b, s) = (man(), Stage::of(Vec::new(), block([60.0, 60.0, -10.0], [300.0, 300.0, 300.0])));
+        let at: Vec<At> = (0..33).map(|k| At { t: f64::from(k) / 10.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }).collect();
+        let round: Vec<V3> = (0..33).map(|k| if k < 16 { [46.0 + f64::from(16 - k) * 8.0, 46.0, 50.0] } else { [46.0, 46.0 + f64::from(k - 16) * 8.0, 50.0] }).collect();
+        let (goes, t) = (vec![[0.0; 3]; 33], at.iter().map(|a| a.t).collect::<Vec<_>>());
+        let near = |p: &[V3]| p.iter().filter_map(|p| s.walls.nearest(*p, 300.0, &|_| true)).map(|n| n.2).fold(300.0, f64::min);
+        assert!(near(&glide(&round, &t, 0.5)) < ROOM);
+        assert!(near(&with_room(&at, &round, &goes, stiff(&t, 0.5))) >= ROOM);
     }
 
     #[test]

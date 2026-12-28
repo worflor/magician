@@ -450,18 +450,22 @@ impl Picture {
     }
 }
 
+/// The wall within `room` of a place, as its nearest point and how far that is. A floor may be nearer: a camera can lie low.
+pub fn near_wall(s: &Stage, p: V3, room: f64) -> Option<(V3, f64)> {
+    let (tri, at, d) = s.walls.nearest(p, room, &|_| true)?;
+    let t = &s.walls.tris[tri as usize];
+    let floor = norm(tri_normal(t[0], t[1], t[2]))[2] > 0.7 && d > room * 0.4;
+    (!floor).then_some((at, d))
+}
+
 /// Why a camera can't stand at a place of the set, `None` when it can: too near a wall or in one, or outside the part of
 /// the map that was read.
 pub fn walled(s: &Stage, p: V3, room: f64) -> Option<String> {
     if !s.bounds.iter().any(|b| (0..3).all(|k| p[k] >= b.min[k] && p[k] <= b.max[k])) {
         return Some("it is outside the part of the map that was read".into());
     }
-    if let Some((tri, _, d)) = s.walls.nearest(p, room, &|_| true) {
-        let t = &s.walls.tris[tri as usize];
-        let floor = norm(tri_normal(t[0], t[1], t[2]))[2] > 0.7 && d > room * 0.4;
-        if !floor {
-            return Some(format!("it is {d:.0} units from a wall"));
-        }
+    if let Some((_, d)) = near_wall(s, p, room) {
+        return Some(format!("it is {d:.0} units from a wall"));
     }
     // inside a solid, the first thing met in most directions is the back of a wall
     let ways = [[1.0, 0.1, 0.05], [-1.0, 0.13, 0.02], [0.07, 1.0, 0.03], [0.11, -1.0, 0.09], [0.6, 0.6, 0.5], [-0.6, -0.5, 0.6], [0.05, 0.02, 1.0]];

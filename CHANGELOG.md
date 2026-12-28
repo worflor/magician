@@ -17,6 +17,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   been shown and how much nothing can see. `cover changed` is everything a mod drew, from every side.
 - **`magician camera compare` says what differs between two films of one take:** with a mod and without, or before a change and after. A
   third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
+- **A camera that goes along with a hero rides softer.** Its path is the calmest one that stays as near to them, so a run or a dash shakes it less,
+  and it is kept off walls and people while it is smoothed, where before it was only sent back.
 - **`patchday` says what an update taught the game.** It reads the class tables in the game's own libraries, with nothing running, keeps
   them per build (`classes.tsv`), and names every class and field that came or went: particle operators, ability data, animation nodes.
   - It also says when a field the headless checks read is gone, before a server is started.
@@ -30,7 +32,7 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - `material --images` follows a link that leads into a mod, and keeps the images out of git there too.
 - In `mod.toml`, a blank that TOML doesn't know (a non-breaking space, a form feed) is said, and a table named `"clip#1"` is not the first `[[clip]]`.
 - A glTF index past 16,777,216 is read as itself, and one no index can be is refused.
-- An infinite coordinate no longer ends the program.
+- An infinite coordinate, a film too narrow to be placed, or a policy fingerprint that isn't plain letters no longer ends the program.
 - The MCP server answers a message with no method. A whole number of 400 digits is a plain error everywhere, and an option after a
   `--` is left to the command it belongs to.
 

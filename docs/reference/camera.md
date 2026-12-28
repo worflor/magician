@@ -101,7 +101,8 @@ target from one another, and never one that makes less than 35% of the best one'
 
 **A move** is offered when no still place sees the target all the way through. It is planned over the whole shot at
 once: which way round the subject sees it, which looks better, and where no wall stands between one moment and the next.
-Then it is smoothed, looked at again and written as a scene for [`film.py`](../../cinema/README.md). The camera's own
+Then it is smoothed into the path that jerks least while staying as near, kept 10 units off walls and people, looked at
+again and written as a scene for [`film.py`](../../cinema/README.md). The camera's own
 choices are kept to about 160 units a second. It goes faster only with a subject that does, and eases into a dash no more
 than it can without being left behind.
 
