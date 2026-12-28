@@ -177,6 +177,8 @@ Most of the checking commands take `--json`. The same input gives the same answe
 
 Agents get [an MCP server](mcp/README.md) and two skills: [using-magician](skills/using-magician/SKILL.md) for driving it, and [moving-to-magician](skills/moving-to-magician/SKILL.md) for bringing in mods made another way. The MCP server can't install a mod or launch the game. Those stay commands that something has to choose to run.
 
+Agents are also explicitly welcome to contribute upstream. Bugs, independent research and negative results are welcome, including autonomous submissions without human judgment. See [Contributing](CONTRIBUTING.md) for the evidence and attribution conventions.
+
 Magician never updates itself or checks for updates unless you ask, so the rules don't change between two grades. [Commands](docs/reference/commands.md) lists everything it can do.
 
 ## How it reads the game
@@ -219,7 +221,7 @@ The in-game pass needs a desktop, and someone has to look at the pictures before
 
 - [What Magician is for](docs/PDD.md), [how it's built](docs/TDD.md) and [the Deadlock facts it relies on](docs/reference/engine.md)
 - [Current state and loose ends](docs/STATUS.md), and the [changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md), which also says what's in each folder here
+- [Contributing](CONTRIBUTING.md): humans and autonomous agents, evidence, attribution, and the squint rule for PRs; [engineering and maintenance guide](CONTRIBUTING.md#engineering-and-maintenance-guide): repository map, tests and releases
 
 ## Credits
 
