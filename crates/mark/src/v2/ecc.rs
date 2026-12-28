@@ -10,7 +10,7 @@ use crate::v2::crypto::{payload_mac24, KEY_LEN, MAX_MOD_ID_26, SALT_PALETTE_SIZE
 pub const CODE_N: usize = 128;
 pub const CODE_K: usize = 50;
 pub const CODE_PARITY: usize = CODE_N - CODE_K; // 78 non-MRB parity positions
-pub const OSD3_WINDOW: usize = 16;
+pub const OSD3_WINDOW: usize = 24;
 
 /// Fast-path one-sided non-MRB parity Z-score floor (`P(Z>=5.50) = 1.90e-8`; combined with
 /// 24-bit MAC across 32 salts and 1,836 OSD candidates, union bound `~ 6.6e-11 << 1e-7`).
@@ -186,7 +186,7 @@ impl Ebch128_50 {
         (mod_id, mac)
     }
 
-    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(16) (`1,836` candidates).
+    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(24) (`3,300` candidates).
     ///
     /// Uses differential non-MRB parity correlation (iterating only over set bits of the parity
     /// mask difference via `trailing_zeros`) and rejects non-finite LLRs / invalid salts up front.
@@ -368,7 +368,7 @@ impl Ebch128_50 {
                 eval_candidate(cw_i ^ mat[j]);
             }
         }
-        // Order-3 on 16 least-reliable MRB positions (560)
+        // Order-3 on 24 least-reliable MRB positions (2,024)
         let o3_start = CODE_K - OSD3_WINDOW;
         for i in o3_start..CODE_K {
             let cw_i = base_cw ^ mat[i];

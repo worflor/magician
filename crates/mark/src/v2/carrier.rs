@@ -17,7 +17,7 @@
 //!   - `RaisedCosine4` (`P = 4, stride = 2`) for tiny/sparse assets (`min(W, H) < 128` or
 //!     `opaque_px < 24_576`).
 //!   - `RaisedCosine8` (`P = 8, stride = 4`) otherwise (keeps `128×512` ribbons Wiener/JPEG-resilient).
-//! - **Integrated Keyed RST Pilot (`min(W, H) >= 256`):** Allocates `15%` of MSE power to `16`
+//! - **Integrated Keyed RST Pilot (`min(W, H) >= 256`):** Allocates `13%` of MSE power to `16`
 //!   keyed Fourier tones in `[0.12, 0.30]` cyc/px combined in continuous Oklab before a single
 //!   keyed Bernoulli rounding pass (`>= 42.1 dB` Stealth PSNR).
 //! - **Pilot-synced iterative Kaczmarz (`5` continuous `f64` passes)** + **conditional `4×4` BC7 alpha guard**.
@@ -526,7 +526,7 @@ impl PooledCells {
         } else {
             let mid = abs_res.len() / 2;
             let (_, med, _) = abs_res.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-            (*med * 3.5).max(1e-4)
+            (*med * 2.2).max(1e-4)
         };
 
         let mut vars: Vec<f64> = self
@@ -552,36 +552,99 @@ impl PooledCells {
         let sny = scy_max - scy0 + 1;
         let bit_grid = lat.build_bit_grid(scx0, scy0, snx, sny);
 
-        for cy in 0..self.ny {
-            let gy = self.cy0.saturating_add(cy);
-            let scy = gy / sc;
-            let srow = (scy - scy0) * snx;
-            let row = cy * self.nx;
-            for cx in 0..self.nx {
-                let idx = row + cx;
-                if !self.valid[idx] {
-                    continue;
+        let mut global_sq_sum = 0.0f64;
+        let mut global_cnt = 0usize;
+
+        if sc == 1 {
+            for cy in 0..self.ny {
+                let gy = self.cy0.saturating_add(cy);
+                let srow = (gy - scy0) * snx;
+                let row = cy * self.nx;
+                for cx in 0..self.nx {
+                    let idx = row + cx;
+                    if !self.valid[idx] {
+                        continue;
+                    }
+                    let gx = self.cx0.saturating_add(cx);
+                    let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
+                    let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
+                    if (gx + gy).is_multiple_of(2) {
+                        let bit_idx = bit_grid[srow + (gx - scx0)] as usize;
+                        llrs[bit_idx] += lat.sign_pay(gx, gy) * r;
+                        bit_sq[bit_idx] += r * r;
+                        bit_counts[bit_idx] += 1;
+                        global_sq_sum += r * r;
+                        global_cnt += 1;
+                    } else {
+                        pilot_dot += lat.sign_sync(gx, gy) * r;
+                        pilot_sq += r * r;
+                    }
                 }
-                let gx = self.cx0.saturating_add(cx);
-                let scx = gx / sc;
-                let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
-                let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
-                if (scx + scy).is_multiple_of(2) {
-                    let bit_idx = bit_grid[srow + (scx - scx0)] as usize;
-                    llrs[bit_idx] += lat.sign_pay(scx, scy) * r;
-                    bit_sq[bit_idx] += r * r;
-                    bit_counts[bit_idx] += 1;
-                } else {
-                    pilot_dot += lat.sign_sync(scx, scy) * r;
-                    pilot_sq += r * r;
+            }
+        } else {
+            // Coherent super-cell aggregation: average sub-cells within each (scx, scy) first
+            // so correlated overlapping sub-cells never inflate single-supercell LLR rank.
+            let mut sc_sum = vec![0.0f64; snx * sny];
+            let mut sc_cnt = vec![0u8; snx * sny];
+            for cy in 0..self.ny {
+                let gy = self.cy0.saturating_add(cy);
+                let scy = gy / sc;
+                let srow = (scy - scy0) * snx;
+                let row = cy * self.nx;
+                for cx in 0..self.nx {
+                    let idx = row + cx;
+                    if !self.valid[idx] {
+                        continue;
+                    }
+                    let gx = self.cx0.saturating_add(cx);
+                    let scx = gx / sc;
+                    let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
+                    let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
+                    let sidx = srow + (scx - scx0);
+                    sc_sum[sidx] += r;
+                    sc_cnt[sidx] = sc_cnt[sidx].saturating_add(1);
+                }
+            }
+            for sy_i in 0..sny {
+                let scy = scy0 + sy_i;
+                let srow = sy_i * snx;
+                for sx_i in 0..snx {
+                    let sidx = srow + sx_i;
+                    let cnt = sc_cnt[sidx];
+                    if cnt == 0 {
+                        continue;
+                    }
+                    let scx = scx0 + sx_i;
+                    // Weight by sqrt(cnt) so full 4-subcell supercells outweigh clipped 1-subcell border fragments
+                    let r = sc_sum[sidx] / (cnt as f64).sqrt();
+                    if (scx + scy).is_multiple_of(2) {
+                        let bit_idx = bit_grid[sidx] as usize;
+                        llrs[bit_idx] += lat.sign_pay(scx, scy) * r;
+                        bit_sq[bit_idx] += r * r;
+                        bit_counts[bit_idx] += 1;
+                        global_sq_sum += r * r;
+                        global_cnt += 1;
+                    } else {
+                        pilot_dot += lat.sign_sync(scx, scy) * r;
+                        pilot_sq += r * r;
+                    }
                 }
             }
         }
 
+        // Empirical-Bayes variance shrinkage prevents low-count noisy bits (1-2 cells) from
+        // self-normalizing into the top Most-Reliable-Basis (MRB) positions.
+        let mean_cell_sq = if global_cnt > 0 {
+            global_sq_sum / (global_cnt as f64)
+        } else {
+            0.0
+        };
+        let reg_sq = 1.0 * mean_cell_sq;
+
         let mut n_valid_llr = 0usize;
         for b in 0..CODE_N {
             if bit_counts[b] > 0 && bit_sq[b] > 1e-12 {
-                llrs[b] /= bit_sq[b].sqrt();
+                llrs[b] /= (bit_sq[b] + reg_sq).sqrt();
                 n_valid_llr += 1;
             } else {
                 llrs[b] = 0.0;
@@ -801,21 +864,29 @@ pub fn embed_spatial_carrier_from_oklab(
     }
 
     let mut bit_gain = [1.0f64; CODE_N];
-    let target_bit_llr = if mode == CarrierMode::RaisedCosine4 {
-        1.45f64
+    let target_bit_llr = match mode {
+        CarrierMode::RaisedCosine16Super2 => 1.65f64,
+        CarrierMode::RaisedCosine4 => 1.45f64,
+        _ => 1.25f64,
+    };
+    let pilot_ratio = if mode == CarrierMode::RaisedCosine16Super2 {
+        0.70f64
     } else {
-        1.25f64
+        0.85f64
     };
     let mut cand_chan = vec![0.0f64; w * h];
 
-    let max_iters = if mode == CarrierMode::RaisedCosine4 {
+    let max_iters = if matches!(
+        mode,
+        CarrierMode::RaisedCosine4 | CarrierMode::RaisedCosine16Super2
+    ) {
         7
     } else {
         5
     };
     for _iter in 0..max_iters {
         let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
-        let pilot_amp = 0.85 * mean_bg;
+        let pilot_amp = pilot_ratio * mean_bg;
         let field = build_aperiodic_field(
             w, h, &lat, &bit_grid, snx, nx, ny, codeword, &bit_gain, pilot_amp, mode,
         );
@@ -856,7 +927,7 @@ pub fn embed_spatial_carrier_from_oklab(
     }
 
     let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
-    let pilot_amp = 0.85 * mean_bg;
+    let pilot_amp = pilot_ratio * mean_bg;
     let spatial_field = build_aperiodic_field(
         w, h, &lat, &bit_grid, snx, nx, ny, codeword, &bit_gain, pilot_amp, mode,
     );

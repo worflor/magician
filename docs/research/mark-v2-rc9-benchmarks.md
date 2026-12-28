@@ -122,3 +122,20 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 ### 3. Remaining Benign / Information-Theoretic Limits
 - **Extreme small-area crops (`350×350` = `11.7%` area) on `RaisedCosine16Super2` high-contrast metal (`loops_gun`):** `Super2`'s `24×24` NLM-proof super-cells yield `~1.7` payload super-cells/bit on a `350×350` crop (sync locks salt `10` at `pilot_z = 6.23`, but payload `z_par` falls just below `5.50`; `512×512` crops on `2048²` `Super2` pass cleanly at `z_par = 8.83`).
 - **Stacked compound RST+crop on dark metallic `Super2` at `42.93 dB` (`5°+0.95×` padded and `15°+0.85×+25% crop` on `loops_gun`):** Single RST transforms pass `6/6` on `loops_gun` and `8/8` (including both compound attacks) on `loops_cereal`; `MarkProfile::Fortress` (`40.0 dB`) provides extra margin when needed.
+
+
+## RC15.3 Verified Red-Team Round 5 Hardening (`40/40` Unit Tests + `3/3` Fuzz + `clippy -D warnings`)
+
+| Asset (Mode, PSNR) | Attack | Result | `z_par` | Pose / Origin | `ln_e` |
+| :--- | :--- | :---: | ---: | :--- | ---: |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | NLM `h=5` / `h=10` | **2/2 HIT** | `6.73` / `6.94` | `(0, 0)` | `+15.84` / `+17.26` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | FFT-Comb & Self-Fold `T=16, T=32` | **4/4 HIT** | `7.85` / `6.77` | `(0, 0)` | `+23.88` / `+16.09` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | All 8 RST (`2°..15°`, `0.80×..1.05×`, `5°+0.95×`, `15°+0.85×+25% crop`) | **8/8 HIT** | `6.13–8.14` | `< 0.07°`, `< 0.2%` | `+7.85..+22.42` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | Large angles (`11°, 37°, 63°, 97°, 127°, 185°`) | **6/6 HIT** | `7.52–7.91` | `< 0.06°` err | `+17.0..+21.0` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | `flip_x + rot 11°` (handedness) | **HIT** | `7.83` | `11.09° / 0.999×` | `+19.34` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | Anisotropic `scale_x=1.0, scale_y=0.96` | **HIT** | `7.69` | `mean 0.980×` | `+17.85` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | `rot 5° + BC7` / `scale 0.95× + BC7` | **2/2 HIT** | `7.49+` | `< 0.1°` | `+17.0+` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | `rot 5° + JPEG Q=75 / Q=60` | **2/2 HIT** | `8.01` / `7.53` | `-5.11°` / `-4.84°` | `+20.74` / `+17.03` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `flip_x + rot 11°` & `aniso 1.0×0.96` | **2/2 HIT** | `8.54` / `8.55` | `11.05°` / `0.981×` | `+24.47` / `+24.97` |
+| `loops_cereal` / `lace` (`512²`, `P=16`) | `25%` occlusion, `2-copy` collusion (A & B), `rot5 + Q=50/60/75`, `15/15` color grading | **ALL HIT** | `6.57–8.83` | — | `+12.5..+27.5` |
+| `H_0` Unmarked (`23` real + synthetic controls) | Forensic `detect()` | **0/23 FP** | `0.00` | — | `<= 0.00` |

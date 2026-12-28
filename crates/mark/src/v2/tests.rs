@@ -775,3 +775,68 @@ fn rc15_super2_straddling_crop_and_rst_sync() {
         );
     }
 }
+
+#[test]
+fn rc15_3_handedness_flip_rot_and_anisotropic_scale() {
+    let k_author = derive_author_key("rc15-3-handedness-aniso-key-0123456789abcdef");
+    let tex = make_textured_image(512, 512, false, false);
+    let opts = EmbedOptions::new(654321, "color", "handed_aniso_test.png");
+    let (marked, _, _) = embed(&tex, &k_author, &opts).unwrap();
+
+    // 1. Horizontal reflection + continuous rotation (`flip_x` followed by `rot 11°`)
+    let (fw, fh, flipped_rgba) = crate::v2::sync::apply_d4_rgba(marked.w, marked.h, &marked.rgba, 4).unwrap();
+    let flipped = Image::new(fw, fh, flipped_rgba);
+    let flip_rot = apply_rst_attack_test(&flipped, 11.0, 1.0);
+    let rep_fr = detect(
+        &flip_rot,
+        &k_author,
+        &DetectOptions {
+            forensic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_fr.attribution.detected,
+        "flip_x + rot 11° failed: {:?}",
+        rep_fr.attribution
+    );
+    assert_eq!(rep_fr.attribution.mod_id, Some(654321));
+    assert!(rep_fr.attribution.ln_e_value > 5.0);
+
+    // 2. 2D anisotropic stretch (`scale_x = 1.0, scale_y = 0.96`)
+    let ow = marked.w;
+    let oh = ((marked.h as f64) * 0.96).round() as usize;
+    let mut aniso_rgba = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let sy = (y as f64) / 0.96;
+        let y0 = (sy.floor() as usize).min(marked.h - 1);
+        let y1 = (y0 + 1).min(marked.h - 1);
+        let wy = sy - y0 as f64;
+        for x in 0..ow {
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p0 = marked.rgba[(y0 * ow + x) * 4 + c] as f64;
+                let p1 = marked.rgba[(y1 * ow + x) * 4 + c] as f64;
+                aniso_rgba[dst + c] = (p0 + (p1 - p0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    let aniso = Image::new(ow, oh, aniso_rgba);
+    let rep_aniso = detect(
+        &aniso,
+        &k_author,
+        &DetectOptions {
+            forensic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_aniso.attribution.detected,
+        "anisotropic 1.00x0.96 failed: {:?}",
+        rep_aniso.attribution
+    );
+    assert_eq!(rep_aniso.attribution.mod_id, Some(654321));
+    assert!(rep_aniso.attribution.ln_e_value > 5.0);
+}

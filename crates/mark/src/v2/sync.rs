@@ -1,5 +1,5 @@
 //! Pillar 2 (RC15): Aperiodic Local-Variance-Weighted (`VAR-W`) Root-Whitened (`beta = 0.5`)
-//! FFT Sync, 8-Way `D4` Registration & Zero-Dead-Zone Linear-Correlation Canvas (`<= 4096²`).
+//! FFT Sync, 8-Way `D4` Registration & Zero-Dead-Zone Linear-Correlation Canvas (`<= 2048²`).
 //!
 //! - **Local Variance Weighting (`VAR-W`):** `17×17` separable local variance down-weighting
 //!   before downsampling boosts sync SNR by `+3.5σ` to `+4.3σ` on high-contrast textures.
@@ -8,7 +8,7 @@
 //! - **Pass A (`ForensicD4Cache`):** Ultra-fast `<= 256×256` circular FFT for uncropped `D4`,
 //!   wrapped textures, and small-origin crops.
 //! - **Pass B (`LinearCanvasCache`):** Single zero-padded `512×512` linear-correlation FFT per
-//!   salt covering up to `2048²` (`P=16`) and `4096²` (`Super2`) with **zero straddling dead
+//!   salt covering up to `2048²` (`P=16` / `Super2`) with **zero straddling dead
 //!   zones** and **zero circular wrap bias**.
 
 use crate::v2::carrier::{raised_cosine_lut, separable_highpass, AperiodicLattice, CarrierMode};
@@ -548,8 +548,7 @@ impl ForensicD4Cache {
 /// Zero-dead-zone linear-correlation `512×512` FFT canvas cache (Pass B).
 ///
 /// Covers every possible crop origin `(sx, sy)` inside:
-/// - `4096 × 4096` for `RaisedCosine16Super2` (`ds_lin = 8`)
-/// - `2048 × 2048` for `RaisedCosine16` / `RaisedCosine24` (`ds_lin = 4`)
+/// - `2048 × 2048` for `RaisedCosine16Super2` / `RaisedCosine16` / `RaisedCosine24` (`ds_lin = 4`)
 /// - `1024 × 1024` for `RaisedCosine8` (`ds_lin = 2`)
 /// - `512 × 512` for `RaisedCosine4` (`ds_lin = 1`)
 ///

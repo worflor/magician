@@ -87,3 +87,13 @@ Mark v2 RC15.1 eliminates all three major post-RC14 architectural bottlenecks in
    - `z_rst` is strictly a pose-proposal trigger; final attribution remains gated by independent post-unwarp spatial `sync_z`, `pilot_z`, `z_par`, and the 24-bit role-bound BLAKE3 MAC.
 4. **Calibrated High-Z E-Value Mixture (`stats.rs` + `mod.rs`):**
    - Extends the valid Gaussian mixture to `lambdas = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0]` (`E[E(Z)] = 1` under $H_0$), applies sample-split multiplicity penalties on `even`-cell payload decodes, and caps all unverified pilot-only misses (both fast-path and forensic) at `ln_e_value <= 0.0` (`E <= 1.0`).
+
+
+## RC15.3 Red-Team Round 5 Hardening (Handedness, 2D Anisotropic Scale, & Huber/EB LLR)
+
+- **Reflection + Continuous Rotation (`flip_x + rot α`):** `rst.rs::compute_rst_spectrum` hoists both direct (`lp_fft`) and θ-mirrored (`lp_fft_flip`, `tx -> (W - tx) % W`) `64×128` Log-Polar FFTs once per image; `match_rst_pilot_handed` and `unwarp_rst_bilinear` recover arbitrary reflection + continuous rotation + scaling in a single pass.
+- **Sub-Millisecond 2D Anisotropic Scale Recovery (`scale_x != scale_y`):** `rst.rs::match_aniso_scale` scores `19×19` coarse `(sx, sy) ∈ [0.82, 1.18]²` + 2-stage local refinement (`0.001` precision) directly on the hoisted `256×256` CFAR-whitened spectrum (`~0.03 ms` per salt), followed by `unwarp_aniso_bilinear`.
+- **Robust Huber Outlier Clip (`2.2× median`) + Empirical-Bayes Supercell LLR + `OSD-3(24)`:**
+  - `carrier.rs` aggregates `Super2` sub-cells per supercell before LLR normalization (eliminating `1.6×` $H_0$ `pilot_z` autocorrelation inflation and single-supercell MRB rank blowup), tightens the Huber outlier clamp to `2.2× median` (boosting NLM `h=5/10` by `+0.8–1.0σ` and `T=16/32` by `+0.6–0.8σ`), and allocates `Super2` Kaczmarz `target_bit_llr = 1.65`, `7` passes, `pilot_ratio = 0.70`.
+  - `ecc.rs` upgrades `OSD-3(16)` → `OSD-3(24)` (`3,300` candidates, `< 0.6 ms`).
+  - `rst.rs` adds `3.0× median` spatial pre-clipping before `256×256` patch FFTs and per-radius-ring normalization (`+4.25σ` RST SNR boost on high-contrast metallic textures), enabling `RST_POWER_FRACTION = 0.13` while keeping `8/8` RST hits on both `loops_gun_color` (`1024²`) and `loops_cereal_color` (`512²`).

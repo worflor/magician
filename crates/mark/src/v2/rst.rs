@@ -1,14 +1,19 @@
-//! Pillar 2b (RC15): Keyed Log-Polar Fourier-Mellin RST (Rotation + Scale + Translation) Sync Pilot.
+//! Pillar 2b (RC15.3): Keyed Log-Polar Fourier-Mellin RST (Rotation + Scale + Translation +
+//! Reflection Handedness) & 2D Anisotropic Scale Sync Pilot.
 //!
 //! Pure-Rust, zero-third-party-dependency, `#![forbid(unsafe_code)]`.
-//! - Embeds `K = 16` keyed tones in `[0.12, 0.30]` cyc/px (avoiding DC-cross axes) using 15% of
-//!   the watermark's MSE power budget (`~0.76 u8` RMS inside `42.2 dB` Stealth).
-//! - Recovers continuous rotation (`[-90°, +90°)` with `D4` resolving `180°` symmetry) and permanent
-//!   non-round-trip scaling (`0.60×..1.66×`) via `256×256` patched Hann FFT → 2D CFAR log-magnitude
-//!   whitening → `64×128` Log-Polar resampling → `64×128` FFT cross-correlation + parabolic sub-bin
-//!   refinement → bilinear affine unwarp.
-//! - **Security:** `z_rst` is strictly a pose-proposal trigger; final attribution remains gated by
-//!   post-unwarp spatial `sync_z`, `pilot_z`, `z_par`, and the 24-bit role-bound BLAKE3 MAC.
+//! - Embeds `K = 16` keyed tones in `[0.12, 0.30]` cyc/px (avoiding DC-cross axes) using `13%` of
+//!   the watermark's MSE power budget inside `42.2 dB` Stealth.
+//! - Recovers continuous rotation (`[-90°, +90°)` + `D4` `180°` resolution), horizontal reflection
+//!   and continuous rotation (`flip_x + rot α`), and permanent non-round-trip scaling (`0.64×..1.55×`)
+//!   via tiled `256×256` Hann FFT → `7×7` 2D CFAR log-magnitude whitening → per-radius-ring
+//!   normalized `64×128` Log-Polar FFT cross-correlation (both handednesses) + parabolic sub-bin
+//!   refinement → bilinear affine unwarp with automatic transparent-border trimming.
+//! - Also recovers 2D anisotropic scaling `(scale_x, scale_y) ∈ [0.82, 1.18]²` directly from the
+//!   hoisted `256×256` CFAR-whitened spectrum in `< 1.5 ms` across all 32 salts.
+//! - **Security:** `z_rst` and `z_aniso` are strictly pose-proposal triggers; final attribution
+//!   remains gated by post-unwarp spatial `sync_z`, `pilot_z`, `z_par`, and the 24-bit role-bound
+//!   BLAKE3 MAC.
 
 use std::f64::consts::PI;
 
@@ -26,8 +31,8 @@ pub const RST_F_MAX: f64 = 0.30;
 pub const RST_R_MIN: f64 = 0.06;
 pub const RST_R_MAX: f64 = 0.45;
 pub const RST_NUM_TONES: usize = 16;
-pub const RST_POWER_FRACTION: f64 = 0.20;
-pub const RST_MAX_DY: isize = 16;
+pub const RST_POWER_FRACTION: f64 = 0.13;
+pub const RST_MAX_DY: isize = 14;
 
 #[inline]
 pub fn dlnr() -> f64 {
@@ -183,14 +188,36 @@ pub struct RstEstimate {
     pub angle_deg: f64,
     /// Recovered scale factor `s` (`0.95` means image was shrunk to 95% of original size).
     pub scale: f64,
+    /// True when the image was horizontally reflected (`flip_x`) in addition to continuous rotation.
+    pub flip_x: bool,
     /// Peak Z-score in the `64 × 128` Log-Polar FFT cross-correlation map.
     pub z_rst: f64,
 }
 
-/// Extract centered, locally CFAR-whitened `256 × 256` log-magnitude spectrum from tiled Hann
-/// patches, resample to `64 × 128` Log-Polar, and return its 2D FFT (hoisted across all 32 salts).
-/// Returns an empty `Vec` on flat/blank images.
-pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -> Vec<C64> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnisoEstimate {
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub z_aniso: f64,
+}
+
+/// Hoisted per-image RST Fourier representation (computed once across all 32 salts).
+pub struct RstSpectrum {
+    /// Centered, locally CFAR-whitened `256 × 256` log-magnitude spectrum.
+    pub whitened: Vec<f64>,
+    /// `64 × 128` Log-Polar FFT (direct handedness).
+    pub lp_fft: Vec<C64>,
+    /// `64 × 128` Log-Polar FFT (θ-mirrored handedness for `flip_x + rot α`).
+    pub lp_fft_flip: Vec<C64>,
+}
+
+/// Compute the hoisted [`RstSpectrum`] (`whitened`, `lp_fft`, and θ-mirrored `lp_fft_flip`).
+/// Returns `None` on flat/blank images.
+pub fn compute_rst_spectrum(
+    ok: &OklabImage,
+    rgba: &[u8],
+    max_patches: usize,
+) -> Option<RstSpectrum> {
     let w = ok.w;
     let h = ok.h;
     let n = RST_FFT_SIZE;
@@ -198,7 +225,7 @@ pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -
     for i in 0..(w * h) {
         chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
     }
-    let hp = separable_highpass(w, h, &chan, rgba, 16);
+    let mut hp = separable_highpass(w, h, &chan, rgba, 16);
 
     let max_abs_hp = hp
         .iter()
@@ -206,7 +233,23 @@ pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -
         .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
         .fold(0.0f64, f64::max);
     if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
-        return Vec::new();
+        return None;
+    }
+
+    // Robust median clip suppresses razor-sharp metallic/specular edges that otherwise flood
+    // the mid-frequency Fourier annulus with broadband noise.
+    let mut abs_hp: Vec<f64> = hp
+        .iter()
+        .zip(rgba.chunks_exact(4))
+        .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
+        .collect();
+    if !abs_hp.is_empty() {
+        let mid = abs_hp.len() / 2;
+        let (_, med, _) = abs_hp.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let clip = (*med * 3.0).max(1e-4);
+        for v in &mut hp {
+            *v = v.clamp(-clip, clip);
+        }
     }
 
     let mut hann = vec![0.0f64; n];
@@ -446,37 +489,70 @@ pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -
         }
     }
 
-    let nf = lp.len() as f64;
-    let mean = lp.iter().sum::<f64>() / nf;
-    let var = lp.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / nf;
-    if var <= 1e-18 || !var.is_finite() {
-        return Vec::new();
+    // Per-radius-ring zero-mean / unit-std normalization
+    let wf = RST_LP_W as f64;
+    let mut any_valid_row = false;
+    for ry in 0..RST_LP_H {
+        let row = &mut lp[ry * RST_LP_W..(ry + 1) * RST_LP_W];
+        let rmean = row.iter().sum::<f64>() / wf;
+        let rvar = row.iter().map(|&v| (v - rmean) * (v - rmean)).sum::<f64>() / wf;
+        if rvar > 1e-18 && rvar.is_finite() {
+            let inv_rstd = 1.0 / rvar.sqrt();
+            for v in row.iter_mut() {
+                *v = (*v - rmean) * inv_rstd;
+            }
+            any_valid_row = true;
+        } else {
+            for v in row.iter_mut() {
+                *v = 0.0;
+            }
+        }
     }
-    let inv_std = 1.0 / var.sqrt();
-    let mut f_lp: Vec<C64> = lp
-        .into_iter()
-        .map(|v| C64::new((v - mean) * inv_std, 0.0))
-        .collect();
+    if !any_valid_row {
+        return None;
+    }
+
+    // Direct handedness FFT
+    let mut lp_fft: Vec<C64> = lp.iter().map(|&v| C64::new(v, 0.0)).collect();
     let mut lp_scratch = vec![C64::default(); RST_LP_H];
-    fft_2d_pow2_inplace(&mut f_lp, RST_LP_W, RST_LP_H, &mut lp_scratch, false);
-    f_lp
+    fft_2d_pow2_inplace(&mut lp_fft, RST_LP_W, RST_LP_H, &mut lp_scratch, false);
+
+    // Mirrored θ handedness (`tx -> (W - tx) % W`) for `flip_x + rot α`
+    let mut lp_fft_flip = vec![C64::default(); RST_LP_H * RST_LP_W];
+    for ry in 0..RST_LP_H {
+        let row = ry * RST_LP_W;
+        for tx in 0..RST_LP_W {
+            let src_tx = (RST_LP_W - tx) % RST_LP_W;
+            lp_fft_flip[row + tx] = C64::new(lp[row + src_tx], 0.0);
+        }
+    }
+    fft_2d_pow2_inplace(&mut lp_fft_flip, RST_LP_W, RST_LP_H, &mut lp_scratch, false);
+
+    Some(RstSpectrum {
+        whitened,
+        lp_fft,
+        lp_fft_flip,
+    })
 }
 
-/// Cross-correlate a hoisted `64 × 128` log-polar FFT spectrum against a keyed `RstPilot`.
-pub fn match_rst_pilot(lp_fft: &[C64], pilot: &RstPilot) -> RstEstimate {
+/// Compatibility helper returning only the direct-handedness `64 × 128` Log-Polar FFT.
+pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -> Vec<C64> {
+    compute_rst_spectrum(ok, rgba, max_patches)
+        .map(|s| s.lp_fft)
+        .unwrap_or_default()
+}
+
+fn match_lp_fft_with_tpl(lp_fft: &[C64], f_tpl: &[C64], flip_x: bool) -> RstEstimate {
     let len = RST_LP_H * RST_LP_W;
-    if lp_fft.len() != len {
+    if lp_fft.len() != len || f_tpl.len() != len {
         return RstEstimate {
             angle_deg: 0.0,
             scale: 1.0,
+            flip_x,
             z_rst: 0.0,
         };
     }
-    let tpl = pilot.build_log_polar_template(0.65);
-    let mut f_tpl: Vec<C64> = tpl.into_iter().map(|v| C64::new(v, 0.0)).collect();
     let mut scratch = vec![C64::default(); RST_LP_H];
-    fft_2d_pow2_inplace(&mut f_tpl, RST_LP_W, RST_LP_H, &mut scratch, false);
-
     let mut cc = vec![C64::default(); len];
     for i in 0..len {
         cc[i] = lp_fft[i].c_mul(f_tpl[i].conj());
@@ -552,11 +628,175 @@ pub fn match_rst_pilot(lp_fft: &[C64], pilot: &RstPilot) -> RstEstimate {
     RstEstimate {
         angle_deg,
         scale,
+        flip_x,
         z_rst,
     }
 }
 
-/// Bilinear inverse affine unwarp back to canonical orientation and scale `(-est.angle_deg, 1/est.scale)`.
+/// Cross-correlate a hoisted `64 × 128` direct-handedness log-polar FFT against a keyed `RstPilot`.
+pub fn match_rst_pilot(lp_fft: &[C64], pilot: &RstPilot) -> RstEstimate {
+    let tpl = pilot.build_log_polar_template(0.65);
+    let mut f_tpl: Vec<C64> = tpl.into_iter().map(|v| C64::new(v, 0.0)).collect();
+    let mut scratch = vec![C64::default(); RST_LP_H];
+    fft_2d_pow2_inplace(&mut f_tpl, RST_LP_W, RST_LP_H, &mut scratch, false);
+    match_lp_fft_with_tpl(lp_fft, &f_tpl, false)
+}
+
+/// Cross-correlate both direct and θ-mirrored handednesses against a keyed `RstPilot`, returning
+/// the stronger lock (recovers `rot α + scale s` AND `flip_x + rot α + scale s`).
+pub fn match_rst_pilot_handed(spec: &RstSpectrum, pilot: &RstPilot) -> RstEstimate {
+    let tpl = pilot.build_log_polar_template(0.65);
+    let mut f_tpl: Vec<C64> = tpl.into_iter().map(|v| C64::new(v, 0.0)).collect();
+    let mut scratch = vec![C64::default(); RST_LP_H];
+    fft_2d_pow2_inplace(&mut f_tpl, RST_LP_W, RST_LP_H, &mut scratch, false);
+
+    let est_dir = match_lp_fft_with_tpl(&spec.lp_fft, &f_tpl, false);
+    let est_flip = match_lp_fft_with_tpl(&spec.lp_fft_flip, &f_tpl, true);
+    if est_flip.z_rst > est_dir.z_rst {
+        est_flip
+    } else {
+        est_dir
+    }
+}
+
+/// Bilinear lookup into the centered `256 × 256` CFAR-whitened spectrum for 2D anisotropic
+/// scale scoring (`(ux / sx, vy / sy)`).
+#[inline]
+fn sample_whitened(whitened: &[f64], fx: f64, fy: f64) -> f64 {
+    let n = RST_FFT_SIZE;
+    let max_idx = (n - 2) as f64;
+    if fx < 0.0 || fy < 0.0 || fx > max_idx || fy > max_idx {
+        return 0.0;
+    }
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let wx = fx - x0 as f64;
+    let wy = fy - y0 as f64;
+    let v00 = whitened[y0 * n + x0];
+    let v10 = whitened[y0 * n + x0 + 1];
+    let v01 = whitened[(y0 + 1) * n + x0];
+    let v11 = whitened[(y0 + 1) * n + x0 + 1];
+    let v0 = v00 + (v10 - v00) * wx;
+    let v1 = v01 + (v11 - v01) * wx;
+    v0 + (v1 - v0) * wy
+}
+
+#[inline]
+fn score_aniso_at(whitened: &[f64], pilot: &RstPilot, sx: f64, sy: f64) -> f64 {
+    let nf = RST_FFT_SIZE as f64;
+    let center = nf * 0.5;
+    let inv_sx = nf / sx;
+    let inv_sy = nf / sy;
+    let mut sum = 0.0f64;
+    for t in &pilot.tones {
+        let fx = center + t.ux * inv_sx;
+        let fy = center + t.vy * inv_sy;
+        sum += sample_whitened(whitened, fx, fy);
+    }
+    sum
+}
+
+/// Sub-millisecond 2D anisotropic scale estimator `(scale_x, scale_y) ∈ [0.82, 1.18]²` from the
+/// hoisted `256 × 256` CFAR-whitened spectrum (`~0.03 ms` per salt).
+pub fn match_aniso_scale(spec: &RstSpectrum, pilot: &RstPilot) -> AnisoEstimate {
+    if spec.whitened.len() != RST_FFT_SIZE * RST_FFT_SIZE || pilot.tones.is_empty() {
+        return AnisoEstimate {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            z_aniso: 0.0,
+        };
+    }
+
+    // Coarse 19×19 grid over [0.82, 1.18]² (step 0.02 -> ~0.35% frequency tolerance)
+    let mut scores = Vec::with_capacity(19 * 19);
+    let mut best_val = f64::NEG_INFINITY;
+    let mut best_sx = 1.0f64;
+    let mut best_sy = 1.0f64;
+    let mut sum = 0.0f64;
+
+    for iy in 0..19 {
+        let sy = 0.82 + (iy as f64) * 0.02;
+        for ix in 0..19 {
+            let sx = 0.82 + (ix as f64) * 0.02;
+            let v = score_aniso_at(&spec.whitened, pilot, sx, sy);
+            scores.push(v);
+            sum += v;
+            if v > best_val {
+                best_val = v;
+                best_sx = sx;
+                best_sy = sy;
+            }
+        }
+    }
+    let nf = scores.len() as f64;
+    let mean = sum / nf;
+    let var = scores.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / nf;
+    let std = var.max(1e-18).sqrt();
+
+    // 2-stage local refinement: ±0.02 step 0.004, then ±0.004 step 0.001
+    for &(half_w, step) in &[(0.02f64, 0.004f64), (0.004f64, 0.001f64)] {
+        let cx = best_sx;
+        let cy = best_sy;
+        let mut sy = (cy - half_w).max(0.75);
+        while sy <= (cy + half_w).min(1.25) + 1e-9 {
+            let mut sx = (cx - half_w).max(0.75);
+            while sx <= (cx + half_w).min(1.25) + 1e-9 {
+                let v = score_aniso_at(&spec.whitened, pilot, sx, sy);
+                if v > best_val {
+                    best_val = v;
+                    best_sx = sx;
+                    best_sy = sy;
+                }
+                sx += step;
+            }
+            sy += step;
+        }
+    }
+
+    AnisoEstimate {
+        scale_x: best_sx,
+        scale_y: best_sy,
+        z_aniso: (best_val - mean) / std,
+    }
+}
+
+fn trim_transparent_border(ow: usize, oh: usize, out: Vec<u8>) -> Image {
+    let mut min_x = ow;
+    let mut min_y = oh;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..oh {
+        let row = y * ow;
+        for x in 0..ow {
+            if out[(row + x) * 4 + 3] >= 16 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x <= max_x
+        && min_y <= max_y
+        && (min_x > 2 || min_y > 2 || max_x + 3 < ow || max_y + 3 < oh)
+    {
+        let tw = max_x - min_x + 1;
+        let th = max_y - min_y + 1;
+        if tw >= 16 && th >= 16 {
+            let mut trimmed = vec![0u8; tw * th * 4];
+            for y in 0..th {
+                let src_off = ((min_y + y) * ow + min_x) * 4;
+                let dst_off = y * tw * 4;
+                trimmed[dst_off..dst_off + tw * 4]
+                    .copy_from_slice(&out[src_off..src_off + tw * 4]);
+            }
+            return Image::new(tw, th, trimmed);
+        }
+    }
+    Image::new(ow, oh, out)
+}
+
+/// Bilinear inverse affine unwarp back to canonical orientation, handedness, and scale.
 pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
     let iw = img.w as f64;
     let ih = img.h as f64;
@@ -577,8 +817,11 @@ pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
         let dy = (y as f64) - cy_out;
         for x in 0..ow {
             let dx = (x as f64) - cx_out;
-            let sx = s * (dx * cos_a - dy * sin_a) + cx_in;
+            let mut sx = s * (dx * cos_a - dy * sin_a) + cx_in;
             let sy = s * (dx * sin_a + dy * cos_a) + cy_in;
+            if est.flip_x {
+                sx = (iw - 1.0) - sx;
+            }
             if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
                 continue;
             }
@@ -600,35 +843,51 @@ pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
             }
         }
     }
-    // Trim outer all-transparent padding (e.g., scale-down inside fixed-size canvas) so
-    // canonical (0, 0) origin is never shifted to negative coordinates.
-    let mut min_x = ow;
-    let mut min_y = oh;
-    let mut max_x = 0usize;
-    let mut max_y = 0usize;
+    trim_transparent_border(ow, oh, out)
+}
+
+/// Bilinear inverse anisotropic scale unwarp back to canonical `(W / sx, H / sy)`.
+pub fn unwarp_aniso_bilinear(img: &Image, scale_x: f64, scale_y: f64) -> Image {
+    let iw = img.w as f64;
+    let ih = img.h as f64;
+    let sx_f = scale_x.clamp(0.5, 2.0);
+    let sy_f = scale_y.clamp(0.5, 2.0);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let ow = ((iw / sx_f).round() as usize).clamp(16, max_dim);
+    let oh = ((ih / sy_f).round() as usize).clamp(16, max_dim);
+    let cx_in = (iw - 1.0) * 0.5;
+    let cy_in = (ih - 1.0) * 0.5;
+    let cx_out = (ow as f64 - 1.0) * 0.5;
+    let cy_out = (oh as f64 - 1.0) * 0.5;
+
+    let mut out = vec![0u8; ow * oh * 4];
     for y in 0..oh {
-        let row = y * ow;
+        let sy = sy_f * ((y as f64) - cy_out) + cy_in;
+        if sy < 0.0 || sy > ih - 1.0 {
+            continue;
+        }
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(img.h - 1);
+        let wy = sy - y0 as f64;
         for x in 0..ow {
-            if out[(row + x) * 4 + 3] >= 16 {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
+            let sx = sx_f * ((x as f64) - cx_out) + cx_in;
+            if sx < 0.0 || sx > iw - 1.0 {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(img.w - 1);
+            let wx = sx - x0 as f64;
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * img.w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * img.w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * img.w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
-    if min_x <= max_x && min_y <= max_y && (min_x > 2 || min_y > 2 || max_x + 3 < ow || max_y + 3 < oh) {
-        let tw = max_x - min_x + 1;
-        let th = max_y - min_y + 1;
-        if tw >= 16 && th >= 16 {
-            let mut trimmed = vec![0u8; tw * th * 4];
-            for y in 0..th {
-                let src_off = ((min_y + y) * ow + min_x) * 4;
-                let dst_off = y * tw * 4;
-                trimmed[dst_off..dst_off + tw * 4].copy_from_slice(&out[src_off..src_off + tw * 4]);
-            }
-            return Image::new(tw, th, trimmed);
-        }
-    }
-    Image::new(ow, oh, out)
+    trim_transparent_border(ow, oh, out)
 }

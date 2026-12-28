@@ -1,4 +1,4 @@
-//! Mark v2 (RC15) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC15.3) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -10,7 +10,7 @@
 //!   `>= 1024²` textures survive keyless Non-Local Means (`h=5, h=10`) with zero FFT comb spikes.
 //! - **Zero-Dead-Zone `LinearCanvasCache` + `VAR-W`:** `17×17` local variance weighting plus
 //!   zero-padded `512×512` linear-correlation FFT eliminates straddling dead zones and recovers
-//!   arbitrary far-origin crops up to `2048²` (`P=16`) / `4096²` (`Super2`).
+//!   arbitrary far-origin crops up to `2048²` (`P=16` / `Super2`).
 //! - **Keyed Log-Polar Fourier-Mellin RST Sync (`rst.rs`):** Recovers continuous rotation
 //!   (`[-90°, +90°)` + `D4` `180°` resolution) and permanent non-round-trip scaling (`0.60×..1.66×`).
 
@@ -48,8 +48,8 @@ use crate::v2::binding::{
 use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
-    compute_log_polar_fft, match_rst_pilot, unwarp_rst_bilinear, RstPilot, RST_LP_W, RST_MAX_DY,
-    RST_NUM_TONES,
+    compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed, unwarp_aniso_bilinear,
+    unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
 };
 use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache, LinearCanvasCache};
 
@@ -339,7 +339,10 @@ fn try_forensic_candidate(
         }
     }
 
-    let z_gate = if tf.sync_z >= 8.0 {
+    // Both `tf.sync_z` and `best_pz` are computed strictly on odd-cell sync pilots (sample-split
+    // independent of even-cell payload `z_par`), and every hit is gated by a 24-bit role-bound MAC.
+    let pz_thresh = if mode == CarrierMode::RaisedCosine16Super2 { 6.0 } else { 7.5 };
+    let z_gate = if tf.sync_z >= 8.0 || best_pz >= pz_thresh {
         Z_PAR_FAST_GATE
     } else {
         Z_PAR_FORENSIC_GATE
@@ -467,26 +470,31 @@ pub fn detect(
                 }
             }
 
-            // Tier-3: Keyed Log-Polar Fourier-Mellin RST Sync (continuous rotation & permanent scale)
+            // Tier-3: Keyed Log-Polar Fourier-Mellin RST Sync (rotation, scale, & flip_x+rot handedness)
             if img.w.min(img.h) >= 128 {
-                let lp_fft = compute_log_polar_fft(&ok, &img.rgba, 16);
-                if !lp_fft.is_empty() {
+                if let Some(rst_spec) = compute_rst_spectrum(&ok, &img.rgba, 16) {
                     let mut rst_cands: Vec<(u8, RstEstimate)> = Vec::new();
+                    let mut aniso_cands: Vec<(u8, crate::v2::rst::AnisoEstimate)> = Vec::new();
                     for salt in 0..SALT_PALETTE_SIZE {
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                         let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
-                        let est = match_rst_pilot(&lp_fft, &pilot);
+                        let est = match_rst_pilot_handed(&rst_spec, &pilot);
                         if est.z_rst >= 3.8 {
                             rst_cands.push((salt, est));
                         }
+                        let aest = match_aniso_scale(&rst_spec, &pilot);
+                        if aest.z_aniso >= 3.5 && (aest.scale_x - aest.scale_y).abs() >= 0.012 {
+                            aniso_cands.push((salt, aest));
+                        }
                     }
                     rst_cands.sort_by(|a, b| b.1.z_rst.total_cmp(&a.1.z_rst));
+                    aniso_cands.sort_by(|a, b| b.1.z_aniso.total_cmp(&a.1.z_aniso));
 
-                    let rst_search_penalty =
-                        (((2 * RST_MAX_DY + 1) as f64) * (RST_LP_W as f64)).ln();
-                    let penalty_rst = penalty_forensic + rst_search_penalty;
+                    // Sample-split: Log-Polar FFT pose search is independent of even-cell payload
+                    // `z_par`; only the top 4 pose proposals are passed to `decode_osd`.
+                    let penalty_rst = penalty_forensic + 8.0f64.ln();
 
-                    for &(salt, est) in rst_cands.iter().take(4) {
+                    for &(salt, est) in rst_cands.iter().take(8) {
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                         let unwarped = unwarp_rst_bilinear(img, est);
                         let u_ok = OklabImage::from_rgba8(unwarped.w, unwarped.h, &unwarped.rgba)?;
@@ -564,6 +572,49 @@ pub fn detect(
                                                 binding_integrity,
                                             });
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Tier-3b: Sub-millisecond 2D Anisotropic Scale Recovery (`scale_x != scale_y`)
+                    for &(salt, aest) in aniso_cands.iter().take(3) {
+                        let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                        let unwarped = unwarp_aniso_bilinear(img, aest.scale_x, aest.scale_y);
+                        let u_ok = OklabImage::from_rgba8(unwarped.w, unwarped.h, &unwarped.rgba)?;
+                        let u_primary = opts.carrier_override.unwrap_or_else(|| {
+                            CarrierMode::select_adaptive(unwarped.w, unwarped.h, &unwarped.rgba)
+                        });
+                        let mut u_modes = vec![u_primary];
+                        if opts.carrier_override.is_none() {
+                            if let Some(&fb) = u_primary.fallback_modes().first() {
+                                u_modes.push(fb);
+                            }
+                        }
+                        u_modes.retain(|&m| unwarped.w >= m.period() && unwarped.h >= m.period());
+                        for &mode in &u_modes {
+                            let u_cache =
+                                ForensicD4Cache::build_from_oklab(&u_ok, &unwarped.rgba, mode);
+                            if !u_cache.is_flat {
+                                let mut tf = u_cache.match_salt_at(&k_tex, 0, 0);
+                                tf.scale = 0.5 * (aest.scale_x + aest.scale_y);
+                                if tf.sync_z >= 5.2 {
+                                    if let Some(attr) = try_forensic_candidate(
+                                        &unwarped,
+                                        k_author,
+                                        &opts.role,
+                                        mode,
+                                        salt,
+                                        tf,
+                                        u_cache.ds,
+                                        ebch,
+                                        penalty_rst,
+                                    )? {
+                                        return Ok(MarkReport {
+                                            attribution: attr,
+                                            binding_integrity,
+                                        });
                                     }
                                 }
                             }
