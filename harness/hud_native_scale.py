@@ -191,6 +191,11 @@ def pixels(im, k):
     return im.resize((im.width * k, im.height * k), Image.NEAREST)
 
 
+def nearest(icons, i):
+    """How alike icon `i` is to the closest of the others on the bar; 0 when it is the only one."""
+    return max((sim(icons[i], a) for j, a in enumerate(icons) if j != i), default=0.0)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -213,8 +218,8 @@ def main():
         m = {"ability": name, "changed": changed,
              "edges_valve": round(edges(valve_a[i]), 4), "edges_ours": round(edges(ours_a[i]), 4),
              "same": round(sim(valve_a[i], ours_a[i]), 3),
-             "nearest_valve": round(max(sim(valve_a[i], valve_a[j]) for j in range(len(slots)) if j != i), 3),
-             "nearest_ours": round(max(sim(ours_a[i], ours_a[j]) for j in range(len(slots)) if j != i), 3)}
+             "nearest_valve": round(nearest(valve_a, i), 3),
+             "nearest_ours": round(nearest(ours_a, i), 3)}
         metrics.append(m)
         print(json.dumps(m))
     if args.json:

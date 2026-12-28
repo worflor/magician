@@ -21,6 +21,7 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import clihelp  # noqa: E402
 import gameos  # noqa: E402
 
 
@@ -268,6 +269,8 @@ def sheet(in_dir, out, cols, scale, prefix=""):
     imgs = [read_png_rgb(os.path.join(in_dir, f)) for f in files]
     scale = scale or max(1, imgs[0][0] // 480)   # default: ~480 px cells whatever the frame size
     w, h = imgs[0][0] // scale, imgs[0][1] // scale
+    if not w or not h:
+        sys.exit(f"capture: --scale {scale} leaves nothing of a {imgs[0][0]}x{imgs[0][1]} frame")
     rows_n = (len(imgs) + cols - 1) // cols
     W, H = w * cols, h * rows_n
     canvas = [bytearray(W * 3) for _ in range(H)]
@@ -313,8 +316,8 @@ if __name__ == "__main__":
         print(__doc__)
         sys.exit(0)
 
-    def opt(name, default):
-        return int(a[a.index(name) + 1]) if name in a else default
+    def opt(name, default, lowest=1):
+        return clihelp.number(a, name, default, int, lowest=lowest)
 
     if not a:
         sys.exit(__doc__)
@@ -347,11 +350,11 @@ if __name__ == "__main__":
         write_png(a[2], W, H, bytes(bgra))
         print(f"CROP {a[2]} {W}x{H}")
     elif a[0] == "sheet":
-        sheet(a[1], a[2], opt("--cols", 6), opt("--scale", 0), a[a.index("--prefix") + 1] if "--prefix" in a else "")
+        sheet(a[1], a[2], opt("--cols", 6), opt("--scale", 0, 0), clihelp.value(a, "--prefix", ""))
     elif a[0] == "encode":   # encode <spool> <out_dir> <marker>: the background half of a burst (encode_later starts it)
         encode_spool(a[1], a[2], a[3])
     elif a[0] == "wait":     # wait <dir> [--timeout S]: until every burst under it is written
-        ok, problems = wait_encoded(a[1], opt("--timeout", 600))
+        ok, problems = wait_encoded(a[1], opt("--timeout", 600, 0))
         for p in problems:
             print("capture:", p)
         sys.exit(0 if ok else 1)

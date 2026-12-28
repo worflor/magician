@@ -48,6 +48,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clihelp  # noqa: E402
 import names  # noqa: E402
 
 MOVE_KEYS = ("w", "a", "s", "d")
@@ -390,7 +391,7 @@ def main(a):
     if len(a) < 3 or a[0] not in ("live", "stage"):
         sys.exit(__doc__)
     kind, plan, out = a[0], a[1], a[2]
-    key = a[a.index("--key") + 1] if "--key" in a else None   # console.py's console_key()
+    key = clihelp.value(a, "--key")   # console.py's console_key()
     try:
         steps = parse_plan(open(plan, encoding="utf-8-sig").read(), kind)
     except (OSError, ValueError) as e:
@@ -398,7 +399,7 @@ def main(a):
         return 2
     os.makedirs(out, exist_ok=True)
     import console as C
-    watch_file = a[a.index("--watch") + 1] if "--watch" in a else None
+    watch_file = clihelp.value(a, "--watch")
     watch = C.MapWatch.read(watch_file) if watch_file and os.path.exists(watch_file) else C.MapWatch()
     d = Driver(out, key, watch)
     try:

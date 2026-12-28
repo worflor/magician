@@ -303,5 +303,14 @@ class Lock(unittest.TestCase):
         self.assertEqual(g.holder_name(), g.DEFAULT_HOLDER)
 
 
+class BareName(unittest.TestCase):
+    def test_a_lock_named_without_a_folder_is_kept_where_you_are(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(d)
+        self.assertTrue(g.acquire("a", "scenario", path="ingame-game.lock", running=lambda: True, say=lambda s: None))
+        self.assertEqual(g.read("ingame-game.lock")["holder"], "a")
+
+
 if __name__ == "__main__":
     unittest.main()

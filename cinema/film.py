@@ -36,7 +36,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
 import scene as scn  # noqa: E402
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
+import safefile  # noqa: E402
 
 WORK = os.environ.get("CINEMA_WORK") or gamepaths.work("cinema")
 CHAIN_DIR = os.path.join(HERE, "addon", "cfg", "cinema")
@@ -410,55 +412,60 @@ class Renderer:
         # a full shot goes straight into a lossless FFV1 file (raw frames piped to ffmpeg: no PNG pile on the disk,
         # a 4K frame would be 12 MB); stills stay PNGs to look at
         sink = None if stills else FrameSink(os.path.join(dest, "shot.mkv"), w, h, self.sc.fps)
-        for i, f in enumerate(todo):
-            if i == 0 or stills:
-                # stills are each their own tick: seek to every one (a seek costs a second or two). Stills are warmed
-                # too (cut 2 of the trailer): a seek drops every effect an event spawned before it, so a cold still
-                # of a Death Slam showed no cloche, no ribbons, nothing but the hero
-                warm = shot.warm_ticks()
-                self.seek(f.tick - warm, camera=f.spec_goto())
-                if warm:   # play up to the first frame so cloth arrives simulated, not from the seek's teleport
-                    self.cmd(f"demo_step_tick {warm}", 0.0)
-                    time.sleep(warm / scn.TICK_RATE + 0.5)
-                    self.wait_still(f.tick)
-                self.at_tick = f.tick
-                if i == 0:
-                    for line in self.sc.pre + shot.pre:
-                        self.cmd(line, 0.4)
-                    if route == "keys":
-                        self.cmd(f"exec cinema/{name};bind {KEY_NEXT} cin_next", 0.5)
-                    self.look()
-                console.ensure_focus()
-            if route == "keys":
-                if i == 0:   # the lead alias: the first camera once, not captured
+        try:
+            for i, f in enumerate(todo):
+                if i == 0 or stills:
+                    # stills are each their own tick: seek to every one (a seek costs a second or two). Stills are warmed
+                    # too (cut 2 of the trailer): a seek drops every effect an event spawned before it, so a cold still
+                    # of a Death Slam showed no cloche, no ribbons, nothing but the hero
+                    warm = shot.warm_ticks()
+                    self.seek(f.tick - warm, camera=f.spec_goto())
+                    if warm:   # play up to the first frame so cloth arrives simulated, not from the seek's teleport
+                        self.cmd(f"demo_step_tick {warm}", 0.0)
+                        time.sleep(warm / scn.TICK_RATE + 0.5)
+                        self.wait_still(f.tick)
+                    self.at_tick = f.tick
+                    if i == 0:
+                        for line in self.sc.pre + shot.pre:
+                            self.cmd(line, 0.4)
+                        if route == "keys":
+                            self.cmd(f"exec cinema/{name};bind {KEY_NEXT} cin_next", 0.5)
+                        self.look()
+                    console.ensure_focus()
+                if route == "keys":
+                    if i == 0:   # the lead alias: the first camera once, not captured
+                        console.tap(KEY_NEXT, 0.01)
+                        time.sleep(0.5)
                     console.tap(KEY_NEXT, 0.01)
-                    time.sleep(0.5)
-                console.tap(KEY_NEXT, 0.01)
-            else:
-                self.cmd((f"demo_step_tick {f.step};" if f.step > 0 and i > 0 and not stills else "") + f.spec_goto(), 0.0)
-            wait = self.sc.settle + (f.step / scn.TICK_RATE if not stills else 0) + (0.6 if i == 0 else 0)
-            time.sleep(wait)
-            if i == 0 or stills:
-                # the first camera after a seek can be overridden as the seek lands (2026-11-21: first stills of
-                # several shots showed the camera somewhere else): set it once more before the grab
-                self.cmd(f.spec_goto(), 0.0)
-                time.sleep(0.4)
-            px = grab(x, y, w, h, hwnd)
-            if _flat(px, w, h):
-                dark.append(f.k)
+                else:
+                    self.cmd((f"demo_step_tick {f.step};" if f.step > 0 and i > 0 and not stills else "") + f.spec_goto(), 0.0)
+                wait = self.sc.settle + (f.step / scn.TICK_RATE if not stills else 0) + (0.6 if i == 0 else 0)
+                time.sleep(wait)
+                if i == 0 or stills:
+                    # the first camera after a seek can be overridden as the seek lands (2026-11-21: first stills of
+                    # several shots showed the camera somewhere else): set it once more before the grab
+                    self.cmd(f.spec_goto(), 0.0)
+                    time.sleep(0.4)
+                px = grab(x, y, w, h, hwnd)
+                if _flat(px, w, h):
+                    dark.append(f.k)
+                if sink is not None:
+                    sink.write(px)
+                else:
+                    th = threading.Thread(target=write_png, args=(os.path.join(dest, f"f{f.k:05d}.png"), w, h, px))
+                    th.start()
+                    writers.append(th)
+                    if len(writers) > 8:
+                        writers.pop(0).join()
+                if i % 50 == 0 or i == len(todo) - 1:
+                    self.say(f"  {shot.name} frame {f.k} ({i + 1}/{len(todo)}) tick {f.tick}, "
+                             f"{(time.perf_counter() - t0) / (i + 1):.2f} s/frame")
+            for th in writers:
+                th.join()
+        except BaseException:
             if sink is not None:
-                sink.write(px)
-            else:
-                th = threading.Thread(target=write_png, args=(os.path.join(dest, f"f{f.k:05d}.png"), w, h, px))
-                th.start()
-                writers.append(th)
-                if len(writers) > 8:
-                    writers.pop(0).join()
-            if i % 50 == 0 or i == len(todo) - 1:
-                self.say(f"  {shot.name} frame {f.k} ({i + 1}/{len(todo)}) tick {f.tick}, "
-                         f"{(time.perf_counter() - t0) / (i + 1):.2f} s/frame")
-        for th in writers:
-            th.join()
+                sink.abandon()
+            raise
         if sink is not None:
             sink.close()
         self.at_tick = todo[-1].tick   # stepped frame by frame (or sought still by still) and left paused there
@@ -545,9 +552,13 @@ class Renderer:
                     self.say(f"  {shot.name} frame {f.k} ({i + 1}/{len(fr)}) tick {f.ft:.2f}, "
                              f"{(time.perf_counter() - t0) / (i + 1):.2f} s/frame, period {period * 1000:.0f} ms")
             tail.wait(len(fr) + 5, 3.0)   # the post-roll's last line
+        except BaseException:
+            sink.abandon()
+            raise
+        else:
+            sink.close()
         finally:
             tail.close()
-            sink.close()
             self.cmd(f"demo_pause;host_framerate 0;fps_max {self.s.fps_max}", 0.5)
         el = time.perf_counter() - t0
         self.say(f"  {shot.name}: {len(fr)} paced frames {w}x{h} at fps_max {fps} in {el:.0f} s ({el / len(fr):.2f} s/frame)")
@@ -631,12 +642,16 @@ class Renderer:
         self.cmd("demo_pause;demo_timescale 1", 0.3)
         if not bridge:
             self.cmd(f"unbind {KEY_NEXT}", 0.3)
-        self.say("  " + (out.strip().splitlines() or ["record: no output"])[-1])
+        said = (out.strip().splitlines() or ["record: no output"])[-1]
+        if p.returncode != 0:
+            raise RuntimeError(f"{shot.where}: the recorder failed (exit {p.returncode}): {said}")
+        self.say("  " + said)
         start = _first_cut(rec)
         self.say(f"  {shot.name}: realtime take, first camera frame at {start:.3f} s of the recording")
-        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.4f}", "-i", rec,
-                        "-vf", f"fps={self.sc.fps}", "-frames:v", str(len(fr)), "-c:v", "ffv1", "-level", "3",
-                        "-pix_fmt", "bgr0", os.path.join(dest, "shot.mkv")], check=True)
+        with safefile.written_whole(os.path.join(dest, "shot.mkv")) as cut:
+            subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.4f}", "-i", rec,
+                            "-vf", f"fps={self.sc.fps}", "-frames:v", str(len(fr)), "-c:v", "ffv1", "-level", "3",
+                            "-pix_fmt", "bgr0", cut], check=True)
         os.remove(rec)
 
 
@@ -704,14 +719,15 @@ class FrameLines:
 
 class FrameSink:
     """Captured frames (BGRA, as capture.grab returns them) straight into a lossless FFV1 file through ffmpeg's
-    stdin. A writer thread keeps the capture loop from waiting on the encoder."""
+    stdin. A writer thread keeps the capture loop from waiting on the encoder. `path` gets the file on close(); a
+    capture or an encode that fails leaves it as it was."""
 
     def __init__(self, path, w, h, fps):
         import queue
-        self.path, self.n = path, 0
+        self.path, self.partial, self.n = path, safefile.partial_name(path), 0
         self.p = subprocess.Popen(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra",
                                    "-s", f"{w}x{h}", "-r", str(fps), "-i", "-", "-c:v", "ffv1", "-level", "3", "-slices", "16",
-                                   "-pix_fmt", "bgr0", path], stdin=subprocess.PIPE)
+                                   "-pix_fmt", "bgr0", self.partial], stdin=subprocess.PIPE)
         self.q = queue.Queue(maxsize=16)
         self.err = None
         self.t = threading.Thread(target=self._run, daemon=True)
@@ -722,11 +738,12 @@ class FrameSink:
             px = self.q.get()
             if px is None:
                 return
-            try:
-                self.p.stdin.write(px)
-            except OSError as e:
-                self.err = e
-                return
+            # once ffmpeg is gone the queue is still emptied, so neither write() nor close() ever waits on it for good
+            if self.err is None:
+                try:
+                    self.p.stdin.write(px)
+                except (OSError, ValueError) as e:
+                    self.err = e
 
     def write(self, px):
         if self.err:
@@ -735,11 +752,25 @@ class FrameSink:
         self.n += 1
 
     def close(self):
+        code = self._stop()
+        if code != 0 or self.err:
+            safefile.discard(self.partial)
+            raise RuntimeError(f"ffmpeg failed writing {self.path}: exit {code}" + (f" ({self.err})" if self.err else ""))
+        os.replace(self.partial, self.path)
+
+    def abandon(self):
+        """The capture did not finish: stop ffmpeg and drop the half-made file."""
+        self._stop()
+        safefile.discard(self.partial)
+
+    def _stop(self):
         self.q.put(None)
         self.t.join()
-        self.p.stdin.close()
-        if self.p.wait() != 0 or self.err:
-            raise RuntimeError(f"ffmpeg failed writing {self.path} ({self.err or 'exit ' + str(self.p.returncode)})")
+        try:
+            self.p.stdin.close()
+        except OSError as e:
+            self.err = self.err or e
+        return self.p.wait()
 
 
 def jumps(path, w=320, h=180):
@@ -872,8 +903,10 @@ def shot_input(scene, shot, dest):
     mkv = os.path.join(sdir, "shot.mkv")
     if os.path.exists(mkv):
         return ["-i", mkv]
-    if os.path.isdir(sdir) and any(f.endswith(".png") for f in os.listdir(sdir)):
-        first = min(int(f[1:6]) for f in os.listdir(sdir) if f.startswith("f") and f.endswith(".png"))
+    frames = os.listdir(sdir) if os.path.isdir(sdir) else []
+    frames = [f for f in frames if f.startswith("f") and f.endswith(".png")]
+    if frames:
+        first = min(int(f[1:6]) for f in frames)
         return ["-framerate", str(scene.fps), "-start_number", str(first), "-i", os.path.join(sdir, "f%05d.png")]
     raise RuntimeError(f"{shot.where}: no frames in {sdir}: render it first")
 
@@ -1331,7 +1364,8 @@ def encode(scene, keep_frames=True):
     master, preview = os.path.join(dest, "master.mkv"), os.path.join(dest, "preview.mp4")
     base = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"] + args + fc(graph) + ["-map", f"[{acc}]",
                                                                            "-r", str(scene.fps)]
-    subprocess.run(base + ["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"] + amap + [master], check=True)
+    with safefile.written_whole(master) as out:
+        subprocess.run(base + ["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"] + amap + [out], check=True)
     outs = [master] + lossy(dest, master, length, bool(sound))
     for p in outs:
         print(f"ENCODE {p} {os.path.getsize(p) / 1e6:.1f} MB")
@@ -1487,7 +1521,7 @@ def main(a):
         sys.exit(__doc__)
 
     def opt(name, default=None):
-        return a[a.index(name) + 1] if name in a else default
+        return clihelp.value(a, name, default)
 
     paths = [p for p in a[1:] if p.endswith((".toml", ".json")) and not p.startswith("--")]
     try:
@@ -1503,7 +1537,7 @@ def main(a):
     if a[0] == "plan":
         for sc in scenes:
             png = opt("--png") or os.path.join(out_dir(sc), "plan.png")
-            os.makedirs(os.path.dirname(png), exist_ok=True)
+            os.makedirs(os.path.dirname(os.path.abspath(png)), exist_ok=True)
             print(plan_png(sc, png))
         return
     if a[0] == "animatic":
@@ -1523,7 +1557,7 @@ def main(a):
             for p in lossy(dest, master, length, bool(sc.sfx) or sc.music is not None):
                 print(f"ENCODE {p} {os.path.getsize(p) / 1e6:.1f} MB")
         return
-    stills = int(opt("--stills", 0))
+    stills = clihelp.number(a, "--stills", 0, int, lowest=0)
     only = set(opt("--shots").split(",")) if "--shots" in a else None
     if a[0] in ("build", "make"):
         print(build(scenes, stills))

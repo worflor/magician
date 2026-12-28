@@ -57,7 +57,7 @@ def remember(out):
     """Note a session's folder, so that a later one can clear it."""
     out = os.path.abspath(out)
     if out not in remembered():
-        os.makedirs(os.path.dirname(list_path()), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(list_path())), exist_ok=True)
         with open(list_path(), "a", encoding="utf-8") as f:
             f.write(out + "\n")
 

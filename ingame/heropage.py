@@ -23,18 +23,19 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clihelp  # noqa: E402
 import console as C  # noqa: E402
 import capture as K  # noqa: E402
 
-u = ctypes.windll.user32
 SWAP_HERO = (265, 765)
 
 
 def opt(name):
-    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+    return clihelp.value(sys.argv, name)
 
 
 def move(x, y):
+    u = ctypes.windll.user32   # looked up here: the module imports on a system with no windll
     C.focus_game()
     hwnd = u.FindWindowW(None, "Deadlock")
     p = wt.POINT(int(x), int(y))

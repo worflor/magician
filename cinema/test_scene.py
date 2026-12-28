@@ -6,8 +6,13 @@ import json
 import os
 import shutil
 import sys
+import subprocess
 import tempfile
+import threading
+import time
+import types
 import unittest
+from unittest import mock
 
 TMP = tempfile.mkdtemp(prefix="cinema_test_")
 os.environ["CINEMA_WORK"] = TMP
@@ -15,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import scene as scn  # noqa: E402
 import film  # noqa: E402
+import splice  # noqa: E402
 
 TAKE = os.path.join(TMP, "synthetic.dem")
 
@@ -498,6 +504,136 @@ class TrailerLanguage(unittest.TestCase):
         self.assertEqual(film.plan_seek(9719, 9720 + film.SHORT_SEEK), ("seek", 9720 + film.SHORT_SEEK))
         self.assertEqual(film.plan_seek(9871, 9744), ("seek", 9744))     # backward: a real seek
         self.assertEqual(film.plan_seek(None, 9726), ("seek", 9726))     # after a playdemo or a played shot
+
+
+class DeadFfmpeg:
+    """An ffmpeg that stops reading when `gone` is set, as one that could not open its output does."""
+
+    def __init__(self):
+        self.gone = threading.Event()
+        self.stdin = self
+
+    def write(self, px):
+        self.gone.wait()
+        raise BrokenPipeError("the pipe is closed")
+
+    def close(self):
+        raise OSError(22, "Invalid argument")
+
+    def wait(self):
+        return 3
+
+
+class Sinks(unittest.TestCase):
+    def folder(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        path = os.path.join(d, "shot.mkv")
+        with open(path, "wb") as f:
+            f.write(b"the last good shot")
+        return d, path
+
+    def test_closing_a_sink_whose_ffmpeg_died_with_the_queue_full_returns(self):
+        d, path = self.folder()
+        ffmpeg = DeadFfmpeg()
+        with mock.patch.object(film.subprocess, "Popen", return_value=ffmpeg):
+            sink = film.FrameSink(path, 2, 2, 30)
+        for _ in range(17):   # one in the writer's hand, the queue's 16 behind it
+            sink.write(bytes(16))
+        said = []
+
+        def close():
+            try:
+                sink.close()
+            except RuntimeError as e:
+                said.append(str(e))
+
+        closing = threading.Thread(target=close, daemon=True)
+        closing.start()
+        time.sleep(0.2)   # close() is now waiting for room in the queue
+        ffmpeg.gone.set()
+        closing.join(10)
+        self.assertFalse(closing.is_alive(), "close() waits for a writer that has gone")
+        self.assertIn("exit 3", said[0])
+        self.assertIn("the pipe is closed", said[0])
+
+    def test_a_failed_or_abandoned_capture_leaves_the_shot_that_was_there(self):
+        d, path = self.folder()
+        with self.assertRaisesRegex(RuntimeError, "ffmpeg failed writing"):
+            sink = film.FrameSink(path, 0, 0, 30)   # no such frame size: ffmpeg gives up
+            sink.close()
+        sink = film.FrameSink(path, 16, 16, 30)
+        sink.write(bytes(16 * 16 * 4))
+        sink.abandon()
+        self.assertEqual(os.listdir(d), ["shot.mkv"])
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), b"the last good shot")
+
+    def test_a_shot_folder_with_a_stray_picture_has_no_frames(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(d, "shots", "a"))
+        open(os.path.join(d, "shots", "a", "sheet.png"), "wb").close()
+        shot = types.SimpleNamespace(card=None, name="a", where="scene.toml [a]")
+        with self.assertRaisesRegex(RuntimeError, "no frames in"):
+            film.shot_input(types.SimpleNamespace(fps=30), shot, d)
+
+
+class Splicing(unittest.TestCase):
+    """splice.py on two small films made here: whatever fails, master.mkv is whole."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(dir=TMP)
+        self.master, self.patch = os.path.join(self.d, "master.mkv"), os.path.join(self.d, "patch.mkv")
+        for path, colour, frames in ((self.master, "red", 12), (self.patch, "blue", 4)):
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color={colour}:s=32x18:r=30",
+                            "-frames:v", str(frames), "-c:v", "ffv1", path], check=True)
+        self.before = self.read(self.master)
+        for p in (mock.patch.object(splice.scn, "load", return_value=types.SimpleNamespace(fps=30)),
+                  mock.patch.object(splice.film, "out_dir", return_value=self.d),
+                  mock.patch.object(splice.film, "edit_files", return_value=[]),
+                  mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def run_splice(self, sound=lambda *a: None):
+        with mock.patch.object(splice.film, "audio_mix", side_effect=sound):
+            splice.main(["scene.toml", self.patch, "0", "4", "4"])
+
+    def untouched(self):
+        self.assertEqual(self.read(self.master), self.before)
+        self.assertEqual(sorted(os.listdir(self.d)), ["master.mkv", "patch.mkv"])
+
+    def test_a_sound_that_is_missing_leaves_the_master(self):
+        def missing(*a):
+            raise RuntimeError("missing sound")
+        with self.assertRaises(RuntimeError):
+            self.run_splice(missing)
+        self.untouched()
+
+    def test_an_ffmpeg_that_fails_leaves_the_master(self):
+        nowhere = os.path.join(self.d, "nowhere.wav")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_splice(lambda *a: (["-i", nowhere], "[2:a]anull[a]", "a"))
+        self.untouched()
+
+    def test_a_splice_replaces_the_master_and_keeps_the_old_one_without_ever_losing_it(self):
+        real, missing = os.replace, []
+
+        def replace(a, b):
+            missing.append(not os.path.exists(self.master))
+            real(a, b)
+            missing.append(not os.path.exists(self.master))
+
+        with mock.patch.object(os, "replace", replace):
+            self.run_splice()
+        self.assertEqual(missing, [False] * len(missing))
+        self.assertEqual(self.read(os.path.join(self.d, "master_before_splice.mkv")), self.before)
+        self.assertNotEqual(self.read(self.master), self.before)
+        self.assertEqual(splice.count_frames(self.master), 12)
+        self.assertEqual(sorted(os.listdir(self.d)), ["master.mkv", "master_before_splice.mkv", "patch.mkv"])
 
 
 if __name__ == "__main__":

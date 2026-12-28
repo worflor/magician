@@ -29,6 +29,7 @@ ADDON = os.path.join(CINEMA, "addon")
 sys.path.insert(0, CINEMA)
 import shoot  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ingame"))
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402  (locations as magician.exe resolves them)
 
 CLI = gamepaths.vrf()
@@ -87,7 +88,7 @@ def paths(shots_dir):
 
 
 def main(a):
-    shots_dir = a[a.index("--shots") + 1] if "--shots" in a else os.path.join(CINEMA, "shots")
+    shots_dir = clihelp.value(a, "--shots", os.path.join(CINEMA, "shots"))
     for compiled in LAYOUTS:
         layout(compiled)
     names = paths(shots_dir)

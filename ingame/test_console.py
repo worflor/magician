@@ -414,5 +414,15 @@ class Turntable(unittest.TestCase):
         self.assertTrue(C.panel_visible(px, w, h))
 
 
+class Orbit(unittest.TestCase):
+    def test_a_heading_just_short_of_a_full_turn_is_named_000(self):
+        import subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        for extra in ([], ["--self"]):
+            r = subprocess.run([sys.executable, "-I", os.path.join(here, "orbit.py"), "--start", "359.7", "--steps", "1",
+                                "--tag", "t", *extra], capture_output=True, text=True, timeout=60)
+            self.assertIn("@shot t_000", r.stdout, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

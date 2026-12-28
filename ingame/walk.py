@@ -24,6 +24,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
 
 # The game's model units are inches (crates/lint/src/mesh/census.rs); hero stats in heroes.vdata are in metres.
@@ -473,7 +474,7 @@ def main(a):
     hero = None
     if "--hero" in a:
         i = a.index("--hero")
-        hero = a[i + 1]
+        hero = clihelp.value(a, "--hero")
         del a[i:i + 2]
     if len(a) < 2:
         print(__doc__)

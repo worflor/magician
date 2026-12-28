@@ -22,6 +22,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ingame"))
+import clihelp  # noqa: E402
+
 LOOKS = {
     "none": {"chain": [], "bloom": None},
     "parlour": {
@@ -104,7 +107,7 @@ def stills(out, frames, looks=("parlour", "brawler", "fever"), width=640):
 def main(a):
     if len(a) < 3 or a[0] != "stills":
         sys.exit(__doc__)
-    looks = a[a.index("--looks") + 1].split(",") if "--looks" in a else ["parlour", "brawler", "fever"]
+    looks = clihelp.value(a, "--looks", "parlour,brawler,fever").split(",")
     frames = [x for x in a[2:] if not x.startswith("--") and x not in looks and os.path.exists(x)]
     print(stills(a[1], frames, looks))
 

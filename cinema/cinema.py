@@ -18,6 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import clihelp  # noqa: E402
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 
@@ -40,7 +41,7 @@ def main(argv):
         print(__doc__)
         return 0 if argv[:1] in (["--help"], ["-h"], ["help"]) else 2
     action = argv[0]
-    out = argv[argv.index("--out") + 1] if "--out" in argv else os.path.join(gamepaths.work("cinema"), "pak90_dir.vpk")
+    out = clihelp.value(argv, "--out", os.path.join(gamepaths.work("cinema"), "pak90_dir.vpk"))
     magician = gamepaths.magician()
     if action == "build":
         try:
@@ -51,7 +52,7 @@ def main(argv):
         for step in ("studio_lights.py", os.path.join("bridge", "build_bridge.py")):
             if subprocess.run([sys.executable, "-I", os.path.join(HERE, step)]).returncode != 0:
                 return 1
-        os.makedirs(os.path.dirname(out), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         return subprocess.run([magician, "build", "cinema_dev", out]).returncode
     if action in ("install", "uninstall") and gameos.game_pids():
         print("close the game first (ingame/stop_game.py): a running game holds the addon paks")

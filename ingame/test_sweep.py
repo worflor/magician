@@ -153,5 +153,16 @@ class Sweep(unittest.TestCase):
         self.assertEqual(S.main(["sweep", os.path.join(self.d, "nowhere")]), 2)
 
 
+class BareLock(unittest.TestCase):
+    def test_the_list_of_sessions_beside_a_lock_with_no_folder(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(d)
+        with mock.patch.dict(os.environ, {"MAGICIAN_GAME_LOCK": "game.lock"}):
+            sweep.remember("run")
+            self.assertEqual(sweep.remembered(), [os.path.abspath("run")])
+
+
 if __name__ == "__main__":
     unittest.main()

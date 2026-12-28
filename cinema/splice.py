@@ -8,10 +8,10 @@ trailer's late fixes; several ranges in one pass).
 rendering the whole film again. This takes `n` frames of a patch master (a scene of just those shots, encoded with
 `--keep-frames`: graded and cropped the way the film grades it) from patch frame `p0`, puts them over the film's
 master from film frame `f0` (each range in turn; ranges may not overlap), mixes the scene's [music] and [[sfx]] again
-(so sound edits made since the encode land too), and writes master.mkv in place (the old one kept as
-master_before_splice.mkv until the new one is written) with the scene's edit files beside it. The frame count of
-the master never changes. To splice into a new cut's folder, copy the old cut's master there first. Then
-`film.py lossy <scene.toml>` makes the preview and the phone copy from it.
+(so sound edits made since the encode land too), and replaces master.mkv with the scene's edit files beside it. The
+new master is written and counted under another name first, so master.mkv is whole whatever fails; the old one is kept
+as master_before_splice.mkv. The frame count of the master never changes. To splice into a new cut's folder, copy the
+old cut's master there first. Then `film.py lossy <scene.toml>` makes the preview and the phone copy from it.
 """
 import os
 import subprocess
@@ -20,6 +20,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import film  # noqa: E402
+import safefile  # noqa: E402
 import scene as scn  # noqa: E402
 
 
@@ -84,28 +85,27 @@ def main(a):
     for p0, f0, n in ranges:
         if p0 + n > have or f0 + n > total:
             sys.exit(f"splice: range {p0}:{f0}:{n} runs past the patch ({have} frames) or the film ({total})")
-    if os.path.exists(old):
-        os.remove(old)
-    os.replace(master, old)
-    length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", old],
-                                  capture_output=True, text=True, check=True).stdout.strip())
+    length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                   master], capture_output=True, text=True, check=True).stdout.strip())
     graph = splice_graph(ranges, total)
-    args = ["-i", old, "-i", patch]
+    args = ["-i", master, "-i", patch]
     amap = []
     sound = film.audio_mix(sc, length, 2)
     if sound:
         args += sound[0]
         graph += ";" + sound[1]
         amap = ["-map", f"[{sound[2]}]", "-c:a", "flac"]
-    subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"] + args + ["-filter_complex", graph,
-                    "-map", "[v]", "-r", str(sc.fps), "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"] + amap + [master],
-                   check=True)
-    frames = count_frames(master)
+    with safefile.written_whole(master) as new:
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"] + args + ["-filter_complex", graph,
+                        "-map", "[v]", "-r", str(sc.fps), "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0"] + amap + [new],
+                       check=True)
+        frames = count_frames(new)
+        if frames != total:
+            sys.exit(f"splice: the new master came out at {frames} frames, not {total}: master.mkv is unchanged")
+        safefile.keep_copy(master, old)
     for p0, f0, n in ranges:
         print(f"SPLICE {master}: frames {f0}-{f0 + n - 1} from {patch} {p0}-{p0 + n - 1}")
     print(f"SPLICE {frames} frames (was {total}); sound mixed again")
-    if frames != total:
-        sys.exit(f"splice: the master has {frames} frames, not {total}: check it before anything else")
     # the edit files follow the scene (a spliced shot may come from another take, at other ticks)
     print("SPLICE edit files: " + ", ".join(os.path.basename(p) for p in film.edit_files(sc, dest)))
 

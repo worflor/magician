@@ -268,5 +268,25 @@ class Paths(unittest.TestCase):
             pak.read("a.txt")
 
 
+class BareNames(unittest.TestCase):
+    def test_a_pak_named_without_a_folder_is_built_where_you_are(self):
+        import cinema
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(d)
+        done = subprocess.CompletedProcess([], 0)
+        with patch.object(cinema, "link_addon"), patch.object(cinema.gamepaths, "csdk", return_value=d), \
+                patch.object(cinema.subprocess, "run", return_value=done) as run:
+            self.assertEqual(cinema.main(["build", "--out", "pak90_dir.vpk"]), 0)
+        self.assertEqual(run.call_args.args[0][-1], "pak90_dir.vpk")
+
+    def test_a_heading_measured_over_no_time_is_measured_over_a_tick(self):
+        import track
+        t = track.Track("Lash", "Lash", [[k, 5.0 * k, 0.0, 0.0, 0.0, 90.0, 0, True] for k in range(100)])
+        self.assertEqual((t.heading(50, window=0), t.speed(50, window=0)), (t.heading(50, window=1), 320.0))
+        self.assertEqual(t.heading(50, window=-8), 0.0, "a window the wrong way round must not turn the actor about")
+
+
 if __name__ == "__main__":
     unittest.main()
