@@ -1,0 +1,95 @@
+"""Where the camera was for each still (views.py), and console.py's asking for it. No game: python test_views.py"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import console as C  # noqa: E402
+import views as V  # noqa: E402
+
+
+class Kept(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def play(self, script, cameras=((1, 2, 3, 4, 5),), blocked=None):
+        """What a scenario types, and the stills it keeps. The game answers each question with the next camera.
+        `blocked`: every `setpos` is said to be into the world, and it puts the player that far off."""
+        typed, log, left, at = [], [""], list(cameras), []
+
+        def run(con, cmd):
+            typed.append(cmd)
+            if "setpos " in cmd and blocked is not None:
+                at.append(cmd.split("setpos ")[1].split(";")[0].split())
+                log[0] += "setpos into world, use noclip to unstick yourself!\n"
+            if cmd == "getpos_exact":
+                log[0] += f"setpos_exact {float(at[-1][0]) + blocked:.6f} {float(at[-1][1]):.6f} -0.187500;setang_exact 0 0 0\n"
+            if cmd.split(";")[0] == V.ASK and left:
+                log[0] += "12/27 21:06:31 spec_goto " + " ".join(f"{x:.1f}" for x in left.pop(0)) + "\n"
+        with patch.object(C.Console, "__init__", lambda s, k: None), patch.object(C.Console, "run", run), \
+                patch.object(C, "log_size", lambda: len(log[0])), patch.object(C, "log_since", lambda at: log[0][at:]), \
+                patch.object(C, "game_paused", lambda at: False), patch.object(C, "ensure_focus", lambda: True), \
+                patch.object(C, "D", lambda: SimpleNamespace(mouse_move=lambda *a: None, wheel=lambda *a: None)), \
+                patch.object(C.time, "sleep", lambda s: None), patch.object(C.subprocess, "run"), patch("builtins.print"):
+            watch = SimpleNamespace(check=lambda: None, pause=lambda s: None, last=None, tripped=False)
+            C._run_script(script.splitlines(), None, self.d, False, watch)
+        path = os.path.join(self.d, V.FILE)
+        if not os.path.exists(path):
+            return typed, None
+        with open(path, encoding="utf-8") as f:
+            return typed, json.load(f)["stills"]
+
+    def test_the_question_rides_on_the_next_command(self):
+        typed, stills = self.play("setpos 1 2 3\n@shot a\n@wait 1\nsetang 0 90 0\n@shot b", [(1, 2, 3, 4, 5), (-6.5, 7, 8, -9, 10)])
+        self.assertEqual(typed, ["setpos 1 2 3", "spec_pos;setang 0 90 0", "spec_pos"])
+        self.assertEqual([(s["name"], s["cam"]) for s in stills], [("a", [1, 2, 3, 4, 5, 1]), ("b", [-6.5, 7, 8, -9, 10, 1])])
+
+    def test_two_stills_with_nothing_typed_between_share_a_camera(self):
+        typed, stills = self.play("@shot a\n@shot b\nsv_cheats 1")
+        self.assertEqual((typed, [s["cam"][0] for s in stills]), (["spec_pos;sv_cheats 1"], [1, 1]))
+
+    def test_a_camera_the_mouse_turned_is_not_known(self):
+        typed, stills = self.play("@shot a\n@mouse 700 0\n@shot b\n@wheel 1\nsv_cheats 1")
+        self.assertEqual((typed, [s["cam"] for s in stills]), (["sv_cheats 1"], [None, None]))
+
+    def test_a_game_that_does_not_answer_gives_none(self):
+        self.assertEqual([s["cam"] for s in self.play("@shot a", [])[1]], [None])
+
+    def test_the_lens_is_the_one_the_still_was_taken_with(self):
+        s = self.play("citadel_camera_override_fov 60\n@shot off\ncitadel_camera_overrides_enabled 1\n@shot on\n"
+                      "citadel_camera_override_fov 40\n@shot narrow\ncitadel_camera_overrides_enabled 0\n@shot back", [(0,) * 5] * 4)[1]
+        self.assertEqual([x["cam"][5] for x in s], [1, 1.7321, 2.1445, 1])
+
+    def test_what_the_stills_are_of(self):
+        s = self.play("@shot a\n@show hat|crown\n@shot b\n@show nothing\n@shot c\n@shot shop menu\n@show all\n@shot d\n@shot shop menu")[1]
+        self.assertEqual([(x["name"], x["see"]) for x in s], [("a", None), ("b", "hat|crown"), ("d", None)])
+
+    def test_a_ring_is_filmed_from_where_the_player_really_stands(self):
+        """The game says "setpos into world" of places a hero stands in perfectly well."""
+        ring = "@orbit 4 100 0 0 20 5 r"
+        typed, stills = self.play(ring, [(0,) * 5] * 4, blocked=0.4)
+        self.assertEqual([s["name"] for s in stills], ["r/r_000", "r/r_090", "r/r_180", "r/r_270"])
+        self.assertEqual(typed.count("getpos_exact"), 4)
+        self.assertNotIn("getpos_exact", self.play(ring)[0], "it is only asked when the game says so")
+
+    def test_a_ring_that_took_no_picture_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "every side is blocked"):
+            self.play("@orbit 4 100 0 0 20 5 r", blocked=70)
+
+    def test_a_scenario_without_stills_keeps_nothing(self):
+        self.assertEqual(self.play("sv_cheats 1\n@wait 1"), (["sv_cheats 1"], None))
+
+    def test_show_says_what_it_takes(self):
+        self.assertEqual(C.mistakes("@show"), ["line 1: `@show`: @show takes <text>"])
+        self.assertEqual(C.mistakes("@show bone hand_R 8"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

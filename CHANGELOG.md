@@ -32,6 +32,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   - `doctor` says whether the camera can read a recording, and how to set it up. On Linux it looked for the Windows program.
 - **The camera looks at a pass as a whole.** `camera check` and `camera seen` say when most of the shots of a thing don't show it and
   what is in the way, when they look at it from far above or below, and when they are all from one side. Advice, never a failure.
+  - **A pass says which of its stills don't show the hero.** A camera offset with a slip in it films an empty street, and the pass
+    called that ok. A scenario keeps where its camera was, and `index.md` names the stills with nobody in them or something
+    in the way. `@show hat|crown` says what the next ones are of. `camera views` does the same for any pass.
   - `camera find --count` gives views that differ. The second and third used to be the first one a step to the side, or a poor picture.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
   "the same". `judge` lists the SHA-256 of a split pak's numbered parts as well as its `_dir` file's.

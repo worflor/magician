@@ -5,6 +5,7 @@
     magician camera seen  <shots.txt> <film folder> --take <take.dem> [--marks ...] [--matte FOLDER] [--retakes N]
                           [--fix OUT.txt] [--pictures DIR]
     magician camera matte "<what to see>" --take <take.dem> --out <name_dir.vpk>
+    magician camera views <views.json>... --take <take.dem> [--actor NAME]
 
     all of them: [--actor NAME] [--mod DIR|mod.toml]... [--pak FILE]... [--clip NAME[@S]] [--see "<what>"] [--size WORD|N]
                [--from front|left|back|right|any] [--name SHOT] [--count N] [--pictures DIR] [--json]
@@ -22,6 +23,10 @@ film stays. --pictures saves the frame each flaw shows best in, with the place m
 `matte` writes a copy of the mod's pak in which what you want to see is painted one flat colour and the rest of the
 hero another. Film the same shots of the same take with it, and `seen --matte <that folder>` counts how much of the
 target really showed, moment by moment, instead of taking the forecast's word. For films on this machine only.
+
+`views` looks at the stills of a pass, which the player's own camera took: a scenario keeps where that was for each
+(views.json in its folder), and this says which don't show what they are of, and what the whole pass leaves out.
+`magician session qa` runs it by itself. It is advice: the exit code is 0.
 
 What to see (`--see`, or `see=` on a shot line with commas for spaces): `all`, `upper`, `face`; a word of a mesh's or
 material's name (`hat|crown` for either); `bone hand_R 8`, what is within 8 units of a bone; `ahead 30 160`, the air in
@@ -59,6 +64,9 @@ TOGETHER = 3        # shots of one thing before a pass of them is spoken of as o
 ONE_SIDE = 90       # degrees that hold every camera of a pass that shows one side
 STEEP = 50          # degrees above or below that show a hero's hat or chin and little else
 SIDES = {"in front": 0, "the left": 90, "behind": 180, "the right": -90}
+MOVED = 12.0        # units (or degrees) somebody moves between a still and the camera being asked, before it can't be told
+SLIVER = 0.03       # a still of nothing in particular shows the hero when this much of them is in the picture ...
+SHUT = 0.5          # ... and less than this of what is in it is behind something
 RETAKES = 3         # how many a pass proposes when nobody says
 
 
@@ -743,7 +751,85 @@ def with_mods(o):
     return o
 
 
-VERBS = {"check": check, "find": find, "seen": seen, "matte": matte}
+def missed(a, said):
+    """Why a still doesn't show what it is of, or None. One that names its subject is held to the whole of it, as a
+    shot is; any other is a picture of the hero, and close up most of a hero is outside it on purpose."""
+    if said:
+        return hides(a)
+    x = a["typed"]["looks"][0]
+    if x["framed"] < SLIVER:
+        return "out of the picture"
+    if x["seen"] >= SHUT * x["framed"]:
+        return None
+    return "behind " + max(x["hidden_by"], key=lambda b: b["share"])["who"] if x["hidden_by"] else "that side of it doesn't show"
+
+
+def stills_of(paths, take, o):
+    """The stills of some views.json, asked of everybody in the take who plays the hero: a pass films its own hero and
+    a bot of the same. Returns ([(name, said, [shot, ...])], how many have no camera)."""
+    who = [n for n in take.names if n.split("#")[0] == take.actor.split("#")[0]]
+    out, lost = [], 0
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+        if not isinstance(j, dict) or j.get("schema") != "magician.views/1":
+            raise LookError(f"{path} is not a scenario's views.json")
+        run = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        for v in j["stills"]:
+            tick = (v["t"] - take.w0) * R.TICKS
+            then = (v["asked"] - take.w0) * R.TICKS if v.get("cam") else tick
+            shots = []
+            for n in who if v.get("cam") and then <= take.tr.total_ticks else []:
+                a, b = take.place(n, tick), take.place(n, then)
+                if a is None or b is None:
+                    continue
+                if math.dist(a[:3], b[:3]) > MOVED or abs(turn(a[3] - b[3])) > MOVED:
+                    shots = []   # the camera went with them: where it was at the still isn't known
+                    break
+                see = target_of(v["see"] or "all", o["regions"])
+                shots.append({"ask": dict(name=f"{run}/{v['name']}", see=see, actor=n, find=False, count=1, samples=[(0.0, tick, v["cam"])]),
+                              "who": n, "said": v["see"] or "all"})
+            if shots:
+                out.append((f"{run}/{v['name']}", v["see"], shots))
+            else:
+                lost += 1
+    return out, lost
+
+
+def views(a, o):
+    if not a:
+        raise LookError("views <views.json>...")
+    take = opened(o)
+    if (o.get("w0") or "auto") == "auto":   # stills are kept by the clock, marks or no marks
+        take.w0 = R.take_start(os.path.getmtime(take.path), take.tr.total_ticks, {})
+    stills, lost = stills_of(a, take, o)
+    asked = [s for _, _, shots in stills for s in shots]
+    got = iter(ask(take, [s["ask"] for s in asked], o) if asked else [])
+    kept, rows = [], []
+    for name, said, shots in stills:
+        # it is of whoever it shows best
+        s, x = max(((s, next(got)) for s in shots), key=lambda p: p[1]["typed"]["seen"])
+        kept.append((dict(s, who=s["who"]), x))
+        rows.append({"still": name, "of": said or take.actor.split("#")[0], "seen": x["typed"]["seen"], "missed": missed(x, said)})
+    notes = together([s for s, _ in kept if s["said"] != "all"], [x for s, x in kept if s["said"] != "all"], take)
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "stills": rows, "together": notes, "no_camera": lost}))
+        return 0
+    bad = {}
+    for r in rows:
+        if r["missed"]:
+            bad.setdefault((r["of"], r["missed"]), []).append(r["still"])
+    for (of, why), names in bad.items():
+        print(f"{of} doesn't show in {', '.join(names)}: {why}")
+    for w in notes:
+        print("note: " + w)
+    n = sum(map(len, bad.values()))
+    print((f"{len(rows)} still{'s' * (len(rows) != 1)}, " + (f"{n} that do{'es' * (n == 1)}n't show what {'it is' if n == 1 else 'they are'} of" if n else "all good") if rows else "no still to look at")
+          + (f"; the camera of {lost} more isn't known" if lost else ""))
+    return 0
+
+
+VERBS = {"check": check, "find": find, "seen": seen, "matte": matte, "views": views}
 
 
 def main(argv):

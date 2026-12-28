@@ -206,6 +206,7 @@ class Asked(unittest.TestCase):
         with open(self.shots, "w", encoding="utf-8") as f:
             f.write("good beat=dash dur=1\nbad beat=dash dur=1 bear=h+90 dist=100\nworse beat=dash dur=1 see=hat\nlast beat=dash dur=1\n")
         self.asked = []
+        self.tracks = Tracks(**{"Haze#0": Actor(), "Lash#0": Actor(x=300)})
 
     def go(self, verb, args, answers, **o):
         """(exit code, what it printed). `answers`: shot name -> its answer; a shot to be found gets one place."""
@@ -224,7 +225,7 @@ class Asked(unittest.TestCase):
                 out.append(a)
             return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": out}), stderr="")
         said = io.StringIO()
-        with patch.object(L.subprocess, "run", run), patch.object(L, "opened", lambda _: take(Tracks(**{"Haze#0": Actor(), "Lash#0": Actor(x=300)}))), \
+        with patch.object(L.subprocess, "run", run), patch.object(L, "opened", lambda _: take(self.tracks)), \
                 contextlib.redirect_stdout(said):
             rc = getattr(L, verb)(args, dict({"paks": [], "regions": {}}, **o))
         return rc, said.getvalue()
@@ -365,6 +366,62 @@ class Together(unittest.TestCase):
             self.assertEqual((rc, len(json.loads(said)["together"])), (0, 1))
         finally:
             v.doCleanups()
+
+
+class Views(unittest.TestCase):
+    """The stills of a pass."""
+
+    def setUp(self):
+        self.v = Asked("test_check_looks_for_another_place_only_for_what_is_wrong")
+        self.v.setUp()
+        self.addCleanup(self.v.doCleanups)
+        os.makedirs(os.path.join(self.v.d, "angles"))
+        self.path = os.path.join(self.v.d, "angles", "views.json")
+
+    def of(self, seen, framed, *by):
+        return {"typed": review(seen, hidden_for=float(seen < 0.5), looks=[{"seen": seen, "framed": framed, "hidden_by": [{"who": w, "share": s} for w, s in by]}])}
+
+    def go(self, stills, answers, tracks=None, **o):
+        """`stills`: (name, seconds into the take, seconds later that the camera was asked, what it is of)."""
+        rows = [{"name": n, "t": t, "asked": None if gap is None else t + gap, "see": see, "cam": None if gap is None else [100, 50, 60, 0, 180, 1]}
+                for n, t, gap, see in stills]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"schema": "magician.views/1", "stills": rows}, f)
+        self.v.tracks = tracks or Tracks()
+        return self.v.go("views", [self.path], {f"angles/{k}": a for k, a in answers.items()}, w0="0", **o)
+
+    def test_it_names_the_stills_without_the_hero_in_them(self):
+        good, gone, behind = self.of(0.9, 0.95), self.of(0, 0), self.of(0.1, 0.9, ("wall", 0.6), ("Bebop#0", 0.2))
+        rc, said = self.go([(n, 1, 1, None) for n in "abcd"], {"a": good, "b": gone, "c": gone, "d": behind})
+        self.assertEqual((rc, said.splitlines()), (0, ["Haze doesn't show in angles/b, angles/c: out of the picture",
+                                                       "Haze doesn't show in angles/d: behind wall", "4 stills, 3 that don't show what they are of"]))
+
+    def test_a_close_up_is_of_what_is_in_it_unless_it_says_what_it_is_of(self):
+        near = self.of(0.2, 0.22)
+        self.assertIn("1 still, all good", self.go([("a", 1, 1, None)], {"a": near})[1])
+        self.assertIn("hat doesn't show in angles/a: it is out of the picture", self.go([("a", 1, 1, "hat")], {"a": near})[1])
+
+    def test_a_still_nobody_can_place_is_counted_and_not_guessed(self):
+        walks = Tracks(**{"Haze#0": Actor(speed=64)})
+        self.assertIn("no still to look at; the camera of 3 more isn't known",
+                      self.go([("mouse", 1, None, None), ("ran", 1, 2, None), ("late", 99, 5, None)], {}, walks)[1])
+        self.assertEqual(self.v.asked, [], "nothing is asked for nothing")
+
+    def test_a_bot_of_the_same_hero_can_be_who_it_is_of(self):
+        two = Tracks(**{"Haze#0": Actor(), "Bebop#0": Actor(), "Haze#1": Actor(x=300)})
+        self.go([("a", 1, 1, None)], {"a": self.of(0.9, 0.95)}, two)
+        self.assertEqual([q["cast"][0]["name"] for q in self.v.asked], ["Haze#0", "Haze#1"])
+
+    def test_a_pass_of_one_part_is_spoken_of_as_one(self):
+        rc, said = self.go([(n, 1, 1, "hat") for n in "abc"], {n: self.of(0.9, 0.95) for n in "abc"}, json=True)
+        got = json.loads(said)
+        self.assertEqual((rc, len(got["together"]), [r["missed"] for r in got["stills"]], got["no_camera"]), (0, 1, [None] * 3, 0))
+
+    def test_another_file_is_refused(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("[]")
+        with self.assertRaisesRegex(L.LookError, "is not a scenario's views.json"):
+            self.v.go("views", [self.path], {}, w0="0")
 
 
 class Off(unittest.TestCase):

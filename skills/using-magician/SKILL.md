@@ -95,6 +95,7 @@ Each finding comes back confirmed (the game said it), contradicted, not reached 
 **Film a take, and know that it shows what it is of** (`check` and `find` need no seat; the rest is rules 3 and 4):
 ```
 magician camera check <shots.txt> --take <take.dem> --fix better.txt   # exit 1: a shot won't show its subject; who is in the way, when, and a line to film instead
+magician camera views <pass>/*/views.json --take <take.dem>       # stills of a pass that don't show the hero, or what `@show` said; `session qa` runs it
 magician camera find "<what to see>" --take <take.dem> --beat <beat>   # all, upper, face, a word of a material (hat|crown), a [regions] name of mod.toml
 magician session film --out <dir> better.txt                           # warns first, films (half speed; scale=1 on a shot for real time), and reads the films afterwards into film/seen.txt
 ```

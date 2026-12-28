@@ -61,6 +61,9 @@ disk cache) to 4.5 minutes (cold), and a game shared saves it, and the stop, for
 --vanilla, group takes every mod's paks out (and puts them back). --no-frames (MAGICIAN_NO_FRAMES) films nothing:
 for a pass that only needs the game's log, a vanilla baseline.
 
+A pass also says in index.md which of its stills don't show what they are of (`magician camera views`): the hero, or what
+the scenario's `@show` named. That is advice, and fails nothing.
+
 `film` first says which of the shots won't show what they are of (`magician camera check`, about ten seconds;
 --no-check skips it) and films them all the same, loading the take when the game isn't playing it. Once the game is
 closed, `down` holds every film against that forecast (`magician camera seen`): film/seen.txt says what each one
@@ -96,6 +99,7 @@ import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
 import names  # noqa: E402
 import overlay  # noqa: E402
+import views  # noqa: E402
 import walk  # noqa: E402
 
 TV = ["+tv_enable", "1", "+tv_delay", "0", "+tv_transmitall", "1", "+tv_snapshotrate", "64"]
@@ -1277,10 +1281,20 @@ def all_(o, items, qa=False, quick_of=None):
                 say(f"hand-back: {e}")
                 rc = rc or e.code
     st = load(o["out"])
-    extra = qa_findings(st) if qa else []
+    extra = qa_findings(st) if qa else still_findings(st)
     write_index(st, extra)
     say(f"index: {os.path.join(st['out'], 'index.md')}")
     return rc
+
+
+def still_findings(st):
+    """Which stills don't show what they are of, for the index: worked out from where the camera was (views.py) and where
+    the take says everybody stood. Advice, and nothing when there is no take or it can't be read."""
+    kept = [f for r in st.get("runs", []) if os.path.isfile(f := os.path.join(st["out"], r["name"], views.FILE))]
+    if not kept or not st.get("take") or not os.path.isfile(st["take"]):
+        return []
+    got = look(st, "views", list(dict.fromkeys(kept)), st["take"], "", hero_display(st.get("hero")))
+    return ["", "## What the stills show", ""] + [f"- {x}" for x in got[1].splitlines()] if got else []
 
 
 def qa_findings(st):
@@ -1313,7 +1327,7 @@ def qa_findings(st):
         r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "logdiff.py"), "--mod", log, "--build", build, "--scene", scene],
                            capture_output=True, text=True)
         out += ["", "## Warnings the mod adds over vanilla (logdiff.py)", ""] + [f"    {x}" for x in (r.stdout + r.stderr).splitlines()]
-    return out
+    return out + still_findings(st)
 
 
 def warning_lines(hits, vanilla, have_base, limit=40):

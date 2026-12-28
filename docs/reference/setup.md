@@ -14,7 +14,7 @@ What each part of Magician needs, where it looks for things, what runs on which 
 | `session`, `reprove` | Python 3.11 or newer, standard library only, and the desktop the game is shown on. On Linux that is an X display (XWayland under a Wayland desktop) with libX11 and libXtst (`libx11-6`, `libxtst6` on Debian and Ubuntu), and libXRes (`libxres1`) when Steam is sandboxed, as the Flatpak is; `python ingame/gameos.py` says what this machine has, and a harness tool that lacks a piece names it before it takes the game seat or launches anything |
 | `bundle`, `source`, `publish nexus`, the MCP server | Python 3.8 or newer, standard library only; `bundle` and `source` use Pillow for preview images, and `publish nexus` needs a Nexus Mods API key |
 | Offline visual QA (`qa/`, `harness/`) | Blender 5.2 and the Source 2 Viewer CLI; some scripts use Pillow, numpy and scipy |
-| `camera check`, `camera find` | Deadlock, and a Python venv with [Boon](https://pypi.org/project/boon-deadlock/), which reads the recording: `python -m venv <folder>`, `<folder>\Scripts\pip install boon-deadlock` (`<folder>/bin/pip` on Linux), then `cinema_venv = <folder>` in the config file. `doctor` says when it is there. `camera seen` also needs ffmpeg |
+| `camera check`, `camera find`, `camera views` | Deadlock, and a Python venv with [Boon](https://pypi.org/project/boon-deadlock/), which reads the recording: `python -m venv <folder>`, `<folder>\Scripts\pip install boon-deadlock` (`<folder>/bin/pip` on Linux), then `cinema_venv = <folder>` in the config file. `doctor` says when it is there. `camera seen` also needs ffmpeg |
 | The film kit (`cinema/`) | the same, ffmpeg and the CSDK; see its README |
 
 ## Where it finds things

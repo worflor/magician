@@ -24,6 +24,8 @@ Scenario lines: a console command, or a directive:
     @up <key[+key]>
     @hold, @mouse, @wheel, @entity, @turntable, @orbit: see ingame/README.md
     @newmap [name]             the next map the game loads is meant (a command like `map` says so by itself)
+    @show <what>               what the stills after this are of, for `magician camera views`: a part (hat|crown), a
+                               region of the mod's, `all`, or `nothing` for stills of something else (README.md)
     @walkunchecked             mod_session.py's walk check (walk.py) lets this scenario be
     # comment
 
@@ -52,6 +54,7 @@ import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 import names  # noqa: E402
 import overlay  # noqa: E402
+import views  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
 
@@ -729,7 +732,7 @@ class MapWatch:
 DIRECTIVES = {
     "wait": "seconds", "log": "text ...", "shot": "name full|menu? full|menu?", "burst": "name count fps full?",
     "hold": "keys name count fps", "down": "keys", "up": "keys", "entity": "bot", "turntable": "count number name",
-    "orbit": "count number number number number number name", "clean": "", "hud": "",
+    "orbit": "count number number number number number name", "clean": "", "hud": "", "show": "text ...",
     "mouse": "whole whole seconds?", "wheel": "whole", "key": "key seconds?", "newmap": "map?", "walkunchecked": ""}
 
 
@@ -871,6 +874,36 @@ MENU_SHOTS = "menu_shots.txt"   # the shots a scenario took with a menu meant to
 
 
 def _directives(lines, con, state, proven, out_dir, watch):
+    seen = views.Views(out_dir)
+    try:
+        _follow(lines, con, state, proven, out_dir, watch, seen)
+        if seen.waiting:
+            con.run(seen.typing("", log_size()))
+            time.sleep(0.3)
+    finally:
+        seen.write(log_since)
+
+
+STOOD = re.compile(r"setpos_exact (-?[0-9.]+) (-?[0-9.]+)")
+
+
+def stands(con, at, since, patience=1.5):
+    """Whether the player is where `setpos` was told to put them. The game says "setpos into world" of places a hero then
+    stands in perfectly well (all six sides of a turntable, 2026-12-27), so the word is a reason to look, not an answer."""
+    if "setpos into world" not in log_since(since):
+        return True
+    asked = log_size()
+    con.run("getpos_exact")
+    end = time.monotonic() + patience
+    while not (got := STOOD.search(log_since(asked))) and time.monotonic() < end:
+        time.sleep(0.1)
+    return bool(got) and math.dist([float(x) for x in got.groups()], at) < 16
+
+
+def _follow(lines, con, state, proven, out_dir, watch, seen):
+    def typed(cmd):
+        con.run(seen.typing(cmd, log_size()))
+
     variables = {}
     where = {}
     script_start = log_size()
@@ -893,12 +926,15 @@ def _directives(lines, con, state, proven, out_dir, watch):
                 watch.meant(parts[1] if len(parts) > 1 else None)
             elif op == "walkunchecked":
                 pass   # read by walk.py before the game opens
+            elif op == "show":
+                seen.show = None if parts[1:] == ["all"] else " ".join(parts[1:])
             elif op == "log":
                 text, timeout = log_wait(parts[1:])
                 print(f"@log {text!r}: {'seen' if wait_log(text, timeout, start, watch) else 'TIMEOUT'}")
             elif op == "shot":   # @shot <name> [full] [menu]: `menu` when a menu is meant to be in it (the shop's card)
                 path = os.path.join(out_dir, parts[1] + ".png")
                 subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot", path], check=True)
+                seen.took(parts[1], "menu" in parts[2:])
                 if "menu" in parts[2:]:
                     with open(os.path.join(out_dir, MENU_SHOTS), "a", encoding="utf-8") as f:
                         f.write(os.path.abspath(path) + "\n")
@@ -940,47 +976,56 @@ def _directives(lines, con, state, proven, out_dir, watch):
                                        "`setpos x y z` before it")
                 # a small turn does not move the body (turn-in-place starts past some angle), so a bot that roughly
                 # faced <yaw> kept its own facing, a different one each run: swing the aim well away first, then back
-                con.run(f"ent_setang {variables['entity']} 0 {(face + 150) % 360:.1f} 0")
+                typed(f"ent_setang {variables['entity']} 0 {(face + 150) % 360:.1f} 0")
                 time.sleep(1.5)
-                con.run(f"ent_setang {variables['entity']} 0 {face % 360:.1f} 0")
+                typed(f"ent_setang {variables['entity']} 0 {face % 360:.1f} 0")
                 time.sleep(2.5)                                  # the body's turn-in-place
                 pitch = where.get("ang", (0.0, 0.0, 0.0))[0]
-                me = where["me"]
+                me, taken = where["me"], 0
                 for turn, x, y, yaw in ring(where["bot"][:2], me[:2], steps):
-                    con.run(f"setpos {x:.1f} {y:.1f} {me[2]:.1f};setang {pitch:.1f} {yaw:.1f} 0")
+                    step = log_size()
+                    typed(f"setpos {x:.1f} {y:.1f} {me[2]:.1f};setang {pitch:.1f} {yaw:.1f} 0")
                     time.sleep(0.9)
-                    if "setpos into world" in log_since(start):
+                    if not stands(con, (x, y), step):
                         print(f"@turntable {turn:.0f}: blocked by world geometry, skipped")
-                        start = log_size()
                         continue
+                    taken += 1
                     subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
                                     os.path.join(out_dir, tag, f"{tag}_{int(turn):03d}.png")], check=True)
-                con.run(f"setpos {me[0]:.1f} {me[1]:.1f} {me[2]:.1f}")
+                    seen.took(f"{tag}/{tag}_{int(turn):03d}")
+                typed(f"setpos {me[0]:.1f} {me[1]:.1f} {me[2]:.1f}")
+                if not taken:
+                    raise RuntimeError(f"@turntable {tag}: every side is blocked by world geometry: no picture was taken; "
+                                       "move the bot or come nearer")
             elif op == "orbit":   # @orbit <steps> <radius> <cx> <cy> <z> <pitch> <tag>: walk the player round a point
-                import math
                 steps, radius, cx, cy, z, pitch, tag = int(parts[1]), *map(float, parts[2:7]), parts[7]
+                taken = 0
                 for k in range(steps):
                     deg = 360.0 * k / steps
                     r = math.radians(deg)
-                    con.run(f"setpos {cx + radius * math.cos(r):.1f} {cy + radius * math.sin(r):.1f} {z:.1f};"
-                            f"setang {pitch:.1f} {(deg + 180) % 360:.1f} 0")
+                    x, y, step = cx + radius * math.cos(r), cy + radius * math.sin(r), log_size()
+                    typed(f"setpos {x:.1f} {y:.1f} {z:.1f};setang {pitch:.1f} {(deg + 180) % 360:.1f} 0")
                     time.sleep(0.9)
-                    if "setpos into world" in log_since(start):
+                    if not stands(con, (x, y), step):
                         print(f"@orbit {deg:.0f}: blocked by world geometry, skipped")
-                        start = log_size()
                         continue
+                    taken += 1
                     subprocess.run([sys.executable, "-I", os.path.join(HERE, "capture.py"), "shot",
                                     os.path.join(out_dir, tag, f"{tag}_{int(deg):03d}.png")], check=True)
+                    seen.took(f"{tag}/{tag}_{int(deg):03d}")
+                if not taken:
+                    raise RuntimeError(f"@orbit {tag}: every side is blocked by world geometry: no picture was taken")
             elif op == "clean":
                 proven()
-                con.run("citadel_hud_visible 0;" + CLEAN)
+                typed("citadel_hud_visible 0;" + CLEAN)
                 state["clean"] = True
             elif op == "hud":
-                con.run(UNCLEAN + ";citadel_hud_visible 1")
+                typed(UNCLEAN + ";citadel_hud_visible 1")
                 state["clean"] = False
             elif op == "mouse":   # @mouse <dx> <dy> [seconds]: relative move, spread over the time (inspect orbit)
                 ensure_focus()
                 dx, dy = int(parts[1]), int(parts[2])
+                seen.moved()
                 secs = float(parts[3]) if len(parts) > 3 else 0.0
                 steps = max(1, int(secs * 60))
                 done_x = done_y = 0
@@ -993,6 +1038,7 @@ def _directives(lines, con, state, proven, out_dir, watch):
             elif op == "wheel":   # @wheel <notches>: mouse wheel, + away from you
                 ensure_focus()
                 D().wheel(int(parts[1]))
+                seen.moved()
             elif op == "key":
                 ensure_focus()
                 hold = float(parts[2]) if len(parts) > 2 else 0.05
@@ -1005,7 +1051,7 @@ def _directives(lines, con, state, proven, out_dir, watch):
                 line = line.replace("{" + k + "}", v)
             track(line, variables.get("entity"), where)
             proven()
-            con.run(line)
+            typed(line)
             time.sleep(0.3)
             new = log_since(start).strip()
             print(f"> {line}" + (f"\n  {new[-400:]}" if new else ""))
