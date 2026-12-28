@@ -3049,16 +3049,6 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
     }
     if compile && !up_to_date {
         if let Some(reason) = stale_reason { say!("{addon}: recompiling because {reason}"); }
-        // Valve's compiler is a Windows program: elsewhere it runs under Wine (paths::wine), or the build says what
-        // is missing before it starts anything
-        let wine = paths::wine().map_err(|e| Stop::Usage(format!("{addon}: {e}")))?.map(|(w, p)| (w.path, p.path));
-        if let Some((w, p)) = &wine {
-            // Wine makes the prefix on first use, but only inside a folder that is there
-            if let Some(parent) = p.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            say!("{addon}: resourcecompiler.exe runs under Wine: {} (prefix {})", w.display(), p.display());
-        }
         // A UTF-8 BOM makes resourcecompiler reject a text source. Refuse rather than strip: the sources belong to
         // the departments (often mid-edit by another tool), the build never writes into them, and a silent fix
         // would hide the editor setting that keeps adding the BOM.
@@ -3074,6 +3064,16 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
                  in PowerShell 7; never Set-Content -Encoding utf8 in Windows PowerShell 5.1",
                 boms.len()
             )));
+        }
+        // Valve's compiler is a Windows program: elsewhere it runs under Wine (paths::wine), or the build says what
+        // is missing before it starts anything
+        let wine = paths::wine().map_err(|e| Stop::Usage(format!("{addon}: {e}")))?.map(|(w, p)| (w.path, p.path));
+        if let Some((w, p)) = &wine {
+            // Wine makes the prefix on first use, but only inside a folder that is there
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            say!("{addon}: resourcecompiler.exe runs under Wine: {} (prefix {})", w.display(), p.display());
         }
         let started = std::time::Instant::now();
         facts.ran = true;
