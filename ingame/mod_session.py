@@ -61,8 +61,9 @@ disk cache) to 4.5 minutes (cold), and a game shared saves it, and the stop, for
 --vanilla, group takes every mod's paks out (and puts them back). --no-frames (MAGICIAN_NO_FRAMES) films nothing:
 for a pass that only needs the game's log, a vanilla baseline.
 
-A pass also says in index.md which of its stills don't show what they are of (`magician camera views`): the hero, or what
-the scenario's `@show` named. That is advice, and fails nothing.
+A pass says which of its stills don't show what they are of (`magician camera views`): the hero, or what the scenario's
+`@show` named. `all`, `qa` and `group` say it before the game is launched, for the stills a scenario places with `setpos` and
+`setang` (--no-check skips it), and index.md says it of all of them once they are taken. That is advice, and fails nothing.
 
 `film` first says which of the shots won't show what they are of (`magician camera check`, about ten seconds;
 --no-check skips it) and films them all the same, loading the take when the game isn't playing it. Once the game is
@@ -958,6 +959,15 @@ def refuse_walks(paths, game_map, hero):
         raise Stop(2, "not run, the walk would leave its spot: " + "; ".join(found))
 
 
+def foresee(paths, info, game_map, hero, o):
+    """Say, before anything is launched, which stills of these scenarios won't show what they are of. Advice: a still can be of
+    something this doesn't know."""
+    scenarios = list(dict.fromkeys(p for p in paths if p.endswith(".txt")))
+    if scenarios and hero and game_map and not o.get("no-check"):
+        dressed = {"vanilla": o.get("vanilla") or not info.get("toml"), "mod": info.get("toml"), "paks": o.get("pak") or [], "out": os.getcwd()}
+        look(dressed, "views", [*scenarios, "--map", game_map], None, "", hero)
+
+
 def recording(take):
     """The take is still being written: a SourceTV demo's header gets the place of its last part only when it stops."""
     try:
@@ -1052,12 +1062,15 @@ def watch(out):
 
 
 def hero_display(hero):
-    """The hero's display name as track.py names actors (Haze, Lash ...), from `magician footprint`."""
+    """The hero's display name as track.py names actors (Haze, Lash ...), from `magician heroes`."""
     if not hero:
         return None
-    rc, out = magician("footprint", hero)
-    m = re.match(r"\s*(.+?) \(" + re.escape(hero) + r"\)", out)
-    return m.group(1) if rc == 0 and m else None
+    rc, out = magician("heroes", "--json")
+    try:
+        table, _ = json.JSONDecoder().raw_decode(out)   # what it notes on stderr comes after
+        return next((h["name"] for h in table["heroes"] if h["key"] == hero), None) if rc == 0 else None
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def down(o):
@@ -1557,7 +1570,9 @@ def main(argv):
             refuse_mistakes([resolve_item(x, i["dir"]) for i, li in zip(infos, lists) for x in li])
             if not o.get("menu"):
                 for i, li in zip(infos, lists):
-                    refuse_walks([resolve_item(x, i["dir"]) for x in li], o.get("map") or i["map"] or "new_player_basics", i["hero"])
+                    at = o.get("map") or i["map"] or "new_player_basics"
+                    refuse_walks([resolve_item(x, i["dir"]) for x in li], at, i["hero"])
+                    foresee([resolve_item(x, i["dir"]) for x in li], i, at, i["hero"], o)
             if o.get("vanilla"):
                 o["restore"] = True
                 o["without"] = ",".join(sorted({w for i in infos[1:] for w in i["owners"]}))
@@ -1607,8 +1622,10 @@ def main(argv):
                 hero = o.get("hero") or info.get("hero")
                 if hero and not hero.startswith("hero_"):
                     hero = "hero_" + hero.lower()
-                refuse_walks([resolve_item(i, info.get("dir")) for i in items],
-                             o.get("map") or info.get("map") or "new_player_basics", None if o.get("no-hero") else hero)
+                found = [resolve_item(i, info.get("dir")) for i in items]
+                at, hero = o.get("map") or info.get("map") or "new_player_basics", None if o.get("no-hero") else hero
+                refuse_walks(found, at, hero)
+                foresee(found, info, at, hero, o)
             return all_(o, items, qa=verb == "qa", quick_of=quick_of)
     except Stop as e:
         print(str(e) if str(e) == __doc__ else f"session: {e}", flush=True)

@@ -9,7 +9,7 @@
     magician camera compare <shots.txt> <film folder> <other film folder> --take <take.dem> [--again <film folder>]
                           [--marks ...] [--pictures DIR]
     magician camera matte "<what to see>" --take <take.dem> --out <name_dir.vpk>
-    magician camera views <views.json>... --actor HERO --map NAME
+    magician camera views <views.json | scenario.txt>... --actor HERO --map NAME
 
     all of them: [--actor NAME] [--mod DIR|mod.toml]... [--pak FILE]... [--clip NAME[@S]] [--see "<what>"] [--size WORD|N]
                [--from front|left|back|right|any] [--name SHOT] [--count N] [--pictures DIR] [--json]
@@ -37,7 +37,8 @@ are the same in all, 4 when a film couldn't be read well enough to say.
 hero another. Film the same shots of the same take with it, and `seen --matte <that folder>` counts how much of the
 target really showed, moment by moment, instead of taking the forecast's word. For films on this machine only.
 
-`views` looks at the stills of a pass, which the player's own camera took: a scenario keeps where that and the hero were
+`views` looks at the stills of a pass, which the player's own camera takes. Given a scenario it works them out before the
+game is opened. Once one has run, it has kept where the camera and the hero were
 for each (views.json in its folder), and this says which don't show what they are of, and what the whole pass leaves
 out. `magician session` runs it by itself at the end of one. It needs no take, and it is advice: the exit code is 0.
 
@@ -239,7 +240,8 @@ def ask(take, shots, o):
              "shots": []}
         for s in mine:
             row = {k: v for k, v in s.items() if k not in ("samples", "actor")}
-            row["samples"] = [dict({"t": round(t, 4), "at": [take.place(n, tick) for n in cast]}, **({"cam": list(cam)} if cam else {}))
+            row["samples"] = [dict({"t": round(t, 4), "at": [take.place(n, tick) for n in cast]},
+                                   **({"player": dict(cam, who=cast.index(take.actor))} if isinstance(cam, dict) else {"cam": list(cam)} if cam else {}))
                               for t, tick, cam in s["samples"]]
             q["shots"].append(row)
         args = [gamepaths.magician(), "sight", "-"] + (["--pictures", o["pictures"]] if o.get("pictures") else [])
@@ -946,20 +948,32 @@ class Pass:
         return SimpleNamespace(at=at, heading=lambda tick: self.place(name, tick)[3])
 
 
+def kept(path, hero):
+    """The stills of a views.json, or of a scenario before it is run: (its name, the stills)."""
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    if path.endswith(".txt"):
+        import views as V
+        return os.path.splitext(os.path.basename(path))[0], V.ahead(text, hero)
+    j = json.loads(text)
+    if not isinstance(j, dict) or j.get("schema") != "magician.views/1":
+        raise LookError(f"{path} is not a scenario's views.json")
+    return os.path.basename(os.path.dirname(os.path.abspath(path))), j["stills"]
+
+
 def stills_of(paths, hero, game_map, o):
-    """The stills of some views.json: (the Pass, [(name, what it is of, [shot, ...])], how many can't be told). A pass
-    films its own hero and a bot of the same, so each is asked of every one of them that stood in it."""
-    take, out, lost = Pass(hero, game_map), [], 0
+    """The stills of some views.json or scenarios: (the Pass, [(name, what it is of, one of theirs isn't known, [shot, ...])],
+    {why: how many can't be told}). A pass films its own hero and a bot of the same, so each is asked of every one of
+    them that stood in it."""
+    take, out, lost = Pass(hero, game_map), [], {}
     for path in paths:
-        with open(path, encoding="utf-8") as f:
-            j = json.load(f)
-        if not isinstance(j, dict) or j.get("schema") != "magician.views/1":
-            raise LookError(f"{path} is not a scenario's views.json")
-        run = os.path.basename(os.path.dirname(os.path.abspath(path)))
-        for v in j["stills"]:
-            name = f"{run}/{v['name']}"
-            if not (v["cam"] and v["at"]):
-                lost += 1
+        run, stills = kept(path, o["actor"])
+        for v in stills:
+            name = f"{run}/{v['name']}" + (f" (line {v['line']})" if "line" in v else "")
+            cam = v.get("player") or v.get("cam")
+            if not (cam and v.get("at")):
+                why = v.get("why") or UNKNOWN
+                lost[why] = lost.get(why, 0) + 1
                 continue
             x, y = v["at"][:2]
             # a bot nobody turned is taken to face the player, as a bot on the other side does
@@ -971,7 +985,7 @@ def stills_of(paths, hero, game_map, o):
             see = target_of(v["see"] or "all", o["regions"])
             unseen = any(not b["at"] and display(b["hero"]) == hero for b in v["bots"])   # one is about, and nobody knows where
             out.append((name, v["see"], unseen, [
-                {"ask": dict(name=name, see=see, actor=who, find=False, count=1, samples=[(0.0, tick, v["cam"])]), "who": who, "said": v["see"] or "all"}
+                {"ask": dict(name=name, see=see, actor=who, find=False, count=1, samples=[(0.0, tick, cam)]), "who": who, "said": v["see"] or "all"}
                 for who in take.names[:len(bots) + 1]]))
     return take, out, lost
 
@@ -985,31 +999,34 @@ def display(hero):
 
 
 NAMES = {}
+UNKNOWN = "where everybody was isn't known"
 
 
 def views(a, o):
     if not a or not o.get("actor") or not o.get("map"):
-        raise LookError("views <views.json>... --actor HERO --map NAME")
+        raise LookError("views <views.json | scenario.txt>... --actor HERO --map NAME")
     hero = display(o["actor"]) if o["actor"].startswith("hero_") else o["actor"]
     take, stills, lost = stills_of(a, hero, o["map"], o)
     asked = [s for *_, shots in stills for s in shots]
     got = iter(ask(take, [s["ask"] for s in asked], o) if asked else [])
     # a question has one subject, so the answers of a bot come after the hero's: back to each still's own
     answers = {id(s): next(got) for s in asked}
-    kept, rows = [], []
+    for s in asked:   # a player's camera is worked out with the answer
+        s["ask"]["samples"] = [(t, tick, [*answers[id(s)]["typed"]["looks"][0]["cam"], cam["zoom"]] if isinstance(cam, dict) else cam) for t, tick, cam in s["ask"]["samples"]]
+    told, rows = [], []
     for name, said, unseen, shots in stills:
         s = max(shots, key=lambda s: answers[id(s)]["typed"]["seen"])   # it is of whoever it shows best
         x = answers[id(s)]
         why = missed(x, said)
         if why and unseen:
-            lost += 1
+            lost[UNKNOWN] = lost.get(UNKNOWN, 0) + 1
             continue
-        kept.append((s, x))
+        told.append((s, x))
         rows.append({"still": name, "of": said or hero, "seen": x["typed"]["seen"], "missed": why})
-    named = [(s, x) for s, x in kept if s["said"] != "all"]
+    named = [(s, x) for s, x in told if s["said"] != "all"]
     notes = together([s for s, _ in named], [x for _, x in named], take, lambda a: missed(a, True))
     if o.get("json"):
-        print(json.dumps({"schema": "magician.camera/1", "stills": rows, "together": notes, "not_known": lost}))
+        print(json.dumps({"schema": "magician.camera/1", "stills": rows, "together": notes, "not_known": sum(lost.values()), "not_known_why": lost}))
         return 0
     bad = {}
     for r in rows:
@@ -1021,7 +1038,8 @@ def views(a, o):
         print("note: " + w)
     n = sum(map(len, bad.values()))
     print((f"{len(rows)} still{'s' * (len(rows) != 1)}, " + (f"{n} that do{'es' * (n == 1)}n't show what {'it is' if n == 1 else 'they are'} of" if n else "all good") if rows else "no still to look at")
-          + (f"; where the camera was isn't known for {lost} more" if lost else ""))
+          + (f"; where the camera was isn't known for {was} more" if (was := lost.pop(UNKNOWN, 0)) else "")
+          + ("; can't be told ahead: " + ", ".join(f"{n} where {why}" for why, n in lost.items()) if lost else ""))
     return 0
 
 

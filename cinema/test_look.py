@@ -534,6 +534,18 @@ class Views(unittest.TestCase):
         said = self.go([self.still(n, "hat") for n in "abc"], {n: self.of(0, 0) for n in "abc"})[1]
         self.assertIn("note: hat: 3 of its 3 shots don't show it (out of the picture: 3)", said)
 
+    def test_a_scenario_is_looked_at_before_it_is_run(self):
+        path = os.path.join(self.v.d, "angles.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("setpos 0 0 20;setang 5 90 0\n@shot a\nsetang 5 270 0\n@shot b\n@mouse 300 0\n@shot c\n")
+        good, gone = self.of(0.9, 0.95), self.of(0, 0)
+        for x in (good, gone):
+            x["typed"]["looks"][0]["cam"] = [1, 2, 3, 5, 90]
+        rc, said = self.v.go("views", [path], {"angles/a (line 2)": good, "angles/b (line 4)": gone}, actor="Haze", map="somewhere")
+        self.assertEqual((rc, said.splitlines()), (0, ["Haze doesn't show in angles/b (line 4): out of the picture",
+                                                       "2 stills, 1 that doesn't show what it is of; can't be told ahead: 1 where the mouse turns the view"]))
+        self.assertEqual(self.v.asked[0]["shots"][0]["samples"], [{"t": 0.0, "at": [[0, 0, 20, 90]], "player": {"view": [5, 90], "zoom": 1.0, "who": 0}}])
+
     def test_another_file_is_refused(self):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("[]")

@@ -3,6 +3,7 @@
 The mod and item lookup are pure. The install and its exact restore run the real magician binary against a scratch
 game folder (a two-file fake Deadlock made here), never the live install; they skip when the binary is not built.
 """
+import json
 import os
 import shutil
 import struct
@@ -97,6 +98,20 @@ class Mod(unittest.TestCase):
         self.assertEqual(S.with_hero(plain, None, out), plain, "a scenario without {hero} runs as it is")
         with self.assertRaises(S.Stop):
             S.with_hero(src, None, out)
+
+    def test_a_heros_name_comes_from_the_hero_table(self):
+        said = json.dumps({"heroes": [{"key": "hero_priest", "name": "Venator"}]}) + "\nmagician: a note"
+        with patch.object(S, "magician", lambda *a: (0, said) if a[0] == "heroes" else self.fail(a)):
+            self.assertEqual((S.hero_display("hero_priest"), S.hero_display("hero_x"), S.hero_display(None)), ("Venator", None, None))
+
+    def test_stills_are_foreseen_only_where_there_is_something_to_see(self):
+        asked = []
+        with patch.object(S, "look", lambda st, verb, args, take, marks, actor: asked.append((st["vanilla"], verb, args, actor))):
+            S.foresee(["a.txt", "b.plan", "a.txt"], {"toml": "mod.toml"}, "town", "hero_lash", {})
+            S.foresee(["a.txt"], {}, "town", "hero_lash", {})
+            for paths, game_map, hero, o in ((["b.plan"], "town", "hero_lash", {}), (["a.txt"], None, "hero_lash", {}), (["a.txt"], "town", None, {}), (["a.txt"], "town", "hero_lash", {"no-check": True})):
+                S.foresee(paths, {"toml": "mod.toml"}, game_map, hero, o)
+        self.assertEqual(asked, [(False, "views", ["a.txt", "--map", "town"], "hero_lash"), (True, "views", ["a.txt", "--map", "town"], "hero_lash")])
 
     def test_the_toolkit_examples_are_on_a_stock_hero_and_parse(self):
         import takes as T

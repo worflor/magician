@@ -10,6 +10,10 @@ A SourceTV take knows where everybody stood too, but by the game's own time: slo
 seconds away from the clock the stills are kept by.
 
 console.py keeps the record (<run folder>/views.json); `magician camera views` (cinema/look.py) reads it.
+
+`ahead` reads the same off the scenario before the game is opened: where its `setpos` and `setang` put the hero and which
+way they look. The player's camera follows from that (crates/sight/src/player.rs). It can't be told once the mouse has turned
+the view or a key has moved the hero, until the next `setang` and `setpos`, and each such still says why.
 """
 import json
 import math
@@ -37,6 +41,12 @@ def numbers(words):
     except ValueError:
         return None
     return n if all(map(math.isfinite, n)) else None
+
+
+# what can be held or typed and leaves a hero where they stand
+STAYS = {"attack", "reload", "r", "mouse1", "lmb"}
+LEAVES = ("map", "changelevel", "disconnect", "playdemo", "kill", "respawn", "noclip", "restart", "selecthero")
+OFFSET = [-135.0, -34.0, 0.0]   # the camera overrides' own, forward, left and up
 
 
 class Views:
@@ -112,3 +122,96 @@ class Views:
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"schema": SCHEMA, "stills": out}, f, indent=1)
         return path
+
+
+class Ahead(Views):
+    """The stills of a scenario that hasn't been run."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.at, self.view, self.offset, self.held, self.line = None, None, list(OFFSET), set(), 0
+        self.lost, self.turned, self.inspect, self.mimic = "nothing puts the hero anywhere", "nothing turns the view", False, False
+
+    def why(self):
+        return "the inspect orbit is on" if self.inspect else "a bot copies the player" if self.mimic else self.lost if not self.at else self.turned if not self.view else None
+
+    def took(self, name, menu=False):
+        n = len(self.stills)
+        super().took(name, menu)
+        for s in self.stills[n:]:
+            s.update({"line": self.line, "why": self.why()})
+            if not s["why"]:
+                s.update({"at": [*self.at, self.view[1]], "player": dict({"view": self.view, "zoom": s["zoom"]}, **({"offset": list(self.offset)} if self.on else {}))})
+
+    def moves(self, what):
+        self.at, self.lost = None, what
+
+    def key(self, name, down):
+        if name not in STAYS:
+            (self.held.add if down else self.held.discard)(name)
+            if down:
+                self.moves("a key moves the hero")
+
+    def follow(self, w):
+        super().follow(w)
+        op, n = (w[0], numbers(w[1:4]) or []) if w else ("", [])
+        if op in ("setpos", "setpos_exact"):
+            if len(n) == 3 and not self.held:
+                self.at = n
+        elif op in ("setang", "setang_exact"):
+            self.view = n[:2] if len(n) > 1 else None
+        elif op[:1] in ("+", "-"):
+            self.key(op[1:], op[0] == "+")
+        elif op in LEAVES:
+            self.moves("the hero or the map changes")
+        elif op == "citadel_camera_inspect_mode" and w[1:]:
+            self.inspect = w[1] not in ("0", "false")
+        elif op == "bot_mimic" and w[1:]:
+            self.mimic = w[1] not in ("0", "false")
+        for i, side in enumerate("xyz"):
+            if op == f"citadel_camera_override_{side}_offset" and n:
+                self.offset[i] = n[0]
+
+    def ring(self, places, tag):
+        """The stills of a turntable or an orbit: [(degrees, x, y, yaw)], at the height and pitch of now."""
+        for turn, x, y, yaw in places:
+            if self.at:
+                self.at = [x, y, self.at[2]]
+            if self.view:
+                self.view = [self.view[0], yaw]
+            self.took(f"{tag}/{tag}_{int(turn):03d}")
+
+
+def ahead(text, hero=None):
+    """The stills of a scenario, before it is run: as `Views` keeps them, with the `line` each is on, and either where the
+    hero stands (`at`) and how the player looks (`player`), or `why` that can't be told."""
+    import console
+    v = Ahead()
+    for v.line, raw in enumerate(text.replace("{hero}", hero or "{hero}").splitlines(), 1):
+        line = raw.strip()
+        op, *p = line[1:].split() if line[:1] == "@" and line[1:].strip() else [""]
+        if line[:1] not in ("", "#", "@"):
+            for cmd in line.split(";"):
+                v.follow(cmd.split())
+        elif op == "show":
+            v.show = None if p == ["all"] else " ".join(p)
+        elif op == "shot":
+            v.took(p[0], "menu" in p[1:])
+        elif op in ("mouse", "wheel"):
+            v.view, v.turned = None, "the mouse turns the view"
+        elif op in ("down", "up", "hold", "key"):
+            for down in {"down": (True,), "up": (False,)}.get(op, (True, False)):
+                for k in p[0].split("+"):
+                    v.key(k, down)
+        elif op == "turntable":
+            bot, me = next((b for b in v.bots.values() if b["at"]), None), v.at
+            if bot and me:
+                bot["yaw"] = float(p[1]) % 360
+                v.ring(console.ring(bot["at"][:2], me[:2], int(p[0])), p[2])
+                v.at = me
+        elif op == "orbit":
+            steps, radius, x, y, z, pitch = int(p[0]), *map(float, p[1:6])
+            v.at, v.view = [x, y, z], [pitch, 0.0]
+            turns = [360.0 * k / steps for k in range(steps)]
+            v.ring([(t, x + radius * math.cos(math.radians(t)), y + radius * math.sin(math.radians(t)), (t + 180) % 360) for t in turns], p[6])
+    return v.stills

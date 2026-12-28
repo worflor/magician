@@ -11,6 +11,7 @@ use sight::body::{self, Body, Mark};
 use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
 use sight::lens::Camera;
 use sight::plan::{self, At, Found, Review, Subject, Wish};
+use sight::player::{self, Rig, View};
 use sight::see::{Actor, Moment, Picture, Target, Thing};
 use sight::stage::{self, Stage};
 use sight::taste::Parts;
@@ -74,7 +75,12 @@ struct Moments {
     cameras: Option<Vec<Camera>>,
     /// For each moment, where each of the cast is (`None`: not there).
     cast: Vec<Vec<Option<Mark>>>,
+    /// For each moment, the player whose own camera it is seen through, when it is.
+    players: Vec<Option<Player>>,
 }
+
+/// Whose camera it is (their place in the cast), where they were set down, and how they look.
+type Player = (usize, Mark, View);
 
 struct Shot {
     name: String,
@@ -123,10 +129,14 @@ fn question(text: &str) -> Result<Question, String> {
     for (i, s) in at(&j, "shots").iter().enumerate() {
         let name = word(s, "name").map_or_else(|| format!("shot {}", i + 1), str::to_string);
         let bad = |what: &str| format!("shot {name}: {what}");
-        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new() };
+        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), players: Vec::new() };
         for k in at(s, "samples") {
             m.t.push(k.get("t").and_then(Json::num).ok_or_else(|| bad("a sample has no t"))?);
-            match k.get("cam").map(nums) {
+            let player = k.get("player").map(|p| player(p, at(k, "at"))).transpose().map_err(|e| bad(&e))?;
+            // until the hero's model and the set are read, what the usual hero sees on open ground stands in
+            let cam = player.as_ref().map(|(_, m, v)| Rig::USUAL.free(m.feet, v).0).map(|c| vec![c.pos[0], c.pos[1], c.pos[2], c.pitch, c.yaw, c.zoom]);
+            m.players.push(player);
+            match cam.or_else(|| k.get("cam").map(nums)) {
                 Some(c) if c.len() >= 5 => {
                     if let Some(all) = m.cameras.as_mut() {
                         all.push(Camera { zoom: c.get(5).copied().unwrap_or(1.0).max(1e-3), ..Camera::new([c[0], c[1], c[2]], c[3], c[4]) });
@@ -206,6 +216,30 @@ fn question(text: &str) -> Result<Question, String> {
         cast,
         shots,
     })
+}
+
+/// A sample seen by a player.
+fn player(j: &Json, marks: &[Json]) -> Result<Player, String> {
+    fn first<const N: usize>(j: &Json) -> Option<[f64; N]> {
+        nums(j).first_chunk().copied()
+    }
+    let who = j.get("who").and_then(Json::num).unwrap_or(0.0) as usize;
+    let [x, y, z, yaw] = marks.get(who).and_then(first).ok_or("a sample doesn't say where its player is")?;
+    let [pitch, looks] = j.get("view").and_then(first).ok_or("a player's view is [pitch, yaw]")?;
+    let offset = j.get("offset").map(|v| first(v).ok_or("a player's offset is [forward, left, up]")).transpose()?;
+    let zoom = j.get("zoom").and_then(Json::num).unwrap_or(1.0).max(1e-3);
+    Ok((who, Mark { feet: [x, y, z], yaw }, View { pitch, yaw: looks, zoom, offset }))
+}
+
+/// Set everybody of a shot down on the set, and look through its players' own cameras.
+fn play(m: &mut Moments, set: &Stage, rigs: &[Option<Rig>]) {
+    for (i, p) in m.players.iter().enumerate() {
+        let Some((who, mark, view)) = p else { continue };
+        m.cast[i].iter_mut().flatten().for_each(|a| a.feet = player::lands(set, a.feet));
+        if let Some(c) = m.cameras.as_mut().and_then(|c| c.get_mut(i)) {
+            *c = rigs.get(*who).copied().flatten().unwrap_or(Rig::USUAL).camera(set, player::lands(set, mark.feet), view);
+        }
+    }
 }
 
 /// What a shot is of. `all`, `upper` (hip to crown), `face`; `changed`: what the mod drew otherwise than the game; `a word`, or several with `|`: the surfaces whose mesh or material name holds one;
@@ -691,6 +725,12 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         });
     }
     let me = &bodies[which[0].unwrap_or(0)].1;
+    if q.shots.iter().any(|s| s.moments.players.iter().any(Option::is_some)) {
+        let looks = |i: usize| q.shots.iter().flat_map(|s| s.moments.players.iter().flatten()).any(|p| p.0 == i);
+        let rigs: Vec<Option<Rig>> = q.cast.iter().enumerate().map(|(i, c)| looks(i).then(|| read(&lint::deep::compiled(&c.model)).and_then(|b| Rig::of(&b))).flatten()).collect();
+        notes.extend(q.cast.iter().enumerate().filter(|(i, _)| looks(*i) && rigs[*i].is_none()).map(|(_, c)| format!("{}: the model has no camera points, so another hero's stand in", c.name)));
+        q.shots.iter_mut().for_each(|s| play(&mut s.moments, &set, &rigs));
+    }
     let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
     let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
     let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
@@ -791,6 +831,23 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
 mod tests {
     use super::*;
     use sight::body::{block, Surface};
+
+    #[test]
+    fn a_sample_can_be_seen_by_a_player() {
+        let s = |p: &str| question(&asked(&format!(r#"{{"samples": [{{"t": 0, "at": [[0, 0, 0, 0], [100, 0, 50, 180]], "player": {p}}}]}}"#)));
+        let q = s(r#"{"who": 1, "view": [10, 180], "offset": [-100, 0, 0]}"#).unwrap();
+        let m = &q.shots[0].moments;
+        let c = m.cameras.as_ref().unwrap()[0];
+        assert!((c.pitch, c.yaw) == (10.0, 180.0) && c.pos[0] > 190.0, "behind the one who looks: {c:?}");
+        let mut m = q.shots.into_iter().next().unwrap().moments;
+        play(&mut m, &Stage::bare(0.0), &[None, None]);
+        let low = m.cameras.as_ref().unwrap()[0];
+        assert!((c.pos[2] - low.pos[2] - 50.0).abs() < 1e-6 && m.cast[0][1].unwrap().feet == [100.0, 0.0, 0.0], "they came down to the ground: {low:?}");
+        for (p, why) in [(r#"{"who": 2, "view": [0, 0]}"#, "where its player is"), (r#"{"view": [0]}"#, "[pitch, yaw]"), (r#"{"view": [0, 0], "offset": [1]}"#, "[forward, left, up]")] {
+            let e = s(p).err().unwrap();
+            assert!(e.contains(why), "{e}");
+        }
+    }
 
     fn asked(shot: &str) -> String {
         format!(r#"{{"schema": "magician.sight.question/1", "map": "maps/street.vpk", "cast": [{{"name": "A", "hero": "A"}}, {{"name": "B", "model": "b"}}], "shots": [{shot}]}}"#)

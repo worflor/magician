@@ -17,6 +17,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   been shown and how much nothing can see. `cover changed` is everything a mod drew, from every side.
 - **`magician camera compare` says what differs between two films of one take:** with a mod and without, or before a change and after. A
   third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
+- **A pass knows which stills will miss before the game opens.** `magician camera views` takes a scenario, works out the player's own camera for every still it
+  places with `setpos` and `setang`, and names the line of one that will show a wall or an empty street. `magician session` says it before it launches. The
+  camera comes from the points Valve put on each hero's model.
+- **A pass starts and ends 20 seconds sooner.** It read everything a hero is made of to learn their name.
 - **`magician camera` reads a scene's films too.** `seen scene.toml` and `compare` hold what `film.py` rendered against the forecast, and
   `film.py render` and `make` run `check` before and `seen` after by themselves. `make` keeps the frames of a film that isn't good. A shot in a scene
   can say what it is of (`see = "hat"`), is judged by the actor its camera goes by, and one of another take is said and no longer skipped in silence.

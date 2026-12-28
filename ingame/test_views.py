@@ -124,5 +124,36 @@ class Kept(unittest.TestCase):
         self.assertIn("can't be a number of", C.mistakes("@orbit 1" + "0" * 400 + " 100 0 0 0 0 tag")[0])
 
 
+class Ahead(unittest.TestCase):
+    """The stills of a scenario nobody has run."""
+
+    def of(self, script, hero="hero_haze"):
+        return {s["name"]: s for s in V.ahead(script, hero)}
+
+    def test_a_placed_hero_is_known_until_the_mouse_or_a_key(self):
+        s = self.of("# x\n@shot none\nsetpos 1 2 3;setang -5 54 0\n@shot a\n@mouse 700 0\n@shot b\nsetang 0 90 0\n@shot c\n+forward\nsetpos 4 5 6\n@shot d\n"
+                    "-forward\nsetpos 4 5 6\n@shot e\n@key r\n+attack\n@shot f\n@key w\n@shot g")
+        self.assertEqual({n: x["why"] for n, x in s.items()}, {
+            "none": "nothing puts the hero anywhere", "a": None, "b": "the mouse turns the view", "c": None, "d": "a key moves the hero",
+            "e": None, "f": None, "g": "a key moves the hero"})
+        self.assertEqual((s["a"]["at"], s["a"]["player"], s["a"]["line"]), ([1, 2, 3, 54], {"view": [-5, 54], "zoom": 1.0}, 4))
+        self.assertEqual((s["c"]["at"], s["e"]["at"]), ([1, 2, 3, 90], [4, 5, 6, 90]))
+
+    def test_the_camera_overrides_and_the_inspect_orbit(self):
+        s = self.of("setpos 1 2 3;setang 0 0 0\ncitadel_camera_override_x_offset -60;citadel_camera_override_fov 60\n@shot off\ncitadel_camera_overrides_enabled 1\n@shot on\n"
+                    "citadel_camera_inspect_mode 1\n@shot round\ncitadel_camera_inspect_mode 0\nbot_mimic 1\n@shot copied\n@show nothing\n@shot menu")
+        self.assertNotIn("offset", s["off"]["player"])
+        self.assertEqual((s["on"]["player"]["offset"], round(s["on"]["player"]["zoom"], 3)), ([-60, -34, 0], 1.732))
+        self.assertEqual([s[n]["why"] for n in ("round", "copied")], ["the inspect orbit is on", "a bot copies the player"])
+        self.assertNotIn("menu", s)
+
+    def test_a_turntable_goes_round_the_bot_and_comes_back(self):
+        s = self.of("citadel_create_unit {hero}\n@entity {hero}\ncitadel_bot_brain_disable_movement 1\nent_setpos {entity} 100 0 0\nsetpos 0 0 0;setang 5 0 0\n"
+                    "@turntable 4 180 t\n@shot after\n@orbit 4 50 100 0 20 8 o")
+        self.assertEqual([(round(x["at"][0]), round(x["at"][1]), round(x["at"][3]) % 360) for n, x in s.items() if n[0] == "t"], [(0, 0, 0), (100, -100, 90), (200, 0, 180), (100, 100, 270)])
+        self.assertEqual((s["after"]["at"][:3], s["after"]["bots"]), ([0, 0, 0], [{"hero": "hero_haze", "at": [100, 0, 0], "yaw": 180.0}]))
+        self.assertEqual(([round(v) for v in s["o/o_090"]["at"]], s["o/o_090"]["player"]["view"]), ([100, 50, 20, 270], [8, 270]))
+
+
 if __name__ == "__main__":
     unittest.main()

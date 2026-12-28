@@ -7,6 +7,7 @@
 //! | `stage` | the map's own files as triangles: what is drawn, and what stops a camera |
 //! | `body` | a hero's compiled model in a pose of one of its clips |
 //! | `change` | what of a hero a mod drew otherwise |
+//! | `player` | the camera a player looks through, from the points on their hero's model |
 //! | `see` | how much of a target shows, who hides it, what looms in front |
 //! | `taste` | whether it is a good picture, by what people chose in a study and the common rules |
 //! | `plan` | a whole shot looked at, and the places or the move that would do better |
@@ -22,6 +23,7 @@ pub mod change;
 pub mod film;
 pub mod lens;
 pub mod plan;
+pub mod player;
 pub mod see;
 pub mod stage;
 pub mod taste;

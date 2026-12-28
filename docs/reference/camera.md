@@ -15,6 +15,7 @@ magician camera cover changed --take take.dem --beat home --mod <mod>          #
 magician session film --out <dir> shots.txt --take take.dem            # says the same first, then films, then reads the films
 magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix again.txt --pictures <dir>/flaws
 magician camera compare shots.txt <dir>/film <other>/film --again <dir2>/film --take take.dem   # what differs between two films of one take
+magician camera views angles.txt --actor Venator --map new_player_basics                       # a scenario's stills, before the game is opened
 magician camera views <dir>/*/views.json --actor Venator --map new_player_basics --mod <mod>   # the stills of a pass; `magician session` runs it
 ```
 
@@ -113,6 +114,16 @@ films a street with nobody in it. So the scenario keeps where the camera and the
 at the end of a pass `camera views` says in `index.md` which stills don't show what they are of. It is advice: a pass is never failed for it.
 It needs no take and no Boon.
 
+A scenario can be asked about before it is run, `camera views angles.txt`, and `magician session` does that before it launches the game. A still
+there names its line. What it can't tell ahead it counts and says why: the mouse has turned the view, the inspect orbit is on, or a key
+has moved the hero since the last `setpos`.
+
+- **The player's camera ahead of time** is on the hero's model. `standing_pivot` is what it turns about, and `far_00`, `far_01` and `far_02` are where it
+  is while the player looks level, straight down and straight up; between them it goes from one to the next. With the camera overrides on it is the typed
+  offset from a place 86 units above any hero's feet. The hero comes down to the ground they were set over, and a wall behind them brings the camera in front of it.
+  Held against `spec_pos` for 96 stills of Lash and Haze on build 6965, it was 1.5 units out on average, at most 4 without the overrides and 10
+  with them.
+
 - **Where they were** is what `spec_pos` and `getpos_exact` print: the view with the camera overrides and the inspect orbit in it, and
   the hero's place and heading, both of one moment. They are typed in front of the scenario's next command, so they take no step of their
   own. A still whose view the mouse turned before anything was typed is counted as not known. Bursts aren't looked at. A take
@@ -201,7 +212,8 @@ reads the answer; anything that knows where everybody stands can ask one.
 
 The cast's first member is the subject. A sample is one moment: seconds into the shot, the camera (x, y, z, pitch, yaw and
 maybe a zoom; none when a place is wanted) and where each of the cast stands (x, y, z, yaw; `null` for somebody who isn't
-there). `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
+there). In place of `cam`, `player` is the camera one of the cast looks through: `who` (their place in the cast), `view` (pitch, yaw), `zoom` and, with the
+camera overrides on, their `offset` (forward, left, up); everybody in that sample comes down to the ground. `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
 with `film.warm`, the film seconds the take plays before the shot, the start is read off the film and `zero` is for when it can't be.
 `film.against` is another film of the same shot of the same take and `film.twin` a second one of what `film.file` is of, with
 `against_fps` and `twin_fps`. `cover` in place of `find` asks for places that show all of it between them.
