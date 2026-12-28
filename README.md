@@ -139,7 +139,7 @@ cd magician
 cargo build --release              # target/release/magician (magician.exe on Windows)
 ```
 
-`magician doctor` checks your setup and gives the fix for anything missing. Building a mod also needs the CSDK, and grading one needs the Source 2 Viewer CLI; [the setup page](docs/reference/setup.md) has the rest.
+`magician doctor` checks your setup and gives the fix for anything missing. Building a mod also needs the CSDK; [the setup page](docs/reference/setup.md) has the rest.
 
 ### Try it on a mod you already have
 
@@ -230,7 +230,7 @@ The in-game pass needs a desktop, and someone has to look at the pictures before
 
 Named for The Magnificent Sinclair, Deadlock's own magician. Its sibling, [Mycelium](https://github.com/worflor/mycelium), does the same job for Minecraft mods.
 
-Magician's readers are checked against [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) (ValveResourceFormat, MIT licence), and `grade` and `footprint` run its CLI to decompile the game's files. No part of it ships with Magician.
+Magician's readers are checked against [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) (ValveResourceFormat, MIT licence). No part of it ships with Magician.
 
 ## Licence
 

@@ -5,6 +5,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- **Grading needs nothing but the game.** `grade`, `check` and `footprint` ran Source 2 Viewer to turn the game's hero,
+  ability and sound-event files into text, so without it a mod got no verdict: no kind, no `ranked-safe` or `freeform`.
+  Magician now reads them itself, with the same footprint for all 43 playable heroes.
 - **A shot that names no hero is of one who is there.** On a match recording it took the first hero by name, who might not have
   joined yet, and failed. Now it takes the first who is there for the whole shot and says which; a hero who is named and
   absent is refused with who is there instead.

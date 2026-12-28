@@ -272,8 +272,7 @@ Every other command:
                                                 on the installed build: Valve's own content it fires on (`corpus`) and
                                                 what the game confirmed or contradicted (`witness`); a code or name
                                                 (`rules M062`, `rules floating-shell`) shows only that rule
-  magician footprint <hero> [--list] [--json]   everything a hero is made of, from the game's own data (needs the
-                                                Source 2 Viewer CLI; the first run on a build decompiles, about 30 s)
+  magician footprint <hero> [--list] [--json]   everything a hero is made of, from the game's own data
   magician heroes [<hero>...] [--json]           the installed build's hero table and resolved model paths
   magician project [--mod mod.toml] [--json]     the project's declared identity, owners and local archives
   magician inspect [--mod mod.toml] [--part NAME] [--over MOD] [--json]

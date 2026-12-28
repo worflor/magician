@@ -181,58 +181,70 @@ impl Sources {
     fn vpk(&self) -> PathBuf {
         self.game.join("citadel").join("pak01_dir.vpk")
     }
-    /// Decompiled text of a game file, decompiling it with Source 2 Viewer on first use.
+    /// The text of one of the game's data files, kept per build: Magician's own reading of it, and Source 2 Viewer's
+    /// for a file that reader can't take.
     pub fn text(&self, compiled_path: &str) -> Result<String, String> {
         let src = compiled_path.trim_end_matches("_c");
         let out = self.decompiled.join(src.replace('/', std::path::MAIN_SEPARATOR_STR));
         if !out.exists() {
-            // Source 2 Viewer writes exceptions.txt into its working folder when a decompile fails: that is the
-            // reference folder's business, never the folder the user ran Magician from (a mod's own repository).
-            // Every path it is given is absolute, so the change of folder can't change what they name.
-            // Two grades at once (two pipelines, or tests in parallel) decompiling the same file into the cache would
-            // each have the viewer write the other's file: each decompiles into a folder of its own, and the file is
-            // renamed into the cache, whole, by whichever finishes first.
-            let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+            // Two grades at once (two pipelines, or tests in parallel) may want the same file: each writes in a folder
+            // of its own, and the file is renamed into the cache, whole, by whichever finishes first.
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = abs(&self.decompiled).join(format!(".decompiling-{}-{n}", std::process::id()));
+            let dir = std::path::absolute(&self.decompiled).unwrap_or_else(|_| self.decompiled.clone()).join(format!(".decompiling-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let cli = if self.vrf_cli.components().count() > 1 { abs(&self.vrf_cli) } else { self.vrf_cli.clone() };
-            let st = std::process::Command::new(&cli)
-                .current_dir(&dir)
-                .args(["-i"]).arg(abs(&self.vpk()))
-                .args(["-f", compiled_path, "-d", "-o"]).arg(&dir)
-                .arg("--quiet")
-                // it still says "--- Wrote 1 files" on stdout, which is the caller's: one JSON document under --json
-                .stdout(std::process::Stdio::null())
-                .status();
             let made = dir.join(src.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let moved = match &st {
-                Ok(s) if s.success() && made.is_file() => {
-                    if let Some(parent) = out.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::rename(&made, &out).is_ok() || out.is_file()
+            let ready = match self.own_text(compiled_path) {
+                Some(text) => std::fs::create_dir_all(made.parent().unwrap_or(&dir)).and_then(|()| std::fs::write(&made, text)).map_err(|e| format!("{}: {e}", made.display())),
+                None => self.viewer_text(compiled_path, &dir),
+            };
+            let moved = ready.is_ok() && made.is_file() && {
+                if let Some(parent) = out.parent() {
+                    let _ = std::fs::create_dir_all(parent);
                 }
-                _ => false,
+                std::fs::rename(&made, &out).is_ok() || out.is_file()
             };
             let _ = std::fs::remove_dir_all(&dir);
-            st.map_err(|e| {
-                // A bare name that no PATH folder holds can come back as "permission denied" (an unreadable folder
-                // on PATH, as Windows' own folders are under WSL): say it is missing, which is what it is.
-                let bare = self.vrf_cli.components().count() <= 1;
-                let found = bare && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&self.vrf_cli).is_file() || d.join(format!("{}.exe", self.vrf_cli.display())).is_file()));
-                if bare && !found {
-                    format!("no {} on PATH: install Source 2 Viewer's CLI and set MAGICIAN_VRF (or `vrf =` in the config file) to it", self.vrf_cli.display())
-                } else {
-                    format!("running {}: {e}", self.vrf_cli.display())
-                }
-            })?;
+            ready?;
             if !moved {
                 return Err(format!("could not decompile {compiled_path}"));
             }
         }
         std::fs::read_to_string(&out).map_err(|e| format!("{}: {e}", out.display()))
+    }
+
+    fn own_text(&self, compiled_path: &str) -> Option<String> {
+        let pak = vpk::Vpk::open(self.vpk()).ok()?;
+        let data = pak.read(pak.find(compiled_path)?).ok()?;
+        Some(resource::kv3_block(&data, b"DATA")?.ok()?.to_text())
+    }
+
+    /// Source 2 Viewer's decompile of one file into `dir`.
+    fn viewer_text(&self, compiled_path: &str, dir: &Path) -> Result<(), String> {
+        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let cli = if self.vrf_cli.components().count() > 1 { abs(&self.vrf_cli) } else { self.vrf_cli.clone() };
+        // It writes exceptions.txt into its working folder when a decompile fails: that is the reference folder's
+        // business, never the folder the user ran Magician from. Every path it is given is absolute.
+        let status = std::process::Command::new(&cli)
+            .current_dir(dir)
+            .args(["-i"]).arg(abs(&self.vpk()))
+            .args(["-f", compiled_path, "-d", "-o"]).arg(dir)
+            .arg("--quiet")
+            // it still says "--- Wrote 1 files" on stdout, which is the caller's: one JSON document under --json
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map_err(|e| {
+                // A bare name that no PATH folder holds can come back as "permission denied" (an unreadable folder
+                // on PATH, as Windows' own folders are under WSL): say it is missing, which is what it is.
+                let bare = self.vrf_cli.components().count() <= 1;
+                let found = bare && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&self.vrf_cli).is_file() || d.join(format!("{}.exe", self.vrf_cli.display())).is_file()));
+                if bare && !found {
+                    format!("{compiled_path} needs Source 2 Viewer's CLI: install it and set MAGICIAN_VRF (or `vrf =` in the config file) to it")
+                } else {
+                    format!("running {}: {e}", self.vrf_cli.display())
+                }
+            })?;
+        if status.success() { Ok(()) } else { Err(format!("could not decompile {compiled_path}")) }
     }
 }
 

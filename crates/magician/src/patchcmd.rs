@@ -250,7 +250,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     if capture && !hpath.is_file() {
         match grade_sources(args).and_then(|src| src.text("scripts/heroes.vdata_c")) {
             Ok(_) => say!("  hero data captured: {}", hpath.display()),
-            Err(e) => say!("  hero data not captured ({e}): the next patch can't say what moved for a hero; it needs Source 2 Viewer"),
+            Err(e) => say!("  hero data not captured ({e}): the next patch can't say what moved for a hero"),
         }
     }
     // The names Valve's materials set, kept per build: drift tells a material input a shader stopped reading from them.
@@ -591,7 +591,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
             let then_text = std::fs::read_to_string(patchday::hero_data_path(&reference, &era));
             let mut j = jsonout::Obj::new().str("hero", &hero).str("from", &era);
             match (then_text, now_heroes.as_ref().unwrap()) {
-                (Ok(then), Ok(now_text)) if then == *now_text => {
+                (Ok(then), Ok(now_text)) if patchday::same_data(&then, now_text) => {
                     j = j.str("state", "unchanged");
                 }
                 (Ok(then), Ok(now_text)) => match (patchday::hero_names(&then, &hero), patchday::hero_names(now_text, &hero)) {

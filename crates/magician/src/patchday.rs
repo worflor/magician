@@ -675,6 +675,21 @@ pub fn hero_data_path(reference: &Path, build: &str) -> PathBuf {
     reference.join(build).join("decompiled").join("scripts").join("heroes.vdata")
 }
 
+/// Whether two copies of a data file say the same: the same text, or the same values with their numbers agreeing to
+/// the six places Source 2 Viewer wrote, for a copy it made of a build before Magician read these files itself.
+pub fn same_data(a: &str, b: &str) -> bool {
+    use resource::kv3::{parse_text, Value};
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Double(x), Value::Double(y)) => (x - y).abs() <= 1e-6 * x.abs().max(1.0),
+            (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y)),
+            (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().zip(y).all(|((j, x), (k, y))| j == k && same(x, y)),
+            _ => a == b,
+        }
+    }
+    a == b || matches!((parse_text(a), parse_text(b)), (Ok(x), Ok(y)) if same(&x, &y))
+}
+
 /// What a skin can lean on in a hero's block of heroes.vdata: every quoted value that names something (a file, an
 /// ability, a sound event, a particle, a localisation token), which is every quoted value with a `/`, `.` or `_` in
 /// it. Numbers are never quoted and a plain word ("Normal") names nothing, so a balance patch leaves this set alone
@@ -780,6 +795,15 @@ mod tests {
     fn classes(build: &str, rows: &[(&str, &str, &[(&str, usize)])]) -> Classes {
         let shape = |f: &[(&str, usize)]| Shape { size: 64, bases: vec!["CBase".into()], fields: f.iter().map(|(n, at)| (n.to_string(), *at)).collect() };
         Classes { build: build.into(), all: rows.iter().map(|(l, c, f)| ((l.to_string(), c.to_string()), shape(f))).collect() }
+    }
+
+    #[test]
+    fn a_viewers_copy_and_magicians_reading_of_the_same_data_are_the_same() {
+        let viewer = "<!-- kv3 -->\n{\n\thero_a = \n\t{\n\t\tm_flPickPct = 6.096518\n\t\tm_strBonus = 0.083333\n\t}\n}\n";
+        let own = "{\n\thero_a = \n\t{\n\t\tm_flPickPct = 6.0965176\n\t\tm_strBonus = 0.0833333\n\t}\n}\n";
+        assert!(same_data(viewer, own));
+        assert!(!same_data(viewer, &own.replace("0.0833333", "0.09")));
+        assert!(!same_data(viewer, &own.replace("m_strBonus", "m_strOther")));
     }
 
     #[test]
