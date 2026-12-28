@@ -1,6 +1,6 @@
 # Where things are in the Magician repository
 
-For reading code and rules when a finding needs explaining, or when you are asked to change Magician itself (then read `CONTRIBUTING.md` at the root first: it has the rules for changes).
+For reading code and rules when a finding needs explaining, or when you are asked to change Magician itself (then read `CONTRIBUTING.md` at the root for contribution policy and `docs/DEVELOPMENT.md` for engineering and verification).
 
 | Path | What is there |
 |---|---|
