@@ -216,6 +216,28 @@ pub fn glimpse(m: &Moment, target: &Target, eye: &Eye, every: usize) -> (f64, f6
     }
 }
 
+/// How well a camera shows each of the target's points: nothing of one that is hidden, turned away or out of the
+/// picture, all of one whose surface is within 70 degrees of facing it, and less the more it is seen from the side.
+pub fn shown(m: &Moment, target: &Target, eye: &Eye) -> Vec<f64> {
+    let Some(me) = m.cast.first() else { return vec![0.0; target.points.len()] };
+    let one = |(p, n, two): &(V3, V3, bool)| {
+        let (p, n) = (me.mark.to_world(*p), sub(me.mark.to_world(*n), me.mark.feet));
+        if eye.project(p).is_none_or(|(x, y, _)| x.abs() > 1.0 || y.abs() > 1.0) {
+            return 0.0;
+        }
+        let to = sub(p, eye.pos);
+        let far = geom::v3::len(to);
+        let d = scale(to, 1.0 / far.max(1e-9));
+        let facing = if target.air { 1.0 } else if *two { dot(n, d).abs() } else { -dot(n, d) };
+        // seen flatter than 12 degrees it is a line, not a surface
+        if facing < 0.2 || me.mark.ray(&target.own, eye.pos, d, far - 0.5, &|_| true).is_some() || m.first(eye.pos, d, far - 0.5).is_some() {
+            return 0.0;
+        }
+        (facing / 0.35).min(1.0)
+    };
+    target.points.iter().map(one).collect()
+}
+
 /// Cells across a target's box when it is looked at closely.
 const FINE: usize = 72;
 

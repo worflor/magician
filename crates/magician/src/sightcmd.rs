@@ -80,6 +80,8 @@ struct Shot {
     name: String,
     see: String,
     find: bool,
+    /// Find the fewest places that together show all of it, instead of the best ones to choose from.
+    cover: bool,
     wish: Wish,
     /// The size of a search's pictures against the usual one, when no height is given.
     scale: f64,
@@ -160,6 +162,10 @@ fn question(text: &str) -> Result<Question, String> {
                 Some(Footage {
                     file,
                     matte: word(f, "matte").map(str::to_string),
+                    against: word(f, "against").map(str::to_string),
+                    against_fps: f.get("against_fps").and_then(Json::num).filter(|v| *v > 0.0).map_or_else(|| n("fps"), Ok)?,
+                    twin: word(f, "twin").map(str::to_string),
+                    twin_fps: f.get("twin_fps").and_then(Json::num).filter(|v| *v > 0.0).map_or_else(|| n("fps"), Ok)?,
                     size: (n("width")? as usize, n("height")? as usize),
                     fps: n("fps")?,
                     matte_fps: f.get("matte_fps").and_then(Json::num).filter(|v| *v > 0.0).map_or_else(|| n("fps"), Ok)?,
@@ -176,6 +182,7 @@ fn question(text: &str) -> Result<Question, String> {
             sized: s.get("tall").is_some() || s.get("scale").is_some(),
             from_given: s.get("from").is_some(),
             find: matches!(s.get("find"), Some(Json::Bool(true))),
+            cover: matches!(s.get("cover"), Some(Json::Bool(true))),
             scale: s.get("scale").and_then(Json::num).filter(|x| (0.1..10.0).contains(x)).unwrap_or(1.0),
             wish: Wish {
                 heights: s.get("tall").map(nums).filter(|v| v.iter().all(|h| *h > 5.0)).unwrap_or_default(),
@@ -395,6 +402,12 @@ struct Footage {
     file: String,
     /// The same shot of the same take with a matte pak on.
     matte: Option<String>,
+    /// Another film of the same shot of the same take, to hold this one against.
+    against: Option<String>,
+    against_fps: f64,
+    /// A second film of what this one is of, to tell a change from what the game never does twice.
+    twin: Option<String>,
+    twin_fps: f64,
     size: (usize, usize),
     fps: f64,
     matte_fps: f64,
@@ -511,6 +524,9 @@ fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], c
     if !kept.is_empty() {
         o = o.raw("dark", json::arr(kept));
     }
+    if let Some(b) = &f.against {
+        o = o.raw("against", against(ffmpeg, b, f, &main, &clock, dur, all)?);
+    }
     if let Some(m) = &f.matte {
         let (clock, began) = clocked(ffmpeg, m, f.matte_fps, f)?;
         let m = reels(ffmpeg, m, f.matte_fps, &clock, dur, &[])?.remove(0);
@@ -527,6 +543,27 @@ fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], c
             .raw("shows", json::arr(shown.iter().map(|(t, x)| Obj::new().num("t", r(*t, 3)).num("shown", r(*x, 4)).build())));
     }
     Ok(o.raw("flaws", json::arr(flaws.iter().map(flaw_json))).build())
+}
+
+/// A film held against another of the same shot of the same take.
+fn against(ffmpeg: &str, file: &str, f: &Footage, main: &Reel, clock: &Clock, dur: f64, all: &[Pass]) -> Result<String, String> {
+    let read = |file: &str, fps: f64| -> Result<(Reel, Clock), String> {
+        let (other, began) = clocked(ffmpeg, file, fps, f)?;
+        // its clock is set by the picture: read enough of it for that, more when the film didn't say when its take began
+        let zero = (other.zero - if began.is_some() { 0.25 } else { film::lines::SLIPS }).max(0.0);
+        let early = other.zero - zero;
+        Ok((reels(ffmpeg, file, fps, &Clock { zero, ..other }, dur + (early + film::lines::SLIPS) * other.speed, &[])?.remove(0), other))
+    };
+    let (reel, other) = read(file, f.against_fps)?;
+    let twin = f.twin.as_deref().map(|t| read(t, f.twin_fps)).transpose()?;
+    let Some(h) = film::held(main, clock, &reel, &other, all, twin.as_ref().map(|(r, c)| (r, c))).filter(|h| h.len() * 2 >= all.len()) else {
+        return Ok(Obj::new().bool("read", false).build());
+    };
+    let moments = h.iter().map(|m| {
+        let list = |v: &[f64], n| json::arr(v.iter().map(|v| json::num(r(*v, n))));
+        Obj::new().num("t", r(m.t, 3)).num("size", r(m.size, 5)).raw("look_at", list(&m.look_at, 3)).num("on", r(m.on, 4)).num("off", r(m.off, 4)).raw("chance", m.chance.map_or("null".into(), |c| json::num(r(c, 3)))).raw("own", m.own.map_or("null".into(), |o| list(&o, 4))).raw("place", list(&m.place, 4)).build()
+    });
+    Ok(Obj::new().bool("read", true).raw("moments", json::arr(moments)).build())
 }
 
 /// The piece of a film a target stays in, with some room round it.
@@ -698,11 +735,21 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         }
         let typed = s.moments.cameras.as_ref().map(|c| plan::review(&subject, &ats, c));
         let mut wish = s.wish.clone();
+        if wish.heights.is_empty() && s.cover {
+            // from every side, all of it is in the picture
+            let e = [0, 1, 2].map(|k| t.bounds.max[k] - t.bounds.min[k]);
+            wish.heights = vec![(e[2].max(e[0].hypot(e[1]) / q.aspect) * 1.12 * s.scale).max(30.0)];
+        }
         if wish.heights.is_empty() {
             let h = (size(&t) * s.scale).max(30.0);
             wish.heights = vec![h, h * 0.75, h * 1.4];
         }
-        let found = if s.find { search(&subject, &ats, s, &wish) } else { Vec::new() };
+        let cover = s.cover.then(|| plan::cover(&subject, &ats, &wish));
+        let found = match &cover {
+            Some(c) => c.found.clone(),
+            None if s.find => search(&subject, &ats, s, &wish),
+            None => Vec::new(),
+        };
         let mut o = Obj::new().str("name", &s.name).str("see", &s.see);
         if let (Some(v), Some(c)) = (&typed, &s.moments.cameras) {
             let mut j = review_json(v);
@@ -716,7 +763,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
                 o = o.raw("film", watched(&q.ffmpeg, f, &subject, &dark, &ats, c, v, &all)?);
             }
         }
-        if s.find {
+        if s.find || s.cover {
             let mut list = Vec::new();
             for (i, f) in found.iter().enumerate() {
                 if let Some(d) = &pictures {
@@ -726,6 +773,9 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
                 list.push(found_json(f, typed.as_ref(), &s.moments.t));
             }
             o = o.raw("found", json::arr(list));
+            if let Some(c) = &cover {
+                o = o.raw("shown", json::arr(c.shown.iter().map(|x| json::num(r(*x, 4))))).num("never", r(c.never, 4));
+            }
         }
         out.push(o.build());
     }
@@ -777,6 +827,7 @@ mod tests {
         assert!(s.moments.cast[0][1].is_none() && s.moments.cast[1][1].is_some());
         let f = s.film.as_ref().unwrap();
         assert_eq!((f.matte_fps, f.clock.zero, f.dark.len()), (60.0, 4.75, 1));
+        assert_eq!((f.against.as_deref(), f.against_fps), (None, 60.0));
         // one sample without a camera: there is no typed shot to judge
         let q = question(&asked(r#"{"samples": [{"t": 0, "at": [[0, 0, 0, 0]]}]}"#)).unwrap();
         assert!(q.shots[0].moments.cameras.is_none() && q.shots[0].name == "shot 1");

@@ -97,9 +97,10 @@ Each finding comes back confirmed (the game said it), contradicted, not reached 
 magician camera check <shots.txt> --take <take.dem> --fix better.txt   # exit 1: a shot won't show its subject; who is in the way, when, and a line to film instead
 magician camera views <pass>/*/views.json --actor <Hero> --map <map>   # stills of a pass that don't show the hero, or what `@show` said; `session` runs it
 magician camera find "<what to see>" --take <take.dem> --beat <beat>   # all, upper, face, a word of a material (hat|crown), a [regions] name of mod.toml
+magician camera cover changed --take <take.dem> --beat <beat> --mod <mod>   # the fewest stills that show everything the mod drew otherwise
 magician session film --out <dir> better.txt                           # warns first, films (half speed; scale=1 on a shot for real time), and reads the films afterwards into film/seen.txt
 ```
-Read `film/seen.txt` and film the lines in `film/retakes.txt` once if a shot failed. "should show" in it is a forecast, "showed" was counted, and `good` means that none of the things it looks for were found: look at the sheets all the same (rule 6). [../../docs/reference/camera.md](../../docs/reference/camera.md).
+Read `film/seen.txt` and film the lines in `film/retakes.txt` once if a shot failed. "should show" in it is a forecast, "showed" was counted, and `good` means that none of the things it looks for were found: look at the sheets all the same (rule 6). To see what a change to the mod did, film the same take before it (twice) and after it: `magician camera compare <shots.txt> <before>/film <after>/film --again <before2>/film --take <take.dem>`, exit 0 the same, 1 different, 4 can't say. [../../docs/reference/camera.md](../../docs/reference/camera.md).
 
 **Before an in-game pass, without the game** (Windows; takes no seat, needs no Steam):
 

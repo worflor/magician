@@ -9,7 +9,8 @@
 //!   time. A flash only adds light and a change of the weather has no edge, so neither is called a thing;
 //! - **blinking**: the subject jumping between two brightnesses while the picture round it doesn't;
 //! - **the error red**: the flat red the game draws where a material is missing;
-//! - **a part that must stay dark**, lit.
+//! - **a part that must stay dark**, lit;
+//! - **a second film** of the same take: what differs between the two, cell by cell (`held`).
 //!
 //! Every number is measured on the frames; where a film can't settle a question the answer is that it can't.
 
@@ -117,6 +118,12 @@ pub mod lines {
     pub const DARK: f64 = 48.0;
     /// ... and this far above its own usual.
     pub const LIT: f64 = 24.0;
+    /// Two films of one take show the same thing where they are this close (of 255), a cell and a frame either way.
+    pub const SAME: u8 = 12;
+    /// Cells round one the game doesn't repeat that it may roll into the next time.
+    pub const ROLLED: usize = 3;
+    /// The film's seconds either way that the second film's clock is looked for over.
+    pub const SLIPS: f64 = 1.5;
 }
 
 /// Whether a frame is the one before it again, to the last cell.
@@ -332,6 +339,179 @@ pub fn painted(rgb: &[u8]) -> (Vec<bool>, Vec<bool>) {
 pub fn matted(r: &Reel, c: &Clock, t: f64) -> f64 {
     let f = r.frame(c.frame(r, t));
     painted(f).0.iter().filter(|m| **m).count() as f64 / (r.w * r.h) as f64
+}
+
+/// Two films of one shot of one take at a moment: how much of what they show isn't the same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Differs {
+    /// Seconds into the shot.
+    pub t: f64,
+    /// The moment in each film, in its own seconds.
+    pub look_at: [f64; 2],
+    /// How much of the picture the subject takes, as worked out.
+    pub size: f64,
+    /// Cells that differ on and close round the subject, against the cells the subject takes.
+    pub on: f64,
+    /// Of the rest of the picture, the share that differs.
+    pub off: f64,
+    /// Of what is on and close round the subject, the share the game draws anew every time (its sparks and smoke): what
+    /// differs there says nothing. None when no film of the same files was given to tell it by.
+    pub chance: Option<f64>,
+    /// `on` and `off` between the two films of the same files: how much differs with nothing changed.
+    pub own: Option<[f64; 2]>,
+    /// Where the biggest patch on the subject is, or in the rest when there is none on them.
+    pub place: [f64; 4],
+}
+
+/// The least and the most every cell shows, a cell and a frame either way.
+fn around(r: &Reel, f: usize) -> Vec<([u8; 3], [u8; 3])> {
+    let near = [r.frame(f.saturating_sub(1)), r.frame(f), r.frame((f + 1).min(r.len().saturating_sub(1)))];
+    let wide = |m: &[([u8; 3], [u8; 3])], step: usize, first: &dyn Fn(usize) -> bool, last: &dyn Fn(usize) -> bool| {
+        (0..m.len())
+            .map(|i| {
+                let (mut lo, mut hi) = m[i];
+                for j in [(!first(i)).then(|| i - step), (!last(i)).then(|| i + step)].into_iter().flatten() {
+                    (0..3).for_each(|k| (lo[k], hi[k]) = (lo[k].min(m[j].0[k]), hi[k].max(m[j].1[k])));
+                }
+                (lo, hi)
+            })
+            .collect::<Vec<_>>()
+    };
+    let one: Vec<([u8; 3], [u8; 3])> = (0..r.w * r.h)
+        .map(|i| {
+            let of = |pick: &dyn Fn(u8, u8) -> u8| [0, 1, 2].map(|k| near.iter().map(|n| n[i * 3 + k]).reduce(pick).unwrap_or(0));
+            (of(&|a, b| a.min(b)), of(&|a, b| a.max(b)))
+        })
+        .collect();
+    let (w, n) = (r.w, r.w * r.h);
+    let across = wide(&one, 1, &|i| i % w == 0, &|i| i % w == w - 1);
+    wide(&across, w, &|i| i < w, &|i| i + w >= n)
+}
+
+/// The cells two frames differ in. Each must be outside everything the other film shows round there, both ways: a hero
+/// half a frame further on, a flake of snow or a line a cell to the side is no difference. One that stands alone isn't either.
+fn apart(a: &Reel, fa: usize, b: &Reel, fb: usize) -> Vec<bool> {
+    let (ra, rb) = (around(a, fa), around(b, fb));
+    let out = |v: &[u8], r: &([u8; 3], [u8; 3])| (0..3).any(|k| v[k] < r.0[k].saturating_sub(lines::SAME) || v[k] > r.1[k].saturating_add(lines::SAME));
+    let (pa, pb) = (a.frame(fa), b.frame(fb));
+    let m: Vec<bool> = (0..a.w * a.h).map(|i| out(&pa[i * 3..], &rb[i]) && out(&pb[i * 3..], &ra[i])).collect();
+    let (w, h) = (a.w, a.h);
+    let friends = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(|y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| y * w + x)).filter(|j| m[*j]).count()
+    };
+    (0..w * h).map(|i| m[i] && friends(i) >= 4).collect()
+}
+
+/// How many frames later the second film runs than its clock says, over these moments: where the two are most alike.
+/// `was`: what it was before them, for a picture in which nothing moves.
+fn late(a: &Reel, ca: &Clock, b: &Reel, cb: &Clock, passes: &[&Pass], was: i64) -> i64 {
+    let some: Vec<&Pass> = passes.iter().step_by((passes.len() / 12).max(1)).copied().collect();
+    let far = (lines::SLIPS * b.fps) as i64;
+    let mut all: Vec<i64> = (-far..=far).collect();
+    all.sort_by_key(|n| (n - was).abs());
+    let off = lint::par::map(&all, |&n| {
+        let mut sum = 0u64;
+        for p in &some {
+            let f = cb.frame(b, p.t) as i64 + n;
+            // what the film doesn't reach is as unlike as can be
+            let Some(y) = usize::try_from(f).ok().filter(|f| *f < b.len()) else {
+                sum += 20 * (a.w * a.h) as u64;
+                continue;
+            };
+            let (x, y) = (a.frame(ca.frame(a, p.t)), b.frame(y));
+            sum += (0..a.w * a.h).step_by(2).map(|i| u64::from((0..3).map(|k| x[i * 3 + k].abs_diff(y[i * 3 + k])).max().unwrap_or(0).min(40))).sum::<u64>();
+        }
+        sum
+    });
+    all.iter().zip(off).min_by_key(|x| x.1).map_or(was, |x| *x.0)
+}
+
+/// The moments between one standstill and the next. A film that stood still while the game caught its breath runs that
+/// much later from there on; until the next one its clock is steady to a frame. So it is set again after each, and
+/// nowhere else: a mod that starts something later than the game did is a difference, not a clock.
+fn spells<'a>(a: &Reel, ca: &Clock, b: &Reel, cb: &Clock, passes: &'a [Pass]) -> Vec<(i64, Vec<&'a Pass>)> {
+    let stood = |r: &Reel, from: usize, to: usize| (from + 1..to).any(|f| again(r, f) && again(r, f + 1));
+    let mut out: Vec<(i64, Vec<&Pass>)> = Vec::new();
+    let (mut from, mut was) = (0, 0);
+    while from < passes.len() {
+        // where it stands still is found on the clock as it runs since the last time
+        let at = |n: i64, p: &Pass| (cb.frame(b, p.t) as i64 + n).clamp(0, b.len() as i64 - 1) as usize;
+        let end = |n: i64| {
+            let next = (from + 1..passes.len()).find(|&k| stood(a, ca.frame(a, passes[k - 1].t), ca.frame(a, passes[k].t)) || stood(b, at(n, &passes[k - 1]), at(n, &passes[k])));
+            next.unwrap_or(passes.len())
+        };
+        let mut to = end(was);
+        let mut n = late(a, ca, b, cb, &passes[from..to].iter().collect::<Vec<_>>(), was);
+        if end(n) != to {
+            to = end(n);
+            n = late(a, ca, b, cb, &passes[from..to].iter().collect::<Vec<_>>(), n);
+        }
+        out.push((n, passes[from..to].iter().collect()));
+        (from, was) = (to, n);
+    }
+    out
+}
+
+/// Two films of the same shot of the same take: a take plays back the same every time, from the same place, so what
+/// differs is what was changed between them, or what the game rolls anew each time: snow, and the sparks and smoke of an
+/// ability, which can cover a hero whole. `same`, a second film of what `a` is of, tells the two apart: where those two
+/// differ, nothing is said. A moment one of the films stands still at is left out.
+pub fn held(a: &Reel, ca: &Clock, b: &Reel, cb: &Clock, passes: &[Pass], same: Option<(&Reel, &Clock)>) -> Option<Vec<Differs>> {
+    if [Some(b), same.map(|s| s.0)].into_iter().flatten().any(|r| (a.w, a.h) != (r.w, r.h) || r.len() < 3) || a.len() < 3 {
+        return None;
+    }
+    let (w, h) = (a.w, a.h);
+    let lined = |b: &Reel, cb: &Clock| -> Vec<Option<usize>> {
+        let late = spells(a, ca, b, cb, passes).into_iter().flat_map(|(n, all)| all.into_iter().map(move |p| (n, p)));
+        late.map(|(n, p)| usize::try_from(cb.frame(b, p.t) as i64 + n).ok().filter(|f| *f < b.len() && !again(b, *f))).collect()
+    };
+    let (other, twin) = (lined(b, cb), same.map(|(c, cc)| lined(c, cc)));
+    let at: Vec<usize> = (0..passes.len()).collect();
+    let moments = lint::par::map(&at, |&i| {
+        let (p, fb) = (&passes[i], other[i]?);
+        let fa = ca.frame(a, p.t);
+        if again(a, fa) {
+            return None;
+        }
+        // what the game doesn't repeat, and as far round it as its next roll may reach
+        let twins = match (same, &twin) {
+            (Some((c, _)), Some(t)) => Some(apart(a, fa, c, t[i]?)),
+            _ => None,
+        };
+        let rolled = twins.as_ref().map(|m| grow(m, w, h, lines::ROLLED, true));
+        let me: Vec<bool> = p.is.iter().map(|c| *c == SUBJECT || *c == TARGET).collect();
+        let cells: Vec<usize> = (0..w * h).filter(|i| me[*i]).collect();
+        // the forecast stands them there in one pose: an arm or a leap reaches as far again as a third of them
+        let tall = cells.last().map_or(0, |l| l / w - cells[0] / w);
+        let zone = grow(&me, w, h, (tall / 3).clamp(3, 40), true);
+        let mut m = apart(a, fa, b, fb);
+        if let Some(r) = &rolled {
+            m.iter_mut().zip(r).for_each(|(m, r)| *m &= !r);
+        }
+        let near = zone.iter().filter(|z| **z).count().max(1);
+        let chance = rolled.map(|r| r.iter().zip(&zone).filter(|(r, z)| **r && **z).count() as f64 / near as f64);
+        let count = |m: &[bool]| {
+            let on = (0..w * h).filter(|i| m[*i] && zone[*i]).count();
+            let off = m.iter().filter(|m| **m).count() - on;
+            (on, [(on as f64 / cells.len().max(1) as f64).min(1.0), off as f64 / zone.iter().filter(|z| !**z).count().max(1) as f64])
+        };
+        let (on, share) = count(&m);
+        let best = biggest(&m.iter().zip(&zone).map(|(m, z)| *m && *z == (on > 0)).collect::<Vec<_>>(), w, h);
+        let (mut lo, mut hi) = ((w, h), (0, 0));
+        best.iter().map(|i| (i % w, i / w)).for_each(|(x, y)| (lo, hi) = ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x + 1), hi.1.max(y + 1))));
+        Some(Differs {
+            t: p.t,
+            size: cells.len() as f64 / (w * h) as f64,
+            chance,
+            own: twins.map(|m| count(&m).1),
+            look_at: [a.from + fa as f64 / a.fps, b.from + fb as f64 / b.fps],
+            on: share[0],
+            off: share[1],
+            place: if best.is_empty() { [0.0; 4] } else { [lo.0 as f64 / w as f64, lo.1 as f64 / h as f64, hi.0 as f64 / w as f64, hi.1 as f64 / h as f64] },
+        })
+    });
+    Some(moments.into_iter().flatten().collect())
 }
 
 fn spans(hit: &[(usize, bool)], gap: usize) -> Vec<(usize, usize)> {
@@ -899,6 +1079,114 @@ mod tests {
     }
     fn plain(_: f64, _: usize, _: usize, c: [u8; 3]) -> [u8; 3] {
         c
+    }
+
+    /// The street with a hero who sways, snow that falls another way in every film, and the hero painted `paint`.
+    fn swaying(late: f64, snow: usize, paint: [u8; 3]) -> Reel {
+        let one = pass(0.0, 0);
+        let data = (0..(7.0 * FPS) as usize).flat_map(|f| {
+            let t = f as f64 / FPS - 2.0 - late;
+            let dx = (6.0 * (t * 3.0).sin()).round() as i64;
+            painted_frame(&one, &|x, y, c| {
+                // no two frames of it alike, or two films would be lined up by their snow
+                let flake = (x * 31 + y * 17 + (f * 41 + snow * 7919) * (f + 3 * snow + 1)).wrapping_mul(2_654_435_761) >> 7;
+                if flake.is_multiple_of(211) {
+                    return [250; 3];
+                }
+                let on = (50..150).contains(&y) && (110..140).contains(&(x as i64 - dx));
+                if on && y > 100 { paint } else if on { [90, 140, 80] } else if (50..150).contains(&y) && (110..140).contains(&x) { [70, 60, 55] } else { c }
+            })
+        });
+        Reel { w: W, h: H, fps: FPS, from: 0.0, data: data.collect() }
+    }
+
+    #[test]
+    fn two_films_of_one_take_differ_where_something_was_changed_and_nowhere_else() {
+        let clock = Clock { zero: 2.0, speed: 1.0 };
+        let passes: Vec<Pass> = (0..=15).map(|k| pass(f64::from(k) * 0.2, 0)).collect();
+        let was = swaying(0.0, 0, [60, 60, 90]);
+        // the same again, 0.7 s later on the film than its clock says, and another evening's snow
+        let same = held(&was, &clock, &swaying(0.7, 3, [60, 60, 90]), &clock, &passes, None).unwrap();
+        let later = |m: &Differs| m.look_at[1] - m.look_at[0];
+        assert!(same.len() == passes.len() && same.iter().all(|m| (later(m) - 0.7).abs() < 0.02), "{same:?}");
+        assert!(same.iter().all(|m| m.on == 0.0 && m.off == 0.0), "{same:?}");
+        // other trousers: half of him, there and nowhere else
+        let other = held(&was, &clock, &swaying(-0.4, 5, [60, 90, 60]), &clock, &passes, None).unwrap();
+        assert!(other.iter().all(|m| (later(m) + 0.4).abs() < 0.02), "{other:?}");
+        for m in &other {
+            assert!((0.4..0.6).contains(&m.on) && m.off == 0.0, "{m:?}");
+            assert!(m.place[1] > 0.5 && m.place[3] < 0.85, "{m:?}");
+        }
+        // a sign that says something else is a change of the street, not of the hero
+        let mut sign = swaying(0.0, 0, [60, 60, 90]);
+        for f in 0..sign.len() {
+            (70..100).flat_map(|y| (250..290).map(move |x| y * W + x)).for_each(|i| sign.data[(f * W * H + i) * 3] = 220);
+        }
+        let street = held(&was, &clock, &sign, &clock, &passes, None).unwrap();
+        assert!(street.iter().all(|m| m.on == 0.0 && m.off > 0.015 && m.place[0] > 0.75), "{street:?}");
+    }
+
+    #[test]
+    fn what_the_game_rolls_anew_is_no_change_when_a_third_film_says_so() {
+        let clock = Clock { zero: 2.0, speed: 1.0 };
+        let passes: Vec<Pass> = (0..=15).map(|k| pass(f64::from(k) * 0.2, 0)).collect();
+        // sparks over his chest from the first second on, somewhere else in every film
+        let sparks = |mut r: Reel, seed: usize| {
+            for f in 90..r.len() {
+                (55..95).flat_map(|y| (105..145).map(move |x| (x, y))).for_each(|(x, y)| {
+                    if ((x / 6) * 31 + (y / 6) * 17 + seed * 7919 + (f / 9) * 131).wrapping_mul(2_654_435_761) >> 9 & 3 == 0 {
+                        r.data[(f * W * H + y * W + x) * 3..][..3].copy_from_slice(&[80, 120, 255]);
+                    }
+                });
+            }
+            r
+        };
+        let film = |seed: usize, paint| sparks(swaying(0.0, seed, paint), seed);
+        let (was, twin) = (film(0, [60, 60, 90]), film(1, [60, 60, 90]));
+        let late = |m: &&Differs| m.t > 1.2;
+        let two = held(&was, &clock, &film(2, [60, 60, 90]), &clock, &passes, None).unwrap();
+        assert!(two.iter().filter(late).filter(|m| m.on > 0.05).count() > 5 && two.iter().all(|m| m.chance.is_none()), "two films alone can't tell: {two:?}");
+        let three = held(&was, &clock, &film(2, [60, 60, 90]), &clock, &passes, Some((&twin, &clock))).unwrap();
+        let luck = |m: &Differs| m.own.unwrap()[0] * 0.3;
+        assert!(three.iter().all(|m| m.on <= luck(m).max(0.02) && m.off == 0.0), "{:?}", three.iter().map(|m| (m.t, m.on, m.own, m.chance)).collect::<Vec<_>>());
+        let clouded = |from: f64, to: f64| three.iter().filter(|m| (from..to).contains(&m.t) && m.chance.unwrap() > 0.0).count();
+        assert!(clouded(0.0, 0.9) == 0 && clouded(0.9, 9.0) > 6, "{:?}", three.iter().map(|m| (m.t, m.chance)).collect::<Vec<_>>());
+        // his trousers are told through the sparks above them
+        let other = held(&was, &clock, &film(3, [60, 110, 60]), &clock, &passes, Some((&twin, &clock))).unwrap();
+        assert!(other.iter().all(|m| m.size > 0.0 && m.on > 0.3 && m.place[1] > 0.45), "{other:?}");
+    }
+
+    #[test]
+    fn a_moment_a_film_stands_still_at_is_not_held_against_anything() {
+        let clock = Clock { zero: 2.0, speed: 1.0 };
+        let passes: Vec<Pass> = (0..=15).map(|k| pass(f64::from(k) * 0.2, 0)).collect();
+        let (was, mut held_up) = (swaying(0.0, 0, [60, 60, 90]), swaying(0.0, 1, [60, 60, 90]));
+        let n = W * H * 3;
+        let still = held_up.frame(90).to_vec();
+        (91..120).for_each(|f| held_up.data[f * n..(f + 1) * n].copy_from_slice(&still));
+        let got = held(&was, &clock, &held_up, &clock, &passes, None).unwrap();
+        assert!(got.len() < passes.len() && got.iter().all(|m| !(1.05..1.95).contains(&m.t) && m.on == 0.0), "{got:?}");
+        assert_eq!(held(&was, &clock, &Reel { w: 2, h: 2, fps: FPS, from: 0.0, data: vec![0; 120] }, &clock, &passes, None), None);
+    }
+
+    #[test]
+    fn a_film_the_game_hitched_in_is_timed_again_from_there() {
+        let clock = Clock { zero: 2.0, speed: 1.0 };
+        let passes: Vec<Pass> = (0..=15).map(|k| pass(f64::from(k) * 0.2, 0)).collect();
+        let (was, mut hitched) = (swaying(0.0, 0, [60, 60, 90]), swaying(0.0, 1, [60, 60, 90]));
+        // half a second of one frame, and the take goes on from there
+        let n = W * H * 3;
+        let held_up = hitched.frame(100).repeat(15);
+        hitched.data.splice(101 * n..101 * n, held_up);
+        let got = held(&was, &clock, &hitched, &clock, &passes, None).unwrap();
+        assert!(got.len() >= 13 && got.iter().all(|m| m.on == 0.0 && m.off == 0.0), "{got:?}");
+        let later = |t: f64| got.iter().filter(|m| (m.t - t).abs() < 0.05).map(|m| m.look_at[1] - m.look_at[0]).next().unwrap();
+        assert!(later(0.6).abs() < 0.05 && (later(2.6) - 0.5).abs() < 0.05, "to a frame: {got:?}");
+        // a mod that starts it later than the game did is no hitch: it is told
+        let mut slow = swaying(0.0, 2, [60, 60, 90]);
+        let from = swaying(0.3, 2, [60, 60, 90]);
+        slow.data[120 * n..].copy_from_slice(&from.data[120 * n..]);
+        assert!(held(&was, &clock, &slow, &clock, &passes, None).unwrap().iter().any(|m| m.t > 2.0 && m.on > 0.02));
     }
 
     #[test]

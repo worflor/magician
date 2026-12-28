@@ -13,9 +13,24 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   - A found move is saved with every moment it was judged at, where a long one kept thirteen.
 - **`see=changed` aims the camera at what the mod changed.** It holds the hero against the game's own, triangle by triangle, by shape and
   by what is painted on them, so nobody has to name a part. A recompile or a renamed copy is no change.
+- **`magician camera cover` finds the fewest stills that show all of something.** Each adds the most to those before it, and it says how much has
+  been shown and how much nothing can see. `cover changed` is everything a mod drew, from every side.
+- **`magician camera compare` says what differs between two films of one take:** with a mod and without, or before a change and after. A
+  third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
+- **`patchday` says what an update taught the game.** It reads the class tables in the game's own libraries, with nothing running, keeps
+  them per build (`classes.tsv`), and names every class and field that came or went: particle operators, ability data, animation nodes.
+  - It also says when a field the headless checks read is gone, before a server is started.
+  - A ray whose answer contradicts itself is an error, where a layout that moved could have read as a hitbox.
 - The camera can be aimed at glass. A part that is seen through was left out altogether, so a glass gauntlet had nothing to see.
 - A still whose place the game never printed is unknown. It was given the next still's.
 - Two bots made before either is placed are both known to a pass.
+- Numbers too large for the game are no curve. An effect's curve with one came out as a number that is none, or lost its peak.
+- A sound event with a volume that is no number, or one that stands on more than 64 others, is said to be unread. It passed as the same.
+- An allowance for a sound's `volume_falloff_floor` is measured where Valve's is 0 dB.
+- `material --images` follows a link that leads into a mod, and keeps the images out of git there too.
+- In `mod.toml`, a blank that TOML doesn't know (a non-breaking space, a form feed) is said, and a table named `"clip#1"` is not the first `[[clip]]`.
+- A glTF index past 16,777,216 is read as itself, and one no index can be is refused.
+- An infinite coordinate no longer ends the program.
 - The MCP server answers a message with no method. A whole number of 400 digits is a plain error everywhere, and an option after a
   `--` is left to the command it belongs to.
 

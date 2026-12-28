@@ -2,8 +2,11 @@
 
     magician camera check <shots.txt | scene.toml> --take <take.dem> [--marks marks.tsv] [--w0 auto|T] [--fix OUT.txt]
     magician camera find  "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--dur S] [--marks ...]
+    magician camera cover "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--marks ...] [--count N]
     magician camera seen  <shots.txt> <film folder> --take <take.dem> [--marks ...] [--matte FOLDER] [--retakes N]
                           [--fix OUT.txt] [--pictures DIR]
+    magician camera compare <shots.txt> <film folder> <other film folder> --take <take.dem> [--again <film folder>]
+                          [--marks ...] [--pictures DIR]
     magician camera matte "<what to see>" --take <take.dem> --out <name_dir.vpk>
     magician camera views <views.json>... --actor HERO --map NAME
 
@@ -12,13 +15,22 @@
 
 `check` works out every shot of the list (replay.py's, or a scene's) against the map's own geometry, the posed heroes
 and where the take says they stood, and says which will not show what they are of, why, when, and what to film instead.
-`find` takes what you want to see and gives the shot. Neither starts the game.
+`find` takes what you want to see and gives the shot. `cover` gives the fewest still shots that show all of it between
+them, each with how much has been shown by then: `cover changed` is everything a mod drew, from every side it can be
+seen from. None of them starts the game.
 
 `seen` watches the film of each shot (<film folder>/<shot>.mkv, as `magician session film` leaves them) and holds it
 against what was worked out: was it filmed from where it was meant to be, did something nobody accounts for fill the
 picture, did the hero blink, is a material missing, did a region that must stay dark light up (`keep = "dark"` below).
 For a film that isn't good it gives the retake, at most --retakes N of them (3), under a new name (<shot>_2): the first
 film stays. --pictures saves the frame each flaw shows best in, with the place marked.
+
+`compare` holds two films of the same shots of the same take against each other: with the mod and without it, or before
+and after a change to it. A take plays back the same every time, so what differs is what was changed, or what the game
+rolls anew each time: snow, and the sparks and smoke of an ability, which can cover a hero whole. --again names a
+second film of what the first is of, and with it the two are told apart: where the game differs from itself, nothing is
+said. --pictures puts the two side by side where they differ most. The exit code is 1 when a shot differs, 0 when they
+are the same in all, 4 when a film couldn't be read well enough to say.
 
 `matte` writes a copy of the mod's pak in which what you want to see is painted one flat colour and the rest of the
 hero another. Film the same shots of the same take with it, and `seen --matte <that folder>` counts how much of the
@@ -70,6 +82,11 @@ SLIVER = 0.03       # a still shows a hero when this much of them is in the pict
 SHUT = 0.5          # ... and no more than this of what is in it is behind something
 LARGE = 0.1         # a part a still names may be cropped to less than half when it takes this much of the picture
 RETAKES = 3         # how many a pass proposes when nobody says
+TOLD = 0.002        # two films of a hero can be told apart where they take this much of the picture (115 cells of 320 by 180) ...
+DIFFERS = 0.02      # ... and differ at a moment when this much of them does ...
+LUCK = 0.3          # ... and this much of what two films of the same files differ by there: the third film's dice fall otherwise again
+BESIDE = 0.002      # the picture round them differs when this much of it does, and more than between two films of the same files
+CLOUDED = 0.5       # a hero can't be judged where the game's own dice draw this much of the picture on and close round them
 
 
 class LookError(ValueError):
@@ -437,29 +454,42 @@ def check(a, o):
     return 1 if wrong else 0
 
 
-def find(a, o):
+def find(a, o, round_it=False):
     if len(a) != 1:
-        raise LookError('find "<what to see>"')
+        raise LookError(f'{"cover" if round_it else "find"} "<what to see>"')
     take = opened(o)
     k = {x: o[x] for x in ("beat", "tick", "at", "dur", "anchor", "scale") if o.get(x) is not None}
     if ("beat" in k) == ("tick" in k):
-        raise LookError("find needs --beat or --tick: the moment to see it at")
+        raise LookError(f"{'cover' if round_it else 'find'} needs --beat or --tick: the moment to see it at")
     try:
         t0, tick, dur = R.shot_ticks(k, take.beats, take.w0)
     except KeyError as e:
         raise LookError(f"the marks have no beat {e}") from None
-    s = shot(o.get("name") or "found", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, dict(o, count=whole(o, "count", 3, 1)), True, typed=False)
+    s = shot(o.get("name") or "found", dict(k, see=a[0].replace(" ", ",")), set(), t0, tick, dur, take, dict(o, count=whole(o, "count", 6 if round_it else 3, 1)), True, typed=False)
+    if round_it:
+        s["ask"]["cover"] = True
     got = ask(take, [s["ask"]], o)[0]
     if o.get("json"):
         print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": [got]}))
     good = [f for f in got["found"] if not f["wrong"]]
     if not o.get("json"):
-        for f in got["found"]:
-            print(f"{instead(got, f)}; picture {f['lovely']:.0%}" + "".join("\n    " + w for w in f["wrong"]))
+        name, k, flags = s["line"]
+        for i, f in enumerate(got["found"], 1):
+            if round_it:
+                print(f"{got['shown'][i - 1]:.0%} of it shown" + (" with this one too" if i > 1 else ""))
+                s["line"] = (f"{name}_{i}", k, flags)
+            else:
+                print(f"{instead(got, f)}; picture {f['lovely']:.0%}" + "".join("\n    " + w for w in f["wrong"]))
             given(s, f, take, o, "    ")
+        if round_it and got["never"] >= 0.01:
+            print(f"{got['never']:.0%} of it no camera round it sees")
         if not got["found"]:
             print("nowhere round it can a camera stand and see it")
-    return 0 if good else 1
+    return 0 if (got["found"] if round_it else good) else 1
+
+
+def cover(a, o):
+    return find(a, o, round_it=True)
 
 
 def whole(o, key, default, lowest):
@@ -678,6 +708,84 @@ def bearing(s, take, sample=None):
     return turn(math.degrees(math.atan2(cam[1] - y, cam[0] - x)) - a.heading(tick))
 
 
+def apart(h):
+    """What two films of a shot come to: (whether they differ, what to say, the moment to look at or None)."""
+    if not h["read"]:
+        return None, "can't tell: one of the films stands still, or is of another moment", None
+    m = h["moments"]
+    twin = any(x.get("own") for x in m)
+    own = lambda x: x.get("own") or (0, 0)   # noqa: E731
+    here = [x for x in m if x["size"] >= TOLD]
+    told = [x for x in here if (x.get("chance") or 0) < CLOUDED]
+    on = [x for x in told if x["on"] >= max(DIFFERS, LUCK * own(x)[0])]
+    off = [x for x in m if x["off"] >= max(BESIDE, own(x)[1])]
+    worst = max(on, key=lambda x: x["on"], default=None)
+    rest = max(off, key=lambda x: x["off"], default=None)
+    says = []
+    if worst:
+        says.append(f"the hero differs at {len(on)} of the {len(told)} moments they can be judged at, by {worst['on']:.0%} of them at most ({worst['t']:.1f} s in)")
+    elif told:
+        says.append(f"the same on the hero at the {len(told)} moments they can be judged at")
+    if rest:
+        says.append(f"round them, up to {rest['off']:.1%} of the picture differs ({rest['t']:.1f} s in)")
+    if len(told) < len(here):
+        says.append(f"at {len(here) - len(told)} they are behind what the game never draws the same twice")
+    if not here:
+        says.append("they are never in the picture, or too small in it to judge")
+    if (worst or rest) and not twin:
+        says.append("some of it may be chance: --again <a second film of the first> tells")
+    return True if worst or rest else False if told else None, "; ".join(says), worst or rest
+
+
+def side_by_side(name, film, x, folder):
+    """The two films at the moment they differ most, the place marked on both."""
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, f"{name}.png")
+    l, t, r, b = x["place"]
+    box = f"drawbox=x=iw*{max(0, l - 0.01):.4f}:y=ih*{max(0, t - 0.01):.4f}:w=iw*{r - l + 0.02:.4f}:h=ih*{b - t + 0.02:.4f}:color=yellow:t=3"
+    w, h = film["width"], film["height"]
+    one = f"scale={w}:{h},{box}"
+    ran = subprocess.run(["ffmpeg", "-y", "-nostdin", "-v", "error", "-ss", f"{x['look_at'][0]:.4f}", "-i", film["file"],
+                          "-ss", f"{x['look_at'][1]:.4f}", "-i", film["against"], "-filter_complex",
+                          f"[0:v]{one}[a];[1:v]{one}[b];[a][b]hstack", "-frames:v", "1", out], capture_output=True, text=True)
+    return out if ran.returncode == 0 else None
+
+
+def compare(a, o):
+    if len(a) != 3:
+        raise LookError("compare <shots.txt> <film folder> <other film folder>")
+    for folder in filter(None, (*a[1:], o.get("again"))):
+        if not os.path.isdir(folder):
+            raise LookError(f"{folder} is not a folder of films")
+    take = opened(o)
+    shots, left = [], []
+    for s in listed(a[0], take, o, False):
+        one, other, twin = (footage(s["ask"]["name"], s["line"][1], folder, None, []) if folder else None for folder in (*a[1:], o.get("again")))
+        if one and other:
+            s["ask"]["film"] = dict(one, against=other["file"], against_fps=other["fps"], **(dict(twin=twin["file"], twin_fps=twin["fps"]) if twin else {}))
+            shots.append(s)
+        else:
+            left.append(s["ask"]["name"])
+    if not shots:
+        raise LookError(f"no shot has a film in both folders ({', '.join(left)}.mkv)")
+    answers = ask(take, [s["ask"] for s in shots], dict(o, pictures=None))
+    said = [apart(x["film"]["against"]) for x in answers]
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "not_filmed": left, "shots": [
+            {"name": x["name"], "differs": d, "says": w, "camera": x["film"]["camera"], **x["film"]["against"]} for x, (d, w, _) in zip(answers, said)]}))
+    for s, (_, words, at) in zip(shots, said):
+        name = s["ask"]["name"]
+        if not o.get("json"):
+            print(f"{name:<14} {words}")
+        if at and o.get("pictures"):
+            out = side_by_side(name, s["ask"]["film"], at, o["pictures"])
+            print(f"    picture: {out}" if out else f"    no picture: ffmpeg couldn't make one of {name}", file=sys.stderr if o.get("json") else sys.stdout)
+    if left and not o.get("json"):
+        print(f"note: not filmed in both: {', '.join(left)}")
+    is_ = [d for d, _, _ in said]
+    return 1 if True in is_ else 4 if None in is_ else 0
+
+
 def matte(a, o):
     if len(a) != 1 or not o.get("out"):
         raise LookError('matte "<what to see>" --out <name_dir.vpk>')
@@ -704,7 +812,7 @@ def opened(o):
 
 
 VALUES = ("take", "marks", "w0", "fix", "beat", "tick", "at", "dur", "anchor", "scale", "actor", "clip", "see", "size", "from", "name", "count",
-          "pictures", "retakes", "matte", "out", "map")
+          "pictures", "retakes", "matte", "out", "map", "again")
 LISTS = ("mod", "pak")
 SWITCHES = ("json", "no-find")
 
@@ -861,7 +969,7 @@ def views(a, o):
     return 0
 
 
-VERBS = {"check": check, "find": find, "seen": seen, "matte": matte, "views": views}
+VERBS = {"check": check, "find": find, "cover": cover, "seen": seen, "compare": compare, "matte": matte, "views": views}
 
 
 def main(argv):

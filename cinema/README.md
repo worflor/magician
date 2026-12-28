@@ -113,12 +113,15 @@ streets and end up in wide shots; frame or crop past them.
 ```
 magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt     # or a scene .toml
 magician camera find "hat|crown" --take take.dem --beat dash --at 0.5 --dur 3
+magician camera cover changed --take take.dem --beat home --mod ../my-mod               # the fewest stills that show all of it
 magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures flaws/
+magician camera compare shots.txt film/ other/film/ --again film2/ --take take.dem     # what a change to the mod changed on film
 ```
 
 `check` says which shots won't show what they are of, before the game is started: what hides it, who stands in front and
-for how long, and a line to film instead. `find` takes what you want to see and gives the shot. `seen` holds each film
-against what was worked out, says what is wrong in it and proposes the retake. `magician session film` runs the first and the last by
+for how long, and a line to film instead. `find` takes what you want to see and gives the shot, and `cover` the few that show it from every side. `seen` holds each film
+against what was worked out, says what is wrong in it and proposes the retake. `compare` holds two films of one take against each other and says where
+they differ; film one side twice (`--again`) and it can tell a change from the game's own sparks. `magician session film` runs the first and the last by
 itself. A shot line can say what it is of (`see=hat|crown`), how close (`size=close`) and from which side
 (`from=left`), and `off=N` turns the camera N degrees off its subject, for a hero who isn't in the middle.
 What it knows, what it only forecasts and where each line was set: [camera.md](../docs/reference/camera.md).

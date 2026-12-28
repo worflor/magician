@@ -228,6 +228,69 @@ pub struct Found {
     pub lovely: f64,
 }
 
+/// The fewest still places that show a target from every side.
+#[derive(Debug, Clone, Default)]
+pub struct Cover {
+    /// The one that shows the most first, then each the one that adds the most to those before it.
+    pub found: Vec<Found>,
+    /// After each of them, how much of what can be seen of the target has been.
+    pub shown: Vec<f64>,
+    /// The share of the target no camera round it sees: the inside of a sleeve, the soles of the feet.
+    pub never: f64,
+}
+
+/// A place that adds less than this isn't worth a picture.
+const ADDS: f64 = 0.02;
+
+/// Find the places that together show all of a target there is to see. Each is the one that adds the most to those
+/// before it, which comes within a few hundredths of the best there is of as many places (what a place adds only ever
+/// falls as others are taken, and for such a sum the greedy way never does worse than 63% of the best). Of those that add
+/// about as much, the better picture is taken.
+pub fn cover(s: &Subject, at: &[At], w: &Wish) -> Cover {
+    let mid: Vec<V3> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.to_world(s.target.middle))).collect();
+    if mid.len() != at.len() || at.is_empty() || s.target.points.is_empty() {
+        return Cover::default();
+    }
+    let faces = mean_yaw(at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.yaw)));
+    let middle = scale(mid.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / mid.len() as f64);
+    let few = thin(at);
+    let spots: Vec<Camera> = w.heights.iter().flat_map(|h| places(w, *h, middle, faces)).map(|p| placing(p, middle, spot(p, middle, faces), s.aspect)).collect();
+    // what each place shows of every point, on average over the moments
+    let views: Vec<Vec<f64>> = lint::par::map(&spots, |c| {
+        let mut sum = vec![0.0; s.target.points.len()];
+        if walled(at[0].moment.stage, c.pos, ROOM).is_some() || few.iter().any(|&k| crowded(&at[k].moment, c.pos, ROOM).is_some()) {
+            return sum;
+        }
+        for &k in &few {
+            let seen = crate::see::shown(&at[k].moment, s.target, &c.eye(s.aspect));
+            sum.iter_mut().zip(seen).for_each(|(a, b)| *a += b / few.len() as f64);
+        }
+        sum
+    });
+    let mut most = vec![0.0f64; s.target.points.len()];
+    views.iter().for_each(|v| most.iter_mut().zip(v).for_each(|(a, b)| *a = a.max(*b)));
+    let all: f64 = most.iter().sum();
+    let mut out = Cover { never: most.iter().filter(|m| **m == 0.0).count() as f64 / most.len() as f64, ..Cover::default() };
+    let mut have = vec![0.0f64; most.len()];
+    while out.found.len() < w.count && all > 0.0 {
+        let gain: Vec<f64> = views.iter().map(|v| v.iter().zip(&have).map(|(v, h)| (v - h).max(0.0)).sum::<f64>() / all).collect();
+        let best = gain.iter().fold(0.0, |a: f64, b| a.max(*b));
+        if best < ADDS {
+            break;
+        }
+        let mut run: Vec<usize> = (0..spots.len()).filter(|&i| gain[i] >= best * 0.93).collect();
+        run.sort_by(|a, b| gain[*b].total_cmp(&gain[*a]).then(a.cmp(b)));
+        run.truncate(16);
+        let one = Wish { count: 1, ..w.clone() };
+        let Some(f) = still(s, at, &few, run.iter().map(|&i| spots[i]).collect(), middle, &one).pop() else { break };
+        let i = run.into_iter().find(|&i| f.path.first() == Some(&spots[i])).unwrap_or(0);
+        have.iter_mut().zip(&views[i]).for_each(|(a, b)| *a = a.max(*b));
+        out.shown.push(have.iter().sum::<f64>() / all);
+        out.found.push(f);
+    }
+    out
+}
+
 /// The points a camera may stand round `at`: bearings every 15 degrees and heights every 8.
 fn places(w: &Wish, height: f64, at: V3, faces: f64) -> Vec<V3> {
     let mut out = Vec::new();
@@ -621,6 +684,37 @@ mod tests {
         let f = find(&me, &at, &Wish { heights: vec![100.0], ..Wish::default() });
         assert!(!f.is_empty() && f[0].path.len() == 1, "a still place exists");
         assert!(f[0].review.worst > 0.8 && f[0].review.wrong.is_empty(), "{:?} {}", f[0].review.wrong, f[0].review.worst);
+    }
+
+    #[test]
+    fn a_handful_of_places_shows_all_of_somebody_and_one_all_of_a_thing_on_their_front() {
+        let (b, s) = (man(), Stage::bare(0.0));
+        let (gem, whole) = (gem(&b), Target::whole("Hero", &b).unwrap());
+        let of = |t: &'static str| if t == "gem" { &gem } else { &whole };
+        let ask = |t: &'static str, w: &Wish, at: &[At]| cover(&Subject { target: of(t), parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE }, at, w);
+        // nobody else near
+        let at = walk(&s, &b, [-9000.0, 0.0, 0.0], [-9000.0, 0.0, 0.0], 1.0);
+        let w = Wish { heights: vec![110.0], count: 8, ..Wish::default() };
+        let c = ask("whole", &w, &at);
+        assert!((2..=6).contains(&c.found.len()) && *c.shown.last().unwrap() > 0.95, "{} places show {:?}", c.found.len(), c.shown);
+        assert!(c.shown.windows(2).all(|s| s[1] - s[0] >= ADDS) && c.never > 0.0, "the soles of his feet: {}", c.never);
+        // the same number of the best single places shows less of him: they are the best for being alike
+        let same = Subject { target: &whole, parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE };
+        let shows = |all: &[Found]| {
+            let seen: Vec<Vec<f64>> = all.iter().map(|f| crate::see::shown(&at[0].moment, &whole, &f.path[0].eye(WIDE))).collect();
+            (0..whole.points.len()).map(|i| seen.iter().map(|v| v[i]).fold(0.0, f64::max)).sum::<f64>()
+        };
+        let singles = find(&same, &at, &Wish { count: c.found.len(), moves: false, ..w.clone() });
+        assert!(shows(&c.found) > shows(&singles), "{} against {}", shows(&c.found), shows(&singles));
+        // (what is on one side of him needs hardly more than one)
+        let g = ask("gem", &w, &at);
+        assert!(g.found.len() <= 3 && g.shown[0] > 0.5, "{:?}", g.shown);
+        // a wall behind him: nobody stands in it to see his back, and what can't be seen is said
+        let wall = vec![[[-12.0, 300.0, -10.0], [-12.0, -300.0, -10.0], [-12.0, 300.0, 300.0]], [[-12.0, 300.0, 300.0], [-12.0, -300.0, -10.0], [-12.0, -300.0, 300.0]]];
+        let s = Stage::of(wall.clone(), wall);
+        let up_against = ask("whole", &w, &walk(&s, &b, [9000.0, 0.0, 0.0], [9000.0, 0.0, 0.0], 1.0));
+        assert!(up_against.never > c.never + 0.1 && up_against.found.iter().all(|f| f.path[0].pos[0] > -12.0), "{}", up_against.never);
+        assert_eq!(ask("whole", &Wish { count: 1, ..w }, &at).found.len(), 1);
     }
 
     #[test]

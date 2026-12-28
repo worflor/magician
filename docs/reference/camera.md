@@ -11,12 +11,14 @@ how it reads a film afterwards, and where every number in it comes from. The com
 ```
 magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.txt
 magician camera find "hat|crown" --take take.dem --beat heavy --at 0.5 --dur 3
+magician camera cover changed --take take.dem --beat home --mod <mod>          # the fewest stills that show all the mod changed
 magician session film --out <dir> shots.txt --take take.dem            # says the same first, then films, then reads the films
 magician camera seen shots.txt <dir>/film --take take.dem --retakes 3 --fix again.txt --pictures <dir>/flaws
+magician camera compare shots.txt <dir>/film <other>/film --again <dir2>/film --take take.dem   # what differs between two films of one take
 magician camera views <dir>/*/views.json --actor Venator --map new_player_basics --mod <mod>   # the stills of a pass; `magician session` runs it
 ```
 
-`check` and `find` start nothing: they need the take, the installed game's files and the mod's pak. Exit 0 when every
+`check`, `find` and `cover` start nothing: they need the take, the installed game's files and the mod's pak. Exit 0 when every
 shot shows what it is of, 1 when one doesn't, 2 for usage. Six shots of a take take 20 to 30 seconds, most of it
 reading the map and looking for other places. Only the map within 1400 units of a shot is read, and whoever is farther than
 that from the line of sight is left out, so three places on the full `dl_midtown` with twelve heroes take 14 seconds.
@@ -37,6 +39,13 @@ other pixels. A recompile, or a copy under another name, is no change. A part th
 aimed at when nothing solid is meant, and it never hides what is behind it.
 
 On a shot line it is `see=`, with commas for spaces. `size=` and `from=` say how a found shot should be.
+
+**All of it.** `find` gives the best places to choose from, and they are often much alike. `cover` gives places that belong
+together: the first shows the most, and each one after it adds the most to those before it. 400 points spread over the
+target are looked at from every place a camera may stand, and one counts as shown when nothing hides it, it is in the
+picture, and its surface is turned towards the lens by at least 20 degrees. After each it says how much has been shown of
+what can be seen at all, and at the end how much no place sees: the inside of a skirt, the soles of the feet. It stops at
+`--count` (6), or when one more would add less than 2%.
 
 ## What is known, and what is a forecast
 
@@ -144,6 +153,26 @@ looked.
 shot's to put right, and gets one, at most `--retakes` a pass, the shots that show least first. A blink, a missing
 material or a lit region is the mod's, and filming again won't change it. Where the checkers are, so is what looms.
 
+**Two films of one take.** A take plays back the same every time, so two films of the same shot of it can be held against
+each other: with a mod and without, or before a change and after. `compare` sets both clocks by the picture, again after
+every moment one of them stood still, and calls a cell different when what it shows is outside everything the other film
+shows a cell and a frame either way of there.
+
+Not all of it plays back the same. Snow falls anew, and so do the sparks and smoke of an ability, and those can cover a
+hero whole: in three films of one take with the same paks (build 6965, a hero flying past three cameras onto a zipline),
+nothing differed until the zipline's burst, and in it up to all of him did. So `--again` takes a third film, a second one of
+what the first is of. Where those two differ, and 3 cells round it, nothing is said, and he is called different only when he
+differs by a third as much again as they do. Against that:
+
+| Three shots of the take | Said |
+|---|---|
+| The same paks, a third time | The same on the hero in all three |
+| No mod | Different in all three, at 7 of the 10 moments he could be judged at |
+| The version whose zipline clip was changed | Different in two, at the moment he reaches it, and the same in the third |
+
+He can be judged when he takes 0.2% of the picture and the burst leaves half of him. The lines were set on this one take, so
+look at the picture `--pictures` saves of the place. Without `--again` it says that some of it may be chance.
+
 **The matte.** `matte` writes the mod's pak with the target painted flat magenta and the rest of the hero flat green, in
 the game's own unlit material. The same shots of the same take filmed with it say where the target really was, with
 the game's own poses, cloth and passers-by. `seen --matte` counts it. It costs a second pass of the seat and is the
@@ -167,12 +196,15 @@ The cast's first member is the subject. A sample is one moment: seconds into the
 maybe a zoom; none when a place is wanted) and where each of the cast stands (x, y, z, yaw; `null` for somebody who isn't
 there). `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
 with `film.warm`, the film seconds the take plays before the shot, the start is read off the film and `zero` is for when it can't be.
+`film.against` is another film of the same shot of the same take and `film.twin` a second one of what `film.file` is of, with
+`against_fps` and `twin_fps`. `cover` in place of `find` asks for places that show all of it between them.
 
 The answer (`magician.sight/1`) has, for each shot, `typed` (`seen`, `worst`, `hidden_for`, `people`, `wrong` in words, and
 `looks`: every moment with what hid it and what stood in front), `found` (the same for each place found, with its `path`,
-`lovely` and `picked_over_typed`) and `film` (`camera`: `there`, `elsewhere` or `can't tell`; `shown`, `shown_worst`, `hidden_for`
+`lovely` and `picked_over_typed`) with `cover`, `shown` after each of them and `never`, the share none sees; and `film` (`camera`: `there`, `elsewhere` or `can't tell`; `shown`, `shown_worst`, `hidden_for`
 from a matte; `began`, the film's second at which the take began to run; `stuck`, where it stood still; `dark`;
-`flaws`, each with `kind`, `from`, `to`, `look_at` in the film's seconds, `share`, `place` and `says`). `notes` says
+`against`, with `read` and its `moments`: `on` and `off` the subject, `own` the same two between the twins, `chance`, the share round
+the subject they differ in, `size` and `place`; `flaws`, each with `kind`, `from`, `to`, `look_at` in the film's seconds, `share`, `place` and `says`). `notes` says
 what couldn't be read: a map with no geometry, a hero whose model wouldn't open and has a box standing in.
 
 `--passes` writes the forecast of every moment as a renderer would, 320 by 180: `<shot>.id.raw` (a byte a cell: 0 nothing, 1

@@ -217,7 +217,7 @@ class Asked(unittest.TestCase):
             out = []
             for s in q["shots"]:
                 a = dict({"name": s["name"], "see": s["see"], "typed": review()}, **answers.get(s["name"], {}))
-                if s["find"]:
+                if s["find"] and "found" not in a:
                     a["found"] = [dict(review(), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, 50, 60, 5, 180]}], picked_over_typed=0.7)]
                 if "film" not in s:
                     a.pop("film", None)
@@ -245,6 +245,18 @@ class Asked(unittest.TestCase):
         rc, said = self.go("check", [self.shots], {})
         self.assertEqual((rc, "all good" in said), (0, True))
 
+    def test_cover_gives_numbered_stills_and_how_much_they_show(self):
+        place = lambda y: dict(review(), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, y, 60, 5, 180]}])   # noqa: E731
+        rc, said = self.go("cover", ["changed"], {"found": {"found": [place(50), place(-50)], "shown": [0.7, 0.96], "never": 0.05}}, beat="dash", dur="1")
+        s = self.asked[0]["shots"][0]
+        self.assertEqual((rc, s["cover"], s["see"], s["count"]), (0, True, "changed", 6))
+        lines = said.splitlines()
+        self.assertEqual((lines[0], lines[2], lines[4]), ("70% of it shown", "96% of it shown with this one too", "5% of it no camera round it sees"))
+        self.assertTrue(lines[1].strip().startswith("found_1 ") and lines[3].strip().startswith("found_2 "), said)
+        self.assertEqual(self.go("cover", ["changed"], {"found": {"found": [], "shown": [], "never": 1.0}}, beat="dash")[0], 1)
+        with self.assertRaises(L.LookError):
+            self.go("cover", ["changed"], {})
+
     def seen(self, answers, films=("good", "bad", "worse"), **o):
         d = os.path.join(self.d, "film")
         os.makedirs(d, exist_ok=True)
@@ -252,6 +264,67 @@ class Asked(unittest.TestCase):
             open(os.path.join(d, n + ".mkv"), "w").close()
         self.asked.clear()
         return self.go("seen", [self.shots, d], {n: dict({"film": film()}, **a) for n, a in dict({f: {} for f in films}, **answers).items()}, **o)
+
+    def test_two_films_are_the_same_or_say_where_they_part(self):
+        def at(t, on, off, chance=0.0, own=(0, 0), size=0.02):
+            return {"t": t, "size": size, "look_at": [4.0 + t, 4.5 + t], "on": on, "off": off, "chance": chance, "own": own, "place": [0.4, 0.4, 0.5, 0.6]}
+
+        def says(*m):
+            return L.apart({"read": True, "moments": list(m)})
+        self.assertEqual(says(at(0, 0, 0), at(1, 0.01, 0), at(2, 0, 0.0004)), (False, "the same on the hero at the 3 moments they can be judged at", None))
+        d, words, look = says(at(0, 0, 0), at(1, 0.4, 0.02), at(2, 0.1, 0), at(3, 0, 0), at(4, 1.0, 0, size=0.0006))
+        self.assertTrue(d)
+        self.assertIn("differs at 2 of the 4 moments they can be judged at, by 40% of them at most (1.0 s in); round them, up to 2.0%", words)
+        self.assertEqual(look["t"], 1)
+        # a sign that changed in the street
+        d, words, look = says(at(0, 0, 0), at(1, 0, 0.05))
+        self.assertEqual((d, look["t"]), (True, 1))
+        self.assertIn("round them, up to 5.0%", words)
+        # as measured: a skin against itself, and no skin, a moment into a burst of sparks
+        self.assertFalse(says(at(2.0, 0.06, 0.0003, 0.18, (0.29, 0.0013)), at(2.6, 0, 0.006, 0, (0, 0.0088)))[0])
+        self.assertTrue(says(at(2.0, 0.12, 0.0004, 0.18, (0.29, 0.0013)))[0])
+        # behind sparks nothing is said of them, and with nothing else to go by nothing at all
+        d, words, look = says(at(0, 0, 0), at(1, 0.9, 0, chance=0.8))
+        self.assertEqual((d, look), (False, None))
+        self.assertIn("at 1 they are behind", words)
+        self.assertIsNone(says(at(1, 0.9, 0, chance=0.8))[0])
+        self.assertIn("never in the picture, or too small", says(at(1, 1.0, 0, size=0.001))[1])
+        # two films can't tell a change from chance, and it says so
+        self.assertIn("--again", says(at(1, 0.9, 0, None, None))[1])
+        self.assertNotIn("--again", says(at(1, 0, 0, None, None))[1])
+        self.assertEqual(L.apart({"read": False})[0], None)
+
+    def test_compare_answers_with_its_exit_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            one, other = os.path.join(d, "a"), os.path.join(d, "b")
+            os.makedirs(one)
+            os.makedirs(other)
+            for folder in (one, other):
+                open(os.path.join(folder, "s.mkv"), "w").close()
+            open(os.path.join(one, "only.mkv"), "w").close()
+            asked = []
+
+            def answered(on):
+                def ask(take, q, o):
+                    asked.extend(q)
+                    m = [{"t": 0, "size": 0.1, "look_at": [4, 4], "on": on or 0, "off": 0, "chance": None, "place": [0, 0, 1, 1]}]
+                    return [{"name": "s", "film": {"camera": "there", "against": {"read": on is not None, "moments": m}}} for _ in q]
+                return ask
+            shots = [{"ask": {"name": n}, "line": (n, {})} for n in ("s", "only")]
+            for on, code in ((0.0, 0), (0.5, 1), (None, 4)):
+                with patch.object(L, "opened", lambda o: SimpleNamespace(path="t.dem")), patch.object(L, "listed", lambda *a: [dict(s, ask=dict(s["ask"])) for s in shots]), \
+                        patch.object(L, "probe", lambda p: (1920, 1080, 30.0)), patch.object(L, "ask", answered(on)), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(L.compare(["shots.txt", one, other], {}), code)
+                self.assertIn("not filmed in both: only", out.getvalue())
+            self.assertEqual(asked[0]["film"]["against"], os.path.abspath(os.path.join(other, "s.mkv")))
+            self.assertNotIn("twin", asked[0]["film"])
+            with patch.object(L, "opened", lambda o: SimpleNamespace(path="t.dem")), patch.object(L, "listed", lambda *a: [dict(shots[0], ask={"name": "s"})]), \
+                    patch.object(L, "probe", lambda p: (1920, 1080, 30.0)), patch.object(L, "ask", answered(0.0)), contextlib.redirect_stdout(io.StringIO()):
+                L.compare(["shots.txt", one, other], {"again": one})
+            self.assertEqual(asked[-1]["film"]["twin"], os.path.abspath(os.path.join(one, "s.mkv")))
+            for wrong in ((["shots.txt", one], {}), (["shots.txt", one, other], {"again": os.path.join(d, "none")})):
+                with self.assertRaises(L.LookError):
+                    L.compare(*wrong)
 
     def test_seen_proposes_retakes_inside_the_budget_and_keeps_the_first_films(self):
         fix = os.path.join(self.d, "again.txt")
