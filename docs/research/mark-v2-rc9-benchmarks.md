@@ -186,3 +186,20 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 - **Cryptographic isolation & pack MAC:** Wrong-key (`ln_e = 0.000`) and role-confusion (`ln_e = 0.000`) cleanly rejected in forensic mode; `RS(8, 4)` (`70/70` 4-share subsets) and `RS(12, 8)` (exact recovery with 4 erasures) pass all tamper/duplicate/slot-0/mismatch rejections.
 - **Binding & stats:** `DQFT` cosine drops from `0.90021` (authentic pair) to `0.78127` (swapped normal); `SE(3)` Plücker mesh binding gives `0` bit error under rigid 3D rotation + translation vs `29` on tampered mesh; `stats.rs` yields `0` panics and `0` `NaN`s on empty, `NaN`, `+inf`, `-inf`, mixed `+inf`/`-inf`, and negative penalties.
 - **DoS forensic latency:** `15×17` = `7.28 ms`, `64×64` = `61.25 ms` (well below `500 ms`).
+
+## RC26–RC27 Frontier Torture & Final Convergence Ledger (`2895ba3`)
+
+| Round | Target | Severity Counts | Attacks | `H_0` FPs | Idempotency | Fuzz / Safety |
+| --- | --- | --- | --- | --- | --- | --- |
+| Torture | RC25 (`3cd1f4c`) | Frontier break map | `29/36` (`gun_1024`), `35/36` (`pannacotta_512`) — exposed `Liquify 16px` (`36.09 dB`) | — | — | — |
+| RT18 | RC26 (`6b5b38f`) | `0C / 0H / 1M / 6L` | `26/27` (`gun` `16/20px` & `pannacotta` `16/20/24px` PASS; `cereal_512` `16px` missed after 1 step) | `0/8` | `4/4` (`0 px`) | `156/156`, `0` panics |
+| **RT19 (Clean #1)** | **RC27 (`2895ba3`)** | **`0C / 0H / 0M / 5L`** | **`27/27` PASS** (`gun` `16/20px`, `pannacotta` `16/20/24px`, `cereal_512` `16px`, `cat_2048` `6/6` + crops) | **`0/8`** | **`4/4` (`0 px`)** | **`234/234`, `0` panics** |
+| **RT20 (Clean #2)** | **RC27 (`2895ba3`)** | **`0C / 0H / 0M / 2L`** | **`25/27` PASS** (`cereal_1024` `16/20px` + `2-mip` + `BC1` + `12% shear` + `±0.12 radial` + `Dual UV-repack`; `milk_spill` `8/10`; `enamel` `3/3`; `kit_2048` `4/4`) | — | **`4/4` (`0 px`)** | **`13/13`, `0` panics** |
+
+### Final RC27 Workspace & Subsystem Verification (`2895ba3`)
+- **Tests & lints:** `44/44` unit tests (including `rc26_luma_ou_elastic_liquify_and_safety`) + `3/3` fuzz tests (`8,000` cases) + full 13-crate `cargo clippy --workspace --all-targets -- -D warnings` PASS.
+- **Unkillable Frontier Verified (`MarkProfile::Stealth`, `PSNR = 42.18–44.16 dB`):**
+  - Non-rigid Liquify / elastic bending up to **`20 px` (`1024²`)** and **`24 px` (`512²`)** via Tier-3e Luma-OU flow.
+  - Compound geometric warps: `Dual UV-repack` (both halves independently shifted + rotated `+8°/-12°`, `PSNR = 9.1 dB`), `12% shear + BC7`, `8%–12% keystone`, `barrel/pincushion k1 = ±0.12`, `scale 0.65× + rot 27° + BC7`, `scale 1.45× + rot 37° + BC7`, `rot 23° + 60% center crop + BC7`, `1/16`-area `512×512` UV-island crops of `2048×2048` `loops_cat_color.png`.
+  - Extreme signal / codec attacks: `0.25× → 4×` (2 full mip drops) + BC7, `BC1 (DXT1 4bpp)`, `Gaussian σ = 3.0–3.5`, `4-bit posterization (& 0xF0)`, `NLM h = 25 + BC7`, white-box FFT mid-band notch `[0.06..0.25]` (90% attenuation), `gamma = 0.45 / 2.20`, `grayscale`, `R↔B channel swap`.
+- **Honest Physical Limits:** Extreme `Liquify 16–20 px` on sparse/low-texture `512²` (`milk_spill_512`), `Liquify >= 24 px` on `1024²`, white-box wideband FFT notch `[0.025..0.25]` (`PSNR = 20.0 dB`, destroys image detail), and `>= 50%` solid/noise repainting on `Super2` textures remain near the information-theoretic floor of `PSNR >= 42 dB` invisible watermarking.

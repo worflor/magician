@@ -125,3 +125,17 @@ All adversarial, numerical, and geometric defects surfaced across Red-Team Round
 4. **Neyman-Pearson Uncapped `p10` Inverse-Variance Whitening (`RC22`, `0a6aa1a` & `RC23`, `92444bd`):** Upgraded both `carrier.rs` cell weighting and `sync.rs` `apply_local_variance_weighting` (plus `rst.rs` `compute_rst_spectrum` / `compute_quadrant_spectra` in `RC24`, `9f1274c`) to an uncapped `10th`-percentile variance floor (`(*p10_var * 2.0).max(1e-5)`), stopping high-contrast fur/edges from drowning out quiet watermarked cells on `2048×2048` hero assets (`loops_cat_color.png`).
 5. **9-Sigma Independent Sync `z_gate` & Tier-2 Excess-Peak `H_0` Gating (`RC24`, `9f1274c`):** Uses `z_gate = 4.75` strictly when independent sample-split `sync_z >= 9.0` and `pilot_z >= 7.0` (recovering `1/16`-area `512×512` UV-island crops of `2048²` textures with `0` `H_0` FPs), and applies 32-salt excess-peak floors in Tier-2 Pass A and Tier-2b while skipping `LinearCanvasCache` on `> 1024 px` images.
 6. **Student-t / Huber M-Estimator Cell Whitening (`RC25`, `3cd1f4c`):** Upgraded `PooledCells::extract_llrs_with_lattice` to $w_{	ext{cell}} = (1 + v/s)^{-1.5}$ followed by a post-weight `2.0×` median Huber clamp, neutralizing single-cell outliers on `1/16`-area `512×512` crops of `2048²` textures (`cat_2048` `crop(1536,1024)`: `23/128` bit errors → `15/128`, `decode_osd` `None` → `ln_e = +6.84`). Also added the `max_abs_hp < 1e-5` flat-image early-return guard to `compute_quadrant_spectra`.
+
+## RC26–RC27 Luma-OU Elastic Flow Addendum (`2895ba3`)
+
+A frontier torture sweep against RC25 exposed one genuine stealthy blind spot: **non-rigid sinusoidal Liquify warping (`amp = 16 px`, `PSNR = 36.09 dB` on `pannacotta_512`)**, where global `PGL(3, R)` affine/projective/radial models cannot fit local curvature.
+
+Porting two exact mathematical primitives from Michael's `luma` repository closed this gap in pure Rust (`#![forbid(unsafe_code)]`, zero third-party dependencies):
+
+1. **Tier-3e: Associative Ornstein-Uhlenbeck (OU) Markov-Field Elastic Flow Solver (`crates/mark/src/v2/elastic.rs`, `RC26`, `6b5b38f`):**
+   - Directly ports the closed-form 1D Gaussian interval composition (`join(L, R)` with $d = 1 + v_L p_R$) and exact OU kernel ($s = e^{-\Delta x / \ell}$, $v = 1 - e^{-2\Delta x / \ell}$) from `luma/spatial_field.py` into a separable 2D `6 × 6` tile flow smoother (`ou_smooth_2d`, `ell = 1.8`).
+   - Uses a `64 × 64` Gaussian-aperture (`sigma = 16` ds-px) local FFT cross-correlator against the exact aperiodic sync pilot at each tile's canonical origin, weighting each tile by its empirical excess correlation precision $p = (z - 3.0)^2$ for $z \ge 3.5$ so surviving texture regions smoothly anchor occluded or noisy regions.
+   - Gated by a 32-salt excess-peak floor (`mean_z >= el_med + 0.22 && n_locked >= 4 && max_disp_px >= 1.5`) so unmarked `H_0` textures trigger zero elastic unwarps.
+2. **4-Step Anchored Fixed-Point Refinement with Output-Space Halting (`RC27`, `2895ba3`):**
+   - Ports Luma's anchored fixed-point contraction + output-space halting (`CORE-V5-1.md` / `NEURON-BRIDGE.md` §24.1): iteratively accumulates residual elastic flow into `cur_flow` (up to 4 steps, always unwarping once from the original `img` to avoid compounding bilinear blur) and halts immediately when `res_flow.max_disp_px < 0.75` or `res_flow.n_locked < 4`.
+   - `unwarp_elastic_bilinear` guards `w/h == 0`, `grid_n < 2`, mismatched vector lengths, and any non-finite center/displacement with an exact identity clone.
