@@ -3,7 +3,7 @@
 //!
 //! Recovers smooth non-rigid warps (Photoshop Liquify, StirMark random bending, UV stretching) up to
 //! `±24 px` where global `PGL(3, R)` projective/affine/radial models break down:
-//! 1. Partitions the image into an overlapping `4 × 4` grid of local tiles and measures each tile's
+//! 1. Partitions the image into an overlapping `6 × 6` grid of local tiles and measures each tile's
 //!    local shift `(dx, dy)` + correlation precision `p = max(0, z - 3.5)^2` against the aperiodic
 //!    sync pilot at its canonical origin via `64 × 64` local FFT cross-correlation.
 //! 2. Runs a separable 2-pass exact **Associative Ornstein-Uhlenbeck (OU) Markov-Field Smoother**
@@ -21,7 +21,7 @@ use crate::v2::sync::{build_downsampled_sync_pilot_at, downsample_box, prepare_s
 
 /// Local FFT window size (in downsampled pixels) per tile.
 const LOCAL_FFT: usize = 64;
-/// Grid resolution (`4 × 4` overlapping tiles across the texture).
+/// Grid resolution (`6 × 6` overlapping tiles across the texture).
 const GRID_N: usize = 6;
 
 /// Exact 1D Gaussian / Ornstein-Uhlenbeck Markov-Field interval (`luma/spatial_field.py`).
@@ -184,7 +184,7 @@ fn ou_smooth_2d(
     (out_m, out_p)
 }
 
-/// Precomputed `4 × 4` local tile FFTs for fast 32-salt elastic flow estimation.
+/// Precomputed `6 × 6` local tile FFTs for fast 32-salt elastic flow estimation.
 pub struct ElasticFlowCache {
     pub w: usize,
     pub h: usize,
@@ -202,9 +202,8 @@ pub struct ElasticFlowEstimate {
     pub grid_n: usize,
     pub centers_x: Vec<f64>,
     pub centers_y: Vec<f64>,
-    /// Posterior mean displacement `(dx, dy)` in full-res pixels: `src = dst + (dx, dy)`
-    /// (Wait: we store canonical-to-attacked or attacked-to-canonical explicitly; here `dx, dy`
-    /// is the offset such that canonical pixel `(x, y)` lives at attacked pixel `(x - dx, y - dy)`).
+    /// Posterior mean displacement `(dx, dy)` in full-res pixels such that canonical pixel `(x, y)`
+    /// samples attacked pixel `(x + dx, y + dy)` during inverse bilinear unwarping.
     pub dx: Vec<f64>,
     pub dy: Vec<f64>,
     pub mean_z: f64,
@@ -213,7 +212,7 @@ pub struct ElasticFlowEstimate {
 }
 
 impl ElasticFlowCache {
-    /// Build `4 × 4` overlapping local `64 × 64` FFT tile cache (`~4 ms` on `1024²`).
+    /// Build `6 × 6` overlapping local `64 × 64` FFT tile cache (`~4 ms` on `1024²`).
     /// Returns `None` if image is flat or smaller than `256 × 256`.
     pub fn build_from_oklab(ok: &OklabImage, rgba: &[u8], mode: CarrierMode) -> Option<Self> {
         let w = ok.w;
@@ -414,7 +413,7 @@ impl ElasticFlowCache {
             }
         }
 
-        // Smooth with Luma's 2-pass Associative OU Markov-Field Smoother (ell = 2.0 grid cells, weak zero prior)
+        // Smooth with Luma's 2-pass Associative OU Markov-Field Smoother (ell = 1.8 grid cells, weak zero prior)
         let (smooth_dx, _) = ou_smooth_2d(&raw_dx, &precs, GRID_N, 1.8, 0.04);
         let (smooth_dy, _) = ou_smooth_2d(&raw_dy, &precs, GRID_N, 1.8, 0.04);
 

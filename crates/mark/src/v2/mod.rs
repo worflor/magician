@@ -1,4 +1,4 @@
-//! Mark v2 (RC26) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC27) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -1201,78 +1201,65 @@ pub fn detect(
                             break;
                         }
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                        let el_unw = crate::v2::elastic::unwarp_elastic_bilinear(img, &flow);
-                        let el_ok = OklabImage::from_rgba8(el_unw.w, el_unw.h, &el_unw.rgba)?;
-                        // Direct canonical check on the OU-unwarped image
-                        let pooled = PooledCells::extract_from_oklab(&el_ok, &el_unw.rgba, primary_mode, 0, 0);
-                        let (llrs, pz, nv) = pooled.extract_llrs_and_pilot(&k_tex);
-                        if let Some(dec) = ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE) {
-                            let ln_e = z_to_log_evalue(dec.z_par, penalty_elastic);
-                            return Ok(MarkReport {
-                                attribution: AttributionResult {
-                                    detected: true,
-                                    mod_id: Some(dec.mod_id),
-                                    salt_index: Some(salt),
-                                    carrier_mode: primary_mode,
-                                    pilot_z: pz,
-                                    z_par: dec.z_par,
-                                    ln_e_value: ln_e,
-                                    n_valid_llr: nv,
-                                    geometric_lock: None,
-                                },
-                                binding_integrity,
-                            });
-                        }
-                        // 1-step anchored fixed-point refinement (output-space halting if residual < 1.0 px)
-                        if let Some(res_cache) = crate::v2::elastic::ElasticFlowCache::build_from_oklab(
-                            &el_ok,
-                            &el_unw.rgba,
-                            primary_mode,
-                        ) {
-                            let res_flow = res_cache.estimate_flow(&k_tex);
-                            if res_flow.n_locked >= 4
-                                && res_flow.max_disp_px >= 1.0
-                                && res_flow.dx.len() == flow.dx.len()
+                        let mut cur_flow = flow;
+                        // Up to 4 anchored fixed-point OU refinement steps (each unwarping once
+                        // from the original `img` to avoid compounding bilinear blur) with Luma
+                        // output-space halting when residual max_disp < 0.75 px.
+                        for step in 0..4usize {
+                            let el_unw = crate::v2::elastic::unwarp_elastic_bilinear(img, &cur_flow);
+                            let el_ok = OklabImage::from_rgba8(el_unw.w, el_unw.h, &el_unw.rgba)?;
+                            let pooled = PooledCells::extract_from_oklab(
+                                &el_ok,
+                                &el_unw.rgba,
+                                primary_mode,
+                                0,
+                                0,
+                            );
+                            let (llrs, pz, nv) = pooled.extract_llrs_and_pilot(&k_tex);
+                            if let Some(dec) =
+                                ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE)
                             {
-                                let mut flow2 = flow.clone();
-                                for i in 0..flow2.dx.len() {
-                                    flow2.dx[i] = (flow2.dx[i] + res_flow.dx[i]).clamp(-48.0, 48.0);
-                                    flow2.dy[i] = (flow2.dy[i] + res_flow.dy[i]).clamp(-48.0, 48.0);
-                                }
-                                let el_unw2 = crate::v2::elastic::unwarp_elastic_bilinear(img, &flow2);
-                                let el_ok2 =
-                                    OklabImage::from_rgba8(el_unw2.w, el_unw2.h, &el_unw2.rgba)?;
-                                let pooled2 = PooledCells::extract_from_oklab(
-                                    &el_ok2,
-                                    &el_unw2.rgba,
+                                let ln_e = z_to_log_evalue(dec.z_par, penalty_elastic);
+                                return Ok(MarkReport {
+                                    attribution: AttributionResult {
+                                        detected: true,
+                                        mod_id: Some(dec.mod_id),
+                                        salt_index: Some(salt),
+                                        carrier_mode: primary_mode,
+                                        pilot_z: pz,
+                                        z_par: dec.z_par,
+                                        ln_e_value: ln_e,
+                                        n_valid_llr: nv,
+                                        geometric_lock: None,
+                                    },
+                                    binding_integrity,
+                                });
+                            }
+                            if step == 3 {
+                                break;
+                            }
+                            if let Some(res_cache) =
+                                crate::v2::elastic::ElasticFlowCache::build_from_oklab(
+                                    &el_ok,
+                                    &el_unw.rgba,
                                     primary_mode,
-                                    0,
-                                    0,
-                                );
-                                let (llrs2, pz2, nv2) = pooled2.extract_llrs_and_pilot(&k_tex);
-                                if let Some(dec2) = ebch.decode_osd(
-                                    &llrs2,
-                                    k_author,
-                                    &opts.role,
-                                    salt,
-                                    Z_PAR_FAST_GATE,
-                                ) {
-                                    let ln_e = z_to_log_evalue(dec2.z_par, penalty_elastic);
-                                    return Ok(MarkReport {
-                                        attribution: AttributionResult {
-                                            detected: true,
-                                            mod_id: Some(dec2.mod_id),
-                                            salt_index: Some(salt),
-                                            carrier_mode: primary_mode,
-                                            pilot_z: pz2,
-                                            z_par: dec2.z_par,
-                                            ln_e_value: ln_e,
-                                            n_valid_llr: nv2,
-                                            geometric_lock: None,
-                                        },
-                                        binding_integrity,
-                                    });
+                                )
+                            {
+                                let res_flow = res_cache.estimate_flow(&k_tex);
+                                if res_flow.n_locked < 4
+                                    || res_flow.max_disp_px < 0.75
+                                    || res_flow.dx.len() != cur_flow.dx.len()
+                                {
+                                    break;
                                 }
+                                for i in 0..cur_flow.dx.len() {
+                                    cur_flow.dx[i] =
+                                        (cur_flow.dx[i] + res_flow.dx[i]).clamp(-48.0, 48.0);
+                                    cur_flow.dy[i] =
+                                        (cur_flow.dy[i] + res_flow.dy[i]).clamp(-48.0, 48.0);
+                                }
+                            } else {
+                                break;
                             }
                         }
                     }
