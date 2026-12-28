@@ -25,6 +25,36 @@ pub struct Integrator {
     pub gravity: f64,
 }
 
+/// The vertex attraction the compiler makes of a joint's `goal_damping`, at a goal attraction of `goal` (its
+/// `goal_strength` cubed): `1 - (1 - goal) (sqrt(1 + y^2) - y)^2`, `y = damping / sqrt(goal (1 - goal))`. Fitted to 110
+/// joints compiled by CSDK 13 (strength 0.05 to 0.95, damping 0 to 1), each within a millionth.
+pub fn damped(goal: f64, damping: f64) -> f64 {
+    let s = (goal * (1.0 - goal)).sqrt();
+    // no pull to the pose, no damping either
+    if s.is_nan() || s <= 0.0 {
+        return goal.clamp(0.0, 1.0);
+    }
+    let y = damping / s;
+    1.0 - (1.0 - goal) * ((1.0 + y * y).sqrt() - y).powi(2)
+}
+
+/// `damped` read backwards: the `goal_damping` that gives a vertex attraction of `vertex`, 0 when the goal alone gives
+/// as much. None where no damping would: a goal of 0 or 1, or a vertex attraction of 1.
+pub fn damping_for(goal: f64, vertex: f64) -> Option<f64> {
+    if !(goal > 0.0 && goal < 1.0 && vertex < 1.0) {
+        return None;
+    }
+    let w = ((1.0 - vertex) / (1.0 - goal)).sqrt();
+    Some(((1.0 / w - w) / 2.0 * (goal * (1.0 - goal)).sqrt()).max(0.0))
+}
+
+impl Integrator {
+    /// The joint's `goal_strength` and `goal_damping`, as its author typed them (see `damping_for`).
+    pub fn authored(&self) -> (f64, Option<f64>) {
+        (self.goal.cbrt(), damping_for(self.goal, self.vertex))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rod {
     pub a: usize,
@@ -477,6 +507,21 @@ pub fn fixture() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_typed_for_a_joint_reads_back_from_what_it_compiled_to() {
+        // goal_strength, goal_damping, flAnimationVertexAttraction: CSDK 13
+        for (g, d, v) in [(0.05, 0.0001, 0.017853), (0.1, 0.01, 0.464023), (0.2, 0.0025, 0.062137), (0.375, 0.0025, 0.07369), (0.375, 0.3, 0.895868), (0.5, 0.0, 0.125), (0.6, 0.03, 0.32228), (0.8, 0.1, 0.672063), (0.95, 1.0, 0.995888)] {
+            let f = f64::powi(g, 3);
+            assert!((super::damped(f, d) - v).abs() < 1.5e-6, "{g} {d}: {}", super::damped(f, d));
+            let k = super::Integrator { goal: f, vertex: v, ..Default::default() };
+            let (strength, damping) = k.authored();
+            assert!((strength - g).abs() < 1e-9 && (damping.unwrap() - d).abs() < 1e-5 + d * 1e-3, "{g} {d}: {strength} {damping:?}");
+        }
+        assert_eq!(super::damped(0.0, 0.5), 0.0, "a joint with no goal has no damping");
+        assert_eq!(super::damping_for(0.0, 0.3), None);
+        assert_eq!(super::damping_for(0.125, 0.05), Some(0.0), "the goal alone gives more");
+    }
 
     #[test]
     fn reads_the_fe_model_of_a_compiled_model() {

@@ -355,7 +355,7 @@ fn material_sources_and_compiled_materials() {
             }
         }
     });
-    let data = text(r#"{ m_materialName = "materials/x.vmat" m_shaderName = "pbr.vfx" m_intParams = [ { m_name = "F_SHEEN" m_nValue = 1 } ] m_floatParams = [ { m_name = "g_flA" m_flValue = 0.5 } ] m_vectorParams = [ { m_name = "g_vB" m_value = [ 1.0, 2.0, 3.0, 4.0 ] } ] m_textureParams = [ { m_name = "g_tColor" m_pValue = "materials/x_color_png_1.vtex" } ] m_dynamicParams = [ { m_name = "g_vB" m_value = #[ 01 02 ] } ] m_renderAttributesUsed = [ "$ent_abs_velocity" ] }"#);
+    let data = text(r#"{ m_materialName = "materials/x.vmat" m_shaderName = "pbr.vfx" m_intParams = [ { m_name = "F_SHEEN" m_nValue = 1 } ] m_floatParams = [ { m_name = "g_flA" m_flValue = 0.5 } ] m_vectorParams = [ { m_name = "g_vB" m_value = [ 1.0, 2.0, 3.0, 4.0 ] } ] m_textureParams = [ { m_name = "g_tColor" m_pValue = "materials/x_color_png_1.vtex" } ] m_dynamicParams = [ { m_name = "g_vB" m_value = #[ 19 b9 2c 01 c4 07 00 00 80 3f 0f 00 ] } ] m_renderAttributesUsed = [ "$ent_age" ] }"#);
     let red = text(r#"{ m_ArgumentDependencies = [ { m_ParameterName = "materials/x_color.png" m_ParameterType = "ImageArg" } ] }"#);
     let seed = resource::synth_with(&[], &[(*b"RED2", kv3::encode(&red)), (*b"DATA", kv3::encode(&data))]);
     assert!(resource::material::from_compiled(&seed).is_ok());

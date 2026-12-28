@@ -212,6 +212,9 @@ pub struct Verdict {
     /// Median V a heavy-looking fabric needs (zeta HEAVY_ZETA) and the median V it has.
     pub v_needed: f64,
     pub v_now: f64,
+    /// The median `goal_damping` that gives such a fabric at these goals, and the one there now (None at a goal of 0).
+    pub d_needed: Option<f64>,
+    pub d_now: Option<f64>,
     pub names: Vec<String>,
     pub params: Vec<[f64; 4]>,
 }
@@ -222,6 +225,12 @@ fn median(mut a: Vec<f64>) -> f64 {
     }
     a.sort_by(|x, y| x.total_cmp(y));
     a[a.len() / 2]
+}
+
+/// The median, None of nothing.
+pub fn middle(a: impl Iterator<Item = f64>) -> Option<f64> {
+    let a: Vec<f64> = a.collect();
+    (!a.is_empty()).then(|| median(a))
 }
 
 /// One verdict per group (held nodes left out; a group of held nodes only is not judged).
@@ -246,6 +255,8 @@ pub fn verdicts(c: &Cloth) -> Vec<Verdict> {
             shapes_on_layer: c.shapes > 0 && free.iter().any(|n| n.mask & c.shape_mask & 0xF != 0),
             v_needed: median(free.iter().map(|n| v_for_zeta(n.f, n.g, n.arc, HEAVY_ZETA).max(n.v)).collect()),
             v_now: median(free.iter().map(|n| n.v).collect()),
+            d_needed: middle(free.iter().filter_map(|n| mesh::cloth::damping_for(n.f, v_for_zeta(n.f, n.g, n.arc, HEAVY_ZETA).max(n.v)))),
+            d_now: middle(free.iter().filter_map(|n| mesh::cloth::damping_for(n.f, n.v))),
             names,
             params: free.iter().map(|n| [n.f, n.v, n.g, n.radius]).collect(),
         });
@@ -412,8 +423,12 @@ pub fn judge(ours: &[u8], valve: Option<&[u8]>, ours_area: BoundArea, valve_area
         } else {
             format!("rings {:.1} cycles before settling under 10% (median node; worst {:.1}) at {:.2} Hz, damping ratio {:.3}: paper-thin flutter.", o.cycles, o.cycles_max, o.freq, o.zeta)
         };
+        let typed = match (o.d_needed, o.d_now) {
+            (Some(d), Some(now)) => format!(": goal_damping about {d:.4} on its joints, where it is {now:.4}"),
+            _ => String::new(),
+        };
         out.push(format!(
-            "cloth group {}: {what}{through}{note} A fabric that looks like a heavy mesh (one small overshoot, damping ratio {HEAVY_ZETA}) needs vertex attraction about {:.3} at these goals (median now {:.4}, {:.1}x).",
+            "cloth group {}: {what}{through}{note} A fabric that looks like a heavy mesh (one small overshoot, damping ratio {HEAVY_ZETA}) needs vertex attraction about {:.3} at these goals (median now {:.4}, {:.1}x){typed}.",
             o.label, o.v_needed, o.v_now, o.v_needed / o.v_now.max(1e-6)
         ));
     }

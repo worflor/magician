@@ -14,16 +14,36 @@ fn expressions() {
         "float x = $Health * 2; float y = x > 1 ? 1 : x; return lerp(y, 0, 3) + frac(time()) % 2;",
         "return ((((($A))))) - -1 / exists($B) && !($C <= 3) || abs(-2) ^ pow(2, 10);",
     ];
-    let vmat = "Layer0\n{\n\tshader \"hero.vfx\"\n\t\"DynamicParams\"\n\t{\n\t\t\"g_flSelfIllumScale\" \"return 1/max(.001,$AmmoPercent);\"\n\t}\n}\n";
-    let mut all: Vec<&str> = seeds.to_vec();
-    all.push(vmat);
-    fuzz::run_text("expr", fuzz::DEFAULT_CASES * 4, &all, |t| {
+    fuzz::run_text("expr", fuzz::DEFAULT_CASES * 4, &seeds, |t| {
         if let Ok(p) = expr::parse(t) {
             let _ = expr::analyze(&p, &expr::default_attrs());
+            // what it is written as reads as the same again
+            let s = p.to_string();
+            match expr::parse(&s) {
+                Ok(q) => assert_eq!(q.to_string(), s, "{t}"),
+                Err(e) => assert!(e.contains("nested deeper") || e.contains("too large"), "{t}: {s}: {e}"),
+            }
         }
-        for (_, e) in expr::vmat_dynamic_params(t) {
-            if let Ok(p) = expr::parse(&e) {
-                let _ = expr::analyze(&p, &expr::default_attrs());
+    });
+}
+
+#[test]
+fn compiled_expressions() {
+    let bytes = |h: &str| -> Vec<u8> { (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect() };
+    let inputs: Vec<String> = ["$ent_health", "$ent_age", "$luminance"].map(String::from).to_vec();
+    let seeds = [
+        "1914b7b257070000803f0f041000300019b92c01c407000000400f04200028000700008040022d00070000a040024d0019b92c01c4070000c040110440004800070000e040024d00070000004100",
+        "1914b7b257070000803f0f0418001000070000000002230019b92c01c407000000401100",
+        "1914b7b25707000000401508000900070000803f130801090009011500",
+        "070000803f0700000040070000404019b92c01c40618001e5b00",
+        "1f14b7b257040a0012001914b7b257021700070000803f00",
+    ];
+    // whatever reads is an expression, and the same one read twice
+    fuzz::run("compiled expr", fuzz::DEFAULT_CASES * 4, seeds.iter().map(|h| bytes(h)).collect(), move |b| {
+        if let Ok(t) = resource::expression::text(b, &inputs) {
+            match expr::parse(&t) {
+                Ok(p) => drop(expr::analyze(&p, &expr::default_attrs())),
+                Err(e) => assert!(e.contains("nested deeper") || e.contains("too large"), "{t}: {e}"),
             }
         }
     });

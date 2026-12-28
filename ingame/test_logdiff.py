@@ -119,6 +119,16 @@ class Norm(unittest.TestCase):
         w = "[SpawnGroup] WARNING: Received SpawnGroup_LoadCompleted for an unknown spawngrouphandle({}) from client 'x'"
         self.assertEqual(L.norm(w.format(3)), L.norm(w.format(12)))
 
+    def test_one_table_says_what_a_complaint_is_to_this_and_to_the_headless_check(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(L.__file__)), "console.tsv"), encoding="utf-8") as f:
+            rows = [r.rstrip("\n").split("\t") for r in f if r.startswith(("same\t", "other\t"))]
+        self.assertGreater(len(rows), 4)
+        for kind, a, b in rows:
+            self.assertTrue(L.WARN.search(a) and L.WARN.search(b), (a, b))
+            self.assertEqual(L.norm(a) == L.norm(b), kind == "same", (a, b))
+        self.assertTrue(L.WARN.search("Bad pose") and not L.WARN.search("a forbad thing"))
+        self.assertTrue(L.NOISE.search("PredictionError 3") and not L.NOISE.search("sound event missing"), "the client's own noise, not the server's")
+
 def minidump(path, access):
     """A dump holding one access violation and nothing else."""
     head = struct.pack("<4sIII", b"MDMP", 0, 1, 16)

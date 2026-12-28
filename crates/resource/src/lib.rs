@@ -16,6 +16,7 @@
 pub mod check;
 pub mod kv3;
 pub mod lz4;
+pub mod expression;
 pub mod material;
 pub mod mp3;
 pub mod zstd;
@@ -376,6 +377,32 @@ fn synth_rerl(ext_refs: &[&str]) -> Vec<u8> {
 /// Stand-in id for synthesized refs (Valve uses MurmurHash2-64 of the name; the id is not checked here).
 fn hash_name(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// MurmurHash2 (32-bit): what the engine knows a bone, an input of a material or an attribute by.
+pub fn murmur2(data: &[u8], seed: u32) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    let mut h = seed ^ data.len() as u32;
+    let (words, r) = data.as_chunks::<4>();
+    for c in words {
+        let mut k = u32::from_le_bytes(*c).wrapping_mul(M);
+        k ^= k >> 24;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M) ^ k;
+    }
+    if r.len() >= 3 {
+        h ^= (r[2] as u32) << 16;
+    }
+    if r.len() >= 2 {
+        h ^= (r[1] as u32) << 8;
+    }
+    if !r.is_empty() {
+        h ^= r[0] as u32;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^ (h >> 15)
 }
 
 #[cfg(test)]

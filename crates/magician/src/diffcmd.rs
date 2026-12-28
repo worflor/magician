@@ -3,10 +3,14 @@
 //! The same file (one sha256, and one for each numbered part of a split pak) is the end of it. Otherwise every path is one of: only in the first, only in the second,
 //! the same bytes, or different bytes; and a compiled file with different bytes is either the same contents (every
 //! block but the compiler's own record, RED2 or REDI, and any data after the blocks, byte for byte: what two compiles
-//! of one source give) or different contents, with the blocks that differ. Exit 0 when no file differs in what it
+//! of one source give) or different contents, with the blocks that differ and what differs in them (`says`). Exit 0 when no file differs in what it
 //! holds, 1 when one does.
 
 use super::*;
+use lint::changes::Changes;
+
+/// How many differences of a file are listed without `--verbose`.
+const LISTED: usize = 4;
 
 /// How one path compares across the two paks.
 #[derive(Debug, PartialEq)]
@@ -15,19 +19,23 @@ pub(crate) enum Change {
     OnlySecond,
     /// Different bytes, the same contents: only the compiler's record differs.
     Recompiled,
-    /// Different contents, with the blocks that differ (or why they could not be compared).
-    Changed(String),
+    /// Different contents: the blocks that differ (or why they could not be compared), and what differs in them.
+    Changed(String, Changes),
 }
 
 /// Whether two compiled files hold the same thing, and if not, what differs.
 pub(crate) fn compare_resource(a: &[u8], b: &[u8]) -> Change {
     let (Ok(ra), Ok(rb)) = (resource::parse(a), resource::parse(b)) else {
-        return Change::Changed("different bytes (not compiled resources, so nothing finer to compare)".into());
+        return Change::Changed("different bytes (not compiled resources, so nothing finer to compare)".into(), Changes::default());
     };
     let mut differ: Vec<String> = Vec::new();
     let tags = |r: &resource::Resource, d: &[u8]| r.contents(d).map(|(x, _)| x.tag_str()).collect::<Vec<_>>();
     if tags(&ra, a) != tags(&rb, b) {
-        return Change::Changed(format!("different blocks ({} against {})", tags(&ra, a).join(" "), tags(&rb, b).join(" ")));
+        let (x, y) = (tags(&ra, a), tags(&rb, b));
+        let kinds: std::collections::BTreeSet<&String> = x.iter().chain(&y).collect();
+        let of = |list: &[String], k: &String| list.iter().filter(|t| *t == k).count();
+        let counts: Vec<String> = kinds.into_iter().map(|k| (k, of(&x, k), of(&y, k))).filter(|(_, m, n)| m != n).map(|(k, m, n)| format!("{k} {m} -> {n}")).collect();
+        return Change::Changed(if counts.is_empty() { "the same blocks in another order".into() } else { format!("other blocks: {}", counts.join(", ")) }, Changes::default());
     }
     differ.extend(ra.contents(a).zip(rb.contents(b)).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0.tag_str()));
     if ra.after(a) != rb.after(b) {
@@ -36,27 +44,33 @@ pub(crate) fn compare_resource(a: &[u8], b: &[u8]) -> Change {
     if differ.is_empty() {
         Change::Recompiled
     } else {
-        Change::Changed(format!("{} differ{}", differ.join(", "), if differ.len() == 1 { "s" } else { "" }))
+        Change::Changed(format!("{} differ{}", differ.join(", "), if differ.len() == 1 { "s" } else { "" }), Changes::default())
     }
 }
 
 /// Every path whose file is not the same in both paks, sorted by path.
-pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk) -> Result<Vec<(String, Change)>, String> {
+pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk, game: Option<&gamefiles::GameFiles>) -> Result<Vec<(String, Change)>, String> {
     let theirs: std::collections::BTreeMap<&str, &vpk::Entry> = b.entries.iter().map(|e| (e.path.as_str(), e)).collect();
     let ours: std::collections::BTreeMap<&str, &vpk::Entry> = a.entries.iter().map(|e| (e.path.as_str(), e)).collect();
-    let mut out = Vec::new();
-    for (p, e) in &ours {
-        match theirs.get(p) {
-            None => out.push((p.to_string(), Change::OnlyFirst)),
-            // the bytes themselves: the CRC in a pak's directory is only what its maker wrote there
-            Some(f) => {
-                let x = a.read(e).map_err(|err| format!("{}: {p}: {err}", a.dir_path.display()))?;
-                let y = b.read(f).map_err(|err| format!("{}: {p}: {err}", b.dir_path.display()))?;
-                if x != y {
-                    out.push((p.to_string(), compare_resource(&x, &y)));
-                }
-            }
+    let mut out: Vec<(String, Change)> = ours.keys().filter(|p| !theirs.contains_key(*p)).map(|p| (p.to_string(), Change::OnlyFirst)).collect();
+    let both: Vec<(&str, &vpk::Entry, &vpk::Entry)> = ours.iter().filter_map(|(p, e)| theirs.get(p).map(|f| (*p, *e, *f))).collect();
+    // a file these refer to: a clip's skeleton
+    let find = |p: &str| [a, b].iter().find_map(|v| v.find(p).and_then(|e| v.read(e).ok())).or_else(|| game.and_then(|g| lint::Game::read(g, p)));
+    // no file waits for another, and none is held longer than it takes to compare
+    let compared = lint::par::map(&both, |&(p, e, f)| -> Result<Option<(String, Change)>, String> {
+        // the bytes themselves: the CRC in a pak's directory is only what its maker wrote there
+        let x = a.read(e).map_err(|err| format!("{}: {p}: {err}", a.dir_path.display()))?;
+        let y = b.read(f).map_err(|err| format!("{}: {p}: {err}", b.dir_path.display()))?;
+        if x == y {
+            return Ok(None);
         }
+        Ok(Some((p.to_string(), match compare_resource(&x, &y) {
+            Change::Changed(why, _) => Change::Changed(why, crate::says::differences(p, &x, &y, &find)),
+            c => c,
+        })))
+    });
+    for c in compared {
+        out.extend(c?);
     }
     for p in theirs.keys().filter(|p| !ours.contains_key(*p)) {
         out.push((p.to_string(), Change::OnlySecond));
@@ -79,7 +93,7 @@ fn diff_json(state: &str, paks: [(&Path, &str, usize); 2], same: usize, changes:
     let counts = Obj::new()
         .int("same", same as i64)
         .int("recompiled", count(&|c| *c == Change::Recompiled))
-        .int("changed", count(&|c| matches!(c, Change::Changed(_))))
+        .int("changed", count(&|c| matches!(c, Change::Changed(..))))
         .int("only_a", count(&|c| *c == Change::OnlyFirst))
         .int("only_b", count(&|c| *c == Change::OnlySecond))
         .build();
@@ -88,9 +102,11 @@ fn diff_json(state: &str, paks: [(&Path, &str, usize); 2], same: usize, changes:
             Change::OnlyFirst => ("only_a", None),
             Change::OnlySecond => ("only_b", None),
             Change::Recompiled => ("recompiled", None),
-            Change::Changed(why) => ("changed", Some(why.as_str())),
+            Change::Changed(why, d) => ("changed", Some((why.as_str(), d))),
         };
-        Obj::new().str("path", path).str("change", what).opt_str("why", why).build()
+        let o = Obj::new().str("path", path).str("change", what).opt_str("why", why.map(|w| w.0));
+        let Some((_, d)) = why else { return o.build() };
+        o.raw("differences", arr(d.list.iter().map(|c| Obj::new().str("name", &c.path).opt_str("a", c.ours.as_deref()).opt_str("b", c.valve.as_deref()).build()))).int("not_listed", d.more as i64).build()
     }));
     let [a, b] = paks;
     Obj::new().str("schema", "magician.diff/1").str("state", state).raw("a", pak(a)).raw("b", pak(b)).raw("counts", counts).raw("changes", items).build()
@@ -114,6 +130,7 @@ pub fn cmd_diff(args: &[String]) -> R {
     let (Some(pa), Some(pb)) = (p.first(), p.get(1)) else {
         return Err(Stop::Usage("diff <a.vpk> <b.vpk>".into()));
     };
+    let verbose = args.iter().any(|x| x == "--verbose");
     let (pa, pb) = (Path::new(pa.as_str()), Path::new(pb.as_str()));
     let (a, b) = (open(pa)?, open(pb)?);
     let (all_a, all_b) = (hashes(&a)?, hashes(&b)?);
@@ -126,12 +143,13 @@ pub fn cmd_diff(args: &[String]) -> R {
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let changes = compare(&a, &b)?;
+    let game = game_dir(args).ok().map(|g| gamefiles::GameFiles::open(&g, None));
+    let changes = compare(&a, &b, game.as_ref())?;
     let count = |f: &dyn Fn(&Change) -> bool| changes.iter().filter(|(_, c)| f(c)).count();
     let only_a = count(&|c| *c == Change::OnlyFirst);
     let only_b = count(&|c| *c == Change::OnlySecond);
     let recompiled = count(&|c| *c == Change::Recompiled);
-    let changed = count(&|c| matches!(c, Change::Changed(_)));
+    let changed = count(&|c| matches!(c, Change::Changed(..)));
     // a path that a pak lists twice is one file to the game
     let paths: std::collections::BTreeSet<&str> = a.entries.iter().map(|e| e.path.as_str()).collect();
     let same = paths.len() - only_a - recompiled - changed;
@@ -145,7 +163,7 @@ pub fn cmd_diff(args: &[String]) -> R {
     for (what, pick) in [
         (format!("only in {na}"), &(|c: &Change| *c == Change::OnlyFirst) as &dyn Fn(&Change) -> bool),
         (format!("only in {nb}"), &|c: &Change| *c == Change::OnlySecond),
-        ("different contents".to_string(), &|c: &Change| matches!(c, Change::Changed(_))),
+        ("different contents".to_string(), &|c: &Change| matches!(c, Change::Changed(..))),
         ("the same contents, recompiled (only the compiler's record differs)".to_string(), &|c: &Change| *c == Change::Recompiled),
     ] {
         let these: Vec<&(String, Change)> = changes.iter().filter(|(_, c)| pick(c)).collect();
@@ -155,7 +173,16 @@ pub fn cmd_diff(args: &[String]) -> R {
         say!("{what} ({}):", these.len());
         for (p, c) in these {
             match c {
-                Change::Changed(why) => say!("  {p}  ({why})"),
+                Change::Changed(why, d) => {
+                    say!("  {p}  ({why})");
+                    let shown = if verbose { d.list.len() } else { LISTED };
+                    for c in d.list.iter().take(shown) {
+                        say!("      {}", crate::says::line(c, &na, &nb));
+                    }
+                    if d.len() > shown {
+                        say!("      and {} more{}", d.len() - shown, if verbose { "" } else { " (--verbose)" });
+                    }
+                }
                 _ => say!("  {p}"),
             }
         }
@@ -185,10 +212,12 @@ mod tests {
         let b = res(&[(b"RED2", b"compiled on tuesday, elsewhere"), (b"DATA", b"the same kv3")], b"pixels");
         assert_eq!(compare_resource(&a, &b), Change::Recompiled);
         let c = res(&[(b"RED2", b"x"), (b"DATA", b"another kv3")], b"pixels");
-        assert_eq!(compare_resource(&a, &c), Change::Changed("DATA differs".into()));
+        assert_eq!(compare_resource(&a, &c), Change::Changed("DATA differs".into(), Changes::default()));
         let d = res(&[(b"RED2", b"x"), (b"DATA", b"the same kv3")], b"other pixels");
-        assert_eq!(compare_resource(&a, &d), Change::Changed("the data after the blocks differs".into()));
-        assert!(matches!(compare_resource(b"plain", b"text"), Change::Changed(w) if w.contains("not compiled resources")));
+        assert_eq!(compare_resource(&a, &d), Change::Changed("the data after the blocks differs".into(), Changes::default()));
+        let e = res(&[(b"DATA", b"the same kv3"), (b"ANIM", b"x"), (b"ANIM", b"y")], b"pixels");
+        assert_eq!(compare_resource(&res(&[(b"DATA", b"the same kv3")], b"pixels"), &e), Change::Changed("other blocks: ANIM 0 -> 2".into(), Changes::default()));
+        assert!(matches!(compare_resource(b"plain", b"text"), Change::Changed(w, _) if w.contains("not compiled resources")));
     }
 
     #[test]
@@ -211,21 +240,21 @@ mod tests {
             ("materials/c.vmat_c".to_string(), res(&[(b"DATA", b"C!")], b"")),
             ("materials/new.vmat_c".to_string(), same),
         ]).unwrap();
-        let c = compare(&open(&a).unwrap(), &open(&b).unwrap()).unwrap();
+        let c = compare(&open(&a).unwrap(), &open(&b).unwrap(), None).unwrap();
         assert_eq!(c, vec![
             ("materials/b.vmat_c".to_string(), Change::Recompiled),
-            ("materials/c.vmat_c".to_string(), Change::Changed("DATA differs".into())),
+            ("materials/c.vmat_c".to_string(), Change::Changed("DATA differs".into(), Changes::default())),
             ("materials/new.vmat_c".to_string(), Change::OnlySecond),
             ("materials/old.vmat_c".to_string(), Change::OnlyFirst),
         ]);
-        assert!(compare(&open(&a).unwrap(), &open(&a).unwrap()).unwrap().is_empty());
+        assert!(compare(&open(&a).unwrap(), &open(&a).unwrap(), None).unwrap().is_empty());
         // Real case: a file's bytes changed under the CRC its directory gives, and the two were "the same"
         let mut bytes = std::fs::read(&a).unwrap();
         let last = bytes.len() - 1 - bytes.iter().rev().position(|&x| x == b'c').unwrap();
         bytes[last] = b'k';
         let t = d.join("pak20_dir.vpk");
         std::fs::write(&t, &bytes).unwrap();
-        assert_eq!(compare(&open(&a).unwrap(), &open(&t).unwrap()).unwrap().len(), 1);
+        assert_eq!(compare(&open(&a).unwrap(), &open(&t).unwrap(), None).unwrap().len(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

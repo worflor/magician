@@ -910,6 +910,40 @@ fn a_release_whose_grade_cannot_run_says_so_and_never_reports_an_old_one() {
 }
 
 #[test]
+fn build_json_is_one_document_whether_the_sources_compile_or_not() {
+    let d = scratch("build-json");
+    let game = fake_install(&d, "6864", b"valve clip").to_string_lossy().into_owned();
+    let csdk = d.join("csdk");
+    let src = csdk.join("content").join("citadel_addons").join("a").join("particles");
+    let built = csdk.join("game").join("citadel_addons").join("a").join("particles");
+    let bin = csdk.join("game").join("bin").join("win64");
+    for dir in [&src, &built, &bin] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let text_source = "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} -->\n{ }\n";
+    std::fs::write(src.join("x.vpcf"), text_source).unwrap();
+    std::fs::write(built.join("x.vpcf_c"), resource::synth(&[])).unwrap();
+    let pak = d.join("out").join("pak10_dir.vpk").to_string_lossy().into_owned();
+    let c = csdk.to_string_lossy().into_owned();
+    let args = |extra: &[&str]| -> Vec<String> { ["build", "a", &pak, "--csdk", &c, "--game", &game, "--json"].iter().chain(extra).map(|a| a.to_string()).collect() };
+    let run = |a: Vec<String>| magician(&d, &a.iter().map(String::as_str).collect::<Vec<_>>());
+    let o = run(args(&["--no-compile"]));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.starts_with("{\"schema\":\"magician.build/1\"") && out.trim_end().lines().count() == 1, "{}", text(&o));
+    assert!(out.contains("\"ran\":false") && out.contains("\"files\":1") && out.contains("\"lint\":{\"schema\":\"magician.lint/1\""), "{out}");
+    assert_eq!(o.status.code(), Some(if out.contains("\"ok\":true") { 0 } else { 1 }), "{out}");
+    // a source the compiler can't read stops it, and the document says which: nothing is run to find that one out
+    std::fs::write(bin.join("resourcecompiler.exe"), b"never run").unwrap();
+    std::fs::write(src.join("x.vpcf"), format!("\u{feff}{text_source}")).unwrap();
+    let o = run(args(&[]));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(out.starts_with("{\"schema\":\"magician.build/1\"") && out.contains("\"ok\":false") && out.contains("\"byte_order_marks\":[\"particles/x.vpcf\"]"), "{}", text(&o));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("magician: 1 source file(s) start with a UTF-8 byte-order mark"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn scene_make_with_an_empty_out_touches_nothing_in_the_working_folder() {
     let d = scratch("scene-empty-out");
     let valve = scene(&[(".vmap_c", "map"), ("/entities/default_ents.vents_c", "valve lump")]);

@@ -12,6 +12,11 @@ fn run(src: &str) -> (Iv, Vec<Note>) {
     (a.value.range(), a.notes)
 }
 
+/// Near the largest number there is, written out: the language has no exponents.
+fn huge() -> String {
+    format!("1{}", "0".repeat(308))
+}
+
 fn divides(src: &str) -> bool {
     run(src).1.contains(&Note::DivideByZero)
 }
@@ -87,30 +92,117 @@ fn a_root_or_a_power_of_less_than_nothing_is_not_a_number() {
 #[test]
 fn an_overflow_is_not_a_limit() {
     // infinity itself: `inf - inf` and `0 * inf` are not numbers
-    assert_eq!(run("return frac(1e308 * 10);").0, Iv::ALL);
-    assert_eq!(run("return 0 * (1e308 * 10);").0, Iv::ALL);
+    assert_eq!(run(&"return frac(HUGE * 10);".replace("HUGE", &huge())).0, Iv::ALL);
+    assert_eq!(run(&"return 0 * (HUGE * 10);".replace("HUGE", &huge())).0, Iv::ALL);
     // no limit, which is never reached
     assert_eq!(run("return frac(time());").0, Iv::new(0.0, 1.0));
     assert_eq!(run("return 0 * time();").0, Iv::pt(0.0));
     // two ends further apart than a number can say
-    assert_eq!(run("return RemapVal($AmmoPercent, -1e308, 1e308, 0, 1);").0, Iv::ALL);
-    assert_eq!(run("return smoothstep(-1e308, 1e308, 0);").0, Iv::new(0.0, 1.0));
-    assert_eq!(run("return lerp(-1e308, 1e308, .5);").0, Iv::pt(0.0));
+    assert_eq!(run(&"return RemapVal($AmmoPercent, -HUGE, HUGE, 0, 1);".replace("HUGE", &huge())).0, Iv::ALL);
+    assert_eq!(run(&"return smoothstep(-HUGE, HUGE, 0);".replace("HUGE", &huge())).0, Iv::new(0.0, 1.0));
+    assert_eq!(run(&"return lerp(-HUGE, HUGE, .5);".replace("HUGE", &huge())).0, Iv::pt(0.0));
     // either zero to a negative power
     let zeros = HashMap::from([("z".to_string(), Iv::new(-0.0, 0.0))]);
     assert_eq!(analyze(&parse("return pow($z, -1);").unwrap(), &zeros).value.range(), Iv::ALL);
 }
 
 #[test]
-fn exponents_and_swizzled_numbers_are_read() {
-    assert_eq!(run("return 1E-3;").0, Iv::pt(0.001));
-    assert_eq!(run("return 2.5e+2;").0, Iv::pt(250.0));
-    assert_eq!(run("return 1.e2;").0, Iv::pt(100.0));
+fn swizzled_numbers_are_read_and_exponents_are_refused_as_the_compiler_does() {
+    for src in ["return 1E-3;", "return 2.5e+2;", "return 1.e2;", "return 1e;"] {
+        assert!(parse(src).is_err_and(|e| e.contains("exponent")), "{src}");
+    }
     assert_eq!(run("return .5.x;").0, Iv::pt(0.5));
-    assert_eq!(run("return 1.x;").0, Iv::pt(1.0));
+    assert_eq!(run("return 0x10 + 1.5f;").0, Iv::pt(17.5));
     assert_eq!(run("return 1. + 2;").0, Iv::pt(3.0));
-    assert!(parse("return 1e999;").is_err(), "a number too large to hold");
-    assert!(parse("return 1e;").is_err());
+    assert!(parse(&format!("return {}0;", huge())).is_err(), "a number too large to hold");
+}
+
+/// Each tried on the CSDK's compiler.
+#[test]
+fn what_the_games_compiler_takes_is_read_and_what_it_refuses_is_refused() {
+    let taken = [
+        "$a ? ($b ? 1 : 2) : 3", "$a ? 1 : ($b ? 2 : 3)", "$a < $b < $c", "$a == $b == $c", "$a < $b == $c",
+        "!-$a", "--$a", "-!$a", "!!$a", "$a && $b || $c", "$a || $b && $c", "$a || $b || $c", "$a && $b && $c",
+        ".5.x", "float3(1,2,3).xy.x", "$a.xyzw.w", "$a.xr", "$a.rgb", "-$a.x", "($a+$b).y", "sin($a).x",
+        "$a*-$b", "$a - -$b", "$a+-$b", "+$a", "$a ? 1 : 2 + 3", "$a % $b * $c", "$a && ($b ? 1 : 0)",
+        "($b ? 1 : 0) && $a", "$a = 3; return $a", "v = 3; v.x", "return $a", "// c\\nreturn $a;",
+        "/* c */ return $a;", "1.+2", "1..x", "1.0f", "return ($a);", "return float2(1,2)+$a.xy;",
+        "x1y = 2; return x1y;", "_a = 2; return _a;", "$_a", "$a1.x", "sin = 2; return sin;",
+        "time = 2; return time;", "return exists($a) ? 1 : 0;", "return time().x;", "return true;",
+        "return 0x10;", "return $a != $b;",
+    ];
+    let refused = [
+        "$a ? $b ? 1 : 2 : 3", "$a ? 1 : $b ? 2 : 3", "2.x", "$a.xyzwx", "v = 3, v", "return $a;;",
+        "v=1;;return v;", "01", "1f", "v0.x = 3; return v0;", "return exists($a.x);", "return exists(1);",
+        "return $a ? 1;", "return 1,2;", "if ($a) { return 1; } return 2;", "return $a & $b;", "return $a ^ 2;",
+        "return $a <> $b;",
+    ];
+    for src in taken {
+        assert!(parse(src).is_ok(), "{src}: {:?}", parse(src).err());
+    }
+    for src in refused {
+        assert!(parse(src).is_err(), "{src} read");
+    }
+    assert_eq!(run("$a = 3; return $A;"), (Iv::pt(3.0), vec![]), "an input given a value is that");
+    assert_eq!(run("return // half\\n 1;").0, Iv::pt(1.0));
+}
+
+#[test]
+fn a_name_nothing_gives_is_said() {
+    // the compiler takes it, and makes an input of it that the game never sets
+    let (r, notes) = run("glow = $AmmoPercent*2; return glwo+1;");
+    assert_eq!((r, notes), (Iv::ALL, vec![Note::Unassigned("glwo".into())]));
+    assert_eq!(run("v0 = v0+1; return v0;").1, [Note::Unassigned("v0".into())], "nor is a local there before its own line");
+    assert_eq!(run("glow = 1; return glow;"), (Iv::pt(1.0), vec![]));
+}
+
+#[test]
+fn an_input_is_known_by_its_name_in_any_case() {
+    assert_eq!(run("return $ammopercent + $AMMOPERCENT;"), (Iv::new(0.0, 2.0), vec![]));
+}
+
+#[test]
+fn an_expression_alone_is_what_it_returns() {
+    assert_eq!(run("$AmmoPercent*3").0, Iv::new(0.0, 3.0));
+    assert!(parse("v0 = 3;").is_err() && parse("").is_err() && parse("5 5").is_err() && parse("return 1; return 2;").is_err(), "the compiler refuses each");
+}
+
+#[test]
+fn every_function_of_the_language_is_known_and_its_range_holds_what_it_gives() {
+    for (name, takes) in resource::expression::FUNCTIONS {
+        let args = ["$A", ".1", ".2", ".3", ".4"][..takes].join(",");
+        assert!(!run(&format!("return {name}({args});")).1.iter().any(|n| matches!(n, Note::UnknownFunction(_))), "{name}");
+    }
+    let dot = |n: i32| move |x: f64| f64::from(n) * x * 0.5;
+    let of: [(&str, Box<dyn Fn(f64) -> f64>); 16] = [
+        ("step(.5,X)", Box::new(|x| f64::from(u8::from(x >= 0.5)))),
+        ("sign(X)", Box::new(|x| if x == 0.0 { 0.0 } else { x.signum() })),
+        ("sqr(X)", Box::new(|x| x * x)),
+        ("exp(X)", Box::new(f64::exp)),
+        ("exp2(X)", Box::new(f64::exp2)),
+        ("radians(X)", Box::new(f64::to_radians)),
+        ("degrees(X)", Box::new(f64::to_degrees)),
+        ("log(X)", Box::new(f64::ln)),
+        ("log2(X)", Box::new(f64::log2)),
+        ("log10(X)", Box::new(f64::log10)),
+        ("rsqrt(X)", Box::new(|x| 1.0 / x.sqrt())),
+        ("X%2", Box::new(|x| x % 2.0)),
+        ("RemapValClamped(X,-1,1,3,7)", Box::new(|x| 3.0 + 4.0 * ((x + 1.0) / 2.0).clamp(0.0, 1.0))),
+        ("dot2(X,.5)", Box::new(dot(2))),
+        ("dot3(X,.5)", Box::new(dot(3))),
+        ("dot4(X,.5)", Box::new(dot(4))),
+    ];
+    for (src, f) in of {
+        for (lo, hi) in [(-3.0, 2.0), (0.0, 5.0), (0.5, 4.0), (-2.0, -0.5)] {
+            let a = analyze(&parse(&format!("return {};", src.replace('X', "$X"))).unwrap(), &HashMap::from([("X".to_string(), Iv::new(lo, hi))]));
+            let r = a.value.range();
+            for k in 0..=100 {
+                let y = f(lo + (hi - lo) * f64::from(k) / 100.0);
+                let told = a.notes.contains(&Note::NotANumber) || a.notes.contains(&Note::DivideByZero);
+                assert!(if y.is_finite() { y >= r.lo - 1e-9 && y <= r.hi + 1e-9 } else { told }, "{src} of {lo} to {hi}: {y}, not in {r}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -299,7 +391,7 @@ fn random_expressions_stay_inside_their_intervals() {
 
 #[test]
 fn a_swizzle_letter_that_names_no_component_is_refused() {
-    for src in ["return $A.q;", "return $A.foo;", "return $A.xyq;", "return 1.q;"] {
+    for src in ["return $A.q;", "return $A.foo;", "return $A.xyq;", "return $A.y.q;"] {
         assert!(parse(src).is_err(), "{src}");
     }
     assert!(parse("return $A.q;").is_err_and(|e| e.contains("'q'")));
@@ -324,5 +416,5 @@ fn a_function_given_the_wrong_number_of_arguments_is_an_error_naming_it() {
 
 #[test]
 fn a_quotient_of_two_overflowed_values_is_not_nothing() {
-    assert_eq!(run("return (1e308+1e308)/(1e308+1e308);").0, Iv::ALL);
+    assert_eq!(run(&"return (HUGE+HUGE)/(HUGE+HUGE);".replace("HUGE", &huge())).0, Iv::ALL);
 }

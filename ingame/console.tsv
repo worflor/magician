@@ -1,0 +1,52 @@
+# What in the game's console is a complaint, and what is never the mod's. Read by `ingame/logdiff.py` (the game's own
+# client) and built into `magician headless check` (its server, run with no network). Tab-separated:
+#
+#   word   <text>            a line with this in it, in any case, is a complaint (`^`: only where a word starts)
+#   noise  <where>  <text>   ...unless this is in it, as it is written: client, server or both
+#   same   <line>   <line>   one complaint, whatever differs from run to run: both readers' tests hold them to these
+#   other  <line>   <line>   two complaints
+word	warn
+word	error
+word	fail
+word	unable
+word	invalid
+word	missing
+word	cannot
+word	can't
+word	couldn't
+word	could not
+word	^bad 
+word	overshoot
+word	not found
+word	not precached
+word	corrupt
+word	assert
+# Steam and the game coordinator, which come and go; the server has neither
+noise	both	[GCClient]
+noise	both	[SteamNetSockets]
+noise	both	SteamNetworkingSockets
+noise	both	OnSteamServerConnect
+noise	server	AuthStatus
+noise	server	Cert request for
+noise	server	SDR 
+noise	server	gethostbyname
+noise	server	ServerSteamAPI
+noise	server	Unable to resolve
+# how fast the machine was
+noise	both	Avg Frame
+noise	both	Frame Time
+noise	both	VProf
+noise	client	Idle Time
+noise	client	Performant
+noise	client	PredictionError
+# a match's own draw of penalties: its name, not its state
+noise	both	RollCorruptedPenalties
+# what a hero happened to say, and where a target that walks about happened to look
+noise	server	sound event
+noise	server	response for rule
+noise	server	CNavMesh::TestRayToMesh
+same	12/22 17:51:50 [Client] receive margin now 35.0ms. warning	12/23 04:02:11 [Client] receive margin now 36.2ms. warning
+same	[RESPONSE_RULES] response_rules.vrr | : discarded rule because of invalid criterion 100:  ConceptAirDash	[RESPONSE_RULES] response_rules.vrr | : discarded rule because of invalid criterion 13:  ConceptAirDash
+same	Unable to spawn at 0x7ff61234abcd	Unable to spawn at 0x7ff69999abcd
+other	Failed loading resource "models/a_01.vmdl_c"	Failed loading resource "models/a_02.vmdl_c"
+other	[RESPONSE_RULES] discarded rule because of invalid criterion 1:  ConceptAirDash	[RESPONSE_RULES] discarded rule because of invalid criterion 1:  IsKali

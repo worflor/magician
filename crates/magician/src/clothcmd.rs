@@ -8,7 +8,7 @@ use mesh::cloth::{self, Chain, Cloth, Kind, Shape, ShapeKind};
 use std::path::Path;
 use std::process::ExitCode;
 
-pub const USAGE: &str = "cloth <vpk> <model path> [--against valve|none] [--shapes] [--game DIR]";
+pub const USAGE: &str = "cloth <vpk> <model path> [--against valve|none] [--shapes] [--zeta RATIO] [--game DIR]";
 
 fn mean_max(it: impl Iterator<Item = f64>) -> (f64, f64, usize) {
     let v: Vec<f64> = it.collect();
@@ -79,6 +79,49 @@ pub fn motion(c: &Cloth, ch: &Chain, arcs: &[f64]) -> Option<Motion> {
     Some(Motion { freq: mid.freq, zeta: mid.zeta, cycles: mid.cycles, leash })
 }
 
+/// What to type as `goal_damping` so the chain's joints settle at damping ratio `zeta`: one value for each
+/// `goal_strength` the chain has, strongest first (None where a goal of 0 can't be damped).
+pub fn damping_to_type(c: &Cloth, ch: &Chain, arcs: &[f64], zeta: f64) -> Vec<(f64, Option<f64>)> {
+    let mut by: std::collections::BTreeMap<i64, Vec<f64>> = Default::default();
+    for &i in ch.nodes.iter().filter(|&&i| c.kind(i) == Kind::Free) {
+        let k = c.integrator.get(i).copied().unwrap_or_default();
+        let v = lint::cloth::v_for_zeta(k.goal, k.gravity, arcs.get(i).copied().unwrap_or(f64::INFINITY), zeta);
+        by.entry((k.authored().0 * 1e4).round() as i64).or_default().extend(cloth::damping_for(k.goal, v));
+    }
+    by.into_iter().rev().map(|(g, d)| (g as f64 / 1e4, lint::cloth::middle(d.into_iter()))).collect()
+}
+
+/// The `goal_strength` and `goal_damping` pairs a chain's free joints were given, strongest first.
+fn typed(c: &Cloth, ch: &Chain) -> Vec<(f64, Option<f64>)> {
+    let mut pairs: Vec<(i64, Option<i64>)> = ch.nodes.iter().filter(|&&i| c.kind(i) == Kind::Free)
+        .map(|&i| c.integrator.get(i).copied().unwrap_or_default().authored())
+        .map(|(g, d)| ((g * 1e4).round() as i64, d.map(|d| (d * 1e5).round() as i64))).collect();
+    pairs.sort_unstable_by(|a, b| b.cmp(a));
+    pairs.dedup();
+    pairs.into_iter().map(|(g, d)| (g as f64 / 1e4, d.map(|d| d as f64 / 1e5))).collect()
+}
+
+/// Each chain of a model's cloth in a line: what its joints were given, and what holds them.
+pub fn in_words(c: &Cloth) -> std::collections::BTreeMap<String, String> {
+    cloth::chains(c).0.into_iter().filter(|ch| ch.free > 0).map(|ch| {
+        let what = format!("{} nodes, goal_damping {}, gravity {:.0}, radius {:.2}, {} rods, {} shapes", ch.nodes.len(), pairs(&typed(c, &ch)), ch.gravity_mean, ch.radius_mean, ch.rods + ch.rods_out, ch.capsules + ch.spheres);
+        (ch.key.clone(), if ch.stray > 0 { format!("{what}, {} leashed at {:.1}", ch.stray, ch.stray_mean) } else { what })
+    }).collect()
+}
+
+/// `0.0025 at 0.375, 0.001 at 0.15`: each damping at its goal strength, six at most.
+fn pairs(p: &[(f64, Option<f64>)]) -> String {
+    let short = |x: f64| { let s = format!("{x:.4}"); s.trim_end_matches('0').trim_end_matches('.').to_string() };
+    let mut out: Vec<String> = p.iter().take(6).map(|(g, d)| match d {
+        Some(d) => format!("{} at {}", short(*d), short(*g)),
+        None => format!("none at {}", short(*g)),
+    }).collect();
+    if p.len() > 6 {
+        out.push(format!("and {} more", p.len() - 6));
+    }
+    out.join(", ")
+}
+
 fn motion_cells(m: Option<&Motion>) -> String {
     let Some(m) = m else { return format!("{:<18} {}", "-", "-") };
     let rebound = if m.freq == 0.0 {
@@ -131,7 +174,7 @@ fn shape_line(c: &Cloth, s: &Shape) -> String {
 }
 
 /// The full text report for one model (and Valve's beside it when given).
-pub fn report(path: &str, ours: &Cloth, valve: Option<&Cloth>, shapes: bool) -> Vec<String> {
+pub fn report(path: &str, ours: &Cloth, valve: Option<&Cloth>, shapes: bool, zeta: Option<f64>) -> Vec<String> {
     let mut out = Vec::new();
     let (so, sv) = (summary(ours), valve.map(summary));
     out.push(format!("{:<20} {:<62} {}", "", "ours", if valve.is_some() { "Valve's" } else { "" }));
@@ -147,6 +190,11 @@ pub fn report(path: &str, ours: &Cloth, valve: Option<&Cloth>, shapes: bool) -> 
         let arcs = lint::cloth::arcs(c);
         let w = HEAD.find("rebound").unwrap_or(0).saturating_sub(1);
         out.extend(chains.iter().map(|ch| format!("{:<w$} {}", row(ch), motion_cells(motion(c, ch, &arcs).as_ref()))));
+        out.push("  goal_damping at each goal_strength, as they were typed:".into());
+        out.extend(chains.iter().filter(|ch| ch.free > 0).map(|ch| {
+            let want = zeta.map(|z| format!("   for z {z}: {}", pairs(&damping_to_type(c, ch, &arcs, z)))).unwrap_or_default();
+            format!("  {:<34} {:<34}{want}", ch.key, pairs(&typed(c, ch))).trim_end().to_string()
+        }));
         if !anchors.is_empty() {
             let anchor = |n: usize| {
                 let on: Vec<&Shape> = c.shapes.iter().filter(|s| s.node == n).collect();
@@ -174,7 +222,7 @@ pub fn report(path: &str, ours: &Cloth, valve: Option<&Cloth>, shapes: bool) -> 
 }
 
 /// One side's chains for `--json`: the table's columns, and the motion M141 judges by.
-fn chains_json(c: &Cloth) -> String {
+fn chains_json(c: &Cloth, zeta: Option<f64>) -> String {
     use crate::jsonout::{arr, num, Obj};
     let arcs = lint::cloth::arcs(c);
     let (chains, _) = cloth::chains(c);
@@ -187,6 +235,11 @@ fn chains_json(c: &Cloth) -> String {
         o = o.int("stray", ch.stray as i64).int("rods", ch.rods as i64).int("rods_out", ch.rods_out as i64).int("capsules", ch.capsules as i64).int("spheres", ch.spheres as i64).str("layers", &cloth::layers(ch.layers));
         let null = || "null".to_string();
         let leash = m.as_ref().and_then(|m| m.leash);
+        let table = |p: Vec<(f64, Option<f64>)>| arr(p.into_iter().map(|(g, d)| Obj::new().num("goal_strength", g).raw("goal_damping", d.map_or_else(null, num)).build()));
+        o = o.raw("typed", table(typed(c, ch)));
+        if let Some(z) = zeta {
+            o = o.raw("for_zeta", table(damping_to_type(c, ch, &arcs, z)));
+        }
         // a chain with no free node has no motion; `cycles` is null when it never settles
         o.raw("frequency_hz", m.as_ref().map_or_else(null, |m| num(m.freq)))
             .raw("damping_ratio", m.as_ref().map_or_else(null, |m| num(m.zeta)))
@@ -207,7 +260,7 @@ fn shapes_json(c: &Cloth) -> String {
 }
 
 /// `cloth --json`. `ours` is None when the model has no cloth; `valve` says whether there was a model to put beside it.
-fn cloth_json(vpk: &str, path: &str, ours: Option<&Cloth>, valve_state: &str, valve: Option<&Cloth>, shapes: bool) -> String {
+fn cloth_json(vpk: &str, path: &str, ours: Option<&Cloth>, valve_state: &str, valve: Option<&Cloth>, shapes: bool, zeta: Option<f64>) -> String {
     use crate::jsonout::{arr, Obj};
     let mut doc = Obj::new().str("schema", "magician.cloth/1").str("vpk", vpk).str("model", path).bool("cloth", ours.is_some()).str("valve", valve_state);
     let Some(ours) = ours else { return doc.build() };
@@ -215,7 +268,7 @@ fn cloth_json(vpk: &str, path: &str, ours: Option<&Cloth>, valve_state: &str, va
     let rows = arr(summary(ours).iter().enumerate().map(|(i, (label, text))| Obj::new().str("name", label).str("ours", text).opt_str("valve", theirs.as_ref().map(|v| v[i].1.as_str())).build()));
     doc = doc.raw("summary", rows);
     let both = |f: &dyn Fn(&Cloth) -> String| Obj::new().raw("ours", f(ours)).raw("valve", valve.map_or("null".into(), f)).build();
-    doc = doc.raw("chains", both(&chains_json));
+    doc = doc.raw("chains", both(&|c: &Cloth| chains_json(c, zeta)));
     if shapes {
         doc = doc.raw("shapes", both(&shapes_json));
     }
@@ -230,6 +283,7 @@ pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
     if against != "valve" && against != "none" {
         return Err(format!("--against {against}: valve or none"));
     }
+    let zeta = flag("--zeta").map(|z| z.parse::<f64>().ok().filter(|z| *z > 0.0 && *z < 1.0).ok_or(format!("--zeta {z}: a damping ratio between 0 and 1 (0.35 swings once and settles)"))).transpose()?;
     let pak = vpk::Vpk::open(vp).map_err(|e| format!("{vp}: {e}"))?;
     let path = crate::pak_path(&|x| pak.find(x).is_some(), pos.get(1).ok_or(USAGE)?).to_ascii_lowercase();
     if !path.ends_with(".vmdl_c") {
@@ -243,7 +297,7 @@ pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
     let Some(ours) = ours else {
         say!("no cloth: the model has no FeModel in its PHYS block");
         if json {
-            outln!("{}", cloth_json(vp, &path, None, "not looked", None, false));
+            outln!("{}", cloth_json(vp, &path, None, "not looked", None, false, None));
         }
         return Ok(ExitCode::SUCCESS);
     };
@@ -270,11 +324,11 @@ pub fn cmd_cloth(args: &[String], game_dir: &Path) -> Result<ExitCode, String> {
     };
     let shapes = args.iter().any(|a| a == "--shapes");
     if json {
-        outln!("{}", cloth_json(vp, &path, Some(&ours), valve_state, valve.as_ref(), shapes));
+        outln!("{}", cloth_json(vp, &path, Some(&ours), valve_state, valve.as_ref(), shapes, zeta));
         return Ok(ExitCode::SUCCESS);
     }
     say!();
-    for l in report(&path, &ours, valve.as_ref(), shapes) {
+    for l in report(&path, &ours, valve.as_ref(), shapes, zeta) {
         say!("{l}");
     }
     Ok(ExitCode::SUCCESS)
@@ -288,7 +342,7 @@ mod tests {
     fn the_report_puts_ours_beside_valves_with_every_figure() {
         let fe = mesh::cloth::fixture();
         let c = cloth::from_value(&resource::kv3::Value::Object(vec![("m_pFeModel".into(), fe)])).unwrap();
-        let lines = report("models/x/x.vmdl_c", &c, Some(&c), true);
+        let lines = report("models/x/x.vmdl_c", &c, Some(&c), true, Some(0.35));
         let text = lines.join("\n");
         // summary: counts by kind, rods, shapes and layers, both columns
         assert!(text.lines().any(|l| l.starts_with("nodes") && l.matches("8 (").count() == 2), "{text}");
@@ -299,7 +353,7 @@ mod tests {
         let skirt = text.lines().find(|l| l.trim_start().starts_with("skirt ")).expect("a skirt row");
         assert!(skirt.contains("0.0760/0.1250") && skirt.contains("0.3750/0.5000") && skirt.contains("270") && skirt.contains("2.50/3.50") && skirt.contains("1 @4.0"), "{skirt}");
         assert!(skirt.contains("0c 1s (0,2)"), "{skirt}");
-        assert_eq!(text.lines().filter(|l| l.trim_start().starts_with("skirt ")).count(), 2, "ours and Valve's tables");
+        assert_eq!(text.lines().filter(|l| l.trim_start().starts_with("skirt ")).count(), 4, "ours and Valve's tables, and what each was given");
         assert!(text.contains("shape anchors") && text.contains("glove"), "{text}");
         // --shapes lists every shape with its layers
         assert!(text.contains("glove (0)") && text.contains("capsule r 5.00 -> 6.50, length 13.00") && text.contains("layers 0-3"), "{text}");
@@ -307,8 +361,10 @@ mod tests {
         // every chain row ends in its motion: the median free node's rebound, and the leashed node's offset under the fall
         assert!(skirt.contains(" Hz z ") && skirt.contains("/4.0"), "{skirt}");
         // without Valve's model there is one column and one table
-        let solo = report("p", &c, None, false).join("\n");
-        assert_eq!(solo.lines().filter(|l| l.trim_start().starts_with("skirt ")).count(), 1);
+        let typed = text.lines().find(|l| l.contains("for z 0.35")).expect("what to type");
+        assert!(typed.contains("0.0255 at 0.5, 0.055 at 0.3") && typed.contains("0.0238 at 0.5, 0.0079 at 0.3"), "{typed}");
+        let solo = report("p", &c, None, false, None).join("\n");
+        assert_eq!(solo.lines().filter(|l| l.trim_start().starts_with("skirt ")).count(), 2);
         assert!(!solo.contains("collision shapes (2)"));
     }
 

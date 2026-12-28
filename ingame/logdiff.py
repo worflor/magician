@@ -34,11 +34,18 @@ import gamepaths  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
 BASES = gamepaths.work("ingame-baselines")
-WARN = re.compile(r"warn|error|fail|unable|invalid|missing|cannot|can't|couldn't|could not|\bbad |overshoot|not found|not precached", re.I)
-# Not the mod's and not the scene's: timing chatter, and the state of the network (Steam, the game coordinator). A
-# Steam hiccup during one of two passes would otherwise read as warnings the mod added.
-NOISE = re.compile(r"PredictionError|Avg Frame|Performant|Frame Time|Idle Time|VProf"
-                   r"|\[GCClient\]|\[SteamNetSockets\]|OnSteamServerConnect|SteamNetworkingSockets")
+
+
+def rules(where="client", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "console.tsv")):
+    """What is a complaint and what is never the mod's, from the table `magician headless check` reads too."""
+    with open(path, encoding="utf-8") as f:
+        rows = [line.rstrip("\n").split("\t") for line in f if line.strip() and not line.startswith("#")]
+    words = [r"\b" + re.escape(r[1][1:]) if r[1].startswith("^") else re.escape(r[1]) for r in rows if r[0] == "word"]
+    noise = [re.escape(r[2]) for r in rows if r[0] == "noise" and r[1] in ("both", where)]
+    return re.compile("|".join(words), re.I), re.compile("|".join(noise))
+
+
+WARN, NOISE = rules()
 NAME = re.compile(r"vanilla_(\d+)_(.+)\.log$")
 
 
@@ -48,7 +55,7 @@ def norm(line):
     s = re.sub(r"-?\d+\.\d{3,}", lambda m: f"{float(m.group()):.2f}", s)   # float noise: round, don't truncate
     s = re.sub(r"#\d{4,}", "#<n>", s)                                       # per-launch connection ids
     s = re.sub(r"\b\d+(\.\d+)?\s*(ms|s|MB|KB|bytes)\b", r"<n>\2", s)
-    s = re.sub(r"(entity|entindex|player slot|hero) \d+", r"\1 <n>", s)
+    s = re.sub(r"(entity|entindex|player slot|hero|criterion) \d+", r"\1 <n>", s)
     s = re.sub(r"(spawngrouphandle)\(\d+\)", r"\1(<n>)", s)               # the map's spawn groups, numbered per load
     s = re.sub(r"\d+/hero_", "<n>/hero_", s)
     return s

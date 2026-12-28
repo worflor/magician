@@ -13,31 +13,7 @@ use std::collections::BTreeSet;
 /// hashes to 110709982, the value its DSTF carries).
 pub const BONE_HASH_SEED: u32 = 0x3141_5926;
 
-/// MurmurHash2 (32-bit) of a bone name.
-pub fn murmur2(data: &[u8], seed: u32) -> u32 {
-    const M: u32 = 0x5bd1_e995;
-    let mut h = seed ^ data.len() as u32;
-    let (words, r) = data.as_chunks::<4>();
-    for c in words {
-        let mut k = u32::from_le_bytes(*c).wrapping_mul(M);
-        k ^= k >> 24;
-        k = k.wrapping_mul(M);
-        h = h.wrapping_mul(M) ^ k;
-    }
-    if r.len() >= 3 {
-        h ^= (r[2] as u32) << 16;
-    }
-    if r.len() >= 2 {
-        h ^= (r[1] as u32) << 8;
-    }
-    if !r.is_empty() {
-        h ^= r[0] as u32;
-        h = h.wrapping_mul(M);
-    }
-    h ^= h >> 13;
-    h = h.wrapping_mul(M);
-    h ^ (h >> 15)
-}
+pub use resource::murmur2;
 
 /// What a model's DSTF block holds: the parent-bone hash of every field.
 pub struct Fields {

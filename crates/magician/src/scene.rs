@@ -382,6 +382,9 @@ pub fn cmd_scene(args: &[String]) -> R {
     let arg = o.pos.first().ok_or(SCENE_USAGE)?;
     let game = paths::game(o.game.clone())?.path;
     let build = game_build(&game)?;
+    if crate::json_mode() && verb != "check" {
+        return Err(format!("`magician scene {verb}` has no --json form; `scene check` has").into());
+    }
     match verb {
         "make" => {
             let scene_path = PathBuf::from(arg);
@@ -410,12 +413,14 @@ pub fn cmd_scene(args: &[String]) -> R {
             // A patch that no longer fits the player's game: `check` found something (exit 1); `compose` and
             // `install` refuse to build on it (exit 3). Either way nothing is written.
             let files = assemble(&patch, &valve, &dir, &build).map_err(|e| if verb == "check" { Stop::Broken(e) } else { Stop::Refused(e) })?;
-            outln!(
-                "build {build}: your {} matches the patch ({} Valve files verified by crc, {} of ours intact)",
-                patch.map,
-                patch.items.iter().filter(|i| i.kind != Kind::Add).count(),
-                patch.items.iter().filter(|i| i.kind != Kind::Keep).count()
-            );
+            let held = patch.items.iter().filter(|i| i.kind != Kind::Add).count();
+            let ours = patch.items.iter().filter(|i| i.kind != Kind::Keep).count();
+            if crate::json_mode() {
+                let doc = crate::jsonout::Obj::new().str("schema", "magician.scene-check/1").str("build", &build).str("map", &patch.map);
+                outln!("{}", doc.str("hero", &patch.hero).int("valve_files", held as i64).int("own_files", ours as i64).bool("ok", true).build());
+            } else {
+                outln!("build {build}: your {} matches the patch ({held} Valve files verified by crc, {ours} of ours intact)", patch.map);
+            }
             if verb == "check" {
                 return Ok(ExitCode::SUCCESS);
             }

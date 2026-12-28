@@ -24,8 +24,10 @@ pub struct Material {
     pub textures: Vec<(String, String)>,
     /// Source inputs given as a colour instead of an image (`"TextureRoughness1" "[1 1 1 0]"`).
     pub constants: Vec<(String, [f64; 4])>,
-    /// Dynamic parameters: the expression (source) or its compiled byte count (compiled).
+    /// Dynamic parameters, each with its expression (a compiled one read back, `expression::text`).
     pub dynamic: Vec<(String, String)>,
+    /// Compiled only: the dynamic parameters whose expression didn't read, which `dynamic` holds the reason of.
+    pub unread: Vec<String>,
     /// Compiled only: the source images the compile read (`RED2` image arguments), Valve's defaults left out.
     pub inputs: Vec<String>,
     /// Compiled only: the render attributes a dynamic expression reads (`$ent_abs_velocity`).
@@ -175,17 +177,20 @@ pub fn from_compiled(data: &[u8]) -> Result<Material, String> {
     for p in d.get("m_textureParams").map(Value::as_array).unwrap_or(&[]) {
         m.textures.push((s(p, "m_name"), s(p, "m_pValue")));
     }
-    for p in d.get("m_dynamicParams").map(Value::as_array).unwrap_or(&[]) {
-        let n = match p.get("m_value") {
-            Some(Value::Blob(b)) => b.len(),
-            _ => 0,
-        };
-        m.dynamic.push((s(p, "m_name"), format!("compiled, {n} bytes")));
-    }
-    for p in d.get("m_dynamicTextureParams").map(Value::as_array).unwrap_or(&[]) {
-        m.dynamic.push((s(p, "m_name"), "compiled texture expression".into()));
-    }
     m.render_attributes = d.get("m_renderAttributesUsed").map(|v| v.strings().iter().map(|x| x.to_string()).collect()).unwrap_or_default();
+    for p in ["m_dynamicParams", "m_dynamicTextureParams"].iter().flat_map(|l| d.get(l).map(Value::as_array).unwrap_or(&[])) {
+        let code: &[u8] = match p.get("m_value") {
+            Some(Value::Blob(b)) => b,
+            _ => &[],
+        };
+        match crate::expression::text(code, &m.render_attributes) {
+            Ok(t) => m.dynamic.push((s(p, "m_name"), t)),
+            Err(e) => {
+                m.unread.push(s(p, "m_name"));
+                m.dynamic.push((s(p, "m_name"), format!("{} compiled bytes that don't read: {e}", code.len())));
+            }
+        }
+    }
     if let Some(Ok(red)) = crate::kv3_block(data, b"RED2") {
         for a in red.get("m_ArgumentDependencies").map(Value::as_array).unwrap_or(&[]) {
             let name = s(a, "m_ParameterName");

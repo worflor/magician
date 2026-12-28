@@ -19,6 +19,18 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
 - **A run of the game's server is a take.** `@take` in a `headless run` script writes down every hero bone by bone, and `magician camera` takes the run's folder in place of a
   recording. A shot of a cast is judged in the pose of every moment of the cast, where a recording has one still pose standing in, and nothing has to be recorded or launched.
+- **Compiled material expressions read as text.** What drives a glow or a scroll was bytes once compiled. `material inspect`, `diff` and `export` now show it for
+  any finished pak and for Valve's own materials, `magician expr --vmat` proves it, and compiling the text again gives the same bytes.
+  - `material verify` holds each compiled expression to its source, and says when one can divide by zero, isn't a number, or uses a name nothing gives.
+  - `magician expr` reads the compiler's whole language and refuses what the compiler refuses. It takes `--json`, and so does `scene check`; agents have both, and `inspect`, over MCP.
+- **`magician diff` says what changed.** It named the block that wasn't the same. Now each file has a few lines: the parameter that went from 1 to 2, how far a
+  texture's pixels are off, which bones a clip holds elsewhere, a model's surfaces, hitboxes and cloth. `--verbose` and `--json` have them all.
+- **`magician cloth` shows what was typed, and what to type.** The way the compiler turns `goal_damping` into what the game uses is worked out exactly, so
+  every joint of any finished model shows its `goal_strength` and `goal_damping`, Valve's too. `--zeta 0.35` gives the damping that swings once and settles. M141 says it as well.
+- **`magician build --json`.** One document with what the build did: which compiler and why, what compiled, the compiler's own lines when it didn't, what
+  was left out, and the lint run inside. The MCP `build` tool gives it instead of the last lines of the text.
+- **The console is read one way.** What counts as a complaint, and what never is the mod's, is one table that both the headless check and the in-game
+  comparison read. A response rule's number no longer makes each of them its own warning.
 - **A pass knows which stills will miss before the game opens.** `magician camera views` takes a scenario, works out the player's own camera for every still it
   places with `setpos` and `setang`, and names the line of one that will show a wall or an empty street. `magician session` says it before it launches. The
   camera comes from the points Valve put on each hero's model.

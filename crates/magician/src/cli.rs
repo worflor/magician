@@ -87,7 +87,7 @@ pub fn version() -> String {
 /// The commands that print one JSON document on stdout with `--json` (and nothing else).
 pub const JSON_COMMANDS: &[&str] = &[
     "lint", "grade", "drift", "patchday", "release", "rules", "check", "doctor", "prove", "update", "install", "csdk", "material", "changes", "project", "heroes", "inspect", "headless", "diff", "policy", "rubric", "ls", "refs", "scan", "dump",
-    "cloth", "footprint", "paths", "textures", "verify", "init", "mesh",
+    "cloth", "footprint", "paths", "textures", "verify", "init", "mesh", "expr", "scene", "build",
 ];
 
 /// Options every command takes, answered before any other check: help and the version (they run nothing), and

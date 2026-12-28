@@ -20,7 +20,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
             "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "changes", "diff", "init", "heroes",
-            "headless_check", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric"}
+            "headless_check", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "inspect", "scene_check"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
 failures = []
@@ -318,6 +318,18 @@ def main():
     if os.path.isfile(pak):
         r = c.call("material", {"action": "verify", "addon": os.path.abspath(pak)})["result"]
         check(r["isError"] is True and "is a pak" in r["structuredContent"]["error"], "material: a pak given as an addon says so (%s)" % r["structuredContent"].get("error"))
+
+    r = c.call("expr", {"expression": "return 4*sin(2*time())+5;"})["result"]
+    d = r["structuredContent"]
+    check(r["isError"] is False and d["schema"] == "magician.expr/1" and d["ok"] and d["expressions"][0]["range"] == [1, 9], "expr: a range, proved")
+    d = c.call("expr", {"expression": "-1/$AmmoPercent"})["result"]["structuredContent"]
+    check(d.get("ok") is False and any("divide by zero" in w for w in d["expressions"][0]["wrong"]), "expr: a mistake is named, and a leading minus is no option")
+    r = c.call("expr", {})["result"]
+    check(r["isError"] is True and "either expression or material" in r["structuredContent"]["error"], "expr: one of the two")
+    r = c.call("scene_check", {"patch": os.path.join(tempfile.gettempdir(), "magician-no-such-patch")})["result"]
+    check(r["isError"] is True and "no such file" in r["structuredContent"]["error"], "scene_check: a missing patch is an error")
+    r = c.call("inspect", {"mod": os.path.join(tempfile.gettempdir(), "magician-no-such.toml")})["result"]
+    check(r["isError"] is True and "no such file" in r["structuredContent"]["error"], "inspect: a missing mod.toml is an error")
 
     r = c.call("policy", {})["result"]
     d = r["structuredContent"]

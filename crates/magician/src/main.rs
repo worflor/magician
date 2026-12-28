@@ -66,6 +66,7 @@ mod install;
 mod jsonout;
 mod lock;
 mod markcmd;
+mod exprcmd;
 mod materialcmd;
 mod meshcmd;
 mod manifest;
@@ -78,6 +79,7 @@ mod paths;
 mod progress;
 mod proofs;
 mod rehearse;
+mod says;
 mod resolve;
 mod resources;
 mod scene;
@@ -170,10 +172,13 @@ Every other command:
                                                 archive the build ships, and gameinfo.gi as shipped) and classes.tsv
                                                 (every class the game's libraries describe, with its fields)
   magician ls <vpk> [prefix] [--json]           list files: path, crc, size
-  magician diff <a.vpk> <b.vpk> [--json]        whether two paks are the same mod: the same file, or each path only in
+  magician diff <a.vpk> <b.vpk> [--verbose] [--json]
+                                                whether two paks are the same mod: the same file, or each path only in
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
-                                                different, with the blocks that differ; exit 0 when no file differs in
-                                                what it holds, 1 when one does
+                                                different, with what differs in it: a material's parameters, a texture's
+                                                pixels, a model's surfaces, bones, hitboxes and cloth, the values of an
+                                                effect, a sound, a clip or a data file (a few of each; --verbose lists
+                                                them all); exit 0 when no file differs in what it holds, 1 when one does
   magician refs <vpk> <path> [--with <vpk>]... [--baseline FILE] [--json]
                                                 what a compiled resource depends on, and where each is found: in the
                                                 pak(s) given, then in the game (the installed one, or the one
@@ -218,11 +223,13 @@ Every other command:
                                                 draws one view twice from the same camera, the model shaded and what
                                                 fair play tests (the hitboxes, both outlines, the surface past the
                                                 lines), at U units a pixel (0.1)
-  magician cloth <vpk> <model path> [--against valve|none] [--shapes] [--json]
+  magician cloth <vpk> <model path> [--against valve|none] [--shapes] [--zeta RATIO] [--json]
                                                 what the compiler made of a model's cloth, read from the compiled
                                                 FeModel (PHYS): per chain static/free counts, goal and vertex attraction,
                                                 gravity, collision and stray radii, rods, shapes and their layers, beside
-                                                Valve's model at the same path
+                                                Valve's model at the same path, and the goal_strength and goal_damping
+                                                each joint was given; --zeta works out the goal_damping to type for the
+                                                damping ratio wanted (0.35 swings once and settles, 0.1 rings on)
   magician changes <a> [<b> | --against valve] [--verbose] [--json]
                                                 what a mod changed in an effect, a sound, a sound event file, a
                                                 particle snapshot, an animation clip or a game data file, against Valve's
@@ -317,12 +324,14 @@ Every other command:
   magician scene make <scene.vpk> --out DIR [--mod NAME]   split a built hero-page scene into a patch: only our files, plus the
                                                 crcs of the Valve files it keeps (nothing of Valve's is written)
   magician scene check|compose|install <patch> [--out FILE] [--mod NAME] [--force] [--holder NAME] [--ignore-game]
+                [--json]                        (check)
                                                 build the full scene from a patch and the player's own stock map (refuses
                                                 when Valve's files differ from the patch's crcs); install adds the seat
                                                 flags and, like install, is refused while deadlock.exe runs unless the
                                                 caller holds the game lock; --game DIR, DEADLOCK_GAME or Steam's library
                                                 list find the game
   magician build <addon> <out/pakNN_dir.vpk> [--csdk DIR] [--bin DIR] [--no-compile] [--force-compile] [--no-wait] [--lock-timeout SECS] [--timings]
+                [--json]
                                                 one build per addon at a time (lock file in the addon's game output
                                                 folder): a second one waits, or fails at once with --no-wait
                                                 compiler: --bin, else the addon's .magician-compiler (a bin folder
@@ -331,7 +340,9 @@ Every other command:
                                                 list), package outputs that map to a live source (no build-only or
                                                 stale outputs), lint (with lint's options; the addon's magician.allow
                                                 unless --allow names one); path prefixes listed in the addon's
-                                                magician.exclude are left out of the pak
+                                                magician.exclude are left out of the pak; --json prints it as one
+                                                document (magician.build/1): the compiler and why, what compiled and
+                                                what failed with its lines, what was left out, and the lint run
   magician release <addon> --hero <hero> [--with <addon>]... [--out FILE] [--scene-root DIR]... [--mod <mod.toml>]
                 [--no-compile] [--force-compile] [--no-wait] [--lock-timeout SECS] [--baseline FILE] [--timings] [--json]
                                                 one VPK from every department, lint (allow file), grade, and a
@@ -411,9 +422,10 @@ Every other command:
                                                 without --force (exit 3)
   magician material verify <addon | content folder> [--pak FILE] [--verbose] [--json]
                                                 hold every compiled material of an addon (its CSDK game folder, or
-                                                --pak) to its source: shader, features, parameters, dynamic expressions,
-                                                each input in its slot, and the pixels of every packed channel against
-                                                the source image's; exit 1 when one does not hold
+                                                --pak) to its source: shader, features, parameters, dynamic expressions
+                                                (and what `magician expr` finds wrong in one), each input in its slot,
+                                                and the pixels of every packed channel against the source image's; exit
+                                                1 when one does not hold
   magician sight <question.json | -> [--pictures DIR] [--passes DIR]
                 [--matte OUT_dir.vpk]
                                                 what the cameras of a take will see, worked out from the map's own
@@ -487,8 +499,11 @@ Every other command:
                                                 the network, or an https URL, holding magician-<platform>.zip|.tar.gz,
                                                 SHA256SUMS and VERSION; default is the latest release of this build's
                                                 repository
-  magician expr '<expression>' | --vmat FILE [--attr name=lo:hi] [--cap PARAM=max]
-                                                prove a material expression's output range, cost and safety";
+  magician expr '<expression>' | --vmat <material> [--attr name=lo:hi]... [--cap PARAM=max]... [--json]
+                                                prove a material expression's output range, cost and safety, or every
+                                                one a material has. A material is a file (x.vmat, x.vmat_c),
+                                                <pak.vpk>:<path>, or valve:<path>: a compiled expression is read back
+                                                as text (magician.expr/1)";
 
 /// The usage text from the exit codes on, after the section on the shared options (`SHARED`).
 const USAGE_TAIL: &str = "\
@@ -518,7 +533,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "mesh", "cloth", "changes", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "diff", "mesh", "cloth", "changes", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -669,7 +684,7 @@ fn dispatch(args: &[String]) -> R {
         Some("grade") => cmd_grade(&args[1..]),
         Some("rubric") => cmd_rubric(&args[1..]),
         Some("policy") => cmd_policy(&args[1..]),
-        Some("expr") => cmd_expr(&args[1..]),
+        Some("expr") => exprcmd::run(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
         Some("release") => cmd_release(&args[1..]),
         Some("drift") => cmd_drift(&args[1..]),
@@ -2921,67 +2936,6 @@ fn model_anim_changed(files: &[ModFile], args: &[String]) -> Result<bool, String
     Ok(false)
 }
 
-fn cmd_expr(args: &[String]) -> R {
-    let mut attrs = expr::default_attrs();
-    let mut caps: Vec<(String, f64)> = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--attr" || args[i] == "--cap" {
-            let v = args.get(i + 1).ok_or("--attr name=lo:hi / --cap PARAM=max")?;
-            let (k, r) = v.split_once('=').ok_or("expected name=value")?;
-            if args[i] == "--attr" {
-                let (lo, hi) = r.split_once(':').ok_or("--attr name=lo:hi")?;
-                attrs.insert(k.to_string(), expr::Iv::new(lo.parse().map_err(|_| "bad lo")?, hi.parse().map_err(|_| "bad hi")?));
-            } else {
-                caps.push((k.to_string(), r.parse().map_err(|_| "bad cap")?));
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    let items: Vec<(String, String)> = match flag(args, "--vmat") {
-        Some(f) => expr::vmat_dynamic_params(&std::fs::read_to_string(&f).map_err(|e| format!("{f}: {e}"))?),
-        None => vec![("expr".into(), positional(args).first().ok_or("expr \"<expression>\"")?.to_string())],
-    };
-    let mut bad = 0;
-    for (param, src) in &items {
-        match expr::parse(src) {
-            Err(e) => {
-                bad += 1;
-                say!("{param}: PARSE ERROR {e}");
-            }
-            Ok(p) => {
-                let a = expr::analyze(&p, &attrs);
-                let r = a.value.range();
-                let mut flags = Vec::new();
-                for n in &a.notes {
-                    flags.push(match n {
-                        expr::Note::DivideByZero => { bad += 1; "DIVIDE-BY-ZERO possible".to_string() }
-                        expr::Note::NotANumber => { bad += 1; "NOT-A-NUMBER possible: the root or the power of a value that can be below zero (max(0, x) keeps it out)".to_string() }
-                        expr::Note::UnknownAttr(x) => format!("unknown input ${x} (assumed unbounded; give --attr {x}=lo:hi)"),
-                        expr::Note::Random => "random() per frame".to_string(),
-                        expr::Note::UsesTime => "time()".to_string(),
-                        expr::Note::UnknownFunction(f) => { bad += 1; format!("UNKNOWN FUNCTION {f}") }
-                    });
-                }
-                let mut verdict = if r.bounded() { "bounded" } else { bad += 1; "UNBOUNDED" };
-                for (cp, max) in &caps {
-                    if param == cp && r.hi > *max {
-                        bad += 1;
-                        verdict = "EXCEEDS CAP";
-                    }
-                }
-                say!("{param}: {}  range {}  cost {} ops  [{verdict}]", a.value, r, a.cost);
-                for f in flags {
-                    say!("    - {f}");
-                }
-            }
-        }
-    }
-    Ok(if bad > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS })
-}
-
 /// Every value of a repeatable flag (`--with a --with b`).
 fn flags(args: &[String], name: &str) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
@@ -3013,7 +2967,7 @@ pub(crate) fn no_addon(csdk: &Path, addon: &str) -> String {
 /// Compile one CSDK addon (unless `--no-compile`) and choose what ships. See `build.rs` for the rules.
 /// `explicit_bin` is `--bin`, honoured only for a single-addon build: a release compiles several addons, and each
 /// gets its own compiler from its `.magician-compiler` marker or from its clips (build::choose_bin).
-fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Option<&str>) -> Result<Built, Stop> {
+fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Option<&str>, facts: &mut build::Facts) -> Result<Built, Stop> {
     paths::addon_name(addon)?;
     let csdk = paths::csdk(flag(args, "--csdk"))?.path;
     let content = csdk.join("content").join("citadel_addons").join(addon);
@@ -3036,6 +2990,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
     let needs = build::needs_nm(&content, &rels);
     let (bin, why) = build::choose_bin(&csdk.join("game").join("bin"), explicit_bin, marker.as_deref(), needs.as_ref())
         .map_err(|e| format!("{addon}: {e}"))?;
+    facts.compiler = Some((bin.display().to_string(), why.to_string()));
     let rc = bin.join("resourcecompiler.exe");
     if compile
         && !rc.is_file() {
@@ -3051,6 +3006,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
             csdk::Version::Unknown => format!(" ({}): `magician csdk` says what was found", kit.version_from),
         };
         say!("{addon}: {}, {}{}{note}", kit.version.label(), kit.version.base(), kit.game_build.as_ref().map(|b| format!(", game files from build {b}")).unwrap_or_default());
+        facts.kit = Some((kit.version.label().to_string(), kit.version.base().to_string(), kit.game_build.clone()));
     }
     let sources = build::classify(&rels);
     // Nothing changed since the last good compile (same sources, same compiler, same outputs): resourcecompiler
@@ -3084,7 +3040,11 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         Some("there is no completed build fingerprint")
     };
     let up_to_date = compile && stale_reason.is_none();
+    facts.why = stale_reason.map(str::to_string);
     if up_to_date {
+        if let Ok(stamp) = std::fs::read_to_string(&stamp_path) {
+            facts.fingerprint = stamp.split_whitespace().nth(3).map(|out| (source_fp.clone(), compiler_fp.clone(), out.to_string()));
+        }
         say!("compiled {addon}: up to date, source, compiler and compiled output contents match the last compile (--force-compile runs it)");
     }
     if compile && !up_to_date {
@@ -3107,6 +3067,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
             for b in &boms {
                 say!("  BOM: {}", content.join(build::native(b)).display());
             }
+            facts.boms = boms.clone();
             return Err(Stop::Broken(format!(
                 "{} source file(s) start with a UTF-8 byte-order mark, which resourcecompiler rejects (\"Expecting a .vtex file\"). \
                  Re-save without one: [IO.File]::WriteAllText(path, text) in Windows PowerShell, or Set-Content -Encoding utf8NoBOM \
@@ -3115,9 +3076,11 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
             )));
         }
         let started = std::time::Instant::now();
+        facts.ran = true;
         std::fs::create_dir_all(&game_out).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
         let log_path = state.join("magician_build.log");
+        facts.log = Some(log_path.display().to_string());
         let mut log = std::fs::File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
         let generated = build::GeneratedImageList::create(&content, &game_out, &sources).map_err(|e| format!("{addon}: temporary image list: {e}"))?;
         let paths: Vec<PathBuf> = sources.roots.iter().map(|r| content.join(build::native(r)))
@@ -3126,6 +3089,8 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         // model documents with distance fields compile against the gameinfo that allows them (build::distance_field_game)
         let dstf: Vec<PathBuf> = build::needs_distance_fields(&content, &sources.roots).iter().map(|r| content.join(build::native(r))).collect();
         let dstf_game = if dstf.is_empty() { None } else { build::distance_field_game(&csdk).map_err(|e| format!("{addon}: {e}"))? };
+        facts.distance_documents = dstf.len();
+        facts.distance_game = dstf_game.as_ref().map(|g| g.display().to_string());
         if let Some(g) = &dstf_game {
             say!("{addon}: {} model document(s) with distance fields compile with -game {}", dstf.len(), g.display());
         }
@@ -3133,6 +3098,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         if let Ok(pak) = game_dir(args).and_then(|g| vpk::Vpk::open(g.join("citadel").join("pak01_dir.vpk")).map_err(|e| e.to_string())) {
             let valve = |p: &str| pak.find(p).and_then(|e| pak.read(e).ok());
             for (rel, n) in build::distance_fields_left_out(&content, &sources.roots, &valve) {
+                facts.distance_dropped.push((rel.clone(), n));
                 say!(
                     "{addon}: note: {rel} has no DistanceFieldList, and Valve's model at this path carries {n} distance field(s): the build drops them and the model loses their occlusion (M142). Put one back in the document (docs/reference/engine.md, the compiler, \"Distance fields\"); this build then compiles it against a gameinfo that allows it"
                 );
@@ -3151,6 +3117,11 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         }
         let source_count = sources.roots.len() + usize::from(generated.is_some());
         drop(generated);
+        facts.sources = source_count;
+        facts.inputs = sources.inputs;
+        facts.ignored = sources.ignored.iter().map(|(e, n)| (e.clone(), *n)).collect();
+        facts.seconds = started.elapsed().as_secs_f64();
+        facts.summary = summary.clone();
         result?;
         let ignored: Vec<String> = sources.ignored.iter().map(|(e, n)| format!("{n} .{e}")).collect();
         say!(
@@ -3187,6 +3158,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
             return Err(Stop::Refused(format!("{addon}: source content changed during compilation; compile again before packaging")));
         }
         install::write_atomic(&stamp_path, format!("3 {source_fp} {compiler_fp} {out_fp}\n").as_bytes()).map_err(stamp_io)?;
+        facts.fingerprint = Some((source_fp.clone(), compiler_fp.clone(), out_fp));
     }
     // A live output naming a leftover whose source was deleted fails here, unless the game ships that path
     // (then the reference falls back to Valve's file and the leftover is just left out).
@@ -3247,7 +3219,18 @@ fn cmd_build(args: &[String]) -> R {
     let compile = !args.iter().any(|a| a == "--no-compile");
     let timings = args.iter().any(|a| a == "--timings");
     let t = std::time::Instant::now();
-    let b = compile_addon(addon, args, compile, flag(args, "--bin").as_deref())?;
+    let mut facts = build::Facts::default();
+    let document = |facts: &build::Facts| jsonout::Obj::new().str("schema", "magician.build/1").str("toolchain", &cli::version()).str("addon", addon).raw("compile", facts.json());
+    let b = match compile_addon(addon, args, compile, flag(args, "--bin").as_deref(), &mut facts) {
+        Ok(b) => b,
+        // a source that doesn't compile is this command's own finding: the document carries the compiler's lines
+        Err(Stop::Broken(why)) if json_mode() && facts.failed() => {
+            errln!("magician: {why}");
+            outln!("{}", document(&facts).bool("ok", false).str("error", &why).build());
+            return Ok(ExitCode::from(1));
+        }
+        Err(e) => return Err(e),
+    };
     let t_compile = t.elapsed().as_secs_f64();
     let mut files = b.package.files;
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -3260,7 +3243,8 @@ fn cmd_build(args: &[String]) -> R {
     vpk::write(&out, &files).map_err(|e| e.to_string())?;
     let t_write = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    for l in markcmd::mark_report(&files, std::slice::from_ref(&b.content)) {
+    let mark = markcmd::mark_report(&files, std::slice::from_ref(&b.content));
+    for l in &mark {
         say!("{l}");
     }
     if timings {
@@ -3271,7 +3255,20 @@ fn cmd_build(args: &[String]) -> R {
         a.push("--addon-root".into());
         a.push(b.content.to_string_lossy().into_owned());
     }
-    lint_vpk(&out, &a)
+    if !json_mode() {
+        return lint_vpk(&out, &a);
+    }
+    let lint = lint_run(&out, &a)?;
+    let left = &b.package.left_out;
+    outln!("{}", document(&facts)
+        .bool("ok", lint.errors() == 0)
+        .str("vpk", &out.display().to_string())
+        .int("files", files.len() as i64)
+        .raw("left_out", jsonout::arr(left.iter().map(|(why, l)| jsonout::Obj::new().str("why", why).strs("paths", l).build())))
+        .strs("mark", &mark)
+        .raw("lint", jsonout::lint_run(&lint.r, &lint.build, &lint.vpk, lint.deep).trim().to_string())
+        .build());
+    Ok(if lint.errors() == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// One release VPK from every department: the addon's compiled files plus any `--with` addons (e.g. a
@@ -3295,11 +3292,11 @@ fn cmd_release(args: &[String]) -> R {
     let timings = args.iter().any(|a| a == "--timings");
     let mut phases: Vec<(&str, f64)> = Vec::new();
     let mut lap = std::time::Instant::now();
-    let main = compile_addon(&addon, args, compile, None)?;
+    let main = compile_addon(&addon, args, compile, None, &mut build::Facts::default())?;
     let content = main.content.clone();
     let mut addons = vec![(addon.clone(), main)];
     for w in flags(args, "--with") {
-        let b = compile_addon(&w, args, compile, None)?;
+        let b = compile_addon(&w, args, compile, None, &mut build::Facts::default())?;
         addons.push((w, b));
     }
     let roots: Vec<PathBuf> = addons.iter().map(|(_, b)| b.content.clone()).collect();

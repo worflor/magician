@@ -322,19 +322,29 @@ pub fn compare(own: &Record, with: &Record) -> Vec<Beside> {
     out
 }
 
-/// The network, which is cut off on purpose, how fast the machine was, what a hero happened to say (its lines are
-/// drawn at random), and where the target that walks about happened to look
-const NOISE: [&str; 16] = ["CNavMesh::TestRayToMesh", "AuthStatus", "Cert request for", "SDR ", "sound event", "response for rule", "[GCClient]", "[SteamNetSockets]", "SteamNetworkingSockets", "OnSteamServerConnect", "gethostbyname", "Avg Frame", "Frame Time", "VProf", "ServerSteamAPI", "Unable to resolve"];
+/// What in a console is a complaint and what is never the mod's: the table `ingame/logdiff.py` reads the client's with.
+const CONSOLE: &str = include_str!("../../../ingame/console.tsv");
+
+/// The rows of one kind, without it.
+fn rows(kind: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
+    CONSOLE.lines().filter_map(move |l| l.strip_prefix(kind)?.strip_prefix('\t')).map(|l| l.split('\t').collect())
+}
+
+fn complains(line: &str) -> bool {
+    let low = line.to_ascii_lowercase();
+    rows("word").any(|r| match r[0].strip_prefix('^') {
+        Some(w) => low.match_indices(w).any(|(i, _)| !low[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_')),
+        None => low.contains(r[0]),
+    })
+}
 
 /// A console's complaints, each once, with what differs from run to run (times, addresses, counts) taken out of the
-/// key. The rules of `ingame/logdiff.py`, without its patterns.
+/// key.
 pub fn complaints(console: &str) -> BTreeMap<String, String> {
-    const WORDS: [&str; 16] = ["warn", "error", "fail", "unable", "invalid", "missing", "cannot", "can't", "couldn't", "could not", "bad ", "overshoot", "not found", "not precached", "corrupt", "assert"];
     let mut out = BTreeMap::new();
     for l in console.lines() {
         let l = l.trim();
-        let low = l.to_ascii_lowercase();
-        if WORDS.iter().any(|w| low.contains(w)) && !noise(l) {
+        if complains(l) && !noise(l) {
             out.entry(plain(l)).or_insert_with(|| l.to_string());
         }
     }
@@ -342,7 +352,7 @@ pub fn complaints(console: &str) -> BTreeMap<String, String> {
 }
 
 fn noise(line: &str) -> bool {
-    NOISE.iter().any(|n| line.contains(n))
+    rows("noise").any(|r| r[0] != "client" && r.get(1).is_some_and(|n| line.contains(n)))
 }
 
 /// The files a line names, as the game's paks spell them, without the `_c` a compiled file ends in. The engine doesn't
@@ -372,7 +382,8 @@ fn plain(line: &str) -> String {
             word.push(c);
             continue;
         }
-        let digits = word.strip_prefix("0x").unwrap_or(&word);
+        // a sentence's full stop is no part of its last number
+        let digits = word.strip_prefix("0x").unwrap_or(&word).trim_end_matches('.');
         let hex = digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_hexdigit());
         let number = !digits.is_empty() && digits.bytes().any(|b| b.is_ascii_digit()) && digits.trim_end_matches("ms").trim_end_matches('s').bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'/'));
         out += if hex || number { "#" } else { &word };
@@ -538,6 +549,21 @@ mod tests {
         assert_eq!(named("x soundevents/hero/lash.vsndevts_c y"), ["soundevents/hero/lash.vsndevts"]);
         // the target that walks about looks where it likes
         assert!(new_complaints("", "CNavMesh::TestRayToMesh error.  Ray did not exit nav area.", &ships).is_empty());
+    }
+
+    #[test]
+    fn the_table_of_complaints_holds_for_this_reader_too() {
+        let (same, other): (Vec<_>, Vec<_>) = (rows("same").collect(), rows("other").collect());
+        assert!(same.len() > 2 && other.len() > 1 && rows("word").count() > 10 && rows("noise").all(|r| matches!(r[0], "both" | "client" | "server") && r.len() == 2));
+        for r in &same {
+            assert!(complains(r[0]) && complains(r[1]));
+            assert_eq!(plain(r[0]), plain(r[1]));
+        }
+        for r in &other {
+            assert_ne!(plain(r[0]), plain(r[1]));
+        }
+        assert!(complains("Bad pose") && !complains("a forbad thing"));
+        assert!(noise("a sound event of no hero") && !noise("PredictionError 3"), "the server's own noise, not the client's");
     }
 
     #[test]

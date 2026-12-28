@@ -114,8 +114,14 @@ fn load(spec: &str, args: &[String]) -> Result<Loaded, String> {
     Ok(Loaded { m, path, label: spec.to_string(), srcs: vec![Src::Dir(root)] })
 }
 
+/// A material's name and its expressions, each with the parameter it drives.
+pub fn expressions(spec: &str, args: &[String]) -> Result<(String, Vec<(String, String)>), String> {
+    let l = load(spec, args)?;
+    Ok((l.label, l.m.dynamic))
+}
+
 /// A compiled texture's header, as `512x512 BC7 8 mips` (YCoCg named).
-fn tex_desc(data: &[u8]) -> Option<(resource::texture::TexInfo, String)> {
+pub fn tex_desc(data: &[u8]) -> Option<(resource::texture::TexInfo, String)> {
     let t = resource::texture::info(data)?;
     let ycocg = if mark::addon::is_ycocg(data) { " YCoCg" } else { "" };
     Some((t, format!("{}x{} {}{ycocg} {} mip{}", t.width, t.height, t.format_name(), t.mips, if t.mips == 1 { "" } else { "s" })))
@@ -297,7 +303,12 @@ enum DiffMode {
 
 fn terms(l: &Loaded, mode: DiffMode) -> Result<Vec<(String, String)>, String> {
     let m = if l.m.compiled || mode == DiffMode::Authored { l.m.clone() } else { as_compiled_names(&l.m) };
-    let number = |v: f64| if mode == DiffMode::Authored { v.to_string() } else { num(v) };
+    // a compiled value is a 32-bit float: 0.39, not the 0.38999998569488525 it is as a wider one
+    let number = |v: f64| match mode {
+        DiffMode::Authored if l.m.compiled => (v as f32).to_string(),
+        DiffMode::Authored => v.to_string(),
+        _ => num(v),
+    };
     let mut out = vec![("shader".to_string(), m.shader.to_ascii_lowercase())];
     out.extend(m.ints.iter().map(|(k, v)| (k.clone(), if k.starts_with("F_") { v.to_string() } else { format!("int {v}") })));
     out.extend(m.floats.iter().map(|(k, v)| (k.clone(), format!("float {}", number(*v)))));
@@ -328,9 +339,22 @@ fn terms(l: &Loaded, mode: DiffMode) -> Result<Vec<(String, String)>, String> {
         };
         out.push((slot.clone(), v));
     }
-    out.extend(m.dynamic.iter().map(|(k, v)| (format!("dynamic {k}"), v.clone())));
+    out.extend(m.dynamic.iter().map(|(k, v)| (format!("dynamic {k}"), crate::exprcmd::plain(v))));
     out.sort_by_key(|(k, _)| k.to_ascii_lowercase());
     Ok(out)
+}
+
+/// What differs between two compiled materials: each parameter, slot and expression that isn't the same.
+pub fn between(a: &[u8], b: &[u8]) -> Vec<lint::changes::Change> {
+    let terms = |d: &[u8]| {
+        let m = mat::from_compiled(d).ok()?;
+        terms(&Loaded { m, path: String::new(), label: String::new(), srcs: vec![] }, DiffMode::Authored).ok()
+    };
+    let (Some(x), Some(y)) = (terms(a), terms(b)) else { return Vec::new() };
+    let (x, y): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) = (x.into_iter().collect(), y.into_iter().collect());
+    let names: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+    let row = |n: &String| lint::changes::Change { path: n.clone(), ours: x.get(n).cloned(), valve: y.get(n).cloned(), art: false };
+    names.into_iter().map(row).filter(|c| c.ours != c.valve).collect()
 }
 
 fn diff(args: &[String]) -> crate::R {
@@ -772,10 +796,10 @@ fn preset(l: &Loaded, images: bool) -> String {
         }
     }
     for (k, v) in &m.dynamic {
-        if !m.compiled {
+        if !m.unread.contains(k) {
             o += &format!("dynamic\t{k}\t{}\n", esc(v));
         } else {
-            o += &format!("# dynamic {k}: compiled only, its expression is not in the file\n");
+            o += &format!("# dynamic {k}: {v}\n");
         }
     }
     for (k, v) in &m.other {
@@ -1163,11 +1187,18 @@ fn verify_one(rel: &str, content: &Path, read_compiled: &dyn Fn(&str) -> Option<
             None => push(Level::Warn, k, format!("the source sets {}, the compiled file has none: {DROPPED}", fmt4(v))),
         }
     }
-    for (k, _) in &src.dynamic {
-        if c.dynamic.iter().any(|(n, _)| n.eq_ignore_ascii_case(k)) {
-            push(Level::Ok, &format!("dynamic {k}"), "compiled".into());
-        } else {
-            push(Level::Fail, &format!("dynamic {k}"), "the source's expression is not in the compiled file".into());
+    for (k, v) in &src.dynamic {
+        let what = format!("dynamic {k}");
+        let one = |t: &str| crate::exprcmd::plain(t).replace('\n', " ");
+        match c.dynamic.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)) {
+            None => push(Level::Fail, &what, "the source's expression is not in the compiled file".into()),
+            Some((n, held)) if c.unread.contains(n) => push(Level::Warn, &what, held.clone()),
+            Some((_, held)) if one(held) == one(v) => push(Level::Ok, &what, one(v)),
+            Some((_, held)) => push(Level::Fail, &what, format!("the source says `{}`, the compiled file `{}`", one(v), one(held))),
+        }
+        let notes = expr::parse(v).map(|p| expr::analyze(&p, &expr::default_attrs()).notes).unwrap_or_default();
+        for (say, _) in notes.iter().map(crate::exprcmd::said).filter(|n| n.1) {
+            push(Level::Warn, &what, say);
         }
     }
     if let Some(u) = params.and_then(|p| lint::matparams::unread(&c, p)) {

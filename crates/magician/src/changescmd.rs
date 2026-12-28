@@ -37,6 +37,27 @@ fn kind_of(path: &str) -> Option<&'static str> {
     }
 }
 
+pub fn reads(path: &str) -> bool {
+    kind_of(path).is_some()
+}
+
+/// Every value that differs between two versions of a file this reads. `skeleton` finds the one a clip is made for, for
+/// its bones' names.
+pub fn values(path: &str, a: &[u8], b: &[u8], skeleton: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Changes, String> {
+    let side = |d: &[u8]| Loaded { path: path.to_string(), label: String::new(), data: d.to_vec(), side: Side { pak: None, game: false } };
+    let c = compare(&side(a), &side(b), &GameFiles::open(Path::new(""), None))?;
+    let mut out = c.changes;
+    if let Some((x, y)) = c.reads.filter(|(x, y)| x != y && c.kind != "effect") {
+        out.list.insert(0, Change { path: c.kind.into(), ours: Some(x), valve: Some(y), art: false });
+    }
+    let names = if c.moved.is_empty() { None } else { tree(path, a)?.get("m_skeleton").and_then(Value::as_str).and_then(|s| skeleton(&lint::deep::compiled(s))) };
+    let names = names.map(|d| lint::carry::bone_names(&d)).unwrap_or_default();
+    let named = |n: String| n.strip_prefix("bone ").and_then(|i| i.parse::<usize>().ok()).and_then(|i| names.get(i).cloned()).unwrap_or(n);
+    let bones = c.moved.into_iter().map(|(n, d, u)| (named(n), d, u)).map(|(n, d, u)| Change { path: format!("{n} held up to {d:.1} degrees and {u:.2} units elsewhere"), ours: None, valve: None, art: false });
+    out.list.splice(0..0, bones);
+    Ok(out)
+}
+
 /// What reads a file this does not.
 fn elsewhere(path: &str) -> String {
     match path.rsplit('.').next().unwrap_or("") {

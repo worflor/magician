@@ -31,11 +31,12 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
     "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths",
-    "changes", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric",
+    "changes", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "inspect",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
 INSTALL_STATUS_ARGS = ["install", "--status", "--json"]  # the one read-only form of `install`
+SCENE_CHECK = ["scene", "check"]  # and of `scene`: make and compose write files, install writes in the game
 HEADLESS_CHECK = ["headless", "check"]  # the one form of `headless`: it ends what it starts
 
 DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "release": 1800, "build": 1800,
@@ -43,7 +44,7 @@ DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "releas
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
                    "doctor": 60, "csdk": 60, "material": 300, "changes": 300, "diff": 300, "init": 300, "heroes": 60,
                    "headless_check": 900, "paths": 60, "new": 300, "footprint": 300, "pack": 600, "unpack": 600,
-                   "scan": 600, "kv": 300, "textures": 300, "rubric": 30}
+                   "scan": 600, "kv": 300, "textures": 300, "rubric": 30, "expr": 60, "inspect": 120, "scene_check": 120}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
 EXIT_MEANING = {0: "clean", 1: "broken", 2: "usage error", 3: "refused", 4: "re-prove", 5: "update available"}
@@ -94,7 +95,7 @@ def run_magician(tool, args, timeout=None, json_out=False):
 
     With json_out the command's stdout (its one JSON document) goes to a file of its own beside the log and is parsed
     into `json`; the log keeps stderr. Otherwise stdout and stderr share the log and `text`."""
-    allowed = args and (args[0] in ALLOWED_SUBCOMMANDS or args[:3] == INSTALL_STATUS_ARGS or args[:2] == HEADLESS_CHECK
+    allowed = args and (args[0] in ALLOWED_SUBCOMMANDS or args[:3] == INSTALL_STATUS_ARGS or args[:2] in (HEADLESS_CHECK, SCENE_CHECK)
                         or (args[0] == "material" and len(args) > 1 and args[1] in MATERIAL_READS))
     if not allowed:
         raise ToolError("sub-command not allowed through MCP: %r" % (args[:1],))
@@ -289,6 +290,8 @@ def t_cloth(a):
     argv = ["cloth", vpk, value(a, "model"), "--against", value(a, "against", False) or "valve", "--json"]
     if a.get("shapes"):
         argv.append("--shapes")
+    if a.get("zeta") is not None:
+        argv += ["--zeta", str(a["zeta"])]
     data = json_result(run_magician("cloth", argv, a.get("timeout"), json_out=True), "cloth")
     data["ok"] = data["run"]["exit_code"] == 0
     return data
@@ -313,18 +316,6 @@ def t_grade(a):
     data = json_result(run_magician("grade", argv, a.get("timeout"), json_out=True), "grade")
     data["ok"] = bool(data.get("release_gate", {}).get("pass"))
     return data
-
-
-def long_run(tool, argv, a):
-    """`build`, which has no JSON form: the summary tail, the lint counts line, and the log."""
-    r = run_magician(tool, argv, a.get("timeout"))
-    out = {"ok": r["exit_code"] == 0 and not r["timed_out"], "run": run_meta(r), "summary": r["tail"]}
-    if r["timed_out"]:
-        out["error"] = "timed out after %s s; the process tree was killed. See the log." % r["seconds"]
-    m = re.search(r"(\d+) error\(s\), (\d+) warning\(s\), (\d+) note\(s\), (\d+) allowed, (\d+) stale", r["text"])
-    if m:
-        out["lint"] = dict(zip(("errors", "warnings", "notes", "allowed", "stale"), map(int, m.groups())))
-    return out
 
 
 def t_release(a):
@@ -435,11 +426,14 @@ def t_policy(a):
 
 
 def t_build(a):
-    argv = ["build", value(a, "addon"), out_path(a, "out"), "--no-wait"]
+    argv = ["build", value(a, "addon"), out_path(a, "out"), "--no-wait", "--json"]
     if a.get("no_compile"):
         argv.append("--no-compile")
     argv += policy_args(a)
-    return long_run("build", argv, a)
+    r = run_magician("build", argv, a.get("timeout"), json_out=True)
+    data = json_result(r, "build")
+    data["ok"] = data.get("ok", False) and r["exit_code"] == 0
+    return data
 
 
 def t_install_status(a):
@@ -495,6 +489,48 @@ def t_material(a):
     r = run_magician("material", argv + ["--json"], a.get("timeout"), json_out=True)
     data = json_result(r, "material " + action)
     data["ok"] = r["exit_code"] == 0
+    return data
+
+
+def t_expr(a):
+    """`expr --json`: the range, cost and mistakes of one expression, or of every one a material has."""
+    if (a.get("expression") is None) == (a.get("material") is None):
+        raise ToolError("give either expression or material")
+    if a.get("material") is not None:
+        argv = ["expr", "--vmat", file_arg(a, "material")]
+    else:
+        text = a["expression"]
+        # an expression may start with a minus, which the CLI would take for an option
+        argv = ["expr", "(%s)" % text if isinstance(text, str) and text.startswith("-") else value(a, "expression")]
+    for flag, key in (("--attr", "attrs"), ("--cap", "caps")):
+        for v in strings(a, key):
+            argv += [flag, v]
+    data = json_result(run_magician("expr", argv + ["--json"], a.get("timeout"), json_out=True), "expr")
+    data["ok"] = data["wrong"] == 0
+    return data
+
+
+def t_inspect(a):
+    """`inspect --json`: which draws and materials make a part of the hero, and which pak each comes from."""
+    argv = ["inspect"]
+    if a.get("mod"):
+        argv += ["--mod", existing_file(a, "mod")]
+    if a.get("part"):
+        argv += ["--part", value(a, "part")]
+    if a.get("over"):
+        over = value(a, "over")
+        argv += ["--over", over if over == "stock" else existing_file(a, "over")]
+    data = json_result(run_magician("inspect", argv + ["--json"], a.get("timeout"), json_out=True), "inspect")
+    data["ok"] = data["part_match"] != "unresolved"
+    return data
+
+
+def t_scene_check(a):
+    """`scene check --json`: whether a scene patch still fits the installed game's own map."""
+    p = value(a, "patch")
+    if not os.path.exists(p):
+        raise ToolError("patch: no such file or folder: %s" % p)
+    data = json_result(run_magician("scene_check", ["scene", "check", os.path.abspath(p), "--json"], a.get("timeout"), json_out=True), "scene check")
     return data
 
 
@@ -748,9 +784,11 @@ TOOLS = [
              "with": {"type": "array", "items": {"type": "string"}, "description": "Extra VPKs that hold the model's materials."},
              "timeout": TIMEOUT_PROP}, ["vpk", "model"]), t_mesh),
     ("cloth", "What the compiler made of a model's cloth (compiled FeModel), ours beside Valve's (schema magician.cloth/1): "
-              "the summary table, every chain's figures and rebound, and with shapes=true every collision shape.",
+              "the summary table, every chain's figures and rebound, the goal_strength and goal_damping each joint was given, with zeta the "
+              "goal_damping to type for that damping ratio, and with shapes=true every collision shape.",
      schema({"vpk": VPK_PROP, "model": {"type": "string"}, "against": {"type": "string", "enum": ["valve", "none"]},
-             "shapes": {"type": "boolean"}, "timeout": TIMEOUT_PROP}, ["vpk", "model"]), t_cloth),
+             "shapes": {"type": "boolean"}, "zeta": {"type": "number", "description": "The damping ratio wanted: 0.35 swings once and settles."},
+             "timeout": TIMEOUT_PROP}, ["vpk", "model"]), t_cloth),
     ("grade", "Grade a hero mod (every pak it ships, together) and return the grade record (schema magician.grade/3): "
               "the label (e.g. 'Echo (look, some effects) · stale(6864)'), broken (lint errors that are not fair play), "
               "description (kind, rubric, the groups look, effects and sound with state covered/some/valve and what "
@@ -800,7 +838,8 @@ TOOLS = [
     ("policy", "Every judgement value in force (fair-play limits, allowance limits, gate, weights, group lines, identity, "
                "coverage), where each came from, and the fingerprint a grade records (schema magician.policy/1).",
      schema({"policy": {"type": "string"}, "timeout": TIMEOUT_PROP}, []), t_policy),
-    ("build", "Long-running. Compile an addon and pack it into one VPK, then lint with the addon's magician.allow. "
+    ("build", "Long-running. Compile an addon and pack it into one VPK, then lint with the addon's magician.allow "
+              "(schema magician.build/1: the compiler and why, what compiled or failed with its lines, the lint run). "
               "Does NOT install into the game. Default timeout 1800 s.",
      schema({"addon": {"type": "string"}, "out": {"type": "string", "description": "Output pakNN_dir.vpk path."},
              "no_compile": {"type": "boolean"}, "policy": POLICY_PROP, "timeout": TIMEOUT_PROP}, ["addon", "out"]), t_build),
@@ -826,6 +865,23 @@ TOOLS = [
              "addon": {"type": "string", "description": "verify: the addon's name, or its content folder."},
              "pak": {"type": "string", "description": "verify: the built pak to read the compiled side from."},
              "timeout": TIMEOUT_PROP}, ["action"]), t_material),
+    ("expr", "Prove a material expression (DynamicParams): the range it can give over every value its inputs have, its "
+             "cost, and what is wrong in it (a divide by zero, a root of a negative, a name nothing gives), before a "
+             "compile (magician.expr/1; ok when bounded and nothing is wrong). Give the expression, or a material for "
+             "every one it has: a file (.vmat, .vmat_c), <pak.vpk>:<path> or valve:<path>. Compiled ones are read back as text.",
+     schema({"expression": {"type": "string", "description": "e.g. return 4*sin(2*time())+5;"},
+             "material": {"type": "string"},
+             "attrs": dict(STRINGS_PROP, description="Each input's range, as name=lo:hi."),
+             "caps": dict(STRINGS_PROP, description="The most a parameter may give, as PARAM=max."),
+             "timeout": TIMEOUT_PROP}, []), t_expr),
+    ("inspect", "Read-only: the draws and materials that make a part of a mod's hero, the bones that carry them, and the pak "
+                "each file comes from (magician.part/1; ok when the part was found).",
+     schema({"mod": {"type": "string", "description": "The mod.toml."}, "part": {"type": "string"},
+             "over": {"type": "string", "description": "What it is laid over: stock (default), another mod.toml or a pak."},
+             "timeout": TIMEOUT_PROP}, ["mod"]), t_inspect),
+    ("scene_check", "Read-only: whether a hero scene patch still fits the installed game's own map, every Valve file held "
+                    "to its crc (magician.scene-check/1; ok when it fits). Builds and installs nothing.",
+     schema({"patch": {"type": "string", "description": "The patch folder, or its scene-patch.txt."}, "timeout": TIMEOUT_PROP}, ["patch"]), t_scene_check),
     ("changes", "Read-only: what a mod changed in an effect, a sound, a sound event or stack file, a particle snapshot, an "
                 "animation clip or a game data file, against Valve's at the same path or against `other` (schema magician.changes/1): "
                 "every value that differs, by its path, with both, and for an effect what shows on each side. A pak "
@@ -837,7 +893,8 @@ TOOLS = [
              "the installed game, as lint resolves (schema magician.refs/1).",
      schema({"vpk": VPK_PROP, "path": {"type": "string"}, "with": dict(STRINGS_PROP, description="More paks to look in."),
              "timeout": TIMEOUT_PROP}, ["vpk", "path"]), t_refs),
-    ("diff", "Whether two paks are the same mod, and each path that differs (schema magician.diff/1; ok when no file "
+    ("diff", "Whether two paks are the same mod, each path that differs, and what differs in it: parameters, pixels, "
+             "surfaces, bones, cloth, values (schema magician.diff/1; ok when no file "
              "differs in what it holds).",
      schema({"a": VPK_PROP, "b": VPK_PROP, "limit": {"type": "integer", "minimum": 1, "description": "Max changes returned (default 500)."},
              "timeout": TIMEOUT_PROP}, ["a", "b"]), t_diff),

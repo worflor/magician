@@ -208,7 +208,7 @@ pub fn source_of(out: &str, all: &HashSet<String>) -> Option<String> {
     lint::sources::source_of(out, all)
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct CompileSummary {
     pub compiled: usize,
     pub failed: usize,
@@ -513,6 +513,73 @@ pub fn batches(files: &[PathBuf]) -> Vec<Vec<PathBuf>> {
         len += n;
     }
     out
+}
+
+/// What one addon's compile did, filled as it goes, so `build --json` has it also when the compile fails.
+#[derive(Default)]
+pub struct Facts {
+    /// The bin folder compiled with, and what chose it.
+    pub compiler: Option<(String, String)>,
+    /// The CSDK it belongs to (its version, its base) and the game build its own files came from.
+    pub kit: Option<(String, String, Option<String>)>,
+    /// Whether resourcecompiler was started, and if so why the last compile no longer stood.
+    pub ran: bool,
+    pub why: Option<String>,
+    /// The content sources, the compiler and the compiled outputs, each as one fingerprint.
+    pub fingerprint: Option<(String, String, String)>,
+    pub summary: CompileSummary,
+    pub sources: usize,
+    pub inputs: usize,
+    pub ignored: Vec<(String, usize)>,
+    pub seconds: f64,
+    pub log: Option<String>,
+    /// Sources that begin with a byte-order mark, which stops the build.
+    pub boms: Vec<String>,
+    /// Model documents with distance fields, the gameinfo they compiled against, and the models that lose Valve's.
+    pub distance_documents: usize,
+    pub distance_game: Option<String>,
+    pub distance_dropped: Vec<(String, usize)>,
+}
+
+impl Facts {
+    /// Whether the sources are what stopped the build: the document then says more than the reason does.
+    pub fn failed(&self) -> bool {
+        self.summary.failed > 0 || !self.summary.errors.is_empty() || !self.boms.is_empty()
+    }
+
+    pub fn json(&self) -> String {
+        use crate::jsonout::{arr, Obj};
+        let n = |v: usize| v as i64;
+        let mut o = Obj::new().bool("ran", self.ran).bool("up_to_date", !self.ran && self.why.is_none() && self.fingerprint.is_some()).opt_str("why", self.why.as_deref());
+        if let Some((bin, why)) = &self.compiler {
+            o = o.raw("compiler", Obj::new().str("bin", bin).str("chosen_by", why).build());
+        }
+        if let Some((version, base, game_build)) = &self.kit {
+            o = o.raw("csdk", Obj::new().str("version", version).str("base", base).opt_str("game_build", game_build.as_deref()).build());
+        }
+        if let Some((sources, compiler, outputs)) = &self.fingerprint {
+            o = o.raw("fingerprint", Obj::new().str("sources", sources).str("compiler", compiler).str("outputs", outputs).build());
+        }
+        let s = &self.summary;
+        o.int("sources", n(self.sources))
+            .int("inputs", n(self.inputs))
+            .raw("not_sources", arr(self.ignored.iter().map(|(e, c)| Obj::new().str("extension", e).int("count", n(*c)).build())))
+            .int("compiled", n(s.compiled))
+            .int("skipped", n(s.skipped))
+            .int("failed", n(s.failed))
+            .int("warnings", n(s.warnings))
+            .int("hung_ended", n(s.hung_killed))
+            .strs("errors", &s.errors)
+            .strs("byte_order_marks", &self.boms)
+            .raw("distance_fields", Obj::new()
+                .int("documents", n(self.distance_documents))
+                .opt_str("game", self.distance_game.as_deref())
+                .raw("dropped", arr(self.distance_dropped.iter().map(|(p, c)| Obj::new().str("path", p).int("fields", n(*c)).build())))
+                .build())
+            .num("seconds", (self.seconds * 10.0).round() / 10.0)
+            .opt_str("log", self.log.as_deref())
+            .build()
+    }
 }
 
 pub struct Package {

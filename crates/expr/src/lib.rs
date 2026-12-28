@@ -3,11 +3,14 @@
 //!
 //! The language, as Valve's own hero materials use it:
 //! `v0 = .1;\nv4 = $ent_gametime-$UltCastStart;\nreturn lerp(0,4.2,clamp(v4/v0,0,1));`
-//! - statements: `vN = expr;` and a final `return expr;`
-//! - numbers (`.5`, `6.2832`, `1e-3`), attributes (`$AmmoPercent`, `$luminance.x`), locals
-//! - `+ - * /`, unary `-`, comparisons, `? :`, `float2/3/4(...)`, swizzles (`.x`, `.xy`)
-//! - functions: sin cos abs frac floor ceil sqrt min max clamp lerp smoothstep saturate pow
-//!   random RemapVal time
+//! - statements: `name = expr;` and a final `return expr;`, or an expression alone
+//! - numbers (`.5`, `6.2832`; the compiler takes no `1e-3`), inputs (`$AmmoPercent`, `$luminance.x`), locals
+//! - `+ - * / %`, unary `-` and `!`, comparisons, `&& ||`, `? :`, swizzles (`.x`, `.xy`), `exists($input)`
+//! - one `? :` in another only in brackets; `true`, `0x10`, `1.0f`; `//` and `/* */` comments
+//! - the 58 functions of `resource::expression::FUNCTIONS`
+//!
+//! A name nothing gives is no error to the compiler: it becomes an input of the game's, which nothing sets
+//! (`Note::Unassigned`). A function it doesn't know, or one with the wrong number of arguments, it refuses.
 //!
 //! Expressions are pure functions evaluated every frame: no memory. "State" is derived from inputs
 //! (time since a cast, ammo fraction). That is what makes them reliable, and what makes them provable:
@@ -196,26 +199,40 @@ enum Tok {
     Dot(String),
 }
 
-/// Where the number starting at `i` ends: digits, a point, digits, an exponent. A point before a swizzle letter is the
-/// swizzle's (`1.x`, `.5.x`).
-fn number_end(s: &[char], mut i: usize) -> usize {
-    let digits = |mut i: usize| {
-        while s.get(i).is_some_and(char::is_ascii_digit) {
+/// The number starting at `st` and where it ends, as the game's compiler reads one: digits with or without a point,
+/// `0x` and hex digits, and an `f` after one with a point.
+fn number(s: &[char], st: usize) -> Result<(f64, usize), String> {
+    let run = |mut i: usize, is: fn(&char) -> bool| {
+        while s.get(i).is_some_and(is) {
             i += 1;
         }
         i
     };
-    i = digits(i);
-    if s.get(i) == Some(&'.') && !s.get(i + 1).is_some_and(|c| "xyzwrgba".contains(*c)) {
-        i = digits(i + 1);
+    let text = |a: usize, b: usize| s[a..b].iter().collect::<String>();
+    if s[st] == '0' && s.get(st + 1) == Some(&'x') {
+        let i = run(st + 2, char::is_ascii_hexdigit);
+        let n = u32::from_str_radix(&text(st + 2, i), 16).map_err(|_| format!("bad number '{}'", text(st, i)))?;
+        return Ok((f64::from(n), i));
     }
-    if matches!(s.get(i), Some('e' | 'E')) {
-        let sign = usize::from(matches!(s.get(i + 1), Some('+' | '-')));
-        if s.get(i + 1 + sign).is_some_and(char::is_ascii_digit) {
-            i = digits(i + 1 + sign);
-        }
+    let mut i = run(st, char::is_ascii_digit);
+    if s[st] == '0' && i > st + 1 {
+        return Err(format!("the game's compiler reads no number that starts with a nought it doesn't need ('{}')", text(st, i)));
     }
-    i
+    let point = s.get(i) == Some(&'.');
+    if point {
+        i = run(i + 1, char::is_ascii_digit);
+    }
+    let t = text(st, i);
+    let n: f64 = t.parse().map_err(|_| format!("bad number '{t}'"))?;
+    if !n.is_finite() {
+        return Err(format!("number too large '{t}'"));
+    }
+    match s.get(i) {
+        Some('e' | 'E') => Err("a number with an exponent: the game's compiler takes none, so write it out (.001)".into()),
+        Some('f') if point => Ok((n, i + 1)),
+        Some(c) if c.is_ascii_alphabetic() || *c == '_' => Err(format!("'{t}{c}': a number runs into a letter")),
+        _ => Ok((n, i)),
+    }
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
@@ -229,14 +246,20 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         if c.is_ascii_digit() || (c == '.' && s.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
-            let st = i;
-            i = number_end(&s, st);
-            let t: String = s[st..i].iter().collect();
-            let n: f64 = t.parse().map_err(|_| format!("bad number '{t}'"))?;
-            if !n.is_finite() {
-                return Err(format!("number too large '{t}'"));
-            }
+            let (n, end) = number(&s, i)?;
             out.push(Tok::Num(n));
+            i = end;
+            continue;
+        }
+        if c == '/' && s.get(i + 1) == Some(&'/') {
+            // a new line in a .vmat's string is written `\n`
+            while i < s.len() && s[i] != '\n' && !(s[i] == '\\' && s.get(i + 1) == Some(&'n')) {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && s.get(i + 1) == Some(&'*') {
+            i = (i + 2..s.len()).find(|&k| s[k] == '*' && s.get(k + 1) == Some(&'/')).ok_or("a comment that doesn't end")? + 2;
             continue;
         }
         if c == '.' {
@@ -285,7 +308,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         let one = match c {
-            '+' => "+", '-' => "-", '*' => "*", '/' => "/", '(' => "(", ')' => ")", ',' => ",", '?' => "?", ':' => ":",
+            '+' => "+", '-' => "-", '*' => "*", '/' => "/", '%' => "%", '(' => "(", ')' => ")", ',' => ",", '?' => "?", ':' => ":",
             '<' => "<", '>' => ">", '=' => "=", ';' => ";", '!' => "!",
             _ => return Err(format!("unexpected character '{c}'")),
         };
@@ -369,9 +392,16 @@ impl P {
     fn expr_inner(&mut self) -> Result<Ex, String> {
         let c = self.or()?;
         if self.eat("?") {
-            let a = self.expr()?;
+            let a = self.or()?;
+            let nested = "a `? :` inside another: the game's compiler takes one only in brackets";
+            if self.eat("?") {
+                return Err(nested.into());
+            }
             self.want(":")?;
-            let b = self.expr()?;
+            let b = self.or()?;
+            if self.eat("?") {
+                return Err(nested.into());
+            }
             return self.bounded(Ex::Tern(Box::new(c), Box::new(a), Box::new(b)));
         }
         Ok(c)
@@ -402,7 +432,7 @@ impl P {
         self.bin_level(&["+", "-"], P::mul)
     }
     fn mul(&mut self) -> Result<Ex, String> {
-        self.bin_level(&["*", "/"], P::unary)
+        self.bin_level(&["*", "/", "%"], P::unary)
     }
     fn unary(&mut self) -> Result<Ex, String> {
         self.enter()?;
@@ -457,7 +487,12 @@ impl P {
                         let s = if n == 1 { "" } else { "s" };
                         return Err(format!("{id}() expects {n} argument{s}, found {}", args.len()));
                     }
+                    if id == "exists" && !matches!(args[..], [Ex::Attr(_) | Ex::Local(_)]) {
+                        return Err("exists() takes the name of an input and nothing else".into());
+                    }
                     self.bounded(Ex::Call(id, args))
+                } else if id == "true" || id == "false" {
+                    Ok(Ex::Num(f64::from(u8::from(id == "true"))))
                 } else {
                     Ok(Ex::Local(id))
                 }
@@ -473,23 +508,73 @@ impl P {
     }
 }
 
-/// How many arguments a function known here takes. The game's compiler refuses any other number.
+/// How many arguments a function of the language takes. The game's compiler refuses any other number.
 fn arity(function: &str) -> Option<usize> {
-    Some(match function {
-        "time" => 0,
-        "sin" | "cos" | "abs" | "frac" | "floor" | "ceil" | "sqrt" | "saturate" => 1,
-        "float2" | "min" | "max" | "pow" | "random" => 2,
-        "float3" | "clamp" | "lerp" | "smoothstep" => 3,
-        "float4" => 4,
-        "RemapVal" => 5,
-        _ => return None,
-    })
+    if function == "exists" {
+        return Some(1);
+    }
+    resource::expression::FUNCTIONS.iter().find(|(n, _)| *n == function).map(|(_, takes)| *takes)
 }
 
 /// A parsed expression program: local assignments then a return.
 pub struct Program {
     stmts: Vec<(String, Ex)>,
     ret: Ex,
+}
+
+/// The program as the compiler keeps it: no brackets it doesn't need, locals numbered in the order they are first given
+/// (`v0`), inputs in lowercase, numbers as the 32-bit ones they become.
+impl fmt::Display for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut given: HashMap<&str, usize> = HashMap::new();
+        for (name, e) in &self.stmts {
+            // the name is there from the next line on
+            let text = shown(e, &given, 0);
+            let n = given.len();
+            let n = *given.entry(name).or_insert(n);
+            writeln!(f, "v{n} = {text};")?;
+        }
+        write!(f, "return {};", shown(&self.ret, &given, 0))
+    }
+}
+
+/// An expression as text, in brackets when it holds looser than `by` (0 `?:`, 1 `||`, 2 `&&`, 3 comparisons, 4 sums,
+/// 5 products, 6 a sign, 7 whole).
+fn shown(e: &Ex, given: &HashMap<&str, usize>, by: u8) -> String {
+    let one = |x: &Ex, by: u8| shown(x, given, by);
+    let (text, holds) = match e {
+        Ex::Num(n) => {
+            let s = (*n as f32).to_string();
+            (s.strip_prefix("0.").map(|d| format!(".{d}")).unwrap_or(s), 7)
+        }
+        Ex::Attr(a) => {
+            let a = format!("${}", a.to_ascii_lowercase());
+            (given.get(a.as_str()).map(|n| format!("v{n}")).unwrap_or(a), 7)
+        }
+        Ex::Local(l) => (given.get(l.as_str()).map(|n| format!("v{n}")).unwrap_or_else(|| l.to_ascii_lowercase()), 7),
+        Ex::Neg(x) => (format!("-{}", one(x, 7)), 6),
+        Ex::Not(x) => (format!("!{}", one(x, 7)), 6),
+        Ex::Bin(op, a, b) => {
+            let holds = match *op { "||" => 1, "&&" => 2, "+" | "-" => 4, "*" | "/" | "%" => 5, _ => 3 };
+            (if holds < 4 { format!("{} {op} {}", one(a, holds), one(b, holds + 1)) } else { format!("{}{op}{}", one(a, holds), one(b, holds + 1)) }, holds)
+        }
+        // the compiler makes the same of `a ? 1 : b` and `a || b`
+        Ex::Tern(c, a, b) if matches!(**a, Ex::Num(1.0)) => (format!("{} || {}", one(c, 1), one(b, 2)), 1),
+        Ex::Tern(c, a, b) => (format!("{} ? {} : {}", one(c, 1), one(a, 1), one(b, 1)), 0),
+        Ex::Swizzle(x, sw) => {
+            let mut s: Vec<char> = sw.chars().map(|c| match c { 'r' => 'x', 'g' => 'y', 'b' => 'z', 'a' => 'w', c => c }).collect();
+            // it fills four up with the last one named
+            while s.len() > 1 && s[s.len() - 1] == s[s.len() - 2] {
+                s.pop();
+            }
+            // `2.x` is no number and no swizzle to the compiler
+            let of = if matches!(**x, Ex::Num(_)) { format!("({})", one(x, 0)) } else { one(x, 7) };
+            (format!("{of}.{}", s.iter().collect::<String>()), 7)
+        }
+        Ex::Call(f, args) if f == "exists" => (format!("exists({})", args.iter().map(|a| shown(a, &HashMap::new(), 0)).collect::<Vec<_>>().join(",")), 7),
+        Ex::Call(f, args) => (format!("{f}({})", args.iter().map(|a| one(a, 0)).collect::<Vec<_>>().join(",")), 7),
+    };
+    if holds < by { format!("({text})") } else { text }
 }
 
 pub fn parse(src: &str) -> Result<Program, String> {
@@ -507,7 +592,18 @@ pub fn parse(src: &str) -> Result<Program, String> {
                 }
                 return Ok(Program { stmts, ret: e });
             }
-            Some(Tok::Ident(id)) => {
+            // an expression alone is what it returns
+            Some(t) if !(matches!(t, Tok::Ident(_) | Tok::Attr(_)) && p.t.get(p.i + 1) == Some(&Tok::Op("="))) => {
+                let e = p.expr()?;
+                p.eat(";");
+                if p.peek().is_some() {
+                    return Err("tokens after the expression".into());
+                }
+                return Ok(Program { stmts, ret: e });
+            }
+            Some(t @ (Tok::Ident(_) | Tok::Attr(_))) => {
+                // an input given a value here is that from then on
+                let id = match t { Tok::Attr(a) => format!("${}", a.to_ascii_lowercase()), Tok::Ident(id) => id, _ => String::new() };
                 p.i += 1;
                 p.want("=")?;
                 let e = p.expr()?;
@@ -528,6 +624,9 @@ pub enum Note {
     /// A root or a power of a number that may be below zero.
     NotANumber,
     UnknownAttr(String),
+    /// A name that no line above gives and that has no `$`: the compiler makes an input of it, which is nothing unless
+    /// the game sets one by that name (`uiTexture`). Most often a local's name, misspelt.
+    Unassigned(String),
     Random,
     UsesTime,
     UnknownFunction(String),
@@ -578,11 +677,13 @@ impl Cx<'_> {
     fn ev(&mut self, e: &Ex) -> Val {
         match e {
             Ex::Num(n) => Val::s(Iv::pt(*n)),
+            Ex::Attr(a) if self.locals.contains_key(&format!("${}", a.to_ascii_lowercase())) => self.locals[&format!("${}", a.to_ascii_lowercase())].clone(),
             Ex::Attr(a) => {
                 if self.seen.insert(a.clone()) {
                     self.used.push(a.clone());
                 }
-                match self.attrs.get(a) {
+                // the engine knows an input by its name in lowercase
+                match self.attrs.get(a).or_else(|| self.attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(a)).map(|(_, v)| v)) {
                     Some(iv) => Val::s(*iv),
                     None => {
                         self.note(Note::UnknownAttr(a.clone()));
@@ -592,7 +693,18 @@ impl Cx<'_> {
                     }
                 }
             }
-            Ex::Local(l) => self.locals.get(l).cloned().unwrap_or(Val::s(Iv::ALL)),
+            Ex::Local(l) => match self.locals.get(l) {
+                Some(v) => v.clone(),
+                // Valve's own materials read the clock as `time` as often as `time()`
+                None if l.eq_ignore_ascii_case("time") => {
+                    self.note(Note::UsesTime);
+                    Val::s(Iv::new(0.0, f64::INFINITY))
+                }
+                None => {
+                    self.note(Note::Unassigned(l.clone()));
+                    Val::s(Iv::ALL)
+                }
+            },
             Ex::Neg(x) => {
                 self.cost += 1;
                 self.ev(x).map(|i| Iv::new(-i.hi, -i.lo))
@@ -615,6 +727,16 @@ impl Cx<'_> {
                         }
                         Val::zip(&x, &y, |p, q| {
                             if q.contains0() { Iv::ALL } else { mul(p, Iv::new(1.0 / q.lo, 1.0 / q.hi)) }
+                        })
+                    }
+                    "%" => {
+                        if y.0.iter().any(|q| q.contains0()) {
+                            self.note(Note::DivideByZero);
+                        }
+                        // less than the divisor either way, and of either sign: which one isn't documented
+                        Val::zip(&x, &y, |p, q| {
+                            let most = q.lo.abs().max(q.hi.abs());
+                            if q.contains0() || !most.is_finite() || !p.bounded() { Iv::ALL } else { Iv::new(-most, most) }
                         })
                     }
                     _ => {
@@ -643,6 +765,19 @@ impl Cx<'_> {
             Ex::Swizzle(x, sw) => {
                 let v = self.ev(x);
                 Val(sw.chars().map(|c| v.picked(match c { 'x' | 'r' => 0, 'y' | 'g' => 1, 'z' | 'b' => 2, _ => 3 })).collect())
+            }
+            // whether an input is there is asked of its name, with `$` or without
+            Ex::Call(f, args) if f == "exists" => {
+                self.cost += 1;
+                match args.first() {
+                    Some(Ex::Attr(a) | Ex::Local(a)) => {
+                        if self.seen.insert(a.clone()) {
+                            self.used.push(a.clone());
+                        }
+                    }
+                    _ => self.note(Note::UnknownFunction("exists() of something that is no input".into())),
+                }
+                Val::s(Iv::new(0.0, 1.0))
             }
             Ex::Call(f, args) => {
                 self.cost += 1;
@@ -753,6 +888,48 @@ impl Cx<'_> {
                         comps.truncate(args.len());
                         Val(comps)
                     }
+                    "RemapValClamped" => Val::each([&arg(0), &arg(1), &arg(2), &arg(3), &arg(4)], |[_, a, b, c, d]| {
+                        if a.lo <= b.hi && b.lo <= a.hi {
+                            self.note(Note::DivideByZero);
+                        }
+                        Iv::hull(c, d)
+                    }),
+                    "step" => Val::zip(&arg(0), &arg(1), |_, _| Iv::new(0.0, 1.0)),
+                    "sign" => arg(0).map(|i| Iv::new(if i.lo > 0.0 { 1.0 } else if i.lo == 0.0 { 0.0 } else { -1.0 }, if i.hi < 0.0 { -1.0 } else if i.hi == 0.0 { 0.0 } else { 1.0 })),
+                    "sqr" => arg(0).map(|i| {
+                        let (a, b) = (i.lo * i.lo, i.hi * i.hi);
+                        if i.contains0() { Iv::new(0.0, a.max(b)) } else { Iv::new(a, b) }
+                    }),
+                    "exp" => arg(0).map(|i| monotone(i, f64::exp)),
+                    "exp2" => arg(0).map(|i| monotone(i, f64::exp2)),
+                    "radians" => arg(0).map(|i| monotone(i, f64::to_radians)),
+                    "degrees" => arg(0).map(|i| monotone(i, f64::to_degrees)),
+                    // no logarithm below nought, and none that is a number at it
+                    "log" | "log2" | "log10" => arg(0).map(|i| {
+                        if i.lo <= 0.0 {
+                            self.note(Note::NotANumber);
+                            return Iv::ALL;
+                        }
+                        monotone(i, match f.as_str() { "log" => f64::ln, "log2" => f64::log2, _ => f64::log10 })
+                    }),
+                    "rsqrt" => arg(0).map(|i| {
+                        if i.lo < 0.0 {
+                            self.note(Note::NotANumber);
+                        }
+                        if i.contains0() {
+                            self.note(Note::DivideByZero);
+                        }
+                        if i.lo <= 0.0 { Iv::ALL } else { monotone(i, |x| 1.0 / x.sqrt()) }
+                    }),
+                    "length" => Val::s(Iv::new(0.0, f64::INFINITY)),
+                    "normalize" | "normalize_safe" => arg(0).map(|_| Iv::new(-1.0, 1.0)),
+                    "dot2" | "dot3" | "dot4" => {
+                        let (a, b) = (arg(0), arg(1));
+                        let n = match f.as_str() { "dot2" => 2, "dot3" => 3, _ => 4 };
+                        Val::s((0..n).map(|k| mul(a.comp(k), b.comp(k))).fold(Iv::pt(0.0), |s, i| Iv::ends(s.lo + i.lo, s.hi + i.hi)))
+                    }
+                    // of the language, but what it gives isn't worked out here: a matrix, a texture's size or colour
+                    known if arity(known).is_some() => Val::s(Iv::ALL),
                     other => {
                         self.note(Note::UnknownFunction(other.to_string()));
                         Val::s(Iv::ALL)
@@ -771,22 +948,6 @@ pub fn analyze(p: &Program, attrs: &HashMap<String, Iv>) -> Analysis {
     }
     let value = cx.ev(&p.ret);
     Analysis { value, cost: cx.cost, notes: cx.notes, attrs: cx.used }
-}
-
-/// Pull every `"param" "expression"` pair out of a .vmat's DynamicParams block.
-pub fn vmat_dynamic_params(vmat: &str) -> Vec<(String, String)> {
-    let Some(start) = vmat.find("\"DynamicParams\"") else { return vec![] };
-    let body = &vmat[start..];
-    let Some(open) = body.find('{') else { return vec![] };
-    let Some(close) = body[open..].find('}') else { return vec![] };
-    let mut out = Vec::new();
-    for line in body[open + 1..open + close].lines() {
-        let q: Vec<&str> = line.split('"').collect();
-        if q.len() >= 5 {
-            out.push((q[1].to_string(), q[3].to_string()));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -845,11 +1006,5 @@ mod tests {
     fn ternary_on_a_known_condition_picks_a_branch() {
         assert_eq!(range("return 2 > 1 ? 5 : 100;"), Iv::pt(5.0));
         assert_eq!(range("return $ent_invuln > 2 ? 5 : 0;"), Iv::pt(0.0));
-    }
-
-    #[test]
-    fn reads_dynamic_params_from_a_vmat() {
-        let vmat = "Layer0\n{\n\t\"DynamicParams\"\n\t{\n\t\t\"g_flSelfIllumScale1\"\t\"return 4*sin(2*time())+5;\"\n\t}\n}";
-        assert_eq!(vmat_dynamic_params(vmat), vec![("g_flSelfIllumScale1".into(), "return 4*sin(2*time())+5;".into())]);
     }
 }
