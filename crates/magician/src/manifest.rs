@@ -8,7 +8,6 @@
 
 use crate::cli;
 use grade::toml::{self, Value};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -52,27 +51,19 @@ fn wrong(kind: Kind, v: &Value) -> Option<&'static str> {
 pub fn problem(text: &str) -> Option<String> {
     let doc = toml::read(text);
     // what is not TOML comes first: a line after it may only look wrong because of it
-    let (at, why) = doc.problem.clone().or_else(|| misread(text, &doc))?;
+    let (at, why) = doc.problem.clone().or_else(|| misread(&doc))?;
     Some(format!("line {}: {why}", toml::line(text, at)))
 }
 
 /// What reads as TOML and not as a manifest.
-fn misread(text: &str, doc: &toml::Doc) -> Option<toml::Bad> {
+fn misread(doc: &toml::Doc) -> Option<toml::Bad> {
     let mut found: Vec<toml::Bad> = Vec::new();
-    let mut seen: HashMap<&str, usize> = HashMap::new();
     for (name, at) in &doc.tables {
-        if let Some(first) = seen.insert(name, *at) {
-            found.push((*at, format!("[{name}] is here a second time (line {} has it too): put its keys together", toml::line(text, first))));
-        }
         if !KEYS.iter().any(|(t, _)| t == name) {
             found.extend(cli::nearest(name, KEYS.iter().map(|(t, _)| *t)).map(|t| (*at, format!("[{name}] is not a table Magician reads: did you mean [{t}]?"))));
         }
     }
-    let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
     for e in &doc.entries {
-        if let Some(first) = seen.insert((&e.table, &e.key), e.at) {
-            found.push((e.at, format!("{} is set a second time (line {} sets it too)", e.key, toml::line(text, first))));
-        }
         let Some((_, keys)) = KEYS.iter().find(|(t, _)| *t == e.table) else {
             let home = KEYS.iter().find(|(_, keys)| e.table.is_empty() && keys.iter().any(|(k, _)| *k == e.key));
             found.extend(home.map(|(t, _)| (e.at, format!("{} stands above every table, where nothing reads it: put it under [{t}]", e.key))));
