@@ -26,7 +26,6 @@ The server runs `target/release/magician` (`magician.exe` on Windows), or the on
 | Tool | Arguments | Returns |
 |---|---|---|
 | `check` | `mod` (its folder or `mod.toml`, or a pak or a folder of paks), `hero`, `light`, `policy` | the mod's one verdict on the installed build (`magician.check/1`): `verdict` (ok, re-prove, broken), `label`, `steps[]` (lint, grade, drift, scene, each with its state), the grade record, `next[]`; `ok` when the verdict is ok. For paks with no `mod.toml`, `init` writes one in a temporary folder that is removed after, and `drafted` says what it took them for. The first call on a new build may capture its baseline into the reference folder |
-| `judge` | `paths`, `policy` or `policy_text`, `allow`, `submission_timeout` | read-only: other people's mods against an organiser's rules (`magician.judge/1`): each entry allowed, not_allowed or undecided with its reasons; `ok` when every one is allowed ([judging.md](../docs/reference/judging.md#judging-other-peoples-mods)) |
 | `doctor` | `mod` | read-only: is this machine ready (`magician.doctor/1`): `checks[]` (name, state ok, todo, skip or fail, detail, fix), `failing`, `todo`; `ok` when nothing fails |
 | `rules` | | every lint rule: code, name, severity, fair_play, in_game (`magician.rules/1`) |
 | `lint` | `vpk`, `deep`, `allow` (one or a list), `policy` | the lint run (`magician.lint/1`): `findings[]` (code, name, severity, path, message, allowed, reason), `counts`, `stale_allowances`, `depth`, `build`; `ok` when no error |

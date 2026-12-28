@@ -116,14 +116,7 @@ impl View {
         Ok(view)
     }
 
-    /// The paks as they come: an earlier one wins, whatever its name says.
-    pub fn open_in_order(paks: &[PathBuf]) -> Result<Self, String> {
-        let (view, unread) = Self::report(paks.to_vec());
-        if let Some((_, error)) = unread.into_iter().next() { return Err(error); }
-        Ok(view)
-    }
-
-    /// The same, and what doesn't read beside it.
+    /// The paks as they come, an earlier one winning whatever its name says, and what doesn't read beside them.
     pub fn open_report_in_order(paks: &[PathBuf]) -> (Self, Vec<(PathBuf, String)>) {
         Self::report(paks.to_vec())
     }

@@ -194,7 +194,7 @@ pub struct FairPlay {
     pub advisories: Vec<Item>,
     /// Kinds the mod ships that no fair-play rule reads: fair play is unknown while there is one.
     pub not_examined: Vec<Shipped>,
-    /// Kinds of that sort the policy takes without a check (`[accept] unchecked`).
+    /// Kinds of that sort the policy takes without a check (`fair_play.unchecked`).
     pub taken_unchecked: Vec<Shipped>,
     /// Kinds that are how the mod looks, moves or reads, which no fair-play rule has a say on.
     pub cosmetic: Vec<Shipped>,
@@ -309,7 +309,7 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
         unknown.push(Unknown { rules: unchecked_rules(&f.message), path: f.path.clone(), why: f.message.clone() });
     }
     let of = |r: Reads| applicable.ships.iter().filter(move |s| s.kind.reads() == r).cloned();
-    let taken = |s: &Shipped| p.accept.unchecked.iter().any(|k| Kind::parse(k) == Some(s.kind));
+    let taken = |s: &Shipped| p.unchecked.iter().any(|k| Kind::parse(k) == Some(s.kind));
     let (taken_unchecked, not_examined): (Vec<Shipped>, Vec<Shipped>) = of(Reads::Unread).partition(taken);
     for s in &not_examined {
         unknown.push(Unknown { rules: Vec::new(), path: Some(s.example.clone()), why: format!("{}: no fair-play rule reads this kind of file, so a person has to look", s.says()) });
@@ -611,8 +611,8 @@ mod tests {
         assert!(r.cosmetic.is_empty() && r.checks_run == ["M175"], "materials are read for walls: {:?}", r.checks_run);
         // looks alone are fair, and named as what no rule has a say on
         assert_eq!(judge(&[], &[], Depth::Deep, ships(&["materials/a.vtex_c"]), &Policy::default()).state, State::Pass);
-        // an organiser who takes game data as it comes says so, and the record keeps it
-        let p = crate::policy::parse("[accept]\nunchecked = [\"data\"]\n", "p").unwrap();
+        // a policy that takes game data as it comes says so, and the record keeps it
+        let p = crate::policy::parse("[fair_play]\nunchecked = [\"data\"]\n", "p").unwrap();
         let r = judge(&[], &[], Depth::Deep, ships(&["scripts/heroes.vdata_c"]), &p);
         assert_eq!((r.state, r.taken_unchecked.len()), (State::Pass, 1));
     }

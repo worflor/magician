@@ -137,7 +137,7 @@ pub fn cmd_check(args: &[String]) -> R {
     let ctx = match pos.first().map(|p| p.as_str()).or(flag(args, "--mod").as_deref().map(|_| "")) {
         Some("") => ModCtx::load(Path::new(&flag(args, "--mod").unwrap_or_default()), "--mod")?,
         Some(p) if archive::is_archive(Path::new(p)) || p.to_ascii_lowercase().ends_with(".vpk") => {
-            return Err(Stop::Usage(format!("{p}: check judges a mod's folder, by its mod.toml. `magician judge {p}` says whether it is allowed, `magician init {p}` makes a folder of it that check takes")));
+            return Err(Stop::Usage(format!("{p}: check judges a mod's folder, by its mod.toml. `magician init {p}` makes a folder of it that check takes")));
         }
         Some(p) => ModCtx::load(Path::new(p), "given")?,
         None => ModCtx::discover()?.ok_or_else(|| {
@@ -261,10 +261,6 @@ pub fn cmd_check(args: &[String]) -> R {
             drop(hint);
             let o = o.inspect_err(|_| QUIET.store(false, Ordering::Relaxed))?;
             let (errors, warnings, allowed) = (o.errors(), o.warnings(), o.r.allowed.len());
-            let rules = house_rules(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), &o.r.kept, &load_policy(args)?, args)?;
-            if !rules.is_empty() {
-                gate = Some((false, rules));
-            }
             kept.extend(o.r.kept);
             broken |= errors > 0;
             let state = if errors > 0 { "broken" } else if warnings > 0 { "warn" } else { "ok" };
@@ -438,9 +434,8 @@ pub fn cmd_check(args: &[String]) -> R {
     QUIET.store(false, Ordering::Relaxed);
 
     // The verdict, and what to do next.
-    let refused: Vec<String> = gate.iter().flat_map(|(_, b)| b).filter_map(|b| b.strip_prefix("house rules: ")).map(String::from).collect();
     reprove &= !broken;
-    let verdict = if broken { "BROKEN" } else if !refused.is_empty() { "NOT ALLOWED" } else if reprove { "RE-PROVE" } else { "ok" };
+    let verdict = if broken { "BROKEN" } else if reprove { "RE-PROVE" } else { "ok" };
     let mut next: Vec<String> = Vec::new();
     // How a look in game is had: a hero mod's pass films the hero's stock scenarios; a mod for no hero has none to
     // film, so it is installed and looked at by someone who knows what it changes.
@@ -462,9 +457,6 @@ pub fn cmd_check(args: &[String]) -> R {
         };
         let rule = first_error.filter(|_| lint_broke).map(|c| format!("`magician rules {c}`")).unwrap_or_else(|| "`magician rules <code>`".into());
         next.push(format!("fix what is BROKEN above{}; {lists}, and {rule} says what a rule costs in game", if lint_broke { " (the errors row is what the game will not load or play)" } else { "" }));
-    } else if let Some(first) = refused.first() {
-        let more = if refused.len() > 1 { format!(", and {} more like it (`magician grade` lists them)", refused.len() - 1) } else { String::new() };
-        next.push(format!("the policy in force doesn't take this mod: it {first}{more}. Change the mod, or the policy (`magician policy` says which file it is)"));
     } else if reprove && never_proven {
         // A first look at a mod: lint is as far as the files go, and a mod author may want no more than that.
         next.push(format!(
@@ -484,7 +476,7 @@ pub fn cmd_check(args: &[String]) -> R {
         ));
     }
     if let Some((false, b)) = &gate {
-        if !broken && b.iter().any(|x| !x.starts_with("freshness") && !x.starts_with("house rules")) {
+        if !broken && b.iter().any(|x| !x.starts_with("freshness")) {
             next.push("the release gate has blockers besides freshness: `magician grade` lists them".into());
         }
     }
@@ -495,7 +487,7 @@ pub fn cmd_check(args: &[String]) -> R {
             .str("mod", &ctx.label())
             .str("toml", &ctx.toml.display().to_string())
             .str("build", &build)
-            .str("verdict", &verdict.to_ascii_lowercase().replace(' ', "_"))
+            .str("verdict", &verdict.to_ascii_lowercase())
             .opt_str("label", label.as_deref())
             .strs("paks", &paks.iter().map(|p| p.path.display().to_string()).collect::<Vec<_>>())
             .raw("steps", jsonout::arr(items.iter().map(|i| format!("{{\"step\":{},{}", jsonout::s(i.what), &i.json[1..]))))
@@ -504,7 +496,7 @@ pub fn cmd_check(args: &[String]) -> R {
             .build();
         outln!("{doc}");
     } else {
-        let tone = match verdict { "BROKEN" | "NOT ALLOWED" => Tone::Bad, "RE-PROVE" => Tone::Warn, _ => Tone::Good };
+        let tone = match verdict { "BROKEN" => Tone::Bad, "RE-PROVE" => Tone::Warn, _ => Tone::Good };
         say!("{}: {}  {}(build {build})", ctx.label(), style::paint(verdict, tone), label.as_deref().map(|l| format!("{}  ", style::label(l))).unwrap_or_default());
         for i in &items {
             say!("  {:<6} {} {}", i.what, style::word(i.state, 6), i.text);
@@ -526,7 +518,7 @@ pub fn cmd_check(args: &[String]) -> R {
             }
         }
     }
-    Ok(ExitCode::from(if broken || !refused.is_empty() { cli::BROKEN } else if reprove { cli::REPROVE } else { cli::CLEAN }))
+    Ok(ExitCode::from(if broken { cli::BROKEN } else if reprove { cli::REPROVE } else { cli::CLEAN }))
 }
 
 /// What drift can be told to compare when no proof says from where: a downloaded mod on patch day. Returns the line,

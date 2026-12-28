@@ -126,7 +126,7 @@ h3{font-size:1.0625rem}
 footer{margin-top:clamp(3rem,6vw,4rem)}
 
 @media(min-width:72rem){.fair .shapes img{max-width:17rem}}
-@media(min-width:58rem){#camera .pair{grid-template-columns:minmax(0,28rem) minmax(0,1fr)}section#event{padding-bottom:0}#event .why{min-height:13rem}}
+@media(min-width:58rem){#camera .pair{grid-template-columns:minmax(0,28rem) minmax(0,1fr)}}
 @media(max-width:45.99rem){body{font-size:1rem;line-height:1.5}section{padding-top:2.25rem}p{margin-bottom:.8em}h2{margin-bottom:.45em}.ledger{display:grid;grid-template-columns:1fr 1fr;column-gap:.8rem}.ledger li{font-size:.82rem!important;line-height:1.35;align-content:start;justify-content:flex-start}.second{margin-top:1.8rem}.steps{gap:.6rem}.links li{padding:.2rem 0}.group>summary{padding:.4rem 0}}
 
 /* cyan and red make white */
@@ -158,54 +158,6 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 .said{margin-top:1.1rem;border-left:2px solid var(--line);padding-left:1rem;min-height:7.4rem}
 .said p{margin-bottom:.4rem}
 
-/* the event: everybody's files on the table, and the organiser's rules beside them */
-#event .pair{grid-template-columns:minmax(0,1fr)}
-@media(min-width:58rem){#event .pair{grid-template-columns:minmax(0,25.5rem) minmax(0,1fr);gap:3.4rem}#event{padding-top:3.4rem;padding-bottom:3.4rem}#event h2{margin-bottom:.8rem}#event .paper{margin-bottom:.4rem}#event .pair>div:first-child p{margin-bottom:.8rem}#event .why{min-height:18.3rem}}
-@media(max-width:57.99rem){#event .pair{display:flex;flex-direction:column;align-items:stretch;gap:0}#event .pair>div{display:contents}#event .slips{order:1;margin-top:.6rem}#event .tally{order:2}#event .rules-of{order:3}#event .why{order:4;margin-top:.6rem}#event .paper{order:5;margin-top:1.6rem}#event .also{order:6}}
-.ask{border:0;padding:0;margin:0 0 .95rem;min-width:0}
-.ask legend,.ask label{display:block;padding:0;margin-bottom:.4rem;color:var(--ink);font-size:1rem;line-height:1.35}
-.ask output{font-variant-numeric:tabular-nums;font-weight:640}
-.ask .bar{gap:.4rem}.ask .bar button{padding:.5rem .65rem;min-height:2.5rem;font-size:.94rem}
-.line{position:relative;--t:1.15rem;padding-bottom:1.15rem}
-.line input{--track:linear-gradient(to right,rgb(245 245 245/.2) var(--at),rgb(245 245 245/.7) var(--at));display:block;height:2.5rem;touch-action:pan-y}
-.line s{position:absolute;text-decoration:none;top:1.25rem;left:calc(var(--t)/2 + (100% - var(--t))*var(--p));width:0;pointer-events:none;color:var(--dim);font-size:.8rem;line-height:1}
-.line s::before{content:"";position:absolute;width:2px;height:.75rem;margin:-.375rem -1px;background:currentColor}
-.line s span{position:absolute;top:.95rem;translate:-50% 0;white-space:nowrap}
-.line s.out{color:var(--dim)}.line s.in{color:var(--ink)}
-.line s.first span{translate:-.6rem 0}
-.paper{margin:0;background:#000;border:1px solid var(--line);border-radius:8px;padding:.65rem .9rem .65rem .6rem;counter-reset:n;white-space:pre-wrap;font-size:.82rem;line-height:1.5}
-.paper b{display:block;font-weight:500;color:var(--dim);padding:0 0 .35rem 2.1rem}
-.paper span{display:block;counter-increment:n;padding-left:2.1rem;position:relative;border-radius:3px;min-height:1.5em}
-.paper span::before{content:counter(n);position:absolute;left:0;width:1.3rem;text-align:right;color:var(--dim)}
-.paper .cited{background:rgb(245 245 245/.14);color:var(--ink)}.paper .cited::before{color:var(--ink)}
-.slips{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;perspective:70rem}
-.slips li{height:clamp(6.3rem,20vh - 46px,9.2rem);min-width:0}.slips.waiting{opacity:0}
-.slip{position:relative;display:block;width:100%;height:100%;padding:0;border:0;border-radius:8px;overflow:clip;background:#161616;color:var(--ink);font:inherit;text-align:left;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .18s ease-out;isolation:isolate}
-.slip:active{transform:scale(.975)}
-.slip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2}
-.slip::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(to top,rgb(0 0 0/.88),rgb(0 0 0/.2) 58%,rgb(0 0 0/.42))}
-.slip b{position:absolute;left:.7rem;right:.6rem;bottom:.55rem;font-weight:600;font-size:.95rem;line-height:1.2}
-.slip em{position:absolute;left:.6rem;top:.6rem;font-style:normal;font-weight:640;font-size:.82rem;line-height:1;padding:.36rem .5rem;border-radius:4px;background:var(--ink);color:#0a0a0a}
-.slip code{position:absolute;left:.7rem;right:.5rem;top:2.6rem;font-size:.74rem;line-height:1.5;color:var(--soft)}.slip code span{display:block}
-/* three stamps that need no colour: filled is allowed, outlined is undecided, outlined with a cross is not */
-.slip[data-a="1"] em,.slip[data-a="2"] em{background:rgb(10 10 10/.82);color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--ink)}
-.slip[data-a="1"] em::before{content:"\2715\00a0";content:"\2715\00a0" / ""}
-.slip[data-a="1"] img{filter:grayscale(1) contrast(1.1) brightness(.55)}
-.slip[data-a="2"] img{filter:grayscale(1) brightness(.6)}
-.slip::after{content:"";position:absolute;inset:0;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line);pointer-events:none}
-.slip:hover::after{box-shadow:inset 0 0 0 1px rgb(245 245 245/.5)}
-.slip[aria-pressed=true]::after{box-shadow:inset 0 0 0 2.5px var(--ink)}
-.tally{margin:.8rem 0 .7rem;max-width:none;color:var(--ink);font-variant-numeric:tabular-nums;line-height:1.45;min-height:2.9em}
-.answer{border-left:2px solid var(--line);padding-left:1rem;font-size:1rem}
-.answer[data-a="0"]{border-color:var(--ink)}.answer[data-a="1"]{border-color:var(--dim)}
-.answer h3{margin:0 0 .5rem;display:flex;flex-wrap:wrap;gap:0 .7rem;align-items:baseline}.answer h3 code{font-weight:400;font-size:.8rem;color:var(--dim)}
-.answer>:last-child{margin-bottom:0!important}
-.answer p{margin:0 0 .15rem;color:var(--ink);line-height:1.45;max-width:46em}
-.answer code.proof-of{display:block;font-size:.76rem;line-height:1.45;color:var(--dim);overflow-wrap:anywhere;margin-bottom:.65rem}
-.heard{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media(min-width:58rem) and (max-height:820px){#event{padding-top:2.2rem;padding-bottom:2.2rem}#event .ask{margin-bottom:.5rem}#event .slips{gap:.5rem}.slip em{padding:.3rem .42rem;top:.45rem;left:.5rem}.slip code{top:1.95rem;font-size:.68rem;line-height:1.35}.slip b{bottom:.45rem}}
-@media(max-width:36rem){.ask .bar{gap:.35rem}.ask .bar button{padding:.5rem .46rem;font-size:.84rem;min-height:2.75rem}.slips{gap:.4rem}.slips li{height:6.2rem}.slip b{font-size:.8rem;left:.5rem;right:.35rem;bottom:.45rem}.slip em{font-size:.7rem;left:.4rem;top:.4rem;padding:.32rem .38rem}.slip code{font-size:.62rem;left:.5rem;top:1.75rem}.slip code span+span{display:none}.tally{font-size:.95rem;min-height:4.35em}}
-/* the event ends */
 /* two pictures, one line between them */
 .wipe{position:relative;overflow:clip;border-radius:10px;background:#000;--x:50%;touch-action:pan-y;cursor:ew-resize;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .wipe>picture{display:block}
@@ -334,7 +286,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
     <h1>Magician</h1>
     <p class="lede">Magician builds Deadlock mods, checks them against the game you have installed, and <strong>tells you what broke</strong> when Valve ships an update. You can run it yourself, or leave it to a script or a coding agent.</p>
     <p class="get"><a class="btn" id="get" href="https://github.com/worflor/magician/releases/latest">Download Magician</a> <a href="https://github.com/worflor/magician">Source on GitHub</a> <span class="note" id="fresh">Free and MIT licensed, for Windows and Linux</span></p>
-    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#event">I run events</a> <a href="#start">I make mods</a> <a href="#agents">I work with agents</a> <a href="#why">I'm curious</a></nav>
+    <nav class="jumps" aria-label="Find your part of the page"><span>I'm here because</span> <a href="#start">I make mods</a> <a href="#agents">I work with agents</a> <a href="#why">I'm curious</a></nav>
     <p class="note">294,912 rays from Deadlock's server drew this city. That took 40 seconds and no window ever opened. <span id="yours" style="visibility:hidden">Click or tap to fire one more.</span></p>
   </div>
 </header>
@@ -360,7 +312,7 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
       <p>I put Lash in a maid's dress. He deserves it, and the people shooting at him deserve to know where he is.</p>
       <p>Magician lines the skin up with the hitboxes, the invisible shapes bullets land on, and <strong>colours in whatever a bullet can't reach</strong>. The <span class="gold">gold</span> is cloth more than 5 units outside all of them.<span class="needs"> Drag the line across him.</span></p>
       <details class="how"><summary>How it does that</summary>
-        <p>At its furthest the skirt gets 11.3 units out. For an event, anything past 10 needs a reason in writing. Past 18 the skin fails, whatever the reason.</p>
+        <p>At its furthest the skirt gets 11.3 units out. Under a policy that enforces fair play, anything past 10 needs a reason in writing. Past 18 the skin fails, whatever the reason.</p>
         <p>It compares the outline with <span class="game">Valve's</span> from the front, the back, the side, above and below, and does the same for every ability's effects and sounds.</p>
         <p>Make a hero noticeably smaller, hide a sound people listen for, shrink a warning ring to a puff or draw something through walls, and under those rules the skin fails too.</p>
         <p>On your own machine these are warnings until a policy enforces them. In the rule list they're M124 for the outline, M140 for the hitboxes and M175 for walls.</p>
@@ -459,48 +411,6 @@ maid_lash: RE-PROVE (last proven on 6861)
   </div>
 </section>
 
-<section class="w" id="event">
-  <div class="pair">
-    <div>
-      <h2>If you run an event</h2>
-      <p>Put everybody's downloads in one folder and each gets an answer, with <strong>a reason you can read out</strong> to the player who sent it.</p>
-      <p><code>magician judge</code> needs Deadlock installed and runs no match. Undecided means you look for yourself.</p>
-      <p>These are my skins, and two hats I made up to sneak something in. The strictest outline setting fails two of mine: a bare chest covers less than a coat did.<span class="needs"> Change a rule.</span></p>
-      <div class="needs rules-of" id="asks">
-        <div class="ask"><label for="keeps">At least <output for="keeps">97%</output> of <span class="game">Valve's</span> outline has to stay</label>
-          <div class="line"><input type="range" id="keeps" min="60" max="97" step="1" value="97"></div></div>
-        <fieldset class="ask" data-rule="sticks_out"><legend>How far a costume may stick out past the hitboxes, where bullets land</legend><div class="bar"><button type="button" aria-pressed="true">10 units</button><button type="button" aria-pressed="false">12 units</button></div></fieldset>
-        <fieldset class="ask" data-rule="unread"><legend>Files no fair-play rule can read</legend><div class="bar"><button type="button" aria-pressed="true">Flag for review</button><button type="button" aria-pressed="false">Allow UI &amp; maps</button><button type="button" aria-pressed="false">Reject all</button></div></fieldset>
-      </div>
-      <pre class="paper needs" id="cup" aria-label="cup.toml, these rules as a file"></pre>
-      <details class="how also"><summary>How it does that</summary>
-        <p><code>magician judge entries --policy cup.toml --csv answers.csv</code></p>
-        <p>Zips go in as they came, and what a mod says about itself isn't read. A config lying loose beside the paks leaves that entry undecided.</p>
-        <p>Your rules can also cover heroes, kinds of file, sizes and paths. Each answer carries the hash of every pak, so you can check that the skin on the day is the one you approved. <a href="https://github.com/worflor/magician/blob/main/docs/reference/judging.md#judging-other-peoples-mods">Judging other people's mods</a> has the whole of it.</p>
-      </details>
-    </div>
-    <div class="results">
-      <ul class="nojs">
-<!-- judge -->
-<li><b>Lash in grey sweatpants: not allowed.</b> From above, it covers 79.9% of the area Valve's Lash does. Your limit is 97%. 4 more views are under it.</li>
-<li><b>Maid Lash: not allowed.</b> At its worst it sticks out 11.27 units past the hitboxes. Past 10, it needs an exception written by you. It ships an interface file and a map. No fair-play rule reads those, so somebody has to look.</li>
-<li><b>Lööps Viscous: undecided.</b> It ships a map. No fair-play rule reads that, so somebody has to look.</li>
-<li><b>Venator in grey sweatpants: not allowed.</b> From the side, it covers 61.1% of the area Valve's Venator does. Your limit is 97%. 4 more views are under it. At its worst it sticks out 10.07 units past the hitboxes. Past 10, it needs an exception written by you. The ghost gun and ghost shotgun are see-through. None of the 10 materials on Valve's Venator is.</li>
-<li><b>Official Light Stick: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
-<li><b>XOXO, Witch: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
-<li><b>Lash's Ghost Gauntlet: allowed.</b> Everything in it loads, it is inside every fair-play limit, and it meets your rules.</li>
-<li><b>Just a hat (made up): undecided.</b> It ships a config file. No fair-play rule reads that, so somebody has to look.</li>
-<li><b>Also just a hat (made up): not allowed.</b> One of its materials is drawn over whatever is in front of it, so it's seen through walls.</li>
-<!-- /judge -->
-      </ul>
-      <ul class="slips needs" id="slips"><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li><li></li></ul>
-      <p class="tally needs" id="tally"></p>
-      <div class="why needs"><div class="answer" id="answer"></div></div>
-      <span class="heard" id="heard" role="status"></span>
-    </div>
-  </div>
-</section>
-
 <section class="w" id="camera">
   <div class="pair">
     <div>
@@ -562,152 +472,152 @@ maid_lash: RE-PROVE (last proven on 6861)
 
 <section class="w" id="rules">
   <h2><span data-rules>112</span> things that go wrong</h2>
-  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file has the same fault, <strong>the mod isn't blamed</strong>. A bright name is an error; the rest are warnings and notes. Full text: <a href="rules.md?v=407e2694">rules.md</a>.</p>
+  <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file has the same fault, <strong>the mod isn't blamed</strong>. A bright name is an error; the rest are warnings and notes. Full text: <a href="rules.md?v=01bfcc99">rules.md</a>.</p>
   <div class="rules">
 <!-- rules -->
 <details class="group"><summary>Fair play <span class="n">17</span></summary>
-<p class="gnote">Fair-play findings are warnings until a policy enforces them. <code>magician judge</code> enforces them.</p>
+<p class="gnote">Fair-play findings are warnings until a policy enforces them.</p>
 <div class="set">
-<details name="rule" class="breaks"><summary>model-contract</summary><p><b>Error where fair play is enforced, M062.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>sound-cue-reduced</summary><p><b>Error where fair play is enforced, M063.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>particle-energy</summary><p><b>Warning, M081.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>particle-light-caps</summary><p><b>Error where fair play is enforced, M082.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>silhouette-fair-play</summary><p><b>Error where fair play is enforced, M124.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>hitbox-envelope</summary><p><b>Error where fair play is enforced, M129.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>hitbox-envelope-wide</summary><p><b>Warning, M130.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>status-proxy-missing</summary><p><b>Error where fair play is enforced, M131.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>hitbox-envelope-taste</summary><p><b>Warning, M140.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>fair-play-unchecked</summary><p><b>Warning, M144.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>material-flag-fair-play</summary><p><b>Error where fair play is enforced, M152.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>effect-cue-reduced</summary><p><b>Error where fair play is enforced, M174.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>material-through-walls</summary><p><b>Error where fair play is enforced, M175.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>effect-through-walls</summary><p><b>Error where fair play is enforced, M176.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>game-data-changed</summary><p><b>Warning, M177.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>sound-stack-changed</summary><p><b>Error where fair play is enforced, M180.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>sound-cue-boosted</summary><p><b>Error where fair play is enforced, M182.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>model-contract</summary><p><b>Error where fair play is enforced, M062.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>sound-cue-reduced</summary><p><b>Error where fair play is enforced, M063.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>particle-energy</summary><p><b>Warning, M081.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>particle-light-caps</summary><p><b>Error where fair play is enforced, M082.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>silhouette-fair-play</summary><p><b>Error where fair play is enforced, M124.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>hitbox-envelope</summary><p><b>Error where fair play is enforced, M129.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>hitbox-envelope-wide</summary><p><b>Warning, M130.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>status-proxy-missing</summary><p><b>Error where fair play is enforced, M131.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>hitbox-envelope-taste</summary><p><b>Warning, M140.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>fair-play-unchecked</summary><p><b>Warning, M144.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>material-flag-fair-play</summary><p><b>Error where fair play is enforced, M152.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>effect-cue-reduced</summary><p><b>Error where fair play is enforced, M174.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>material-through-walls</summary><p><b>Error where fair play is enforced, M175.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>effect-through-walls</summary><p><b>Error where fair play is enforced, M176.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>game-data-changed</summary><p><b>Warning, M177.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>sound-stack-changed</summary><p><b>Error where fair play is enforced, M180.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>sound-cue-boosted</summary><p><b>Error where fair play is enforced, M182.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>Files and paks <span class="n">17</span></summary>
 <div class="set">
-<details name="rule" class="breaks"><summary>path-case</summary><p><b>Breaks the mod, M001.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>path-shape</summary><p><b>Breaks the mod, M002.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>path-listed-twice</summary><p><b>Breaks the mod, M192.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>uncompiled-source</summary><p><b>Breaks the mod, M010.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>loose-media</summary><p><b>Warning, M011.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>noise-file</summary><p><b>Worth knowing, M012.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>crc-mismatch</summary><p><b>Breaks the mod, M020.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>not-a-resource</summary><p><b>Breaks the mod, M021.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>unreadable-data</summary><p><b>Breaks the mod, M190.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>data-not-checked</summary><p><b>Worth knowing, M191.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>vpk-name</summary><p><b>Warning, M050.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>vpk-chunked</summary><p><b>Worth knowing, M051.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>vpk-empty</summary><p><b>Breaks the mod, M052.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>build-artifact</summary><p><b>Warning, M013.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>shared-path</summary><p><b>Warning, M155.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>compiled-by</summary><p><b>Worth knowing, M170.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>ships-settings-or-code</summary><p><b>Warning, M179.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>path-case</summary><p><b>Breaks the mod, M001.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>path-shape</summary><p><b>Breaks the mod, M002.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>path-listed-twice</summary><p><b>Breaks the mod, M192.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>uncompiled-source</summary><p><b>Breaks the mod, M010.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>loose-media</summary><p><b>Warning, M011.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>noise-file</summary><p><b>Worth knowing, M012.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>crc-mismatch</summary><p><b>Breaks the mod, M020.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>not-a-resource</summary><p><b>Breaks the mod, M021.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>unreadable-data</summary><p><b>Breaks the mod, M190.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>data-not-checked</summary><p><b>Worth knowing, M191.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>vpk-name</summary><p><b>Warning, M050.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>vpk-chunked</summary><p><b>Worth knowing, M051.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>vpk-empty</summary><p><b>Breaks the mod, M052.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>build-artifact</summary><p><b>Warning, M013.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>shared-path</summary><p><b>Warning, M155.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>compiled-by</summary><p><b>Worth knowing, M170.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>ships-settings-or-code</summary><p><b>Warning, M179.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>What a file asks for <span class="n">12</span></summary>
 <div class="set">
-<details name="rule" class="breaks"><summary>dangling-ref</summary><p><b>Breaks the mod, M030.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>ships-protected-file</summary><p><b>Breaks the mod, M070.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>replaces-engine-default</summary><p><b>Breaks the mod, M071.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>dropped-dependency</summary><p><b>Warning, M061.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>stale-leftover</summary><p><b>Breaks the mod, M032.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>dev-leftover</summary><p><b>Warning, M033.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>orphan-new-file</summary><p><b>Warning, M031.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>layout-id-missing</summary><p><b>Breaks the mod, M042.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>sound-events-not-loaded</summary><p><b>Warning, M156.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>recolour-not-drawn</summary><p><b>Warning, M157.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>other-data-changed</summary><p><b>Worth knowing, M178.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>model-document-replaced</summary><p><b>Worth knowing, M060.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>dangling-ref</summary><p><b>Breaks the mod, M030.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>ships-protected-file</summary><p><b>Breaks the mod, M070.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>replaces-engine-default</summary><p><b>Breaks the mod, M071.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>dropped-dependency</summary><p><b>Warning, M061.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>stale-leftover</summary><p><b>Breaks the mod, M032.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>dev-leftover</summary><p><b>Warning, M033.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>orphan-new-file</summary><p><b>Warning, M031.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>layout-id-missing</summary><p><b>Breaks the mod, M042.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>sound-events-not-loaded</summary><p><b>Warning, M156.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>recolour-not-drawn</summary><p><b>Warning, M157.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>other-data-changed</summary><p><b>Worth knowing, M178.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>model-document-replaced</summary><p><b>Worth knowing, M060.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>What Valve changed, and who else sees it <span class="n">5</span></summary>
 <div class="set">
-<details name="rule" class="warns"><summary>drift-original-changed</summary><p><b>Warning, M040.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>drift-original-removed</summary><p><b>Breaks the mod, M041.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>shared-file</summary><p><b>Warning, M090.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>other-hero-file</summary><p><b>Warning, M092.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>shared-file-unchecked</summary><p><b>Worth knowing, M091.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>drift-original-changed</summary><p><b>Warning, M040.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>drift-original-removed</summary><p><b>Breaks the mod, M041.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>shared-file</summary><p><b>Warning, M090.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>other-hero-file</summary><p><b>Warning, M092.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>shared-file-unchecked</summary><p><b>Worth knowing, M091.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>The model <span class="n">29</span></summary>
 <div class="set">
-<details name="rule" class="warns"><summary>mesh-unchecked</summary><p><b>Warning, M100.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>mesh-non-finite</summary><p><b>Breaks the mod, M101.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>open-sheet-void</summary><p><b>Warning, M102.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>winding-inconsistent</summary><p><b>Warning, M103.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>normals-flipped</summary><p><b>Warning, M104.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>degenerate-triangles</summary><p><b>Warning, M105.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>cut-body-void</summary><p><b>Warning, M106.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>backface-shading</summary><p><b>Warning, M107.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>z-fighting</summary><p><b>Warning, M108.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>self-intersection</summary><p><b>Warning, M109.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>shell-intersection</summary><p><b>Warning, M110.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>floating-shell</summary><p><b>Warning, M111.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>coordinate-precision</summary><p><b>Warning, M112.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>uv-degenerate</summary><p><b>Warning, M113.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>uv-overlap</summary><p><b>Worth knowing, M114.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>uv-stretch</summary><p><b>Worth knowing, M115.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>skin-unnormalised</summary><p><b>Breaks the mod, M116.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>skin-influences</summary><p><b>Warning, M117.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>skin-distant-bone</summary><p><b>Warning, M118.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>skin-unweighted</summary><p><b>Breaks the mod, M119.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>lod-missing</summary><p><b>Warning, M120.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>lod-silhouette</summary><p><b>Warning, M121.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>lod-budget</summary><p><b>Warning, M122.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>mesh-budget</summary><p><b>Warning, M123.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>seam-crack</summary><p><b>Warning, M125.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>unreferenced-vertices</summary><p><b>Worth knowing, M127.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>material-unused</summary><p><b>Worth knowing, M128.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>inside-out-shell</summary><p><b>Warning, M145.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>lod-inversion</summary><p><b>Warning, M146.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>mesh-unchecked</summary><p><b>Warning, M100.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>mesh-non-finite</summary><p><b>Breaks the mod, M101.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>open-sheet-void</summary><p><b>Warning, M102.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>winding-inconsistent</summary><p><b>Warning, M103.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>normals-flipped</summary><p><b>Warning, M104.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>degenerate-triangles</summary><p><b>Warning, M105.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>cut-body-void</summary><p><b>Warning, M106.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>backface-shading</summary><p><b>Warning, M107.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>z-fighting</summary><p><b>Warning, M108.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>self-intersection</summary><p><b>Warning, M109.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>shell-intersection</summary><p><b>Warning, M110.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>floating-shell</summary><p><b>Warning, M111.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>coordinate-precision</summary><p><b>Warning, M112.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>uv-degenerate</summary><p><b>Warning, M113.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>uv-overlap</summary><p><b>Worth knowing, M114.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>uv-stretch</summary><p><b>Worth knowing, M115.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>skin-unnormalised</summary><p><b>Breaks the mod, M116.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>skin-influences</summary><p><b>Warning, M117.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>skin-distant-bone</summary><p><b>Warning, M118.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>skin-unweighted</summary><p><b>Breaks the mod, M119.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>lod-missing</summary><p><b>Warning, M120.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>lod-silhouette</summary><p><b>Warning, M121.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>lod-budget</summary><p><b>Warning, M122.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>mesh-budget</summary><p><b>Warning, M123.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>seam-crack</summary><p><b>Warning, M125.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>unreferenced-vertices</summary><p><b>Worth knowing, M127.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>material-unused</summary><p><b>Worth knowing, M128.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>inside-out-shell</summary><p><b>Warning, M145.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>lod-inversion</summary><p><b>Warning, M146.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>How it moves <span class="n">6</span></summary>
 <div class="set">
-<details name="rule" class="warns"><summary>cloth-flutter</summary><p><b>Warning, M141.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>physics-dropped</summary><p><b>Warning, M160.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>finger-hinge-backbend</summary><p><b>Warning, M171.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>joint-past-human-range</summary><p><b>Warning, M172.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>attachment-not-on-model</summary><p><b>Breaks the mod, M173.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>clip-climb-lost</summary><p><b>Breaks the mod, M181.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>cloth-flutter</summary><p><b>Warning, M141.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>physics-dropped</summary><p><b>Warning, M160.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>finger-hinge-backbend</summary><p><b>Warning, M171.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>joint-past-human-range</summary><p><b>Warning, M172.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>attachment-not-on-model</summary><p><b>Breaks the mod, M173.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>clip-climb-lost</summary><p><b>Breaks the mod, M181.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>Materials and textures <span class="n">21</span></summary>
 <div class="set">
-<details name="rule" class="breaks"><summary>light-cookie-texture</summary><p><b>Breaks the mod, M072.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>texture-not-pow2</summary><p><b>Warning, M073.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>svg-path-unsupported</summary><p><b>Breaks the mod, M074.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>texture-without-uv</summary><p><b>Breaks the mod, M126.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>npr-lighting-missing</summary><p><b>Warning, M132.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>alpha-test-outline</summary><p><b>Warning, M133.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>particle-prop-unlit</summary><p><b>Warning, M134.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>texture-parity</summary><p><b>Warning, M135.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>albedo-range</summary><p><b>Warning, M136.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>albedo-absolute</summary><p><b>Warning, M137.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>alpha-coverage-drift</summary><p><b>Warning, M138.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>alpha-coverage-gameplay</summary><p><b>Warning, M139.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>distance-field-dropped</summary><p><b>Warning, M142.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>pbr-combo-invalid</summary><p><b>Breaks the mod, M143.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>texture-mip-starved</summary><p><b>Warning, M147.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>default-slot-literal</summary><p><b>Warning, M148.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>material-texture-dropped</summary><p><b>Warning, M149.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>material-param-unread</summary><p><b>Warning, M150.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>material-shader-changed</summary><p><b>Warning, M151.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>draw-error-material</summary><p><b>Breaks the mod, M153.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>texture-window-split</summary><p><b>Warning, M154.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>light-cookie-texture</summary><p><b>Breaks the mod, M072.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>texture-not-pow2</summary><p><b>Warning, M073.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>svg-path-unsupported</summary><p><b>Breaks the mod, M074.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>texture-without-uv</summary><p><b>Breaks the mod, M126.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>npr-lighting-missing</summary><p><b>Warning, M132.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>alpha-test-outline</summary><p><b>Warning, M133.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>particle-prop-unlit</summary><p><b>Warning, M134.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>texture-parity</summary><p><b>Warning, M135.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>albedo-range</summary><p><b>Warning, M136.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>albedo-absolute</summary><p><b>Warning, M137.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>alpha-coverage-drift</summary><p><b>Warning, M138.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>alpha-coverage-gameplay</summary><p><b>Warning, M139.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>distance-field-dropped</summary><p><b>Warning, M142.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>pbr-combo-invalid</summary><p><b>Breaks the mod, M143.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>texture-mip-starved</summary><p><b>Warning, M147.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>default-slot-literal</summary><p><b>Warning, M148.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>material-texture-dropped</summary><p><b>Warning, M149.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>material-param-unread</summary><p><b>Warning, M150.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>material-shader-changed</summary><p><b>Warning, M151.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>draw-error-material</summary><p><b>Breaks the mod, M153.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>texture-window-split</summary><p><b>Warning, M154.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <details class="group"><summary>Effects and sound <span class="n">5</span></summary>
 <div class="set">
-<details name="rule" class="warns"><summary>sound-louder</summary><p><b>Warning, M064.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="notes"><summary>sound-format-parity</summary><p><b>Worth knowing, M065.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>particle-class-list</summary><p><b>Breaks the mod, M083.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="warns"><summary>particle-unreached</summary><p><b>Warning, M084.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
-<details name="rule" class="breaks"><summary>particle-format</summary><p><b>Breaks the mod, M158.</b> <span class="full"><a href="rules.md?v=407e2694">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>sound-louder</summary><p><b>Warning, M064.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="notes"><summary>sound-format-parity</summary><p><b>Worth knowing, M065.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>particle-class-list</summary><p><b>Breaks the mod, M083.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="warns"><summary>particle-unreached</summary><p><b>Warning, M084.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
+<details name="rule" class="breaks"><summary>particle-format</summary><p><b>Breaks the mod, M158.</b> <span class="full"><a href="rules.md?v=01bfcc99">Full text in rules.md</a></span></p></details>
 </div>
 </details>
 <!-- /rules -->
@@ -1802,114 +1712,6 @@ near($('#body'), () => orPicture($('#body'), body));
 
 // ---- two pictures with a line between them, and the shot they run along
 
-// ---- the event: data/judge.json is what `magician judge` answered for each entry under every set of rules here (judge.py)
-
-const event = async () => {
-  const r = await fetch('data/judge.json?v=93943ca1');
-  if (!r.ok) throw Error(`judge.json: ${r.status}`);
-  const D = await r.json(), WORDS = ['Allowed', 'Not allowed', 'Undecided'];
-  const table = $('#slips'), tally = $('#tally'), answer = $('#answer'), cup = $('#cup'), heard = $('#heard'), keeps = $('#keeps'), line = $('.line');
-  const stops = [...D.silhouette].sort((a, b) => a - b), unread = Object.keys(D.unread);
-  const el = (tag, into, words, cls) => { const e = document.createElement(tag); if (words) e.textContent = words; if (cls) e.className = cls; into?.append(e); return e; };
-  const pick = { silhouette: D.silhouette[0], sticks_out: D.sticks_out[0], unread: unread[0] };
-  const now = () => D.states[`${pick.silhouette}_${pick.sticks_out}_${pick.unread}`];
-  const pc = x => `${+(x * 100).toFixed(4)}%`, spot = x => (x * 100 - keeps.min) / (keeps.max - keeps.min);
-  let shown = now(), chosen = shown.findIndex(s => s[0] === 1);
-
-  const slips = D.entries.map((e, i) => {
-    const li = table.children[i], b = el('button', li, '', 'slip');
-    b.type = 'button';
-    if (e.img) b.innerHTML = `<picture><source type="image/avif" srcset="img/mods/${e.img}.avif"><img src="img/mods/${e.img}.jpg" alt="" width="480" height="270"></picture>`;
-    else { const c = el('code', b, 'made up'); for (const h of e.holds) { const [dir, name] = h.split('/'); el('span', c, `${dir}/`).append(document.createElement('wbr'), name); } }
-    el('em', b); el('b', b, e.name);
-    b.onclick = () => { chosen = i; read(); text(heard, spoken(i)); answer.scrollIntoView({ block: 'nearest', behavior: still.matches ? 'auto' : 'smooth' }); };
-    return b;
-  });
-  const face = i => { const a = shown[i][0], b = slips[i]; b.dataset.a = a; text($('em', b), WORDS[a]); };
-  const spoken = i => `${D.entries[i].name}: ${WORDS[shown[i][0]].toLowerCase()}. ${D.said[shown[i][1]].map(w => w[0]).join(' ')}`;
-
-  // the whole of what is said about one: the sentence for the player, and under it where it comes from
-  const under = [cup, $('#event .also')];
-  const read = () => {
-    const tops = under.map(x => x.offsetTop);
-    const e = D.entries[chosen], [a, why] = shown[chosen], h = document.createElement('h3');
-    h.append(`${e.name}: ${WORDS[a].toLowerCase()}`); el('code', h, e.file);
-    answer.replaceChildren(h); answer.dataset.a = cup.dataset.a = a;
-    for (const [words, from] of D.said[why]) { el('p', answer, words); if (from) el('code', answer, from, 'proof-of'); }
-    slips.forEach((b, i) => b.setAttribute('aria-pressed', i === chosen));
-    const cited = new Set(D.said[why].map(w => w[2]));
-    [...cup.querySelectorAll('span')].forEach((s, i) => s.classList.toggle('cited', cited.has(i + 1)));
-    // on a phone these stand under the answer: a longer one slides them down
-    if (!still.matches && cup.animate) under.forEach((x, i) => { const d = tops[i] - x.offsetTop; if (d) x.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 240, easing: 'ease-out' }); });
-  };
-  const rules = () => {
-    const toml = D.cup.replace('{unread}', D.unread[pick.unread]).replace('{silhouette}', pick.silhouette).replace('{sticks_out}', pick.sticks_out);
-    cup.replaceChildren(); el('b', cup, 'magician judge entries --policy cup.toml');
-    for (const l of toml.trimEnd().split('\n')) el('span', cup, l);
-    keeps.value = pick.silhouette * 100; keeps.setAttribute('aria-valuetext', pc(pick.silhouette)); text($('#event output'), pc(pick.silhouette));
-    line.style.setProperty('--at', `calc(var(--t)/2 + (100% - var(--t))*${spot(pick.silhouette)})`);
-    for (const s of $$('s[data-worst]', line)) s.className = (s.dataset.worst < pick.silhouette ? 'out' : 'in') + (spot(s.dataset.worst) < .1 ? ' first' : '');
-  };
-  const count = () => WORDS.map((w, a) => `${shown.filter(s => s[0] === a).length} ${w.toLowerCase()}`).join(', ');
-
-  // a rule changes: whoever's answer changes with it turns over, and the first of them says why
-  const change = () => {
-    const old = shown;
-    shown = now(); if (shown === old) return;
-    const turned = shown.flatMap((s, i) => s[0] !== old[i][0] ? [i] : []);
-    turned.forEach((i, k) => {
-      const b = slips[i];
-      b.getAnimations().forEach(x => x.id === 'turn' && x.cancel());
-      if (still.matches || !b.animate) return face(i);
-      const away = b.animate([{ transform: 'rotateX(0)' }, { transform: 'rotateX(-90deg)' }], { duration: 150, delay: k * 70, easing: 'ease-in', fill: 'forwards', id: 'turn' });
-      away.onfinish = () => { face(i); away.cancel(); b.animate([{ transform: 'rotateX(90deg)' }, { transform: 'rotateX(-9deg)', offset: .7 }, { transform: 'rotateX(0)' }], { duration: 320, easing: 'ease-out', id: 'turn' }); };
-      away.oncancel = () => face(i);
-    });
-    if (turned.length) chosen = turned[0];
-    const into = WORDS.flatMap((w, a) => { const who = turned.filter(i => shown[i][0] === a).map(i => D.entries[i].name); return who.length ? [`${who.length > 1 ? who.slice(0, -1).join(', ') + ' and ' + who.at(-1) : who[0]} ${who.length > 1 ? 'are' : 'is'} ${w.toLowerCase()} now.`] : []; }).join(' ');
-    text(tally, `${count()}. ${into}`);
-    rules(); read(); text(heard, `${count()}. ${into || 'No answer changed.'}`);
-  };
-
-  for (const e of D.entries) if (e.worst) { const s = el('s', line); s.dataset.worst = e.worst; s.style.setProperty('--p', spot(e.worst)); el('span', s, `${e.who} ${pc(e.worst)}`); }
-  const slide = v => { pick.silhouette = stops.reduce((a, b) => Math.abs(b * 100 - v) < Math.abs(a * 100 - v) ? b : a); keeps.value = pick.silhouette * 100; change(); };
-  keeps.oninput = () => slide(+keeps.value);
-  keeps.onkeydown = e => {
-    const at = stops.indexOf(pick.silhouette), to = { ArrowLeft: at - 1, ArrowDown: at - 1, PageDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, PageUp: at + 1, Home: 0, End: stops.length - 1 }[e.key];
-    if (to === undefined || e.ctrlKey || e.metaKey || e.altKey) return;
-    e.preventDefault(); slide(stops[clamp(to, 0, stops.length - 1)] * 100);
-  };
-  for (const [rule, all] of [['sticks_out', D.sticks_out], ['unread', unread]]) {
-    const bs = $$(`[data-rule=${rule}] button`);
-    bs.forEach((b, i) => { b.onclick = () => { pick[rule] = all[i]; bs.forEach(x => x.setAttribute('aria-pressed', x === b)); change(); }; });
-  }
-  // a slip leans to the hand over it
-  table.addEventListener('pointermove', e => {
-    const b = e.target.closest('.slip');
-    if (!b || e.pointerType === 'touch' || still.matches) return;
-    const q = b.getBoundingClientRect(), k = e.pointerType === 'pen' && e.buttons ? 9 + 9 * e.pressure : 9;
-    b.style.setProperty('--ry', `${((e.clientX - q.left) / q.width - .5) * k}deg`); b.style.setProperty('--rx', `${(.5 - (e.clientY - q.top) / q.height) * k}deg`);
-  });
-  table.addEventListener('pointerout', e => { const b = e.target.closest('.slip'); if (b && !b.contains(e.relatedTarget)) { b.style.removeProperty('--rx'); b.style.removeProperty('--ry'); } });
-
-  slips.forEach((_, i) => face(i)); text(tally, `${count()}.`); rules(); read();
-  // everybody's files land on the table, and each gets its stamp
-  if (!still.matches && slips[0].animate) {
-    table.classList.add('waiting');
-    const o = new IntersectionObserver(([e]) => {
-      if (!e.isIntersecting) return;
-      o.disconnect(); table.classList.remove('waiting');
-      slips.forEach((b, i) => {
-        const lean = (i * 37 % 11 - 5) * 1.6;
-        b.animate([{ transform: `translateY(-3.5rem) rotate(${lean}deg) scale(1.12)`, opacity: 0 }, { transform: `translateY(0) rotate(${lean / 3}deg) scale(1)`, opacity: 1, offset: .7 }, { transform: 'none', opacity: 1 }], { duration: 420, delay: i * 65, easing: 'cubic-bezier(.3,.7,.3,1)', fill: 'backwards' });
-        $('em', b).animate([{ transform: 'scale(1.9)', opacity: 0 }, { transform: 'scale(.94)', opacity: 1, offset: .7 }, { transform: 'none', opacity: 1 }], { duration: 230, delay: 760 + i * 95, easing: 'ease-out', fill: 'backwards' });
-      });
-    }, { threshold: .3 });
-    o.observe(table);
-  }
-};
-near($('#event'), () => event().catch(e => { console.info(`Magician: the event's answers in words (${e.message})`); $('#event .nojs').classList.remove('nojs'); $$('#event .needs').forEach(x => x.remove()); }));
-
 // The line between two pictures. A mouse or a pen takes it anywhere; a finger drags it sideways or taps, and a stroke up
 // or down scrolls past without moving it. The range underneath is for the keyboard.
 for (const w of $$('.wipe')) {
@@ -1999,7 +1801,7 @@ for (const w of $$('.wipe')) {
 {
   let book = null;
   const read = async () => {
-    const r = await fetch('rules.md?v=407e2694');
+    const r = await fetch('rules.md?v=01bfcc99');
     if (!r.ok) throw Error(r.status);
     return new Map((await r.text()).replace(/\r/g, '').split('\n### ').slice(1).map(s => {
       const [head, , , words] = s.split('\n');

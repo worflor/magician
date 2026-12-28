@@ -24,7 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIND = {"error": "breaks", "warn": "warns", "info": "notes"}
 SAYS = {"error": "Breaks the mod", "warn": "Warning", "info": "Worth knowing"}
-FAIR = "Fair-play findings are warnings until a policy enforces them. `magician judge` enforces them."
+FAIR = "Fair-play findings are warnings until a policy enforces them."
 
 
 def span(a, b):

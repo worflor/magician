@@ -2,7 +2,7 @@
 //!
 //! Fair play has rules for some kinds and none for others, and a verdict has to say which: a pak of nothing but a
 //! `cfg` file has no finding, and "nothing found" there means "nobody looked". `Kind::reads` holds that difference.
-//! The same kinds are what a policy's `[accept]` names (`files = ["materials", "textures"]`).
+//! A policy names the same kinds when it takes some without a check (`[fair_play] unchecked = ["maps"]`).
 
 use std::collections::BTreeMap;
 

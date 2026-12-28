@@ -341,7 +341,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
         .filter_map(|n| {
             let (_, files) = lookup.get(n.as_str())?;
             let theirs: Vec<&str> = files.iter().map(|f| f.path.as_str()).filter(|p| now.contains(p)).collect();
-            let heroes: Vec<String> = table.as_ref().map(|t| crate::judgecmd::touched(t, &theirs).iter().map(|h| h.names[0].clone()).collect()).unwrap_or_default();
+            let heroes: Vec<String> = table.as_ref().map(|t| crate::heroes::touched(t, &theirs)).unwrap_or_default();
             let owner = if heroes.is_empty() { n.clone() } else { format!("{n} ({})", heroes.join(", ")) };
             Some(install::Installed { name: n.clone(), crc: String::new(), owner })
         })

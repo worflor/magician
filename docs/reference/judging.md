@@ -6,7 +6,7 @@ What Magician checks in a mod, how it describes one, and which of its numbers yo
 
 Every compiled file is also read through, with or without `--deep` (M190, M191): each KV3 block is decoded, each model's mesh buffers opened, a texture's mips and a sound's samples counted against what its header says, MP3 frames followed one to the next, a sound's samples decoded and held to the length and loudness its header gives, a particle snapshot's points read, and Panorama's text held to its checksum where the compiler stores one of the text (images and layouts). It is a test of whether the bytes can be read, not of what they hold: pixels overwritten with others of the right length are not found here (M174 finds them where one of Valve's effects draws them). A part in a form Magician does not read (a map's visibility data, an older compiler's block) is M191.
 
-A finding can be accepted only per site, in the addon's `magician.allow`, with a written reason. Allowed findings stay in the report, and an allowance that no longer matches anything is reported as stale. An allowance is a reason, it doesn't make a file load: `lint` passes a mod whose errors are all accepted, and says that `check` and `grade` still call it broken. `--no-mod-allow` judges a mod without its own file. `grade --mod mod.toml` finds the mod's own file without `--allow`: `addon/magician.allow` or `magician.allow` beside the `mod.toml`, then the CSDK addon named by its slug and its `[mod] owners`. The record lists the files it read, or says none was found, and `magician paths --mod mod.toml` shows where they are.
+A finding can be accepted only per site, in the addon's `magician.allow`, with a written reason. Allowed findings stay in the report, and an allowance that no longer matches anything is reported as stale. An allowance is a reason, it doesn't make a file load: `lint` passes a mod whose errors are all accepted, and says that `check` and `grade` still call it broken. `grade --mod mod.toml` finds the mod's own file without `--allow`: `addon/magician.allow` or `magician.allow` beside the `mod.toml`, then the CSDK addon named by its slug and its `[mod] owners`. The record lists the files it read, or says none was found, and `magician paths --mod mod.toml` shows where they are.
 
 ## Grading
 
@@ -25,7 +25,7 @@ not graded (prop mod)                    no rubric for it, and it says so
 - **The groups** are measured against the hero's footprint, every file the hero is made of, discovered from the game's own data (2,201 files for Lash on build 6864). **look** is the model, materials, UI art and showcase scenes; **effects** the ability VFX and animation; **sound** the kit sound, and the voice once the mod treats it. A group is named when the mod covers it, `some <group>` when it has begun it, and left out while it is still Valve's. Coverage is per ability and per moment, not per file, and below the label the report says what was counted, in the game's terms (`look     model, materials, UI art 11 of 13, scenes 1 of 3`).
 - **The flags** never change the description. `broken` is lint errors that are not fair play, the same test `magician check` uses. `freeform` means a measurement went past a fair-play limit: the skin took liberties with how the hero reads, which is often the point, and it still builds, installs and ships. A skin inside every limit is ranked-safe and carries no flag. `fair play not checked` is a fair-play check that should have run and could not, or a kind of file in the mod that no fair-play rule reads (a config, a script, game data): unknown never becomes pass. A fair-play finding accepted at one site holds only within its rule's limit, and the record lists it with its measured value. `stale(<last proven build>)` and `unproven` say the paks graded are not proven on the build they are judged for, which is asked [of the bytes](proofs.md#a-proof-belongs-to-bytes).
 
-The **release gate** is separate from the label: it decides whether automated packaging or publishing may go ahead. Its blockers are lint errors that are not fair play, files byte-identical to Valve's at the same path, not proven on the target build (unless a policy sets `[gate] proof = false`), rights denied, and anything a policy's `[accept]` refuses. Fair play and rights are lenient by default: freeform, fair play not checked and unreviewed rights are listed as gate warnings, and a policy turns each into a blocker with one switch (`[fair_play] enforce = true`, `[rights] enforce = true`). Rights are a person's call, never Magician's: `[rights] state = "cleared"` (or `"denied"`, default `"unreviewed"`) in the `mod.toml`. `grade` exits 0 whatever the grade; `--gate` makes it exit 1 when the gate has a blocker.
+The **release gate** is separate from the label: it decides whether automated packaging or publishing may go ahead. Its blockers are lint errors that are not fair play, files byte-identical to Valve's at the same path, not proven on the target build and rights denied. Fair play and rights are lenient by default: freeform, fair play not checked and unreviewed rights are listed as gate warnings, and a policy turns each into a blocker with one switch (`[fair_play] enforce = true`, `[rights] enforce = true`). Rights are a person's call, never Magician's: `[rights] state = "cleared"` (or `"denied"`, default `"unreviewed"`) in the `mod.toml`. `grade` exits 0 whatever the grade; `--gate` makes it exit 1 when the gate has a blocker.
 
 `--json` prints the record (`magician.grade/3`): the toolchain and commit, the build, fingerprints of the baseline, the policy and every pak, each group and criterion with its measured coverage, the identity signals with what was measured for each, every fair-play check run or not run with what went past a limit and its allowances, freshness, rights, the gate, and the next steps. Whoever reads it later can explain the grade from it alone, or weigh the criteria their own way. `grade` lints deep unless `--light` (fair play then reads `fair play not checked` for a mod with a model). `magician rubric` prints the criteria, their groups and the weights in force, and [docs/TDD.md](../TDD.md#grading) says how each part is decided. There are rubrics for hero mods only: a map, HUD, music, prop, effects or sound mod for no hero is `not graded`, and says which.
 
@@ -39,7 +39,7 @@ The **release gate** is separate from the label: it decides whether automated pa
 | M174 effect-cue-reduced | A replaced effect that shows far less than Valve's: where it draws, how far it reaches, how much picture it puts up, when it starts and how long it lasts, from how far and by whom it is seen, and whether it still follows the size the game gives it. Read from the compiled systems with all their children. A picture is measured on the frames of its sheet that are played, a model in the skin and level of detail it is drawn with. The same for a picture, a material, a model or a snapshot that Valve's effects draw with, in whatever folder it lies | How a model's animation moves it, and a frame or a part of a picture that only the game picks (M144 says so, unless all of it shows about as much). Whether another shape means the same: a ring swapped for a cloud of the same size and strength reads as a restyle. A colour that is hard to see against the map |
 | M175 material-through-walls | A material whose shader feature turns the depth test off, where Valve's at that path doesn't | A shader that states no depth test (M144 says so) |
 | M176 effect-through-walls | An effect's renderer that ignores what is in front of it, where Valve's effect doesn't. Where Valve's does, each such layer has to be one of Valve's: no larger, stronger or longer | A layer that can't be measured beside Valve's (M144 says so) |
-| M177 game-data-changed | Every value of a replaced rules file (`.vdata_c`, `.vrr_c`, `.vsurf_c`) that isn't Valve's. M178 (a note) lists what else a data file changes: the models, pictures, effects and sounds it names, a screen filter's or a mix's settings | Whether the game server reads the player's copy. A file with no number changed is still undecided: it can name another model, and a data file at a path of its own is held to nothing |
+| M177 game-data-changed | Every value of a replaced rules file (`.vdata_c`, `.vrr_c`, `.vsurf_c`) that isn't Valve's. M178 (a note) lists what else a data file changes: the models, pictures, effects and sounds it names, a screen filter's or a mix's settings | Whether the game server reads the player's copy. A file with no number changed still reads `fair play not checked`: it can name another model, and a data file at a path of its own is held to nothing |
 | M180 sound-stack-changed | Every stack in `soundstacks/`: one of Valve's that is changed, gone or has its name taken by the mod. A stack the mod adds under its own name is fine | Mix graphs (`.vmix_c`) and DSP presets |
 | M179 ships-settings-or-code | A `cfg`, a script, a shader or a settings file in a pak, by name, with the binds and console commands it holds | What it does to a match. A `.cfg` in a pak can be run (`exec` finds it there, and a server runs `cfg/server.cfg` by itself); for a script, a shader or another settings file nobody has seen, and it says so |
 
@@ -51,7 +51,7 @@ M175, M176 and M180 can't be accepted in `magician.allow`. M174 and M177 can, wi
 
 ## Policy
 
-Every number that encodes a judgement can be moved without rebuilding Magician: the fair-play limits (silhouette, the three hitbox-envelope tiers, the particle, light and sound cue limits), the allowance limits and which rules are never allowable or advisory, whether fair play and rights are enforced, [what an organiser takes at all](#your-own-rules), the weights within each group, the two lines that name a group (`[groups] covered`, `touched`), the identity requirements and the coverage targets. With no policy every value is the built-in default from its one home (`crates/grade/src/rubric.rs`, and the constants block in `crates/lint/src/mesh/rules.rs`).
+Every number that encodes a judgement can be moved without rebuilding Magician: the fair-play limits (silhouette, the three hitbox-envelope tiers, the particle, light and sound cue limits), the allowance limits and which rules are never allowable or advisory, whether fair play and rights are enforced, which kinds of file are taken without a check (`[fair_play] unchecked`), the weights within each group, the two lines that name a group (`[groups] covered`, `touched`), the identity requirements and the coverage targets. With no policy every value is the built-in default from its one home (`crates/grade/src/rubric.rs`, and the constants block in `crates/lint/src/mesh/rules.rs`).
 
 A policy is a plain-text file in the shape `mod.toml` uses; a key left out keeps its default:
 
@@ -67,65 +67,6 @@ enforce = true
 ```
 
 It is found like every other location: `--policy FILE`, then `MAGICIAN_POLICY`, then `policy = ...` in the config file, else the built-in defaults. `magician policy` prints every value in force and where it came from (`default`, or `house.toml line 3`), and every grade record carries the policy's fingerprint and the keys it moved, so a grade is reproducible. A key the reader does not know, a value of the wrong kind or out of range, or a touched line at or above the covered one are a usage error (exit 2) naming the line and the key. The findings cache keys on the limits in force.
-
-## Judging other people's mods
-
-An event, a league or a server that lets players bring mods has to answer the same question for each one: may this be used here? `magician judge` answers it for a whole folder of downloads, as they came.
-
-```
-magician judge entries --policy cup.toml --csv answers.csv
-```
-
-Everything in `entries` that a player could install is one entry, a zip, a pak or a folder, and gets one of three answers:
-
-| Answer | Meaning |
-|---|---|
-| ALLOWED | Nothing in it fails to load, it is inside every fair-play limit, and it meets your own rules. |
-| NOT ALLOWED | One of those fails. |
-| UNDECIDED | Something in it couldn't be judged: a kind of file no rule reads, a file lying beside the paks, an archive that doesn't open, a check that didn't finish. A person has to look. It is never counted as a pass. |
-
-Under each answer is the reason. First one plain sentence, for the player who sent it, and then what it rests on: the rule, the file, what was measured, the limit, and whose limit it is.
-
-```
-NOT ALLOWED  invisible-hat.zip  (Lash)
-  From below, only 79.9% of the hero's outline is left, and at least 97% has to stay.
-    models/heroes_wip/lash/lash.vmdl_c: below view: our in-game silhouette is 79.9% of Valve's (...) [M124; silhouette_share_of_valves 0.799, limit 0.97; fair_play.silhouette_min, the default]
-  changes Ivy (soundevents/hero/ivy.vsndevts_c), and the heroes taken are Lash, Venator [accept.heroes, cup.toml line 4]
-```
-
-`--json` has every reason (`magician.judge/1`) and `--csv` is a sheet with a row per entry: the plain sentences in one column, every reason in full in the next. Both carry the build, the policy's fingerprint and the SHA-256 of every pak, so the file that was judged can be told from the file that is played. Two entries with the same bytes are pointed out. The exit code is 0 when everything is allowed, 1 when something isn't, 4 when the rest is undecided.
-
-What it does with a stranger's file:
-
-- **Everything in it is answered for.** A `cfg` or an effect lying beside the paks can be copied into the game by hand, and nothing here judges it there, so it leaves the entry undecided, by name. A readme, a preview picture or a licence doesn't.
-- **A mod's own word isn't read.** A `magician.allow`, a cleared right or a recorded proof in the entry counts for nothing. An exception is yours to write, in a file you pass with `--allow`, and an entry it let something through for says so, with your reason.
-- **Fair play is enforced** unless your policy file says `[fair_play] enforce = false`. An entry it lets by for that says what it would have been.
-- **A pak is known by its bytes, not its name.** One that calls itself a Mac's note or a numbered part of another pak is judged like any other, and an archive that two programs would unpack differently is undecided.
-- **Variants are judged one by one.** When an entry holds two paks that change the same file, each is judged as the one a player installs.
-- **Each entry is judged in a process of its own**, with a time limit (`--timeout`, 900 seconds). One that breaks its check is undecided, and the others go on. Nothing in an archive is ever run.
-
-### Your own rules
-
-`magician policy --template > cup.toml` writes a policy with every rule in it, explained and commented out. Magician has no rules of its own about what a mod may be: out of the box `[accept]` takes everything.
-
-```
-[accept]
-files = ["materials", "textures"]        # recolours only
-heroes = ["Lash", "Venator"]
-not_paths = ["sounds/vo/", "*/banner_*"] # a folder, or a pattern
-stop_on = ["M070"]                       # refuse on a rule that is only a warning
-max_mb = 200
-unchecked = ["ui"]                       # take these without a check
-
-[fair_play]
-silhouette_min = 0.9
-```
-
-A hero is called by name or by key, and one the game doesn't have is an error with its line.
-
-The kinds of file are `models`, `materials`, `textures`, `particles`, `sounds`, `animation`, `text`, `ui`, `scripts`, `data`, `config`, `stacks`, `mix`, `post`, `maps`, `world` and `other`. `world` is one of Valve's own models, materials or textures that is no hero's, no effect's and no picture on the screen: a wall, a bush, a trooper. Fair play has rules for models, materials, particles, sounds and sound stacks. How a mod looks, moves and reads is its own business, so textures, animation and text pass and are listed as what no rule has a say on. No rule decides the rest (for `data` one speaks when a number is changed, and nothing says that an unchanged one is fine), so a mod that ships one of them is undecided until `unchecked` names it.
-
-The same rules work on your own mod: `check` and `grade` take the policy too. `check` says `NOT ALLOWED` (exit 1) for what it refuses, and `grade` lists it among the release gate's blockers.
 
 ## Reading the game natively
 

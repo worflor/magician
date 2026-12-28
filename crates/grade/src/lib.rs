@@ -6,7 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod accept;
 pub mod compliance;
 pub mod evidence;
 pub mod files;

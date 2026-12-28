@@ -7,21 +7,22 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 **Judgement changed in the lint rules (M181 and M182 are new), in the grading rubric (3.5.0, one more fair-play rule) and in the
 built-in policy (two new limits). A mod that replaces something of the map's is `fair play not checked`, where it used to read
-as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or sounds, and `judge` on anything it allowed.
+as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or sounds.
 
-- **A mod that changes the world is undecided.** `judge` allowed invisible walls, clear leaves and a can in place of a bush: it knew
-  a material from a sound, and not a hero's from a wall's. One of Valve's models, materials or textures that is no hero's, no
-  effect's and no picture on the screen is now a kind of its own, `world`. A person looks at it, unless a policy takes it
-  (`unchecked = ["world"]`) or refuses it (leave it out of `files`).
+- **`magician judge` is gone,** and with it a policy's `[accept]` section, `[gate] proof`, `policy --template`, `--no-mod-allow` and
+  the MCP tool. `lint`, `check` and `grade` run the same rules, and `init` opens a download. A policy file with an `[accept]`
+  section is a usage error that says so. Kinds of file taken without a check are now `[fair_play] unchecked = ["maps"]`.
+- **A mod that changes the world is `fair play not checked`.** Magician knew a material from a sound, and not a hero's from a wall's.
+  One of Valve's models, materials or textures that is no hero's, no effect's and no picture on the screen is now a kind of its
+  own, `world`: invisible walls and clear leaves are a person's to look at.
 - **Louder than Valve's is a fair-play finding: M182 sound-cue-boosted (error).** Enemy footsteps turned up to 20 dB were allowed.
   How loud a sound is heard is measured as a whole, its event's level, its parts' levels and its samples, so three small
   raises add up. How far it carries is held to Valve's too.
   - Two new policy limits: `sound_louder_db` (6) and `sound_reach_ratio` (1.1). No allowance waives it.
   - A sound event is compared with everything its bases give it, so a reach or a level changed on an inherited key is measured like any
     other. A sound where Valve's event names none, a second sound for an occasion, a level picked at random and a key set twice are read.
-- **Nothing in a download hides from `judge`.** A pak named like a Mac's note or like a numbered part of another pak was dropped
-  without a word, and so was one that a zip's own list left out. The first two are judged now, and such a zip is undecided.
-  A file under a wandering name (`./models/x`, `models/heroes/../x`) or in capitals is undecided, and `not_paths` sees through both.
+- A zip whose own list leaves out one of its paks is refused by `init`, which used to drop that pak without a word. A file under a
+  wandering name (`./models/x`, `models/heroes/../x`) or in capitals is `fair play not checked`.
 - `diff` names two paks of one name by the folders that tell them apart.
 - **`patchday` checks every mod the game loads.** A mod put there by hand or by a mod manager was passed over, and the verdict still said
   that every installed pak holds. Now each is checked by its file and the heroes it changes, a manager's profile folders included,
@@ -37,11 +38,7 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
     in the way. `@show hat|crown` says what the next ones are of. `camera views` does the same for any pass.
   - `camera find --count` gives views that differ. The second and third used to be the first one a step to the side, or a poor picture.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
-  "the same". `judge` lists the SHA-256 of a split pak's numbered parts as well as its `_dir` file's.
-- **A policy's fingerprint says whether fair play was asked,** and an entry let by because it wasn't says what it would have been.
-- `accept.heroes` knows a hero's effect materials for that hero's.
-- `check` says `NOT ALLOWED` and exits 1 when the policy in force refuses the mod. It used to say you could stop there. `lint` says
-  that it doesn't ask a policy's `[accept]`.
+  "the same".
 
 - **A clip that sinks its hero is found: M181 clip-climb-lost (error).** Mantles, jumps, ropes and ziplines keep their climb
   apart from the pose. A decompiled clip has lost it, and a build that puts it back wrong drops the body by the whole

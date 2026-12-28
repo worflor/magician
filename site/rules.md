@@ -1,6 +1,6 @@
 # Magician's 112 rules
 
-What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them. `magician judge` enforces them.
+What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them.
 
 ## Fair play
 

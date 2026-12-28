@@ -32,27 +32,20 @@ Or build from source with a stable Rust toolchain (no external crates):
 
 Offline. Says for each mod whether it is fine, needs a look in the game, or is broken, and why. Every mod not proven on the new build is listed.
 
-## Judging other people's mods (events)
-
-    magician policy --template > cup.toml
-    magician judge entries --policy cup.toml --csv answers.csv --json
-
-Each download is allowed, not allowed or undecided, with the rule, file, number and limit. Undecided means a person has to look; it is never a pass. It needs Deadlock installed and runs no match. Fair play is enforced by `judge`; elsewhere its findings are warnings until a policy enforces them.
-
 ## Exit codes
 
     0  clean, nothing to do
     1  broken: a contract or rule failed and someone must act
     2  usage error: bad arguments, a missing file, a tool that is not there
     3  refused on purpose, nothing changed
-    4  it loads, but somebody has to see it in the game on this build (judge: undecided)
+    4  it loads, but somebody has to see it in the game on this build
     5  an update is available
 
 ## What writes to the game, and what doesn't
 
 Writes to the game install: `install`, `uninstall`, `scene install`, and the in-game sessions (`session`, `reprove`), which also launch the game. Run these only when the person you work for asked for that.
 
-Doesn't write to the game: `doctor`, `init`, `check`, `lint`, `grade`, `drift`, `patchday`, `judge`, `policy`, `new`, `pack`, `build`, `headless` (it runs the game's server from a private folder).
+Doesn't write to the game: `doctor`, `init`, `check`, `lint`, `grade`, `drift`, `patchday`, `policy`, `new`, `pack`, `build`, `headless` (it runs the game's server from a private folder).
 
 ## Proofs
 

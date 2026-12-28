@@ -238,6 +238,36 @@ impl Inference {
     }
 }
 
+/// The names of the heroes these files change, asked of the ones that replace a file of the game's (`paths`): a new file changes
+/// nothing until a replaced one points at it. A file is the hero's whose model folder it is in, or whose word it carries
+/// where the game keeps heroes' things, the first when it carries two (`particles/abilities/lash/ghost_trail`).
+/// Elsewhere (a map's `ivy_leaf` material) only a whole folder or file name counts.
+pub fn touched(heroes: &Heroes, paths: &[&str]) -> Vec<String> {
+    const THEIRS: [&str; 14] = ["models/heroes", "models/weapons", "models/abilities/", "models/particle/", "materials/models/heroes", "materials/models/weapons/", "materials/models/particle/", "materials/particle/", "particles/", "soundevents/", "sounds/", "panorama/images/hero", "panorama/images/hud", "resource/"];
+    // A hero the game's data keeps out of matches for now counts too when the model folder is nobody else's: the file is
+    // the game's own, so its name in the path is no chance.
+    let alone = |h: &Hero| !h.model.is_empty() && !heroes.list.iter().any(|o| o.key != h.key && o.model_dir() == h.model_dir());
+    let known: Vec<_> = heroes.list.iter().filter(|h| h.playable || alone(h)).map(|h| (h, h.model_dir(), h.tokens())).collect();
+    let mut out = std::collections::BTreeSet::new();
+    for path in paths {
+        let p = path.to_ascii_lowercase();
+        let theirs = THEIRS.iter().any(|r| p.starts_with(r));
+        // where in the path it says whose it is: a model folder is the plainest word there is
+        let says = |h: &Hero, dir: &str, tokens: &[String]| -> Option<usize> {
+            if !dir.is_empty() && p.starts_with(dir) {
+                return Some(0);
+            }
+            let whole = (h.playable || theirs).then(|| p.split('/').scan(0, |at, part| Some((std::mem::replace(at, *at + part.len() + 1), part))).find(|(_, part)| tokens.iter().any(|t| part.split('.').next() == Some(t.as_str()))).map(|(at, _)| at + 1)).flatten();
+            let word = theirs.then(|| tokens.iter().filter_map(|t| grade::footprint::token_pos(&p, t)).min()).flatten().map(|at| at + 1);
+            whole.into_iter().chain(word).min()
+        };
+        if let Some((h, _)) = known.iter().filter_map(|(h, dir, tokens)| says(h, dir, tokens).map(|at| (h, at))).min_by_key(|(_, at)| *at) {
+            out.insert(h.name.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -325,5 +355,24 @@ pub(crate) mod tests {
         let i = h.infer(files).unwrap();
         assert_eq!(i.hero.key, "hero_lash");
         assert_eq!(i.others, vec![("hero_ghost (Lady Geist)".to_string(), vec!["soundevents/hero/geist.vsndevts_c".to_string()])]);
+    }
+
+    #[test]
+    fn a_hero_out_of_matches_for_now_is_named_when_the_model_folder_is_nobody_elses() {
+        let hero = |key: &str, name: &str, model: &str, playable| Hero { key: key.into(), name: name.into(), model: model.into(), playable, id: 1, weapon: String::new(), melee: String::new(), abilities: vec![] };
+        let heroes = Heroes {
+            list: vec![
+                hero("hero_lash", "Lash", "models/heroes_wip/lash/lash.vmdl", true),
+                hero("hero_baba", "Baba", "models/heroes_wip/baba/baba.vmdl", false),
+                hero("hero_rutger", "Rutger", "models/heroes_wip/gen_man/gen_man.vmdl", false),
+                hero("hero_opera", "Opera", "models/heroes_wip/gen_man/gen_man.vmdl", false),
+            ],
+        };
+        let named = |p: &str| touched(&heroes, &[p]);
+        assert_eq!(named("sounds/weapons/baba/fire_01.vsnd_c"), ["Baba"]);
+        assert_eq!(named("models/heroes_wip/baba/baba.vmdl_c"), ["Baba"]);
+        assert_eq!(named("particles/abilities/lash/ghost_trail.vpcf_c"), ["Lash"]);
+        // a stand-in body several share is no one's, and a word outside the heroes' own folders is chance
+        assert!(named("models/heroes_wip/gen_man/gen_man.vmdl_c").is_empty() && named("materials/props/baba/cloth.vmat_c").is_empty());
     }
 }

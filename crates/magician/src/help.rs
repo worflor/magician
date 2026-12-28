@@ -53,7 +53,6 @@ pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("inspect", "what a project's archives hold, part by part", &[0, 1, 2]),
     ("rehearse", "preview a project's parts without the game", &[0, 1, 2]),
     ("grade", "grade a hero mod", &[0, 1, 2]),
-    ("judge", "judge other people's mods against an organiser's rules", &[0, 1, 2, 4]),
     ("rubric", "the grading criteria and weights in force", &[0, 2]),
     ("policy", "every judgement value in force and where it came from", &[0, 2]),
     ("install", "put paks in the game", &[0, 1, 2, 3]),

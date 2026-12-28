@@ -56,7 +56,6 @@ const REAL_CALLS: &[(&str, &str)] = &[
     ("mcp/server.py", "verify VPK --key KEY --summary --json"),
     ("mcp/server.py", "refs VPK PATH --with W1 --with W2 --json"),
     ("mcp/server.py", "diff A B --json"),
-    ("mcp/server.py", "judge P1 P2 --allow F1 --allow F2 --timeout 900 --policy FILE --json"),
     ("mcp/server.py", "heroes NAME --json"),
     ("mcp/server.py", "paths --json"),
     ("mcp/server.py", "init P1 P2 --out DIR --hero HERO --slug SLUG --name NAME --force --json"),

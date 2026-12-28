@@ -135,8 +135,6 @@ fn every_outcome_is_one_document() {
     let out = doc(&d, &["verify", "pak10_dir.vpk", "--key", "test"], 0, "verify/1");
     assert!(out.contains("\"textures\":1") && out.contains("\"payload\":null"), "{out}");
     doc(&d, &["policy"], 0, "policy/1");
-    let out = doc(&d, &["policy", "--template"], 0, "policy/1");
-    assert!(out.contains("\"template\""), "{out}");
     let out = doc(&d, &["rubric"], 0, "rubric/1");
     assert!(out.contains("\"rules_version\""), "{out}");
     let out = doc(&d, &["paths"], 0, "paths/1");

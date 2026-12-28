@@ -25,8 +25,7 @@ Commands are written once for both systems: `magician` is the program, paths use
 | `magician specimens --mod RELEASE --out DIR` | Real mods broken on purpose, with labels, for people who build mod tools. Finds by itself every place a mod can go wrong, breaks a copy there, and writes down what it did, what the game does with it and what a manager should do. The only command that writes a broken mod. [A set made from released skins](https://github.com/worflor/deadlock-mod-specimens) is public |
 | `magician mesh <vpk> <model>` / `cloth <vpk> <model>` | One compiled model's mesh verdict, or its cloth, beside Valve's model at the same path. Each chain row ends in how it moves: its rebound (frequency and damping ratio) and how hard the hero's fall presses it against its leash |
 | `magician grade <pak>... --hero HERO \| --mod mod.toml` / `rubric` / `footprint HERO` | Grade a hero mod (what it makes its own, identity, fair play, freshness, release gate); the rubric in force; everything a hero is made of |
-| `magician judge <folder \| archive \| pak>...` | Other people's mods against an organiser's rules: every download in a folder is allowed, not allowed or undecided, with the rule, the file, the number and the limit; `--csv` for a sheet, `--json` for `magician.judge/1` ([Judging other people's mods](judging.md#judging-other-peoples-mods)) |
-| `magician policy [--template]` | Every judgement value in force, where it came from, and its fingerprint; `--template` prints a policy file to start from |
+| `magician policy` | Every judgement value in force, where it came from, and its fingerprint |
 | `magician build <addon> <out.vpk>` | Compile an addon's real sources with Valve's resourcecompiler, pack deterministically, lint |
 | `magician csdk` | Which CSDK this is (12 or 13), read from its own files: the evidence, every binary set and which hold a compiler, the game build its files came from beside the installed one, its gameinfo's ModelDoc features, and each known gap with what it breaks and whether `build` works round it |
 | `magician material inspect \| diff \| export \| apply \| verify` | A material as data: shader, features, parameters and each texture slot with its format, mips and what each channel holds; two materials (or one and Valve's at its path) side by side; a portable preset of a setup, applied as a new `.vmat` with its paths rewritten; and every compiled material of an addon held to its source, down to the pixels of each packed channel. A material is a file, `<pak.vpk>:<path>` or `valve:<path>` |
@@ -64,10 +63,10 @@ Every exit code has one meaning:
 | Exit code | Meaning |
 |---|---|
 | 0 | Clean: nothing to do. |
-| 1 | Broken: a contract or rule failed and a person or agent must act (lint errors, a mesh FAIL, `drift` or `patchday` BROKEN, a scene patch that no longer fits the game, a release whose lint failed, `grade --gate` with a blocker, `judge` with an entry that isn't allowed). |
+| 1 | Broken: a contract or rule failed and a person or agent must act (lint errors, a mesh FAIL, `drift` or `patchday` BROKEN, a scene patch that no longer fits the game, a release whose lint failed, `grade --gate` with a blocker). |
 | 2 | Usage error: bad arguments, a missing file, a tool that is not there, a policy that does not read. |
 | 3 | Refused on purpose, nothing changed: an install with lint errors, a game seat or build lock someone else holds, a pak slot another mod owns, an uninstall of a file the ledger doesn't hold or whose bytes are no longer the ones Magician installed, a proof of nothing installed, an update that could not be checked, fetched or verified, or whose checkout has local changes, a publish the release gate blocks, an install or uninstall on a ledger that does not read. |
-| 4 | Nothing broken was found, and a person has to look: it must be proven in game on this build (`check`, `drift`, `patchday`), or part of it couldn't be judged (`judge`, `headless check`). |
+| 4 | Nothing broken was found, and a person has to look: it must be proven in game on this build (`check`, `drift`, `patchday`), or part of it couldn't be judged (`headless check`). |
 | 5 | An update is available (`update --check`, and nothing else). |
 
 The reason for 1, 2 and 3 follows `magician:` on stderr. `--help` (or `-h`) after any command prints its usage and does nothing else, and `--version` names the toolchain and commit. An option the command does not take is a usage error before anything runs, whether it is a typo or another command's option: `install --dry-run` is refused, naming `sign` and `update`, which take it. So is an option without its value, and a single-valued option given twice.
@@ -81,7 +80,6 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `doctor` | `magician.doctor/1` | `checks[]`, `failing`, `todo` |
 | `lint` | `magician.lint/1` | `vpk`, `build`, `depth`, `counts`, `findings[]`, `stale_allowances[]` |
 | `grade` | `magician.grade/3` | the grade record |
-| `judge` | `magician.judge/1` | every entry's verdict with its rule, file, number and limit |
 | `release` | `magician.release/1` | departments, the lint run, the grade record |
 | `drift`, `patchday` | `magician.drift/1`, `magician.patchday/1` | each pak's or mod's state and why |
 | `prove` | `magician.prove/1` | what was recorded |

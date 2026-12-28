@@ -13,7 +13,6 @@
 //! any grade from the record alone, so every criterion, signal, rule, allowance, build and blocker behind the label is
 //! in it, with the policy's fingerprint and the toolchain that judged it.
 
-use crate::accept::Refusal;
 use crate::compliance::{self, FairPlay, State};
 use crate::files::Shipped;
 use crate::footprint::Footprint;
@@ -148,8 +147,6 @@ pub struct Inputs<'a> {
     /// The allowance files the grade read, one line each (name, SHA-256, where it was found), or one line saying
     /// there were none: an unexplained freeform is often a missing allowance file.
     pub allowance_files: Vec<String>,
-    /// The organiser's own rules this mod doesn't meet (`[accept]`): each is a blocker.
-    pub refusals: Vec<Refusal>,
     pub evidence: Vec<String>,
 }
 
@@ -237,7 +234,7 @@ pub fn build(i: Inputs) -> Record {
         }
         State::Pass => {}
     }
-    if !i.freshness.current() && i.policy.gate_proof {
+    if !i.freshness.current() {
         blockers.push(match i.freshness.last_proven {
             Some(b) => format!("freshness: not proven on {} (last proven on {b}{})", i.freshness.target, i.freshness.unbound_note()),
             None => format!("freshness: not proven on {} (no proven build on record for these bytes{})", i.freshness.target, i.freshness.unbound_note()),
@@ -248,7 +245,6 @@ pub fn build(i: Inputs) -> Record {
         Rights::Unreviewed if !i.policy.rights_enforce => warnings.push("rights: unreviewed; not blocking: rights are not enforced (rights.enforce = false)".to_string()),
         r => blockers.push(format!("rights: {}", r.id())),
     }
-    blockers.extend(i.refusals.iter().map(|r| format!("house rules: {} ({}, {})", r.why, r.key, r.set_by)));
     if !i.shadowed.is_empty() {
         warnings.push(format!("{} file(s) are in more than one pak; the lowest pak number wins (e.g. {})", i.shadowed.len(), first(&i.shadowed)));
     }
@@ -268,10 +264,6 @@ fn item_json(x: &compliance::Item) -> String {
 
 pub fn shipped_json(x: &Shipped) -> String {
     Obj::new().str("kind", x.kind.id()).int("files", x.files as i64).str("example", &x.example).build()
-}
-
-pub fn refusal_json(r: &Refusal) -> String {
-    Obj::new().str("key", r.key).str("set_by", &r.set_by).opt_str("rule", r.rule).opt_str("path", r.path.as_deref()).str("why", &r.why).build()
 }
 
 /// The ten most useful missing items of a criterion, and how many there are.
@@ -419,7 +411,6 @@ impl<'a> Record<'a> {
             .strs("valve_files", &i.valve_files)
             .strs("shadowed", &i.shadowed)
             .strs("allowance_files", &i.allowance_files)
-            .raw("house_rules", arr(i.refusals.iter().map(refusal_json)))
             .strs("evidence", &i.evidence)
             .raw("next_steps", next)
             .str("label", &self.label)
@@ -465,7 +456,7 @@ impl<'a> Record<'a> {
             line(if u.rules.is_empty() { format!("  not checked: {}", u.why) } else { format!("  not run: {} {}: {}", u.rules.join(", "), u.path.as_deref().unwrap_or(""), u.why) });
         }
         for s in &fp.taken_unchecked {
-            line(format!("  taken without a check: {} (the policy's accept.unchecked)", s.says()));
+            line(format!("  taken without a check: {} (the policy's fair_play.unchecked)", s.says()));
         }
         if !fp.cosmetic.is_empty() {
             line(format!("  no fair-play rule has a say on: {}", fp.cosmetic.iter().map(|s| format!("{} ({})", s.kind.id(), s.files)).collect::<Vec<_>>().join(", ")));
@@ -587,7 +578,6 @@ mod tests {
         rights: Rights,
         valve_files: Vec<String>,
         policy: Policy,
-        refusals: Vec<Refusal>,
     }
 
     impl Case {
@@ -605,7 +595,6 @@ mod tests {
                 rights: Rights::Cleared,
                 valve_files: vec![],
                 policy: Policy::default(),
-                refusals: vec![],
             }
         }
         fn run<T>(self, then: impl FnOnce(&Record) -> T) -> T {
@@ -635,7 +624,6 @@ mod tests {
                 rights: self.rights,
                 rights_notes: String::new(),
                 allowance_files: vec![],
-                refusals: self.refusals,
                 evidence: vec![],
             });
             then(&r)
@@ -659,20 +647,6 @@ mod tests {
             assert_eq!(j, r.json(), "the record is deterministic");
             let t = r.text(&|m| m.to_string());
             assert!(t.contains("Costume: the same character, a new model (character rubric)\n  look     model, materials, UI art\n  effects  ability VFX, animation\n  sound    kit sound, voice\n"), "{t}");
-        });
-    }
-
-    #[test]
-    fn an_organisers_rule_blocks_the_gate_and_says_whose_it_is_and_a_judge_needs_no_proof() {
-        let mut c = Case::complete();
-        c.proven = vec![];
-        c.policy = crate::policy::parse("[gate]\nproof = false\n", "cup.toml").unwrap();
-        c.run(|r| assert!(r.gate_passes() && r.label.ends_with("unproven"), "{:?} {}", r.blockers, r.label));
-        let mut c = Case::complete();
-        c.refusals = vec![Refusal { key: "accept.files", set_by: "cup.toml line 2".into(), path: None, why: "ships models (a.vmdl_c)".into(), rule: None }];
-        c.run(|r| {
-            assert_eq!(r.blockers, vec!["house rules: ships models (a.vmdl_c) (accept.files, cup.toml line 2)"]);
-            assert_eq!(r.label, "Costume (look, effects, sound) · ranked-safe", "a house rule says nothing about the mod itself");
         });
     }
 

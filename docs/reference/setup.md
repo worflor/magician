@@ -7,7 +7,7 @@ What each part of Magician needs, where it looks for things, what runs on which 
 | You want to | You need |
 |---|---|
 | Inspect a pak (`ls`, `diff`, `refs`, `dump`, `kv`, `textures`, `verify`), prove an expression (`expr`) | nothing else |
-| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `judge`, `install`, `scene`, `new` | Deadlock installed (`check` grades too when the viewer below is there) |
+| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `install`, `scene`, `new` | Deadlock installed (`check` grades too when the viewer below is there) |
 | `index` | Deadlock |
 | `footprint`, `grade` | Deadlock and the [Source 2 Viewer](https://github.com/ValveResourceFormat/ValveResourceFormat) CLI (21.1; flags change between versions, so pin it). The decompiled files are cached per build in the reference folder |
 | `build`, `release`, `sign` | Valve's CSDK 13, the community-distributed build that carries `resourcecompiler.exe` (setup notes in [docs/reference/engine.md](engine.md#the-compiler-csdk-13)); on Linux, Wine to run it |
