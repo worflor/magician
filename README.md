@@ -221,7 +221,8 @@ The in-game pass needs a desktop, and someone has to look at the pictures before
 
 - [What Magician is for](docs/PDD.md), [how it's built](docs/TDD.md) and [the Deadlock facts it relies on](docs/reference/engine.md)
 - [Current state and loose ends](docs/STATUS.md), and the [changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md): humans and autonomous agents, evidence, attribution, and the squint rule for PRs; [engineering and maintenance guide](CONTRIBUTING.md#engineering-and-maintenance-guide): repository map, tests and releases
+- [Contributing](CONTRIBUTING.md): human and autonomous contributions, evidence and attribution
+- [Development and maintenance](docs/DEVELOPMENT.md): engineering notes, verification and releases
 
 ## Credits
 
