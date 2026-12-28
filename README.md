@@ -71,6 +71,8 @@ I tried it on an old shot of Lash on his grapple, one I'd already filmed. From t
 
 `magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. [The camera](docs/reference/camera.md) has a page of its own.
 
+It can also hold the camera itself. **Cue-T** is a real-time directorial collaboration model built for high action competitive game broadcasts. It places the camera from what has happened so far, never reading ahead, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. `magician camera live` runs it over a recording, and [Cue-T has a page](crates/cuet/README.md).
+
 ## Fair play
 
 A skin shouldn't change how a hero reads in a fight. Magician lines it up with Valve's hero and measures how much bigger or smaller the outline got, and how far the costume sticks out past the hitboxes. It does the same for every ability's effects and sounds.
@@ -196,7 +198,7 @@ Magician has its own readers for Deadlock's files: paks, textures, materials, an
 
 I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The headless server is how, and there's a lot more it can be asked. It should play everything a hero does: dashes, slides, ziplines, dying, and the abilities that need somebody to hit. It poses everyone in the match with their real bones, so the camera could stop guessing at poses. And cloth can be worked out from a model's own files, to catch a skirt that explodes before anybody has to see it. [The roadmap](docs/research/headless-roadmap.md) has the order and what each step would let Magician check.
 
-I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU.
+I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU. Cue-T is the first one, and it's a long way under: its judgement of a camera angle is 94 numbers.
 
 The in-game pass needs a desktop, and someone has to look at the pictures before a proof is recorded. [STATUS.md](docs/STATUS.md#between-here-and-fully-unattended) lists what's still in the way of leaving all of it to a machine.
 
