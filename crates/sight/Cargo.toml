@@ -13,6 +13,7 @@ magician-geom = { path = "../geom" }
 magician-mesh = { path = "../mesh" }
 magician-resource = { path = "../resource" }
 magician-lint = { path = "../lint" }
+magician-cuet = { path = "../cuet" }
 
 [lints]
 workspace = true
