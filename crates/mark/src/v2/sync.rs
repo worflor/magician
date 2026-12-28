@@ -209,15 +209,16 @@ fn apply_local_variance_weighting(w: usize, h: usize, hp: &mut [f64], rgba: &[u8
         }
     }
 
-    if opq_vars.is_empty() {
+    let mut nz_vars: Vec<f64> = opq_vars.into_iter().filter(|&v| v > 1e-8).collect();
+    if nz_vars.is_empty() {
         return;
     }
-    let mid = opq_vars.len() / 2;
-    let (_, med_v, _) = opq_vars.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-    let var_scale = (2.0 * (*med_v)).max(1e-5);
+    let q10 = nz_vars.len() / 10;
+    let (_, p10_v, _) = nz_vars.select_nth_unstable_by(q10, |a, b| a.total_cmp(b));
+    let var_scale = (2.0 * (*p10_v)).max(1e-5);
     for i in 0..(w * h) {
         if rgba[i * 4 + 3] >= 16 {
-            hp[i] /= 1.0 + (vloc[i] / var_scale).min(9.0);
+            hp[i] /= 1.0 + (vloc[i] / var_scale);
         }
     }
 }

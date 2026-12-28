@@ -535,8 +535,8 @@ impl PooledCells {
             .zip(self.valid.iter())
             .filter_map(|(&var, &v)| if v { Some(var) } else { None })
             .collect();
-        // Neyman-Pearson heteroscedastic inverse-variance floor anchored at 20th-percentile
-        // cell variance (with 8-bit sRGB quantization floor 2e-5) and 100:1 dynamic range,
+        // Neyman-Pearson heteroscedastic uncapped inverse-variance floor anchored at 10th-percentile
+        // cell variance (with 8-bit sRGB quantization floor 1e-5),
         // preventing high-contrast edges/fur stripes from drowning out quiet watermarked cells.
         let var_scale = if vars.is_empty() {
             1e-3
