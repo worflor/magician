@@ -137,12 +137,13 @@ either is not there):
                                                 its own pass, and one report gives each a state (exit 0 ready, 4 look,
                                                 1 failed); `accept` records a pass that was looked at with `prove`
   magician camera check <shots.txt> --take <take.dem> [--fix OUT.txt]
-  magician camera find|cover <what to see> --take <take.dem> --beat B | seen <shots.txt> <film folder> --take <take.dem>
+  magician camera find|cover|live <what to see> --take <take.dem> --beat B | seen|compare <shots.txt> <film folder>...
                                                 cinema/look.py: what a take's cameras will see before anything is
                                                 filmed (what hides it, who stands in front, where to film from
-                                                instead), a shot from what you want to see, and what a film really
-                                                showed, with the retake; a take is a recording or a `headless run` with
-                                                `@take` in its script; `magician camera --help` for the rest
+                                                instead), a shot from what you want to see, a camera that follows as
+                                                the take plays (`live`), and what a film really showed, with the
+                                                retake; a take is a recording or a `headless run` with `@take` in its
+                                                script; `magician camera --help` for the rest
   magician bundle <bundle.json> [--zip] [--out DIR] [--target divine]
                                                 tools/bundle.py: the release, one zip of paks, readme, changelog and
                                                 previews for the store, DMM and Divine alike, its facts beside it; or
