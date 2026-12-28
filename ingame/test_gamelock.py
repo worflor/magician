@@ -210,7 +210,8 @@ class Lock(unittest.TestCase):
         env = dict(os.environ, MAGICIAN_GAME_LOCK=self.path)
         here = os.path.dirname(os.path.abspath(__file__))
         for args in (["acquire", "--wait", "abc"], ["acquire", "--hold", "inf"], ["acquire", "--hold"], ["acquire", "--wait", "-1"], ["bind", "--pid", "\u00b2"]):
-            r = subprocess.run([sys.executable, "-I", os.path.join(here, "gamelock.py")] + args, capture_output=True, text=True, env=env)
+            r = subprocess.run([sys.executable, "-I", os.path.join(here, "gamelock.py")] + args, capture_output=True, text=True, env=env,
+                               errors="replace")   # -I drops PYTHONUTF8, so what it prints may be in the system's own code page
             self.assertNotEqual(r.returncode, 0, args)
             self.assertNotIn("Traceback", r.stderr, args)
         self.assertFalse(os.path.exists(self.path), "nothing was taken")
