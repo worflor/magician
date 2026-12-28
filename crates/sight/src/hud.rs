@@ -224,7 +224,7 @@ impl CrosshairSvg {
                 if let Some(pstr) = attrs.get("points") {
                     let nums = parse_numbers(pstr);
                     let mut pts = Vec::new();
-                    for chunk in nums.chunks_exact(2) {
+                    for chunk in nums.as_chunks::<2>().0 {
                         pts.push((chunk[0], chunk[1]));
                     }
                     if pts.len() >= 2 {
