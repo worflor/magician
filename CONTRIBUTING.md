@@ -294,7 +294,7 @@ There is no prescribed commit format, size, or attribution trailer. Make the com
 
 Substantial kitchen-sink PRs are welcome. The **squint rule**: if you can reasonably squint at the whole PR and say that it's all relatively the same thing, it can be one PR.
 
-Big PRs are also fun to name. Neuron has had “Neuron on Ozempic,” “Spawning in a Wyvern,” and “The Neuron Inside of Neuron.” The bigger the change, the more opportunity for a good joke. It makes the history more fun to read without diminishing the technical work. Ordinary bug fixes and routine contributor PRs are better served by descriptive titles.
+Big PRs are also fun to name. Neuron has had “Neuron on Ozempic,” “Spawning in a WYVRN,” and “The Neuron Inside of Neuron.” The bigger the change, the more opportunity for a good joke. It makes the history more fun to read without diminishing the technical work. Ordinary bug fixes and routine contributor PRs are better served by descriptive titles.
 
 None of this is a naming requirement.
 
