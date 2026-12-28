@@ -94,6 +94,7 @@ import clihelp  # noqa: E402
 import gamelock  # noqa: E402
 import gamepaths  # noqa: E402
 import logdiff  # noqa: E402
+import names  # noqa: E402
 import overlay  # noqa: E402
 import walk  # noqa: E402
 
@@ -203,9 +204,17 @@ def status_rows(text):
 def slot_of(rows, owner):
     """The pak slot `owner` has installed (pakNN_dir.vpk), or None."""
     for name, _, own, _ in rows:
-        if own == owner and re.fullmatch(r"pak\d\d_dir\.vpk", name):
+        if own == owner and names.slot_number(name) is not None:
             return name
     return None
+
+
+def as_slot(name):
+    """`--as` as the slot the game knows it by."""
+    slot = name.lower()
+    if not names.installable(slot):
+        raise Stop(2, f"--as is a pak slot, pakNN_dir.vpk with NN from 01 to 99, got {name!r}")
+    return slot
 
 
 def slots_for(paks, slots, rows, owner, owners):
@@ -213,9 +222,10 @@ def slots_for(paks, slots, rows, owner, owners):
     mod has installed, and one of several into the slot its own file is named for. A slot another of the mod's owners
     holds (a music pak in the ledger under its own name) stays that owner's."""
     out = []
+    slots = [as_slot(s) for s in slots]
     for k, pak in enumerate(paks):
         name = os.path.basename(pak).lower()
-        own = name if len(paks) > 1 and re.fullmatch(r"pak\d\d_dir\.vpk", name) else None
+        own = name if len(paks) > 1 and names.installable(name) else None
         slot = slots[k] if k < len(slots) else own or (slot_of(rows, owner) if len(paks) == 1 else None)
         if not slot:
             raise Stop(2, f"{owner} has no pak installed: say which slot with --as pakNN_dir.vpk" if len(paks) == 1
@@ -237,7 +247,7 @@ def crc_of(path):
 
 
 def not_installed(paks, rows, owners):
-    held = [(n, c) for n, c, own, _ in rows if own in owners and re.fullmatch(r"pak\d\d_dir\.vpk", n)]
+    held = [(n, c) for n, c, own, _ in rows if own in owners and names.slot_number(n) is not None]
     out = []
     for p in paks:
         if not os.path.isfile(p):
@@ -254,7 +264,7 @@ LS_ROW = re.compile(r"^(\S.*?)\t([0-9a-f]{8})\t\d+\s*$", re.M)
 def covered(rows, owners, files):
     """What other mods' paks hide of ours: the lowest pak number holding a file is the one the game reads. `files(slot)`
     is a pak's {path: crc}. -> [(owner, slot, our files it hides)], a file of the same bytes not counted."""
-    paks = sorted((n, own) for n, _, own, _ in rows if re.fullmatch(r"pak\d\d_dir\.vpk", n))
+    paks = sorted((n, own) for n, _, own, _ in rows if names.slot_number(n) is not None)
     held = {n: files(n) for n, _ in paks} if any(own in owners for _, own in paks) else {}
     hidden = {}
     for slot, own in paks:
@@ -350,7 +360,7 @@ def keep_copies(st, rows):
 def sort_without(rows, without):
     """`--without` owners, in order: those with a pak installed (taken out), those holding only a UI scene map (left:
     no pass films the hero page), those not installed at all."""
-    paks = {r[2] for r in rows if re.fullmatch(r"pak\d\d_dir\.vpk", r[0])}
+    paks = {r[2] for r in rows if names.slot_number(r[0]) is not None}
     held = {r[2] for r in rows}
     return ([w for w in without if w in paks], [w for w in without if w in held and w not in paks],
             [w for w in without if w not in held])
@@ -359,7 +369,7 @@ def sort_without(rows, without):
 def uninstall_mod(st, holder, restore, owners=None):
     """Take out every pak of `owners` (the mod's own by default) for the pass; with `restore`, keep copies for `down`."""
     owners = st["owners"] if owners is None else owners
-    rows = [r for r in status_rows(st["installed_before"]) if r[2] in owners and re.fullmatch(r"pak\d\d_dir\.vpk", r[0])]
+    rows = [r for r in status_rows(st["installed_before"]) if r[2] in owners and names.slot_number(r[0]) is not None]
     if restore:
         keep_copies(st, rows)
     for name, _, _, _ in rows:
@@ -1358,7 +1368,7 @@ def join(o):
     rows = status_rows(filmed)
     vanilla = bool(prim.get("vanilla"))
     if vanilla:
-        left = [f"{n} {c}" for n, c, own, _ in rows if own in mod["owners"] and re.fullmatch(r"pak\d\d_dir\.vpk", n)]
+        left = [f"{n} {c}" for n, c, own, _ in rows if own in mod["owners"] and names.slot_number(n) is not None]
         if left:
             raise Stop(4, f"a vanilla pass for {mod['slug']}, but its paks are in this game: {', '.join(left)} "
                           "(take them out at the session's up: --without)")
@@ -1478,6 +1488,8 @@ def parse(argv):
         raise Stop(2, "--pak and --vanilla are two different passes: give one")
     if len(o.get("as") or []) > len(o.get("pak") or []):
         raise Stop(2, "--as says which slot the --pak beside it goes in: give one for each --pak, or none")
+    if o.get("as"):
+        o["as"] = [as_slot(s) for s in o["as"]]
     if o.get("size") and not re.fullmatch(r"[1-9]\d*x[1-9]\d*", o["size"].lower()):
         raise Stop(2, f"--size is WIDTHxHEIGHT, as in 1920x1080, got {o['size']!r}")
     for name in ("wait", "timeout"):

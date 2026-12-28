@@ -44,6 +44,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import names  # noqa: E402
 import track as T  # noqa: E402
 
 WARM = 1.5
@@ -74,6 +76,9 @@ def read_shots(text):
         if not line or line.startswith("#"):
             continue
         w = line.split()
+        why = names.outside(w[0])   # the shot's film is <out dir>/<name>.mkv
+        if why:
+            raise ValueError(f"shot {why}")
         out.append((w[0], dict(x.split("=", 1) for x in w[1:] if "=" in x), {x for x in w[1:] if "=" not in x}))
     return out
 
@@ -191,12 +196,15 @@ def main(a):
         w0 = take_start(os.path.getmtime(take), tr.total_ticks, beats) if a[3] == "auto" else float(a[3])
     except ValueError as e:
         sys.exit(f"replay: {e}")
+    try:
+        plan = read_shots(open(shots, encoding="utf-8").read())
+    except ValueError as e:
+        sys.exit(f"replay: {e}")
     film = a[0] == "film"
     name_of_take = os.path.splitext(os.path.basename(take))[0]
     o = []
     if film:
         import time
-        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
         import console as C
         os.makedirs(out, exist_ok=True)
         rfps = a[a.index("--fps") + 1] if "--fps" in a else "30"
@@ -216,7 +224,6 @@ def main(a):
                 return 1
             time.sleep(6)
     o += ["citadel_hud_visible 0", "demo_pause", "spec_mode 6"]
-    plan = read_shots(open(shots, encoding="utf-8").read())
     if film:
         for c in o[-3:]:
             con.run(c)

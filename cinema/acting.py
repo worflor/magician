@@ -49,6 +49,7 @@ sys.path.insert(0, HERE)
 import vpkx  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
 import gamepaths  # noqa: E402  (locations as magician.exe resolves them)
+import names  # noqa: E402
 
 GAME = os.path.join(gamepaths.try_game(), "citadel")
 ADDONS = os.path.join(GAME, "addons")
@@ -66,7 +67,7 @@ def install_as(path):
     with open(path, "rb") as f:
         d = tomllib.loads(f.read().decode("utf-8-sig"))
     name = str(d.get("pak", {}).get("install_as", "pak90_dir.vpk")).lower()
-    if not (name.startswith("pak") and name.endswith("_dir.vpk") and name[3:5].isdigit() and len(name) == 13):
+    if not names.installable(name):
         raise ActingError(f"[pak] install_as must be pakNN_dir.vpk: {name!r}")
     if os.path.exists(os.path.join(ADDONS, name)) and name != "pak90_dir.vpk":
         raise ActingError(f"[pak] install_as {name}: that slot is taken by an installed pak")
@@ -74,7 +75,7 @@ def install_as(path):
 
 
 def slot(name):
-    return int(name[3:5])
+    return names.slot_number(name)
 
 
 def load(path):
@@ -85,8 +86,11 @@ def load(path):
         for e in d.get(kind, []):
             if not isinstance(e, dict) or "from" not in e or "to" not in e:
                 raise ActingError(f"[[{kind}]] needs from and to: {e!r}")
-            items.append({"kind": kind, "from": str(e["from"]), "to": str(e["to"]).replace("\\", "/").lower(),
-                          "why": str(e.get("why", ""))})
+            to = str(e["to"]).replace("\\", "/").lower()
+            why = names.outside(to)
+            if why:
+                raise ActingError(f"[[{kind}]] to: {why}")
+            items.append({"kind": kind, "from": str(e["from"]), "to": to, "why": str(e.get("why", ""))})
     return items
 
 
@@ -107,7 +111,7 @@ def source_bytes(src):
 def installed_paks(lo, hi):
     """Installed addon paks numbered in [lo, hi)."""
     return [f for f in (sorted(os.listdir(ADDONS)) if os.path.isdir(ADDONS) else [])
-            if f.startswith("pak") and f.endswith("_dir.vpk") and f[3:5].isdigit() and lo <= int(f[3:5]) < hi]
+            if names.slot_number(f) is not None and lo <= names.slot_number(f) < hi]
 
 
 def maskers(target, below=90):
@@ -164,14 +168,17 @@ def build(items, pak=PAK90, as_name="pak90_dir.vpk"):
     # a pak90 that already carries acting files (an earlier acting build) drops them first: the build is idempotent
     ledger = pak + ".acting.json"
     added = set(json.load(open(ledger, encoding="utf-8"))) if os.path.exists(ledger) else set()
-    names = [n for n in base.names() if n not in added]
-    for n in names:
+    kit = [n for n in base.names() if n not in added]
+    for n in kit:
+        why = names.outside(n)
+        if why:
+            raise ActingError(f"{pak}: {why}")
         p = os.path.join(stage, n)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
             f.write(base.read(n))
     for it in items:
-        p = os.path.join(stage, it["to"])
+        p = names.inside(stage, it["to"])
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as f:
             f.write(source_bytes(it["from"]))
@@ -191,7 +198,7 @@ def build(items, pak=PAK90, as_name="pak90_dir.vpk"):
     elif os.path.exists(note):
         os.remove(note)
     shutil.rmtree(stage, ignore_errors=True)
-    print(f"ACTING {pak}: {len(names)} kit files + {len(items)} acting files")
+    print(f"ACTING {pak}: {len(kit)} kit files + {len(items)} acting files")
     return pak
 
 

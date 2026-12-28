@@ -475,7 +475,7 @@ def main(a):
         return 0 if release(holder, force="--force" in a, leave_running="--leave-running" in a, say=print) else 3
     if a[0] == "bind":
         if opt("--pid") is not None:
-            if not opt("--pid").isdigit():
+            if not opt("--pid").isdecimal():
                 sys.exit(f"--pid wants a process id, got {opt('--pid')}")
             pid = int(opt("--pid"))
         else:

@@ -247,6 +247,8 @@ class Bundle(unittest.TestCase):
                           (self.spec(mods=[dict(self.spec()["mods"][0], files=[{"name": "../escape.vpk", "src": self.pak}])]), "plain, unique name"),
                           (self.spec(readme="missing.md"), "does not exist"),
                           (self.spec(date="22/11/2026"), "YYYY-MM-DD"),
+                          (self.spec(date="20261122"), "YYYY-MM-DD"),
+                          (self.spec(date="1979-12-31"), "1980 to 2107"),
                           (self.spec(previews=[{"src": "shot.png", "out": "notes.json", "made": "game"}]), "an image")):
             r = self.run_bundle(spec)
             self.assertNotEqual(r.returncode, 0, why)

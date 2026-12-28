@@ -6,15 +6,18 @@ fixed 300 s hold, the lock went stale as the game exited, a waiting session took
 the closing session's uninstall then removed it (the next render ran without the kit and showed the HUD).
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import acting as A  # noqa: E402
 import session as S  # noqa: E402
 import gamelock as G  # noqa: E402
 
@@ -212,6 +215,57 @@ class HandBack(unittest.TestCase):
         self.assertEqual(S.pak_state(), (False, False))
         w.installed = True
         self.assertEqual(S.pak_state(), (True, True))
+
+
+class Paths(unittest.TestCase):
+    """What the acting build and the pak reader write and open."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def file(self, name, text=""):
+        p = os.path.join(self.d, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def test_an_acting_target_stays_in_the_pak(self):
+        for to in ("../x.vclip_c", "/x", "C:/x", "a\\\\..\\\\..\\\\x"):
+            with self.assertRaises(A.ActingError, msg=to) as e:
+                A.load(self.file("a.toml", f'[[file]]\nfrom = "x"\nto = "{to}"\n'))
+            self.assertIn("to:", str(e.exception))
+
+    def test_an_entry_of_the_base_pak_that_leads_out_is_never_written(self):
+        pak = self.file("work/pak90_dir.vpk")
+        base = types.SimpleNamespace(names=lambda: ["../../escaped"], read=lambda n: b"x")
+        with patch.object(A, "WORK", os.path.join(self.d, "work")), patch.object(A.vpkx, "Vpk", lambda p: base):
+            with self.assertRaises(A.ActingError):
+                A.build([], pak=pak)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "escaped")))
+
+    def test_a_slot_is_two_ascii_digits(self):
+        for name in ("pak\u00b2\u00b2_dir.vpk", "pak00_dir.vpk"):
+            with self.assertRaises(A.ActingError, msg=name):
+                A.install_as(self.file("a.toml", f'[pak]\ninstall_as = "{name}"\n'))
+            pak = self.file("pak90_dir.vpk")
+            self.file("pak90_dir.vpk.install_as", name)
+            with patch.object(S, "PAK", pak), self.assertRaises(S.SessionError, msg=name):
+                S.install_name()
+        with patch.object(A, "ADDONS", self.d):
+            self.file("pak\u00b2\u00b2_dir.vpk")
+            self.assertEqual(A.installed_paks(0, 100), ["pak90_dir.vpk"])
+
+    def test_a_numbered_archive_is_found_by_the_paks_own_ending(self):
+        folder = os.path.join(self.d, "backup_dir.vpk_files")
+        self.file("backup_dir.vpk_files/pak01_000.vpk", "body")
+        pak = A.vpkx.Vpk.__new__(A.vpkx.Vpk)
+        pak.path, pak.entries = os.path.join(folder, "pak01_dir.vpk"), {"a.txt": (0, 0, 0, 4, b"")}
+        self.assertEqual(pak.read("a.txt"), b"body")
+        pak.path = os.path.join(folder, "pak01.vpk")
+        with self.assertRaises(A.vpkx.VpkError):
+            pak.read("a.txt")
 
 
 if __name__ == "__main__":

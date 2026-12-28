@@ -2,12 +2,15 @@
 
 What a pass is called (ready, look, failed) and why, what the report says, and what `accept` refuses. The sessions themselves are mod_session.py's, tested there.
 """
+import contextlib
+import io
 import json
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -238,6 +241,21 @@ class Plan(unittest.TestCase):
         _, vanilla, _, _ = R.plan(tomls, "6913", self.d, "x", rows=rows)
         self.assertEqual([(m["slug"], [S.item_name(p) for p in items]) for m, _, items in vanilla], [("witch", ["motion"])])
         self.assertTrue(os.path.isfile(listed))
+
+
+class NothingToFilm(unittest.TestCase):
+    def test_a_run_whose_every_mod_fails_the_plan_still_writes_its_report(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        failed = [({"slug": "witch"}, "witch: a scenario is not found")]
+        with patch.object(R.gamepaths, "build", lambda: "6913"), patch.dict(os.environ), \
+                patch.object(R, "mods_to_reprove", lambda: (["mod.toml"], None)), \
+                patch.object(R, "plan", lambda *a, **k: (failed, [], [], [])), contextlib.redirect_stdout(io.StringIO()):
+            os.environ.pop("MAGICIAN_GAME_HOLDER", None)
+            self.assertEqual(R._run({"mods": [], "out": d}), 1)
+        report = [f for f in os.listdir(d) if f.endswith(".json")]
+        with open(os.path.join(d, report[0]), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["mods"][0]["state"], "failed")
 
 
 if __name__ == "__main__":
