@@ -634,3 +634,144 @@ fn round1_redteam_regressions_bottom_right_crop_flat_white_and_overflow() {
     assert!(!rep_b.attribution.detected);
     assert!(rep_b.attribution.ln_e_value <= 0.0, "brick ln_e={} > 0", rep_b.attribution.ln_e_value);
 }
+
+fn apply_rst_attack_test(img: &Image, angle_deg: f64, scale: f64) -> Image {
+    let iw = img.w as f64;
+    let ih = img.h as f64;
+    let ow = ((iw * scale).round() as usize).max(16);
+    let oh = ((ih * scale).round() as usize).max(16);
+    let cx_in = (iw - 1.0) * 0.5;
+    let cy_in = (ih - 1.0) * 0.5;
+    let cx_out = (ow as f64 - 1.0) * 0.5;
+    let cy_out = (oh as f64 - 1.0) * 0.5;
+    let rad = angle_deg * std::f64::consts::PI / 180.0;
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let inv_s = 1.0 / scale;
+
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let dy = (y as f64) - cy_out;
+        for x in 0..ow {
+            let dx = (x as f64) - cx_out;
+            let sx = inv_s * (dx * cos_a + dy * sin_a) + cx_in;
+            let sy = inv_s * (-dx * sin_a + dy * cos_a) + cy_in;
+            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(img.w - 1);
+            let y1 = (y0 + 1).min(img.h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * img.w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * img.w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * img.w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Image::new(ow, oh, out)
+}
+
+#[test]
+fn rc15_super2_straddling_crop_and_rst_sync() {
+    let k_author = derive_author_key("rc15-frontier-key-0123456789abcdef0123456789");
+
+    // 1. 1024x1024 hero texture selects RaisedCosine16Super2 at >= 42.0 dB Stealth PSNR
+    let hero = make_textured_image(1024, 1024, false, false);
+    let opts_hero = EmbedOptions::new(314159, "color", "hero_gun_albedo.png");
+    let (marked_hero, _, mode_hero) = embed(&hero, &k_author, &opts_hero).unwrap();
+    assert_eq!(mode_hero, CarrierMode::RaisedCosine16Super2);
+    let psnr_hero = crate::metrics::diff(&hero, &marked_hero).psnr;
+    assert!(psnr_hero >= 41.8, "Super2 Stealth PSNR too low: {psnr_hero:.2} dB");
+
+    let rep_clean = detect(&marked_hero, &k_author, &DetectOptions::default()).unwrap();
+    assert!(rep_clean.attribution.detected);
+    assert_eq!(rep_clean.attribution.mod_id, Some(314159));
+    assert_eq!(rep_clean.attribution.carrier_mode, CarrierMode::RaisedCosine16Super2);
+
+    // 2. Straddling crop (300, 300) of size 350x350 AND far-origin crop (650, 650) of size 350x350
+    //    must both recover cleanly via zero-dead-zone LinearCanvasCache!
+    let straddle = crop_image(&marked_hero, 300, 300, 350, 350);
+    let rep_straddle = detect(
+        &straddle,
+        &k_author,
+        &DetectOptions {
+            forensic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_straddle.attribution.detected,
+        "straddling (300,300) crop failed: {:?}",
+        rep_straddle.attribution
+    );
+    assert_eq!(rep_straddle.attribution.mod_id, Some(314159));
+
+    let far = crop_image(&marked_hero, 650, 650, 350, 350);
+    let rep_far = detect(
+        &far,
+        &k_author,
+        &DetectOptions {
+            forensic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep_far.attribution.detected,
+        "far-origin (650,650) crop failed: {:?}",
+        rep_far.attribution
+    );
+    assert_eq!(rep_far.attribution.mod_id, Some(314159));
+
+    // 3. Continuous rotation (5°, 15°), permanent scale (0.95×, 1.05×), and combined (5° + 0.95×)
+    let tex512 = make_textured_image(512, 512, false, false);
+    let opts512 = EmbedOptions::new(271828, "color", "rst_test_512.png");
+    let (marked512, _, mode512) = embed(&tex512, &k_author, &opts512).unwrap();
+    assert_eq!(mode512, CarrierMode::RaisedCosine16);
+
+    for (label, angle, scale) in [
+        ("rot5", 5.0, 1.0),
+        ("rot15", 15.0, 1.0),
+        ("scale0.95", 0.0, 0.95),
+        ("scale1.05", 0.0, 1.05),
+        ("rot5_scale0.95", 5.0, 0.95),
+    ] {
+        let attacked = apply_rst_attack_test(&marked512, angle, scale);
+        let rep = detect(
+            &attacked,
+            &k_author,
+            &DetectOptions {
+                forensic: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            rep.attribution.detected,
+            "RC15 RST attack '{label}' failed: {:?}",
+            rep.attribution
+        );
+        assert_eq!(rep.attribution.mod_id, Some(271828), "wrong mod_id on {label}");
+        let gl = rep.attribution.geometric_lock.expect("geometric_lock missing");
+        assert!(
+            (gl.angle_deg - angle).abs() < 1.0,
+            "{label}: angle_deg {} far from {angle}",
+            gl.angle_deg
+        );
+        assert!(
+            (gl.scale - scale).abs() < 0.02,
+            "{label}: scale {} far from {scale}",
+            gl.scale
+        );
+    }
+}

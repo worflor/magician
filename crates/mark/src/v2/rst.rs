@@ -1,0 +1,634 @@
+//! Pillar 2b (RC15): Keyed Log-Polar Fourier-Mellin RST (Rotation + Scale + Translation) Sync Pilot.
+//!
+//! Pure-Rust, zero-third-party-dependency, `#![forbid(unsafe_code)]`.
+//! - Embeds `K = 16` keyed tones in `[0.12, 0.30]` cyc/px (avoiding DC-cross axes) using 15% of
+//!   the watermark's MSE power budget (`~0.76 u8` RMS inside `42.2 dB` Stealth).
+//! - Recovers continuous rotation (`[-90°, +90°)` with `D4` resolving `180°` symmetry) and permanent
+//!   non-round-trip scaling (`0.60×..1.66×`) via `256×256` patched Hann FFT → 2D CFAR log-magnitude
+//!   whitening → `64×128` Log-Polar resampling → `64×128` FFT cross-correlation + parabolic sub-bin
+//!   refinement → bilinear affine unwarp.
+//! - **Security:** `z_rst` is strictly a pose-proposal trigger; final attribution remains gated by
+//!   post-unwarp spatial `sync_z`, `pilot_z`, `z_par`, and the 24-bit role-bound BLAKE3 MAC.
+
+use std::f64::consts::PI;
+
+use crate::image::Image;
+use crate::v2::carrier::separable_highpass;
+use crate::v2::crypto::{blake3_keyed, KeyedRng, KEY_LEN};
+use crate::v2::fft::{fft_2d_pow2_inplace, C64};
+use crate::v2::oklab::OklabImage;
+
+pub const RST_FFT_SIZE: usize = 256;
+pub const RST_LP_H: usize = 64;
+pub const RST_LP_W: usize = 128;
+pub const RST_F_MIN: f64 = 0.12;
+pub const RST_F_MAX: f64 = 0.30;
+pub const RST_R_MIN: f64 = 0.06;
+pub const RST_R_MAX: f64 = 0.45;
+pub const RST_NUM_TONES: usize = 16;
+pub const RST_POWER_FRACTION: f64 = 0.20;
+pub const RST_MAX_DY: isize = 16;
+
+#[inline]
+pub fn dlnr() -> f64 {
+    (RST_R_MAX / RST_R_MIN).ln() / (RST_LP_H as f64)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RstTone {
+    pub freq: f64,
+    pub theta: f64,
+    pub phi: f64,
+    pub ux: f64,
+    pub vy: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RstPilot {
+    pub tones: Vec<RstTone>,
+}
+
+impl RstPilot {
+    pub fn from_key(k_tex: &[u8; KEY_LEN], num_tones: usize) -> Self {
+        let k_rst = blake3_keyed(k_tex, b"rst-pilot-v1\0");
+        let mut rng = KeyedRng::new(&k_rst, b"tones\0");
+        let step_r = dlnr();
+        let ln_f_min = RST_F_MIN.ln();
+        let ln_f_max = RST_F_MAX.ln();
+        let ln_r_min = RST_R_MIN.ln();
+        let axis_guard = 7.0 * PI / 180.0;
+
+        let mut tones: Vec<RstTone> = Vec::with_capacity(num_tones);
+        let mut attempts = 0usize;
+        while tones.len() < num_tones && attempts < num_tones * 200 {
+            attempts += 1;
+            let u_r = (rng.next_u64() as f64) / (u64::MAX as f64);
+            let u_t = (rng.next_u64() as f64) / (u64::MAX as f64);
+            let u_p = (rng.next_u64() as f64) / (u64::MAX as f64);
+
+            let freq = (ln_f_min + u_r * (ln_f_max - ln_f_min)).exp();
+            let theta = u_t * PI;
+
+            if theta < axis_guard
+                || (PI - theta) < axis_guard
+                || (theta - PI * 0.5).abs() < axis_guard
+            {
+                continue;
+            }
+
+            let ry = (freq.ln() - ln_r_min) / step_r;
+            let tx = theta * (RST_LP_W as f64) / PI;
+            let too_close = tones.iter().any(|t| {
+                let try_ = (t.freq.ln() - ln_r_min) / step_r;
+                let ttx = t.theta * (RST_LP_W as f64) / PI;
+                let dr = ry - try_;
+                let mut dt = (tx - ttx).abs();
+                if dt > (RST_LP_W as f64) * 0.5 {
+                    dt = (RST_LP_W as f64) - dt;
+                }
+                dr * dr + dt * dt < 9.0
+            });
+            if too_close {
+                continue;
+            }
+
+            let phi = u_p * 2.0 * PI;
+            tones.push(RstTone {
+                freq,
+                theta,
+                phi,
+                ux: freq * theta.cos(),
+                vy: freq * theta.sin(),
+            });
+        }
+
+        Self { tones }
+    }
+
+    /// Synthesize unit-RMS spatial pilot field `w × h` (100% resolution- and crop-invariant).
+    pub fn synthesize_field(&self, w: usize, h: usize) -> Vec<f64> {
+        let mut field = vec![0.0f64; w * h];
+        let k = self.tones.len();
+        if k == 0 {
+            return field;
+        }
+        let norm = (2.0 / (k as f64)).sqrt();
+        let mut cos_x = vec![0.0f64; k * w];
+        let mut sin_x = vec![0.0f64; k * w];
+        for (ti, t) in self.tones.iter().enumerate() {
+            let off = ti * w;
+            let w_u = 2.0 * PI * t.ux;
+            for x in 0..w {
+                let a = w_u * (x as f64) + t.phi;
+                cos_x[off + x] = a.cos();
+                sin_x[off + x] = a.sin();
+            }
+        }
+        for y in 0..h {
+            let yf = y as f64;
+            let row_off = y * w;
+            for (ti, t) in self.tones.iter().enumerate() {
+                let a_y = 2.0 * PI * t.vy * yf;
+                let cy = a_y.cos() * norm;
+                let sy = a_y.sin() * norm;
+                let off = ti * w;
+                for x in 0..w {
+                    field[row_off + x] += cos_x[off + x] * cy - sin_x[off + x] * sy;
+                }
+            }
+        }
+        field
+    }
+
+    /// Build the zero-mean `64 × 128` log-polar reference template `T`.
+    pub fn build_log_polar_template(&self, sigma_bins: f64) -> Vec<f64> {
+        let mut tpl = vec![0.0f64; RST_LP_H * RST_LP_W];
+        let step_r = dlnr();
+        let ln_r_min = RST_R_MIN.ln();
+        let inv_2s2 = 0.5 / (sigma_bins * sigma_bins);
+        let rad = (sigma_bins * 3.0).ceil() as isize;
+
+        for t in &self.tones {
+            let ry_f = (t.freq.ln() - ln_r_min) / step_r;
+            let tx_f = t.theta * (RST_LP_W as f64) / PI;
+            let ry_c = ry_f.round() as isize;
+            let tx_c = tx_f.round() as isize;
+            for dy in -rad..=rad {
+                let ry = ry_c + dy;
+                if ry < 0 || ry >= RST_LP_H as isize {
+                    continue;
+                }
+                let dr = (ry as f64) - ry_f;
+                for dx in -rad..=rad {
+                    let tx_i = tx_c + dx;
+                    let dt = (tx_i as f64) - tx_f;
+                    let tx = tx_i.rem_euclid(RST_LP_W as isize) as usize;
+                    let w = (-(dr * dr + dt * dt) * inv_2s2).exp();
+                    tpl[(ry as usize) * RST_LP_W + tx] += w;
+                }
+            }
+        }
+        let n = tpl.len() as f64;
+        let mean = tpl.iter().sum::<f64>() / n;
+        for v in &mut tpl {
+            *v -= mean;
+        }
+        tpl
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RstEstimate {
+    /// Recovered rotation angle in degrees (`[-90, +90)` due to FFT magnitude pi-symmetry).
+    pub angle_deg: f64,
+    /// Recovered scale factor `s` (`0.95` means image was shrunk to 95% of original size).
+    pub scale: f64,
+    /// Peak Z-score in the `64 × 128` Log-Polar FFT cross-correlation map.
+    pub z_rst: f64,
+}
+
+/// Extract centered, locally CFAR-whitened `256 × 256` log-magnitude spectrum from tiled Hann
+/// patches, resample to `64 × 128` Log-Polar, and return its 2D FFT (hoisted across all 32 salts).
+/// Returns an empty `Vec` on flat/blank images.
+pub fn compute_log_polar_fft(ok: &OklabImage, rgba: &[u8], max_patches: usize) -> Vec<C64> {
+    let w = ok.w;
+    let h = ok.h;
+    let n = RST_FFT_SIZE;
+    let mut chan = vec![0.0f64; w * h];
+    for i in 0..(w * h) {
+        chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
+    }
+    let hp = separable_highpass(w, h, &chan, rgba, 16);
+
+    let max_abs_hp = hp
+        .iter()
+        .zip(rgba.chunks_exact(4))
+        .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
+        .fold(0.0f64, f64::max);
+    if !max_abs_hp.is_finite() || max_abs_hp < 1e-5 {
+        return Vec::new();
+    }
+
+    let mut hann = vec![0.0f64; n];
+    for i in 0..n {
+        hann[i] = 0.5 * (1.0 - (2.0 * PI * (i as f64 + 0.5) / (n as f64)).cos());
+    }
+
+    let mut origins: Vec<(usize, usize)> = Vec::new();
+    if w <= n || h <= n || max_patches <= 1 {
+        origins.push((w.saturating_sub(n) / 2, h.saturating_sub(n) / 2));
+    } else {
+        let max_side = ((max_patches as f64).sqrt().floor() as usize).clamp(1, 4);
+        let side_x = if w >= n * 2 {
+            (w / n).clamp(2, max_side)
+        } else if w >= n + 32 {
+            2
+        } else {
+            1
+        };
+        let side_y = if h >= n * 2 {
+            (h / n).clamp(2, max_side)
+        } else if h >= n + 32 {
+            2
+        } else {
+            1
+        };
+        for gy in 0..side_y {
+            for gx in 0..side_x {
+                let ox = if side_x > 1 {
+                    gx * (w - n) / (side_x - 1)
+                } else {
+                    (w - n) / 2
+                };
+                let oy = if side_y > 1 {
+                    gy * (h - n) / (side_y - 1)
+                } else {
+                    (h - n) / 2
+                };
+                let mut valid = 0usize;
+                for dy in (0..n).step_by(8) {
+                    let row = (oy + dy) * w + ox;
+                    for dx in (0..n).step_by(8) {
+                        if rgba[(row + dx) * 4 + 3] >= 16 {
+                            valid += 1;
+                        }
+                    }
+                }
+                let sample_total = (n / 8) * (n / 8);
+                if valid * 10 >= sample_total * 7 {
+                    origins.push((ox, oy));
+                }
+            }
+        }
+        if origins.is_empty() {
+            origins.push((w.saturating_sub(n) / 2, h.saturating_sub(n) / 2));
+        }
+    }
+
+    let mut power = vec![0.0f64; n * n];
+    let mut buf = vec![C64::default(); n * n];
+    let mut scratch = vec![C64::default(); n];
+    let pw_cnt = origins.len() as f64;
+    let cw = n.min(w);
+    let ch = n.min(h);
+
+    for &(ox, oy) in &origins {
+        let mut sum = 0.0f64;
+        let mut cnt = 0.0f64;
+        for y in 0..ch {
+            let row = (oy + y) * w + ox;
+            for x in 0..cw {
+                if rgba[(row + x) * 4 + 3] >= 16 {
+                    sum += hp[row + x];
+                    cnt += 1.0;
+                }
+            }
+        }
+        let mean = if cnt > 0.0 { sum / cnt } else { 0.0 };
+
+        for y in 0..n {
+            let wy = hann[y];
+            for x in 0..n {
+                let val = if y < ch && x < cw {
+                    let idx = (oy + y) * w + (ox + x);
+                    if rgba[idx * 4 + 3] >= 16 {
+                        (hp[idx] - mean) * wy * hann[x]
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                buf[y * n + x] = C64::new(val, 0.0);
+            }
+        }
+
+        fft_2d_pow2_inplace(&mut buf, n, n, &mut scratch, false);
+        for i in 0..(n * n) {
+            power[i] += buf[i].norm_sq();
+        }
+    }
+
+    let half = n / 2;
+    let mut log_mag = vec![0.0f64; n * n];
+    for y in 0..n {
+        let sy = (y + half) % n;
+        for x in 0..n {
+            let sx = (x + half) % n;
+            log_mag[sy * n + sx] = 0.5 * (power[y * n + x] / pw_cnt + 1e-12).ln();
+        }
+    }
+
+    // 2D local-mean + local-std CFAR whitening (7x7 box, r_w = 3)
+    let r_w = 3usize;
+    let mut row_s = vec![0.0f64; n * n];
+    let mut row_s2 = vec![0.0f64; n * n];
+    let mut row_c = vec![0.0f64; n * n];
+    for y in 0..n {
+        let base = y * n;
+        let mut s = 0.0;
+        let mut s2 = 0.0;
+        let mut c = 0.0;
+        for x in 0..(r_w + 1).min(n) {
+            let v = log_mag[base + x];
+            s += v;
+            s2 += v * v;
+            c += 1.0;
+        }
+        for x in 0..n {
+            row_s[base + x] = s;
+            row_s2[base + x] = s2;
+            row_c[base + x] = c;
+            if x + r_w + 1 < n {
+                let v = log_mag[base + x + r_w + 1];
+                s += v;
+                s2 += v * v;
+                c += 1.0;
+            }
+            if x >= r_w {
+                let v = log_mag[base + x - r_w];
+                s -= v;
+                s2 -= v * v;
+                c -= 1.0;
+            }
+        }
+    }
+
+    let mut whitened = vec![0.0f64; n * n];
+    for x in 0..n {
+        let mut s = 0.0;
+        let mut s2 = 0.0;
+        let mut c = 0.0;
+        for y in 0..(r_w + 1).min(n) {
+            let idx = y * n + x;
+            s += row_s[idx];
+            s2 += row_s2[idx];
+            c += row_c[idx];
+        }
+        for y in 0..n {
+            let idx = y * n + x;
+            let local_mean = if c > 0.0 { s / c } else { 0.0 };
+            let local_var = if c > 0.0 {
+                (s2 / c - local_mean * local_mean).max(1e-4)
+            } else {
+                1.0
+            };
+            whitened[idx] = (log_mag[idx] - local_mean) / local_var.sqrt();
+            if y + r_w + 1 < n {
+                let a = (y + r_w + 1) * n + x;
+                s += row_s[a];
+                s2 += row_s2[a];
+                c += row_c[a];
+            }
+            if y >= r_w {
+                let r = (y - r_w) * n + x;
+                s -= row_s[r];
+                s2 -= row_s2[r];
+                c -= row_c[r];
+            }
+        }
+    }
+
+    let mut abs_vals: Vec<f64> = Vec::with_capacity(n * n);
+    let r_lo_px = (RST_R_MIN * (n as f64)).floor() as i32;
+    let r_hi_px = (RST_R_MAX * (n as f64)).ceil() as i32;
+    for y in 0..n {
+        let dy = y as i32 - half as i32;
+        for x in 0..n {
+            let dx = x as i32 - half as i32;
+            let idx = y * n + x;
+            if dx.abs() <= 2 || dy.abs() <= 2 {
+                whitened[idx] = 0.0;
+                continue;
+            }
+            let r2 = dx * dx + dy * dy;
+            if r2 >= r_lo_px * r_lo_px && r2 <= r_hi_px * r_hi_px {
+                abs_vals.push(whitened[idx].abs());
+            }
+        }
+    }
+    let clip = if !abs_vals.is_empty() {
+        let mid = abs_vals.len() / 2;
+        let (_, med, _) = abs_vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        (*med * 1.4826 * 2.5).max(1e-4)
+    } else {
+        1.0
+    };
+    for v in &mut whitened {
+        *v = v.clamp(-clip, clip);
+    }
+
+    // Bilinear resample onto 64 × 128 Log-Polar grid (theta in [0, pi))
+    let step_r = dlnr();
+    let ln_r_min = RST_R_MIN.ln();
+    let mut lp = vec![0.0f64; RST_LP_H * RST_LP_W];
+    let center = half as f64;
+    let max_idx = (n - 2) as f64;
+
+    for ry in 0..RST_LP_H {
+        let r_cyc = (ln_r_min + (ry as f64) * step_r).exp();
+        let r_px = r_cyc * (n as f64);
+        for tx in 0..RST_LP_W {
+            let theta = (tx as f64) * PI / (RST_LP_W as f64);
+            let fx = (center + r_px * theta.cos()).clamp(0.0, max_idx);
+            let fy = (center + r_px * theta.sin()).clamp(0.0, max_idx);
+            let x0 = fx.floor() as usize;
+            let y0 = fy.floor() as usize;
+            let wx = fx - x0 as f64;
+            let wy = fy - y0 as f64;
+            let v00 = whitened[y0 * n + x0];
+            let v10 = whitened[y0 * n + x0 + 1];
+            let v01 = whitened[(y0 + 1) * n + x0];
+            let v11 = whitened[(y0 + 1) * n + x0 + 1];
+            let v0 = v00 + (v10 - v00) * wx;
+            let v1 = v01 + (v11 - v01) * wx;
+            lp[ry * RST_LP_W + tx] = v0 + (v1 - v0) * wy;
+        }
+    }
+
+    let nf = lp.len() as f64;
+    let mean = lp.iter().sum::<f64>() / nf;
+    let var = lp.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / nf;
+    if var <= 1e-18 || !var.is_finite() {
+        return Vec::new();
+    }
+    let inv_std = 1.0 / var.sqrt();
+    let mut f_lp: Vec<C64> = lp
+        .into_iter()
+        .map(|v| C64::new((v - mean) * inv_std, 0.0))
+        .collect();
+    let mut lp_scratch = vec![C64::default(); RST_LP_H];
+    fft_2d_pow2_inplace(&mut f_lp, RST_LP_W, RST_LP_H, &mut lp_scratch, false);
+    f_lp
+}
+
+/// Cross-correlate a hoisted `64 × 128` log-polar FFT spectrum against a keyed `RstPilot`.
+pub fn match_rst_pilot(lp_fft: &[C64], pilot: &RstPilot) -> RstEstimate {
+    let len = RST_LP_H * RST_LP_W;
+    if lp_fft.len() != len {
+        return RstEstimate {
+            angle_deg: 0.0,
+            scale: 1.0,
+            z_rst: 0.0,
+        };
+    }
+    let tpl = pilot.build_log_polar_template(0.65);
+    let mut f_tpl: Vec<C64> = tpl.into_iter().map(|v| C64::new(v, 0.0)).collect();
+    let mut scratch = vec![C64::default(); RST_LP_H];
+    fft_2d_pow2_inplace(&mut f_tpl, RST_LP_W, RST_LP_H, &mut scratch, false);
+
+    let mut cc = vec![C64::default(); len];
+    for i in 0..len {
+        cc[i] = lp_fft[i].c_mul(f_tpl[i].conj());
+    }
+    fft_2d_pow2_inplace(&mut cc, RST_LP_W, RST_LP_H, &mut scratch, true);
+
+    let mut vals = Vec::with_capacity(((2 * RST_MAX_DY + 1) as usize) * RST_LP_W);
+    let mut best_dx = 0isize;
+    let mut best_dy = 0isize;
+    let mut best_val = f64::NEG_INFINITY;
+    let mut sum = 0.0f64;
+
+    for dy in -RST_MAX_DY..=RST_MAX_DY {
+        let ry = dy.rem_euclid(RST_LP_H as isize) as usize;
+        let row = ry * RST_LP_W;
+        for tx in 0..RST_LP_W {
+            let v = cc[row + tx].re;
+            vals.push(v);
+            sum += v;
+            if v > best_val {
+                best_val = v;
+                best_dx = if tx > RST_LP_W / 2 {
+                    tx as isize - RST_LP_W as isize
+                } else {
+                    tx as isize
+                };
+                best_dy = dy;
+            }
+        }
+    }
+    let nf = vals.len() as f64;
+    let mean = sum / nf;
+    let var = vals.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / nf;
+    let std_var = var.max(1e-18).sqrt();
+    let mut abs_dev: Vec<f64> = vals.iter().map(|&v| (v - mean).abs()).collect();
+    let mid = abs_dev.len() / 2;
+    let (_, mad, _) = abs_dev.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    let std_mad = (*mad) * 1.4826;
+    let z_rst = (best_val - mean) / std_var.max(std_mad).max(1e-18);
+
+    // 3-point parabolic sub-bin refinement
+    let rx = best_dx.rem_euclid(RST_LP_W as isize);
+    let ry = best_dy.rem_euclid(RST_LP_H as isize);
+    let at = |y: isize, x: isize| -> f64 {
+        let yy = y.rem_euclid(RST_LP_H as isize) as usize;
+        let xx = x.rem_euclid(RST_LP_W as isize) as usize;
+        cc[yy * RST_LP_W + xx].re
+    };
+    let cx_m = at(ry, rx - 1);
+    let cx_0 = at(ry, rx);
+    let cx_p = at(ry, rx + 1);
+    let denom_x = cx_m - 2.0 * cx_0 + cx_p;
+    let sub_x = if denom_x.abs() > 1e-12 {
+        (0.5 * (cx_m - cx_p) / denom_x).clamp(-0.5, 0.5)
+    } else {
+        0.0
+    };
+    let cy_m = at(ry - 1, rx);
+    let cy_0 = at(ry, rx);
+    let cy_p = at(ry + 1, rx);
+    let denom_y = cy_m - 2.0 * cy_0 + cy_p;
+    let sub_y = if denom_y.abs() > 1e-12 {
+        (0.5 * (cy_m - cy_p) / denom_y).clamp(-0.5, 0.5)
+    } else {
+        0.0
+    };
+
+    let dx_sub = best_dx as f64 + sub_x;
+    let dy_sub = best_dy as f64 + sub_y;
+    let angle_deg = dx_sub * (180.0 / RST_LP_W as f64);
+    let scale = (-dy_sub * dlnr()).exp();
+
+    RstEstimate {
+        angle_deg,
+        scale,
+        z_rst,
+    }
+}
+
+/// Bilinear inverse affine unwarp back to canonical orientation and scale `(-est.angle_deg, 1/est.scale)`.
+pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
+    let iw = img.w as f64;
+    let ih = img.h as f64;
+    let s = est.scale.clamp(0.5, 2.0);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let ow = ((iw / s).round() as usize).clamp(16, max_dim);
+    let oh = ((ih / s).round() as usize).clamp(16, max_dim);
+    let cx_in = (iw - 1.0) * 0.5;
+    let cy_in = (ih - 1.0) * 0.5;
+    let cx_out = (ow as f64 - 1.0) * 0.5;
+    let cy_out = (oh as f64 - 1.0) * 0.5;
+    let rad = est.angle_deg * PI / 180.0;
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let dy = (y as f64) - cy_out;
+        for x in 0..ow {
+            let dx = (x as f64) - cx_out;
+            let sx = s * (dx * cos_a - dy * sin_a) + cx_in;
+            let sy = s * (dx * sin_a + dy * cos_a) + cy_in;
+            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(img.w - 1);
+            let y1 = (y0 + 1).min(img.h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * img.w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * img.w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * img.w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    // Trim outer all-transparent padding (e.g., scale-down inside fixed-size canvas) so
+    // canonical (0, 0) origin is never shifted to negative coordinates.
+    let mut min_x = ow;
+    let mut min_y = oh;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..oh {
+        let row = y * ow;
+        for x in 0..ow {
+            if out[(row + x) * 4 + 3] >= 16 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x <= max_x && min_y <= max_y && (min_x > 2 || min_y > 2 || max_x + 3 < ow || max_y + 3 < oh) {
+        let tw = max_x - min_x + 1;
+        let th = max_y - min_y + 1;
+        if tw >= 16 && th >= 16 {
+            let mut trimmed = vec![0u8; tw * th * 4];
+            for y in 0..th {
+                let src_off = ((min_y + y) * ow + min_x) * 4;
+                let dst_off = y * tw * 4;
+                trimmed[dst_off..dst_off + tw * 4].copy_from_slice(&out[src_off..src_off + tw * 4]);
+            }
+            return Image::new(tw, th, trimmed);
+        }
+    }
+    Image::new(ow, oh, out)
+}

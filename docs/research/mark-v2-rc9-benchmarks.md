@@ -84,3 +84,41 @@ Red-teaming RC10's periodic `16×16` macro-tiling (`T = 128/64/32`) uncovered a 
 | **Round 2 (H0 & Safety)** | `cb30cc0` (RC12) | **0 `CRITICAL`**, 2 `HIGH` perf/cap: Pass B ran 15 extra origins × 3 modes on `256²`; `P=4` exempted from `<=256` FFT cap. Also `ln_e` under-count on Pass B. | `1468dd2` (RC13) | Bounded Pass B to 3 quadrants (`27.5×` faster tests: `192s → 7s`), hard `<=256` FFT cap for all modes, exact `ln(1+n_far)` multiplicity. `std_mad` cleared (zero TP loss). |
 | **Round 2 (Sync & Perf)** | `cb30cc0` (RC12) | MAD sort ran unconditionally on every FFT; `ds=8` aliased `2048²` `P=16`; `r_fine` ran 49 passes; unverified misses emitted `ln_e > 0`. | `563e819` (RC14) | Skip MAD unless `peak_z_var > 4.5`; Nyquist-safe `ds` cap (`<= stride/2`); 2-step coarse-to-fine `r_fine`; unverified miss `ln_e` capped at `<= 0.0`. |
 | **Round 3 (Final Gate)** | `1468dd2` / `563e819` | `H0` **10/10 PASS** (`0` FPs, `brick_grid mean(E)=4.55e-3`, `pure_white=0.000`). On RC14: `lace_doily d4=5+crop(53,37)` **PASS** (`sync_z=31.68, z_par=8.81`) and `loops_cereal crop(53,37)` **PASS** (`sync_z=13.54, z_par=7.29`). | Final | **0 `CRITICAL`, 0 `HIGH` remaining on H0 calibration, safety, anti-cheese, and hero crop/`D4` sync.** |
+
+
+## RC15.1 Verified Red-Team Round 4 Benchmarks (Real Deadlock Assets, `MarkProfile::Stealth`)
+
+Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-party deps, `39/39` unit tests + `3/3` fuzz tests + 13-crate `clippy -D warnings` clean):
+
+### 1. Keyless NLM & White-Box Cheese on `loops_gun_color.png` (`1024²`, `RaisedCosine16Super2`, `42.93 dB`)
+
+| Attack | Fast/Forensic Hit | `pilot_z` | `z_par` | `ln_e_value` | Latency (ms) |
+| :--- | :---: | ---: | ---: | ---: | ---: |
+| Clean (`Stealth`) | **HIT** | `13.51` | `7.73` | `+23.02` | `114` |
+| Keyless NLM `h=5` (`7, 21`) | **HIT** | `11.71` | `5.94` | `+10.82` | `137` |
+| Keyless NLM `h=10` (`7, 21`) | **HIT** | `12.95` | `5.61` | `+8.91` | `127` |
+| Keyless `1/T` FFT-Comb (`T=16`) | **HIT** | `11.72` | `6.77` | `+16.09` | `126` |
+| Keyless Self-Fold (`T=16`) | **HIT** | `11.72` | `6.77` | `+16.09` | `122` |
+| Keyless `1/T` FFT-Comb (`T=32`) | **HIT** | `10.34` | `5.54` | `+8.55` | `115` |
+| Keyless Self-Fold (`T=32`) | **HIT** | `10.34` | `5.54` | `+8.55` | `118` |
+
+### 2. Zero-Dead-Zone Far-Origin Crops & Continuous RST (`forensic: true`)
+
+| Texture (Mode, PSNR) | Attack | Hit | `z_par` | `angle°` / `scale` | `sx, sy` | `ln_e` |
+| :--- | :--- | :---: | ---: | :--- | :--- | ---: |
+| `loops_cat_normal` (`2048²`, `Super2`, `42.21 dB`) | Crop `(1536,1536) 512×512` | **HIT** | `8.83` | `0.03° / 1.000×` | `1536, 1536` | `+20.47` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `rot 2°` | **HIT** | `8.30` | `-1.90° / 0.999×` | `0, 0` | `+16.27` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `rot 5°` | **HIT** | `8.15` | `-5.06° / 0.997×` | `0, 0` | `+15.14` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `rot 15°` | **HIT** | `7.88` | `-15.17° / 0.998×` | `0, 0` | `+13.03` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `scale 0.95×` | **HIT** | `8.23` | `-0.01° / 0.948×` | `0, 0` | `+15.48` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `scale 1.05×` | **HIT** | `8.23` | `+0.06° / 1.049×` | `0, 0` | `+15.75` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `scale 0.80×` | **HIT** | `8.29` | `-0.11° / 0.800×` | `0, 0` | `+15.92` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `5° + 0.95×` (padded) | **HIT** | `6.60` | `-5.00° / 0.945×` | `0, 0` | `+3.82` |
+| `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `15° + 0.85× + 25% crop` | **HIT** | `7.68` | `-15.06° / 0.851×` | `31, 31` | `+11.21` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | `rot 2° / 5° / 15°` | **3/3 HIT** | `7.47–7.88` | `< 0.09° err` | `0..1, 0..3` | `+10.35..+13.41` |
+| `loops_gun` (`1024²`, `Super2`, `42.93 dB`) | `scale 0.95× / 1.05× / 0.80×` | **3/3 HIT** | `6.95–7.93` | `< 0.6% err` | `0..2, 0..4` | `+6.61..+13.44` |
+| `H_0` Unmarked (`6` real + adversarial controls) | Forensic `detect()` | **0/6 FP** | `0.00` | — | — | `<= 0.00` |
+
+### 3. Remaining Benign / Information-Theoretic Limits
+- **Extreme small-area crops (`350×350` = `11.7%` area) on `RaisedCosine16Super2` high-contrast metal (`loops_gun`):** `Super2`'s `24×24` NLM-proof super-cells yield `~1.7` payload super-cells/bit on a `350×350` crop (sync locks salt `10` at `pilot_z = 6.23`, but payload `z_par` falls just below `5.50`; `512×512` crops on `2048²` `Super2` pass cleanly at `z_par = 8.83`).
+- **Stacked compound RST+crop on dark metallic `Super2` at `42.93 dB` (`5°+0.95×` padded and `15°+0.85×+25% crop` on `loops_gun`):** Single RST transforms pass `6/6` on `loops_gun` and `8/8` (including both compound attacks) on `loops_cereal`; `MarkProfile::Fortress` (`40.0 dB`) provides extra margin when needed.

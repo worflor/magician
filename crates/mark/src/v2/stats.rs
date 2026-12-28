@@ -14,8 +14,8 @@ pub fn z_to_log_evalue(z: f64, penalty_nats: f64) -> f64 {
     if !z.is_finite() || !penalty_nats.is_finite() {
         return f64::NEG_INFINITY;
     }
-    let lambdas = [1.0f64, 2.0, 3.0, 4.0];
-    let mut terms = [0.0f64; 4];
+    let lambdas = [1.0f64, 2.0, 3.0, 4.0, 6.0, 8.0];
+    let mut terms = [0.0f64; 6];
     let mut max_t = f64::NEG_INFINITY;
     for (i, &lam) in lambdas.iter().enumerate() {
         let t = lam * z - 0.5 * lam * lam;

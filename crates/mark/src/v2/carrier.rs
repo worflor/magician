@@ -1,19 +1,25 @@
-//! Pillar 1 (RC11): **100% Aperiodic** Coordinate-Keyed Overlapping Raised-Cosine Spatial Carrier
-//! in Oklab (`90% L / 10% a,b`).
+//! Pillar 1 (RC15): **100% Aperiodic** Coordinate-Keyed Overlapping Raised-Cosine Spatial Carrier
+//! in Oklab (`90% L / 10% a,b`) with NLM-Resilient `2×2` Super-Cell (`RaisedCosine16Super2`) and
+//! Integrated Keyed Log-Polar RST Sync Pilot.
 //!
 //! - **Zero periodicity / Zero FFT-comb spikes / Zero self-folding cheese:**
-//!   The infinite 2D cell lattice `(cx, cy)` is partitioned into `16×16` macro-blocks
-//!   `(bx, by) = (cx / 16, cy / 16)`. Every cell `(cx, cy)` has its **own independent** keyed
-//!   `sign_pay(cx, cy)` and `sign_sync(cx, cy)`, and every macro-block `(bx, by)` has its **own
-//!   independent** keyed 1-to-1 permutation of `0..128` payload bits.
-//!   - **Zero sparse `(W/T, H/T)` FFT comb spikes** (broadband spectrum across all frequencies).
-//!   - **Zero self-folding vulnerability** (folding mod `T` averages uncorrelated blocks).
-//!   - **100% crop-invariant** (zero dependence on image dimensions `W, H`).
-//!   - **100% bit-balanced** (every `16×16` macro-block hits all 128 bits exactly once).
-//! - **Adaptive 3-tier period selection (`P=16 / P=8 / P=4`):**
-//!   - `P = 16` (`stride = 8`) when `min(W, H) >= 512` and `opaque_px >= 131_072`.
-//!   - `P = 4` (`stride = 2`) only for genuinely tiny/sparse assets (`min(W, H) < 128` or `opaque_px < 24_576`).
-//!   - `P = 8` (`stride = 4`) otherwise (keeps `128×512` ribbons Wiener/JPEG-resilient).
+//!   The infinite 2D super-cell lattice `(scx, scy) = (cx / sc, cy / sc)` is partitioned into
+//!   `16×16` macro-blocks `(bx, by) = (scx / 16, scy / 16)`. Every super-cell has its **own
+//!   independent** keyed `sign_pay(scx, scy)` and `sign_sync(scx, scy)`, and every macro-block
+//!   `(bx, by)` has its **own independent** keyed 1-to-1 permutation of `0..128` payload bits.
+//! - **Adaptive 4-tier carrier selection (`P=16 Super2 / P=16 / P=8 / P=4`):**
+//!   - `RaisedCosine16Super2` (`P = 16, stride = 8, supercell = 2`) when `min(W, H) >= 1024` and
+//!     `opaque_px >= 524_288` — forms `24×24` flat-top plateaus (`8 px` constant center) so keyless
+//!     Non-Local Means (`h=5, h=10`) reinforces same-sign neighbors while preserving `radius = 16`
+//!     HPF and zero FFT comb spikes.
+//!   - `RaisedCosine16` (`P = 16, stride = 8, supercell = 1`) when `min(W, H) >= 512` and
+//!     `opaque_px >= 131_072`.
+//!   - `RaisedCosine4` (`P = 4, stride = 2`) for tiny/sparse assets (`min(W, H) < 128` or
+//!     `opaque_px < 24_576`).
+//!   - `RaisedCosine8` (`P = 8, stride = 4`) otherwise (keeps `128×512` ribbons Wiener/JPEG-resilient).
+//! - **Integrated Keyed RST Pilot (`min(W, H) >= 256`):** Allocates `15%` of MSE power to `16`
+//!   keyed Fourier tones in `[0.12, 0.30]` cyc/px combined in continuous Oklab before a single
+//!   keyed Bernoulli rounding pass (`>= 42.1 dB` Stealth PSNR).
 //! - **Pilot-synced iterative Kaczmarz (`5` continuous `f64` passes)** + **conditional `4×4` BC7 alpha guard**.
 
 use crate::v2::crypto::{
@@ -24,8 +30,9 @@ use crate::v2::ecc::CODE_N;
 use crate::v2::oklab::{
     dark_luminance_gain, linear_to_srgb_f64, oklab_to_linear_srgb, OklabImage,
 };
+use crate::v2::rst::{RstPilot, RST_NUM_TONES, RST_POWER_FRACTION};
 
-/// Macro-block side in cells (16×16 = 128 even payload cells + 128 odd sync cells).
+/// Macro-block side in super-cells (16×16 = 128 even payload + 128 odd sync super-cells).
 /// Each `(bx, by)` macro-block is independently keyed (strictly aperiodic!).
 pub const MACRO_BLOCK_CELLS: usize = 16;
 
@@ -81,8 +88,11 @@ pub enum CarrierMode {
     RaisedCosine4,
     /// `P = 8` (`stride = 4`) — medium textures & `128×512` narrow decals (Wiener/JPEG-resilient).
     RaisedCosine8,
-    /// `P = 16` (`stride = 8`) — default for hero textures (`>= 512²`, `>= 131,072` opq px).
+    /// `P = 16` (`stride = 8, supercell = 1`) — `512²` hero textures (`>= 512²`, `>= 131,072` opq px).
     RaisedCosine16,
+    /// `P = 16` (`stride = 8, supercell = 2`) — `>= 1024²` hero textures (`>= 524,288` opq px);
+    /// coherent `2×2` super-cells (`24×24` flat-top plateaus) defeat keyless NLM `h=5/10`.
+    RaisedCosine16Super2,
     /// `P = 24` (`stride = 12`) — optional high-codec-stress mode for large hero textures.
     RaisedCosine24,
 }
@@ -92,7 +102,7 @@ impl CarrierMode {
         match self {
             CarrierMode::RaisedCosine4 => 4,
             CarrierMode::RaisedCosine8 => 8,
-            CarrierMode::RaisedCosine16 => 16,
+            CarrierMode::RaisedCosine16 | CarrierMode::RaisedCosine16Super2 => 16,
             CarrierMode::RaisedCosine24 => 24,
         }
     }
@@ -101,11 +111,20 @@ impl CarrierMode {
         self.period() / 2
     }
 
+    pub fn supercell(self) -> usize {
+        match self {
+            CarrierMode::RaisedCosine16Super2 => 2,
+            _ => 1,
+        }
+    }
+
     /// Select adaptive carrier mode from image dimensions and opaque-pixel count (`alpha >= 16`).
     pub fn select_adaptive(w: usize, h: usize, rgba: &[u8]) -> Self {
         let opaque_px = rgba.chunks_exact(4).filter(|p| p[3] >= 16).count();
         if w.min(h) < 128 || opaque_px < 24_576 {
             CarrierMode::RaisedCosine4
+        } else if w.min(h) >= 1024 && opaque_px >= 524_288 {
+            CarrierMode::RaisedCosine16Super2
         } else if w.min(h) >= 512 && opaque_px >= 131_072 {
             CarrierMode::RaisedCosine16
         } else {
@@ -116,18 +135,26 @@ impl CarrierMode {
     /// Alternate modes to probe on crops crossing an adaptive boundary.
     pub fn fallback_modes(self) -> &'static [CarrierMode] {
         match self {
-            CarrierMode::RaisedCosine16 => &[CarrierMode::RaisedCosine8],
-            CarrierMode::RaisedCosine8 => &[CarrierMode::RaisedCosine16, CarrierMode::RaisedCosine4],
+            CarrierMode::RaisedCosine16Super2 => &[CarrierMode::RaisedCosine16],
+            CarrierMode::RaisedCosine16 => &[
+                CarrierMode::RaisedCosine16Super2,
+                CarrierMode::RaisedCosine8,
+            ],
+            CarrierMode::RaisedCosine8 => &[
+                CarrierMode::RaisedCosine16,
+                CarrierMode::RaisedCosine16Super2,
+                CarrierMode::RaisedCosine4,
+            ],
             CarrierMode::RaisedCosine4 => &[CarrierMode::RaisedCosine8],
             CarrierMode::RaisedCosine24 => &[CarrierMode::RaisedCosine16],
         }
     }
 }
 
-/// Fast, strictly aperiodic keyed coordinate sign `{-1.0, +1.0}` for absolute cell `(cx, cy)`.
+/// Fast, strictly aperiodic keyed coordinate sign `{-1.0, +1.0}` for absolute super-cell `(scx, scy)`.
 ///
-/// Uses SplitMix64 seeded from a BLAKE3-derived 64-bit key pair `(s0, s1)` so every cell `(cx, cy)`
-/// is O(1) (~3 ns), independent across all `(cx, cy)`, and has ZERO dependence on `(W, H)`.
+/// Uses SplitMix64 seeded from a BLAKE3-derived 64-bit key pair `(s0, s1)` so every super-cell
+/// is O(1) (~3 ns), independent across all `(scx, scy)`, and has ZERO dependence on `(W, H)`.
 #[inline]
 fn aperiodic_coord_sign(seed0: u64, seed1: u64, cx: usize, cy: usize) -> f64 {
     let mut z = seed0
@@ -193,8 +220,9 @@ impl AperiodicLattice {
         perm
     }
 
-    /// Precompute per-cell `bit_idx` for a rectangular cell window `[cx0..cx0+nx) × [cy0..cy0+ny)`
-    /// by generating each covered `(bx, by)` macro-block's independent permutation once.
+    /// Precompute per-super-cell `bit_idx` for a rectangular super-cell window
+    /// `[cx0..cx0+nx) × [cy0..cy0+ny)` by generating each covered `(bx, by)` macro-block's
+    /// independent permutation once.
     pub fn build_bit_grid(&self, cx0: usize, cy0: usize, nx: usize, ny: usize) -> Vec<u8> {
         let Some(grid_len) = nx.checked_mul(ny) else {
             return Vec::new();
@@ -213,11 +241,17 @@ impl AperiodicLattice {
 
         for by in by_min..=by_max {
             let g_y_lo = (by * MACRO_BLOCK_CELLS).max(cy0);
-            let g_y_hi = by.saturating_add(1).saturating_mul(MACRO_BLOCK_CELLS).min(cy_end);
+            let g_y_hi = by
+                .saturating_add(1)
+                .saturating_mul(MACRO_BLOCK_CELLS)
+                .min(cy_end);
             for bx in bx_min..=bx_max {
                 let perm = self.macro_block_perm(bx, by);
                 let g_x_lo = (bx * MACRO_BLOCK_CELLS).max(cx0);
-                let g_x_hi = bx.saturating_add(1).saturating_mul(MACRO_BLOCK_CELLS).min(cx_end);
+                let g_x_hi = bx
+                    .saturating_add(1)
+                    .saturating_mul(MACRO_BLOCK_CELLS)
+                    .min(cx_end);
                 for gy in g_y_lo..g_y_hi {
                     let ly = gy % MACRO_BLOCK_CELLS;
                     let row = (gy - cy0) * nx;
@@ -477,6 +511,10 @@ impl PooledCells {
         let mut pilot_dot = 0.0f64;
         let mut pilot_sq = 0.0f64;
 
+        if self.nx == 0 || self.ny == 0 || self.valid_count == 0 {
+            return (llrs, 0.0, 0);
+        }
+
         let mut abs_res: Vec<f64> = self
             .residuals
             .iter()
@@ -505,10 +543,19 @@ impl PooledCells {
             (*med_var * 2.0).max(1e-5)
         };
 
-        let bit_grid = lat.build_bit_grid(self.cx0, self.cy0, self.nx, self.ny);
+        let sc = self.mode.supercell();
+        let scx0 = self.cx0 / sc;
+        let scy0 = self.cy0 / sc;
+        let scx_max = self.cx0.saturating_add(self.nx - 1) / sc;
+        let scy_max = self.cy0.saturating_add(self.ny - 1) / sc;
+        let snx = scx_max - scx0 + 1;
+        let sny = scy_max - scy0 + 1;
+        let bit_grid = lat.build_bit_grid(scx0, scy0, snx, sny);
 
         for cy in 0..self.ny {
             let gy = self.cy0.saturating_add(cy);
+            let scy = gy / sc;
+            let srow = (scy - scy0) * snx;
             let row = cy * self.nx;
             for cx in 0..self.nx {
                 let idx = row + cx;
@@ -516,15 +563,16 @@ impl PooledCells {
                     continue;
                 }
                 let gx = self.cx0.saturating_add(cx);
+                let scx = gx / sc;
                 let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
                 let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
-                if (gx + gy).is_multiple_of(2) {
-                    let bit_idx = bit_grid[idx] as usize;
-                    llrs[bit_idx] += lat.sign_pay(gx, gy) * r;
+                if (scx + scy).is_multiple_of(2) {
+                    let bit_idx = bit_grid[srow + (scx - scx0)] as usize;
+                    llrs[bit_idx] += lat.sign_pay(scx, scy) * r;
                     bit_sq[bit_idx] += r * r;
                     bit_counts[bit_idx] += 1;
                 } else {
-                    pilot_dot += lat.sign_sync(gx, gy) * r;
+                    pilot_dot += lat.sign_sync(scx, scy) * r;
                     pilot_sq += r * r;
                 }
             }
@@ -606,12 +654,15 @@ fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8]) -> Vec<f64> {
     mask
 }
 
-/// Build the full-frame **aperiodic** raised-cosine modulation field `w × h`.
+/// Build the full-frame **aperiodic** raised-cosine modulation field `w × h`
+/// (supports `supercell = 1` and coherent `2×2` `supercell = 2`).
+#[allow(clippy::too_many_arguments)]
 fn build_aperiodic_field(
     w: usize,
     h: usize,
     lat: &AperiodicLattice,
     bit_grid: &[u8],
+    snx: usize,
     nx: usize,
     ny: usize,
     codeword: u128,
@@ -621,20 +672,23 @@ fn build_aperiodic_field(
 ) -> Vec<f64> {
     let p = mode.period();
     let stride = mode.stride();
+    let sc = mode.supercell();
     let lut = raised_cosine_lut(p);
     let mut field = vec![0.0f64; w * h];
 
     for cy in 0..ny {
         let y0 = cy * stride;
-        let cell_row = cy * nx;
+        let scy = cy / sc;
+        let srow = scy * snx;
         for cx in 0..nx {
             let x0 = cx * stride;
-            let amp = if (cx + cy).is_multiple_of(2) {
-                let b = bit_grid[cell_row + cx] as usize;
+            let scx = cx / sc;
+            let amp = if (scx + scy).is_multiple_of(2) {
+                let b = bit_grid[srow + scx] as usize;
                 let bit_sign = if (codeword >> b) & 1 == 0 { 1.0 } else { -1.0 };
-                lat.sign_pay(cx, cy) * bit_sign * bit_gain[b]
+                lat.sign_pay(scx, scy) * bit_sign * bit_gain[b]
             } else {
-                lat.sign_sync(cx, cy) * pilot_amp
+                lat.sign_sync(scx, scy) * pilot_amp
             };
             for dy in 0..p {
                 let wy = lut[dy] * amp;
@@ -648,8 +702,60 @@ fn build_aperiodic_field(
     field
 }
 
-/// Embed a 128-bit `eBCH(128, 50)` codeword + aperiodic sample-split sync pilot into `rgba`
-/// using a precomputed [`OklabImage`] and 5-iteration pilot-synced Kaczmarz projection.
+/// Calibrate continuous Oklab scalar multiplier `alpha` so that `alpha * field * mask` hits
+/// `target_rms` in 8-bit sRGB units over active pixels.
+fn calibrate_oklab_alpha(
+    ok: &OklabImage,
+    rgba: &[u8],
+    field: &[f64],
+    mask: &[f64],
+    active_cnt: usize,
+    target_rms: f64,
+) -> f64 {
+    let mut active_sq = 0.0f64;
+    for i in 0..field.len() {
+        let g = mask[i];
+        if g > 0.0 {
+            let f = field[i] * g;
+            active_sq += f * f;
+        }
+    }
+    if active_sq <= 1e-12 || target_rms <= 1e-9 {
+        return 0.0;
+    }
+    let field_rms = (active_sq / (active_cnt as f64)).sqrt();
+    let mut alpha = (target_rms * 0.0038) / field_rms.max(1e-9);
+
+    for _ in 0..2 {
+        let mut sq_err = 0.0f64;
+        for i in 0..field.len() {
+            let g = mask[i];
+            if g == 0.0 {
+                continue;
+            }
+            let d = alpha * field[i] * g;
+            let (lr, lg, lb) = oklab_to_linear_srgb(
+                (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
+                ok.a[i] + 0.05 * d,
+                ok.b[i] + 0.05 * d,
+            );
+            let base = i * 4;
+            let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
+            let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
+            let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
+            sq_err += (dr * dr + dg * dg + db * db) / 3.0;
+        }
+        let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
+        if cur_rms > 1e-6 {
+            alpha *= (target_rms / cur_rms).clamp(0.25, 4.0);
+        }
+    }
+    alpha
+}
+
+/// Embed a 128-bit `eBCH(128, 50)` codeword + aperiodic sample-split sync pilot + keyed Log-Polar
+/// RST pilot (`min(W, H) >= 256`) into `rgba` using a precomputed [`OklabImage`] and 5-iteration
+/// pilot-synced Kaczmarz projection in a single continuous Oklab pass.
 pub fn embed_spatial_carrier_from_oklab(
     ok: &OklabImage,
     rgba: &[u8],
@@ -662,6 +768,7 @@ pub fn embed_spatial_carrier_from_oklab(
     let h = ok.h;
     let p = mode.period();
     let stride = mode.stride();
+    let sc = mode.supercell();
     if w < p || h < p {
         return Ok(rgba.to_vec());
     }
@@ -674,10 +781,19 @@ pub fn embed_spatial_carrier_from_oklab(
 
     let nx = (w - p) / stride + 1;
     let ny = (h - p) / stride + 1;
+    let snx = (nx - 1) / sc + 1;
+    let sny = (ny - 1) / sc + 1;
     let lat = AperiodicLattice::new(k_tex);
-    let bit_grid = lat.build_bit_grid(0, 0, nx, ny);
+    let bit_grid = lat.build_bit_grid(0, 0, snx, sny);
+
     let target_rms = profile.target_rms_u8();
-    let base_ok_scale = target_rms * 0.0038;
+    let eta = if w.min(h) >= 256 {
+        RST_POWER_FRACTION
+    } else {
+        0.0
+    };
+    let target_spatial_rms = (1.0 - eta).sqrt() * target_rms;
+    let base_ok_scale = target_spatial_rms * 0.0038;
 
     let mut host_chan = vec![0.0f64; w * h];
     for i in 0..(w * h) {
@@ -685,15 +801,23 @@ pub fn embed_spatial_carrier_from_oklab(
     }
 
     let mut bit_gain = [1.0f64; CODE_N];
-    let target_bit_llr = if mode == CarrierMode::RaisedCosine4 { 1.45f64 } else { 1.25f64 };
+    let target_bit_llr = if mode == CarrierMode::RaisedCosine4 {
+        1.45f64
+    } else {
+        1.25f64
+    };
     let mut cand_chan = vec![0.0f64; w * h];
 
-    let max_iters = if mode == CarrierMode::RaisedCosine4 { 7 } else { 5 };
+    let max_iters = if mode == CarrierMode::RaisedCosine4 {
+        7
+    } else {
+        5
+    };
     for _iter in 0..max_iters {
         let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
         let pilot_amp = 0.85 * mean_bg;
         let field = build_aperiodic_field(
-            w, h, &lat, &bit_grid, nx, ny, codeword, &bit_gain, pilot_amp, mode,
+            w, h, &lat, &bit_grid, snx, nx, ny, codeword, &bit_gain, pilot_amp, mode,
         );
 
         let mut active_sq = 0.0f64;
@@ -733,48 +857,58 @@ pub fn embed_spatial_carrier_from_oklab(
 
     let mean_bg = bit_gain.iter().sum::<f64>() / (CODE_N as f64);
     let pilot_amp = 0.85 * mean_bg;
-    let field = build_aperiodic_field(
-        w, h, &lat, &bit_grid, nx, ny, codeword, &bit_gain, pilot_amp, mode,
+    let spatial_field = build_aperiodic_field(
+        w, h, &lat, &bit_grid, snx, nx, ny, codeword, &bit_gain, pilot_amp, mode,
     );
 
-    let mut active_sq = 0.0f64;
-    for i in 0..(w * h) {
-        let g = mask[i];
-        if g > 0.0 {
-            let f = field[i] * g;
-            active_sq += f * f;
-        }
-    }
-    if active_sq <= 1e-12 {
+    let alpha_spatial =
+        calibrate_oklab_alpha(ok, rgba, &spatial_field, &mask, active_cnt, target_spatial_rms);
+    if alpha_spatial == 0.0 {
         return Ok(rgba.to_vec());
     }
-    let field_rms = (active_sq / (active_cnt as f64)).sqrt();
-    let mut alpha_ok = base_ok_scale / field_rms.max(1e-9);
 
-    for _ in 0..2 {
-        let mut sq_err = 0.0f64;
+    // Combine spatial carrier + keyed RST pilot in continuous Oklab space before single rounding
+    let mut combined_delta = vec![0.0f64; w * h];
+    if eta > 0.0 {
+        let rst_pilot = RstPilot::from_key(k_tex, RST_NUM_TONES);
+        let rst_field = rst_pilot.synthesize_field(w, h);
+        let target_rst_rms = eta.sqrt() * target_rms;
+        let alpha_rst =
+            calibrate_oklab_alpha(ok, rgba, &rst_field, &mask, active_cnt, target_rst_rms);
         for i in 0..(w * h) {
-            let g = mask[i];
-            if g == 0.0 {
-                continue;
-            }
-            let d = alpha_ok * field[i] * g;
-            let (lr, lg, lb) = oklab_to_linear_srgb(
-                (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
-                ok.a[i] + 0.05 * d,
-                ok.b[i] + 0.05 * d,
-            );
-            let base = i * 4;
-            let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
-            let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
-            let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
-            sq_err += (dr * dr + dg * dg + db * db) / 3.0;
+            combined_delta[i] = alpha_spatial * spatial_field[i] + alpha_rst * rst_field[i];
         }
-        let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
-        if cur_rms > 1e-6 {
-            alpha_ok *= (target_rms / cur_rms).clamp(0.25, 4.0);
+    } else {
+        for i in 0..(w * h) {
+            combined_delta[i] = alpha_spatial * spatial_field[i];
         }
     }
+
+    // Final pre-rounding RMS cap so Bernoulli quantization variance keeps PSNR >= 42.0 dB (Stealth)
+    let mut sq_err = 0.0f64;
+    for i in 0..(w * h) {
+        let g = mask[i];
+        if g == 0.0 {
+            continue;
+        }
+        let d = combined_delta[i] * g;
+        let (lr, lg, lb) = oklab_to_linear_srgb(
+            (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
+            ok.a[i] + 0.05 * d,
+            ok.b[i] + 0.05 * d,
+        );
+        let base = i * 4;
+        let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
+        let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
+        let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
+        sq_err += (dr * dr + dg * dg + db * db) / 3.0;
+    }
+    let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
+    let comb_scale = if cur_rms > 1e-6 {
+        ((target_rms * 0.98) / cur_rms).clamp(0.5, 1.35)
+    } else {
+        1.0
+    };
 
     let seed = rounding_seed(k_tex);
     let mut out = rgba.to_vec();
@@ -786,7 +920,7 @@ pub fn embed_spatial_carrier_from_oklab(
             if g == 0.0 {
                 continue;
             }
-            let d = alpha_ok * field[i] * g;
+            let d = combined_delta[i] * g * comb_scale;
             let (lr, lg, lb) = oklab_to_linear_srgb(
                 (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
                 ok.a[i] + 0.05 * d,
