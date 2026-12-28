@@ -14,7 +14,7 @@ const PAGE: usize = 4096;
 fn image_of(mem: &dyn Memory, (base, size): (usize, usize)) -> Vec<u8> {
     let mut b = vec![0; size];
     for (i, page) in b.chunks_mut(PAGE).enumerate() {
-        if !mem.read(base + i * PAGE, page) {
+        if !base.checked_add(i * PAGE).is_some_and(|at| mem.read(at, page)) {
             page.fill(0);
         }
     }
@@ -38,12 +38,12 @@ pub fn table(mem: &dyn Memory, image: (usize, usize), class: &str) -> Result<usi
     let mut locators = Vec::new();
     for l in (0..b.len().saturating_sub(24)).step_by(4) {
         if u32_at(&b, l) == Some(1) && u32_at(&b, l + 4) == Some(0) && u32_at(&b, l + 12) == Some(kind) && u32_at(&b, l + 20) == u32::try_from(l).ok() {
-            locators.push(image.0 + l);
+            locators.extend(image.0.checked_add(l));
         }
     }
     let [locator] = locators.as_slice() else { return Err(format!("{class} has {} type records, not one", locators.len())) };
     let want = (*locator as u64).to_le_bytes();
-    let mut tables = (0..b.len().saturating_sub(16)).step_by(8).filter(|p| b[*p..*p + 8] == want).map(|p| image.0 + p + 8);
+    let mut tables = (0..b.len().saturating_sub(16)).step_by(8).filter(|p| b[*p..*p + 8] == want).filter_map(|p| image.0.checked_add(p + 8));
     match (tables.next(), tables.next()) {
         (Some(t), None) => Ok(t),
         (None, _) => Err(format!("{class} has no function table")),
@@ -76,5 +76,6 @@ mod tests {
         let _other = d.table("CSomethingElse");
         assert_eq!(table(&d.mem, (BASE_AT, 0x20000), "CNavPhysicsInterface"), Ok(t));
         assert!(table(&d.mem, (BASE_AT, 0x20000), "CGone").unwrap_err().contains("no class CGone"));
+        assert!(table(&d.mem, (usize::MAX - 100, 8192), "CGone").is_err(), "an image that runs off the top of memory");
     }
 }

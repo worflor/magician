@@ -208,24 +208,32 @@ impl Module {
     }
     /// Every imported function: its DLL (lower case), its name (`#4` for an ordinal) and the address of its slot.
     pub fn imports(&self) -> Vec<(String, String, usize)> {
-        let b = self.base;
-        let mut out = Vec::new();
-        let Some(table) = Own.u32(b + 0x3C).and_then(|pe| Own.u32(b + pe as usize + 24 + 112 + 8)).filter(|t| *t != 0) else { return out };
-        for d in 0..512 {
-            let at = b + table as usize + 20 * d;
-            let (Some(names), Some(dll), Some(slots)) = (Own.u32(at), Own.u32(at + 12), Own.u32(at + 16)) else { break };
-            if dll == 0 {
-                break;
-            }
-            let dll = Own.text(b + dll as usize, 200).unwrap_or_default().to_ascii_lowercase();
-            for i in 0..8192 {
-                let Some(v) = Own.u64(b + names as usize + 8 * i).filter(|v| *v != 0) else { break };
-                let name = if v >> 63 != 0 { format!("#{}", v & 0xFFFF) } else { Own.text(b + v as usize + 2, 500).unwrap_or_default() };
-                out.push((dll.clone(), name, b + slots as usize + 8 * i));
-            }
-        }
-        out
+        imports_of(&Own, self.base)
     }
+}
+
+/// `Module::imports` of the image loaded at `b`.
+fn imports_of(mem: &dyn Memory, b: usize) -> Vec<(String, String, usize)> {
+    let mut out = Vec::new();
+    let Some(table) = mem.u32(b + 0x3C).and_then(|pe| mem.u32(b + pe as usize + 24 + 112 + 8)).filter(|t| *t != 0) else { return out };
+    for d in 0..512 {
+        let at = b + table as usize + 20 * d;
+        let (Some(names), Some(dll), Some(slots)) = (mem.u32(at), mem.u32(at + 12), mem.u32(at + 16)) else { break };
+        if dll == 0 {
+            break;
+        }
+        // with no table of names there are none to read: the slots of a loaded image hold addresses by now
+        if names == 0 {
+            continue;
+        }
+        let dll = mem.text(b + dll as usize, 200).unwrap_or_default().to_ascii_lowercase();
+        for i in 0..8192 {
+            let Some(v) = mem.u64(b + names as usize + 8 * i).filter(|v| *v != 0) else { break };
+            let name = if v >> 63 != 0 { format!("#{}", v & 0xFFFF) } else { mem.text(b + v as usize + 2, 500).unwrap_or_default() };
+            out.push((dll.clone(), name, b + slots as usize + 8 * i));
+        }
+    }
+    out
 }
 
 /// Replace a function pointer in a table (an import slot, a vtable entry) and return the one that was there.
@@ -315,6 +323,27 @@ mod tests {
             assert_eq!(Own.text(bad, 10), None);
         }
         assert_eq!(Own.text(c"hero_inferno".as_ptr() as usize, 100).as_deref(), Some("hero_inferno"));
+    }
+
+    #[test]
+    fn an_import_with_no_table_of_names_is_left_out_not_read_from_the_header() {
+        let b = 0x10000;
+        let mut mem = crate::mem::Block::new(b, 0x1000);
+        mem.put(b, b"MZ\x90\0\x03\0\0\0");
+        mem.put_u32(b + 0x3C, 0x80);
+        mem.put_u32(b + 0x80 + 24 + 112 + 8, 0x200);
+        // two libraries: the first with no names table, the second with one function
+        for (d, names, dll, slots) in [(0, 0, 0x300, 0x400), (1, 0x500, 0x310, 0x600)] {
+            let at = b + 0x200 + 20 * d;
+            mem.put_u32(at, names);
+            mem.put_u32(at + 12, dll);
+            mem.put_u32(at + 16, slots);
+        }
+        mem.put(b + 0x300, b"first.dll\0");
+        mem.put(b + 0x310, b"Second.dll\0");
+        mem.put_u64(b + 0x500, 0x700);
+        mem.put(b + 0x702, b"Named\0");
+        assert_eq!(imports_of(&mem, b), [("second.dll".to_string(), "Named".to_string(), b + 0x600)]);
     }
 
     #[test]

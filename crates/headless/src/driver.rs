@@ -340,12 +340,12 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
                     // a server that can't be scanned still says everything else: the record holds why
                     Err(why) => self.write(&format!("\"unscanned\":{}", quote(&format!("{text}: {why}")))),
                 },
-                Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick + n)),
+                Line::Wait(n) => self.waiting = Some(Waiting::Tick(self.tick.saturating_add(n))),
                 Line::At(t) => {
                     self.waiting = Some(Waiting::Clock(t, text));
                     return Ok(());
                 }
-                Line::Step(n) => self.waiting = Some(Waiting::Hold(self.tick + n)),
+                Line::Step(n) => self.waiting = Some(Waiting::Hold(self.tick.saturating_add(n))),
                 Line::Mark(m) => self.write(&format!("\"mark\":{}", quote(&m))),
                 Line::Watch { who, paths } => self.watches.push((who, paths)),
                 Line::Until { who, path, test, value, limit } => {
