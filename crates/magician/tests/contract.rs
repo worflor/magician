@@ -1916,7 +1916,11 @@ fn a_path_listed_twice_is_one_file_to_diff() {
     let d = scratch("diff-twice");
     let (a, b) = (d.join("a_dir.vpk"), d.join("b_dir.vpk"));
     let f = |p: &str, x: &str| (p.to_string(), x.as_bytes().to_vec());
-    vpk::write(&a, &[f("x.txt", "1"), f("x.txt", "1"), f("y.txt", "2")]).unwrap();
+    // `vpk::write` refuses a path twice, so the second name is written as `w` and renamed in the list
+    let mut twice = vpk::to_bytes(&[f("w.txt", "1"), f("x.txt", "1"), f("y.txt", "2")]).unwrap();
+    let at = twice.windows(2).position(|w| w == b"w\0").unwrap();
+    twice[at] = b'x';
+    std::fs::write(&a, twice).unwrap();
     vpk::write(&b, &[f("x.txt", "1"), f("y.txt", "3")]).unwrap();
     let o = magician(&d, &["diff", a.to_str().unwrap(), b.to_str().unwrap()]);
     assert!(o.status.code() == Some(1) && text(&o).contains("; 1 the same bytes, 0 the same contents in different bytes, 1 different, 0 only in"), "{}", text(&o));
