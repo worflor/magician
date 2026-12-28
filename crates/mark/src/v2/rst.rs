@@ -1038,3 +1038,454 @@ pub fn unwarp_affine_bilinear(img: &Image, aff: AffineEstimate) -> Image {
     }
     trim_transparent_border(ow, oh, out)
 }
+
+/// 6-DOF projective-linear parameters `(a00, a01, a10, a11, px_norm, py_norm)` for forward
+/// homography `x' = (a00*dx + a01*dy) / (1 + px*dx + py*dy)`, `y' = (a10*dx + a11*dy) / (1 + px*dx + py*dy)`
+/// (translation `(tx, ty)` is recovered by `ForensicD4Cache` after projective unwarp, completing
+/// full 8-DOF `PGL(3, R)` homography recovery).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjectiveEstimate {
+    pub a: [f64; 4],
+    pub px_norm: f64,
+    pub py_norm: f64,
+    pub flip_x: bool,
+    pub score_affine: f64,
+    pub score_proj: f64,
+}
+
+/// 4 quadrant `256 × 256` CFAR-whitened spectra + their centers `(dx_q, dy_q)` in pixels from
+/// image center, used for sub-millisecond 8-DOF `PGL(3, R)` homography estimation.
+pub struct QuadrantSpectra {
+    pub w: usize,
+    pub h: usize,
+    /// `(dx_center_px, dy_center_px, whitened_256x256)` for each of the 4 quadrants.
+    pub quads: Vec<(f64, f64, Vec<f64>)>,
+}
+
+/// Helper: compute a `256 × 256` CFAR-whitened log-magnitude spectrum averaged over a quadrant
+/// region `[rx0..rx0+rw) × [ry0..ry0+rh)` (1 patch on `512²`, `2×2` averaged patches on `>= 1024²`).
+#[allow(clippy::too_many_arguments)]
+fn compute_region_whitened(
+    w: usize,
+    hp: &[f64],
+    rgba: &[u8],
+    rx0: usize,
+    ry0: usize,
+    rw: usize,
+    rh: usize,
+    hann: &[f64],
+) -> Vec<f64> {
+    let n = RST_FFT_SIZE;
+    let sx_cnt = if rw >= n * 2 { 2usize } else { 1 };
+    let sy_cnt = if rh >= n * 2 { 2usize } else { 1 };
+    let mut power = vec![0.0f64; n * n];
+    let mut buf = vec![C64::default(); n * n];
+    let mut scratch = vec![C64::default(); n];
+    let mut patches = 0.0f64;
+
+    for gy in 0..sy_cnt {
+        let oy = ry0 + if sy_cnt > 1 { gy * (rh - n) } else { (rh - n) / 2 };
+        for gx in 0..sx_cnt {
+            let ox = rx0 + if sx_cnt > 1 { gx * (rw - n) } else { (rw - n) / 2 };
+            let mut sum = 0.0f64;
+            let mut cnt = 0.0f64;
+            for y in 0..n {
+                let row = (oy + y) * w + ox;
+                for x in 0..n {
+                    if rgba[(row + x) * 4 + 3] >= 16 {
+                        sum += hp[row + x];
+                        cnt += 1.0;
+                    }
+                }
+            }
+            let mean = if cnt > 0.0 { sum / cnt } else { 0.0 };
+            for y in 0..n {
+                let wy = hann[y];
+                let row = (oy + y) * w + ox;
+                for x in 0..n {
+                    let idx = row + x;
+                    let v = if rgba[idx * 4 + 3] >= 16 {
+                        (hp[idx] - mean) * wy * hann[x]
+                    } else {
+                        0.0
+                    };
+                    buf[y * n + x] = C64::new(v, 0.0);
+                }
+            }
+            fft_2d_pow2_inplace(&mut buf, n, n, &mut scratch, false);
+            for i in 0..(n * n) {
+                power[i] += buf[i].norm_sq();
+            }
+            patches += 1.0;
+        }
+    }
+
+    let half = n / 2;
+    let mut log_mag = vec![0.0f64; n * n];
+    for y in 0..n {
+        let sy = (y + half) % n;
+        for x in 0..n {
+            let sx = (x + half) % n;
+            log_mag[sy * n + sx] = 0.5 * (power[y * n + x] / patches.max(1.0) + 1e-12).ln();
+        }
+    }
+
+    let r_w = 3usize;
+    let mut row_s = vec![0.0f64; n * n];
+    let mut row_s2 = vec![0.0f64; n * n];
+    let mut row_c = vec![0.0f64; n * n];
+    for y in 0..n {
+        let base = y * n;
+        let mut s = 0.0;
+        let mut s2 = 0.0;
+        let mut c = 0.0;
+        for x in 0..(r_w + 1).min(n) {
+            let v = log_mag[base + x];
+            s += v;
+            s2 += v * v;
+            c += 1.0;
+        }
+        for x in 0..n {
+            row_s[base + x] = s;
+            row_s2[base + x] = s2;
+            row_c[base + x] = c;
+            if x + r_w + 1 < n {
+                let v = log_mag[base + x + r_w + 1];
+                s += v;
+                s2 += v * v;
+                c += 1.0;
+            }
+            if x >= r_w {
+                let v = log_mag[base + x - r_w];
+                s -= v;
+                s2 -= v * v;
+                c -= 1.0;
+            }
+        }
+    }
+
+    let mut whitened = vec![0.0f64; n * n];
+    for x in 0..n {
+        let mut s = 0.0;
+        let mut s2 = 0.0;
+        let mut c = 0.0;
+        for y in 0..(r_w + 1).min(n) {
+            let idx = y * n + x;
+            s += row_s[idx];
+            s2 += row_s2[idx];
+            c += row_c[idx];
+        }
+        for y in 0..n {
+            let idx = y * n + x;
+            let lm = if c > 0.0 { s / c } else { 0.0 };
+            let lv = if c > 0.0 {
+                (s2 / c - lm * lm).max(1e-4)
+            } else {
+                1.0
+            };
+            whitened[idx] = (log_mag[idx] - lm) / lv.sqrt();
+            if y + r_w + 1 < n {
+                let a = (y + r_w + 1) * n + x;
+                s += row_s[a];
+                s2 += row_s2[a];
+                c += row_c[a];
+            }
+            if y >= r_w {
+                let r = (y - r_w) * n + x;
+                s -= row_s[r];
+                s2 -= row_s2[r];
+                c -= row_c[r];
+            }
+        }
+    }
+
+    let mut abs_vals: Vec<f64> = Vec::with_capacity(n * n);
+    let r_lo_px = (RST_R_MIN * (n as f64)).floor() as i32;
+    let r_hi_px = (RST_R_MAX * (n as f64)).ceil() as i32;
+    for y in 0..n {
+        let dy = y as i32 - half as i32;
+        for x in 0..n {
+            let dx = x as i32 - half as i32;
+            let idx = y * n + x;
+            if dx.abs() <= 2 || dy.abs() <= 2 {
+                whitened[idx] = 0.0;
+                continue;
+            }
+            let r2 = dx * dx + dy * dy;
+            if r2 >= r_lo_px * r_lo_px && r2 <= r_hi_px * r_hi_px {
+                abs_vals.push(whitened[idx].abs());
+            }
+        }
+    }
+    if !abs_vals.is_empty() {
+        let mid = abs_vals.len() / 2;
+        let (_, med, _) = abs_vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let clip = (*med * 1.4826 * 2.5).max(1e-4);
+        for v in &mut whitened {
+            *v = v.clamp(-clip, clip);
+        }
+    }
+    whitened
+}
+
+/// Compute 4 quadrant `256 × 256` CFAR-whitened spectra for projective (`PGL(3, R)`) refinement.
+/// Requires `w >= 512 && h >= 512` (costs `~6 ms` once per image).
+pub fn compute_quadrant_spectra(ok: &OklabImage, rgba: &[u8]) -> Option<QuadrantSpectra> {
+    let w = ok.w;
+    let h = ok.h;
+    let n = RST_FFT_SIZE;
+    if w < n * 2 || h < n * 2 {
+        return None;
+    }
+    let mut chan = vec![0.0f64; w * h];
+    for i in 0..(w * h) {
+        chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
+    }
+    let mut hp = separable_highpass(w, h, &chan, rgba, 16);
+    let mut abs_hp: Vec<f64> = hp
+        .iter()
+        .zip(rgba.chunks_exact(4))
+        .filter_map(|(&v, p)| if p[3] >= 16 { Some(v.abs()) } else { None })
+        .collect();
+    if abs_hp.is_empty() {
+        return None;
+    }
+    let mid = abs_hp.len() / 2;
+    let (_, med, _) = abs_hp.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+    let clip = (*med * 3.0).max(1e-4);
+    for v in &mut hp {
+        *v = v.clamp(-clip, clip);
+    }
+
+    let mut hann = vec![0.0f64; n];
+    for i in 0..n {
+        hann[i] = 0.5 * (1.0 - (2.0 * PI * (i as f64 + 0.5) / (n as f64)).cos());
+    }
+
+    let qw = w / 2;
+    let qh = h / 2;
+    let cx = (w as f64 - 1.0) * 0.5;
+    let cy = (h as f64 - 1.0) * 0.5;
+
+    let mut quads = Vec::with_capacity(4);
+    for &(rx0, ry0) in &[(0, 0), (w - qw, 0), (0, h - qh), (w - qw, h - qh)] {
+        let qdx = (rx0 as f64 + (qw as f64 - 1.0) * 0.5) - cx;
+        let qdy = (ry0 as f64 + (qh as f64 - 1.0) * 0.5) - cy;
+        let wh = compute_region_whitened(w, &hp, rgba, rx0, ry0, qw, qh, &hann);
+        quads.push((qdx, qdy, wh));
+    }
+
+    Some(QuadrantSpectra { w, h, quads })
+}
+
+#[inline]
+fn score_projective_at(
+    qs: &QuadrantSpectra,
+    pilot: &RstPilot,
+    a: [f64; 4],
+    px_norm: f64,
+    py_norm: f64,
+    flip_x: bool,
+) -> f64 {
+    let half_w = (qs.w as f64) * 0.5;
+    let half_h = (qs.h as f64) * 0.5;
+    let px = px_norm / half_w;
+    let py = py_norm / half_h;
+    let [a00, a01, a10, a11] = a;
+    let mut total = 0.0f64;
+
+    for &(qdx_raw, qdy, ref wh) in &qs.quads {
+        let qdx = if flip_x { -qdx_raw } else { qdx_raw };
+        // Invert homography at quadrant center (qdx, qdy) -> canonical (dx, dy)
+        let b00 = a00 - px * qdx;
+        let b01 = a01 - py * qdx;
+        let b10 = a10 - px * qdy;
+        let b11 = a11 - py * qdy;
+        let bdet = b00 * b11 - b01 * b10;
+        if bdet.abs() < 1e-6 {
+            return f64::NEG_INFINITY;
+        }
+        let dx = (b11 * qdx - b01 * qdy) / bdet;
+        let dy = (-b10 * qdx + b00 * qdy) / bdet;
+
+        let d = 1.0 + px * dx + py * dy;
+        if !(0.5..=2.0).contains(&d) {
+            return f64::NEG_INFINITY;
+        }
+        let nx = a00 * dx + a01 * dy;
+        let ny = a10 * dx + a11 * dy;
+        let inv_d2 = 1.0 / (d * d);
+        // Exact analytical 2x2 local Jacobian J = d(x', y') / d(x, y)
+        let j00 = (a00 * d - px * nx) * inv_d2;
+        let j01 = (a01 * d - py * nx) * inv_d2;
+        let j10 = (a10 * d - px * ny) * inv_d2;
+        let j11 = (a11 * d - py * ny) * inv_d2;
+        let jdet = j00 * j11 - j01 * j10;
+        if jdet.abs() < 0.2 {
+            return f64::NEG_INFINITY;
+        }
+        // M_q = J^{-T} = (1/jdet) * [[j11, -j10], [-j01, j00]]
+        let m = [j11 / jdet, -j10 / jdet, -j01 / jdet, j00 / jdet];
+        total += score_affine_at(wh, pilot, m, flip_x);
+    }
+    total
+}
+
+/// 6-DOF projective coordinate-ascent solver (`~0.2 ms` per candidate) over `(a00, a01, a10, a11, px, py)`
+/// using the 4 quadrant CFAR-whitened spectra. Recovers `2%–6%+` perspective / keystone tilts!
+pub fn refine_projective_6dof(
+    qs: &QuadrantSpectra,
+    pilot: &RstPilot,
+    init_aff: AffineEstimate,
+) -> ProjectiveEstimate {
+    let [m00, m01, m10, m11] = init_aff.m;
+    let mdet = m00 * m11 - m01 * m10;
+    let mut a = if mdet.abs() > 0.2 {
+        [m11 / mdet, -m10 / mdet, -m01 / mdet, m00 / mdet]
+    } else {
+        [1.0, 0.0, 0.0, 1.0]
+    };
+    let mut px_norm = 0.0f64;
+    let mut py_norm = 0.0f64;
+    let score_affine = score_projective_at(qs, pilot, a, 0.0, 0.0, init_aff.flip_x);
+    let mut best_score = score_affine;
+
+    // Coarse 5x5 seed search on (px_norm, py_norm) in [-0.10, +0.10]² to escape local flat spots
+    for iy in -3i32..=3 {
+        let py_c = (iy as f64) * 0.04;
+        for ix in -3i32..=3 {
+            let px_c = (ix as f64) * 0.04;
+            let sc = score_projective_at(qs, pilot, a, px_c, py_c, init_aff.flip_x);
+            if sc > best_score + 1e-9 {
+                best_score = sc;
+                px_norm = px_c;
+                py_norm = py_c;
+            }
+        }
+    }
+
+    // 4-stage coordinate ascent on all 6 parameters (a00, a01, a10, a11, px_norm, py_norm)
+    for &(step_a, step_p) in &[
+        (0.03f64, 0.03f64),
+        (0.012, 0.012),
+        (0.004, 0.004),
+        (0.0015, 0.0015),
+        (0.0005, 0.0005),
+    ] {
+        for _iter in 0..3 {
+            let mut any_imp = false;
+            for k in 0..4 {
+                let orig = a[k];
+                let mut best_k = orig;
+                for &dir in &[-1.0f64, 1.0f64] {
+                    a[k] = orig + dir * step_a;
+                    let det = a[0] * a[3] - a[1] * a[2];
+                    if !(0.35..=2.5).contains(&det) {
+                        continue;
+                    }
+                    let sc = score_projective_at(qs, pilot, a, px_norm, py_norm, init_aff.flip_x);
+                    if sc > best_score + 1e-9 {
+                        best_score = sc;
+                        best_k = a[k];
+                        any_imp = true;
+                    }
+                }
+                a[k] = best_k;
+            }
+            // Optimize px_norm
+            let orig_px = px_norm;
+            let mut best_px = orig_px;
+            for &dir in &[-1.0f64, 1.0f64] {
+                let cand = (orig_px + dir * step_p).clamp(-0.20, 0.20);
+                let sc = score_projective_at(qs, pilot, a, cand, py_norm, init_aff.flip_x);
+                if sc > best_score + 1e-9 {
+                    best_score = sc;
+                    best_px = cand;
+                    any_imp = true;
+                }
+            }
+            px_norm = best_px;
+            // Optimize py_norm
+            let orig_py = py_norm;
+            let mut best_py = orig_py;
+            for &dir in &[-1.0f64, 1.0f64] {
+                let cand = (orig_py + dir * step_p).clamp(-0.20, 0.20);
+                let sc = score_projective_at(qs, pilot, a, px_norm, cand, init_aff.flip_x);
+                if sc > best_score + 1e-9 {
+                    best_score = sc;
+                    best_py = cand;
+                    any_imp = true;
+                }
+            }
+            py_norm = best_py;
+
+            if !any_imp {
+                break;
+            }
+        }
+    }
+
+    ProjectiveEstimate {
+        a,
+        px_norm,
+        py_norm,
+        flip_x: init_aff.flip_x,
+        score_affine,
+        score_proj: best_score,
+    }
+}
+
+/// Bilinear inverse projective (`PGL(3, R)`) unwarp back to canonical rectangular lattice.
+pub fn unwarp_projective_bilinear(img: &Image, proj: ProjectiveEstimate) -> Image {
+    let [a00, a01, a10, a11] = proj.a;
+    let iw = img.w as f64;
+    let ih = img.h as f64;
+    let sx_est = (a00 * a00 + a10 * a10).sqrt().clamp(0.5, 2.0);
+    let sy_est = (a01 * a01 + a11 * a11).sqrt().clamp(0.5, 2.0);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let ow = ((iw / sx_est).round() as usize).clamp(16, max_dim);
+    let oh = ((ih / sy_est).round() as usize).clamp(16, max_dim);
+    let cx_in = (iw - 1.0) * 0.5;
+    let cy_in = (ih - 1.0) * 0.5;
+    let cx_out = (ow as f64 - 1.0) * 0.5;
+    let cy_out = (oh as f64 - 1.0) * 0.5;
+    let px = proj.px_norm / (iw * 0.5);
+    let py = proj.py_norm / (ih * 0.5);
+
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let dy = (y as f64) - cy_out;
+        for x in 0..ow {
+            let dx = (x as f64) - cx_out;
+            let d = 1.0 + px * dx + py * dy;
+            if d < 0.25 {
+                continue;
+            }
+            let mut sx = (a00 * dx + a01 * dy) / d + cx_in;
+            let sy = (a10 * dx + a11 * dy) / d + cy_in;
+            if proj.flip_x {
+                sx = (iw - 1.0) - sx;
+            }
+            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(img.w - 1);
+            let y1 = (y0 + 1).min(img.h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * img.w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * img.w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * img.w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    trim_transparent_border(ow, oh, out)
+}

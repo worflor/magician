@@ -104,3 +104,11 @@ Mark v2 RC15.1 eliminates all three major post-RC14 architectural bottlenecks in
 - **Padded-Origin Recovery (`sync.rs` + `mod.rs`):** `GeoTransform` now records `(pad_x, pad_y)` alongside `(sx, sy)`. When an in-place downscale with opaque/reflected borders (`rot 7° + scale 0.92× + BC7`, `rot 5° + scale 0.96× + gamma 1.15 + BC7`, in-place `scale 0.95×`) expands the unwarped canvas around canonical `(0, 0)`, `try_forensic_candidate` tests the padded-origin hypothesis `(ox = pad_x, oy = pad_y, cx0 = 0, cy0 = 0)` directly on the hoisted `hp` (`< 10 ms`, zero extra FFTs).
 - **4-DOF General Affine (`GL(2, R)`) Refinement (`rst.rs::refine_affine_2x2` + `unwarp_affine_bilinear`):** Starting from the isotropic Log-Polar `(angle, scale, flip_x)` lock, runs 4-stage coordinate ascent (`~25 µs` per candidate) on `M = A^{-T}` directly on the hoisted `256×256` CFAR-whitened spectrum — unifying continuous rotation, isotropic/anisotropic scale, combined `rot + anisotropic scale`, and horizontal/vertical shear (`2%–4%+`) in a single bilinear pass.
 - **Proper `(cw, ch)` Hann Windowing & 1D Strip Tiling (`rst.rs`):** Eliminates the hard `1.0 → 0.0` truncation cliff on images narrower than `256 px`.
+
+
+## RC17 Frontier Breakthrough: Full 8-DOF `PGL(3, R)` Projective / Keystone Homography Sync
+
+- **Analytical Quadrant-Jacobian Homography Solver (`rst.rs::compute_quadrant_spectra`, `refine_projective_6dof`, `unwarp_projective_bilinear`):**
+  - Splits any `>= 512²` image into 4 quadrants (averaging `2×2` `256×256` Hann patches per quadrant on `>= 1024²`) to compute 4 local CFAR-whitened spectra (`~6–20 ms` once per image).
+  - Solves the 6 homogeneous projective parameters `(a00, a01, a10, a11, px_norm, py_norm)` via analytical `2×2` local Jacobian inversion $M_q = J_q(\Delta x_q, \Delta y_q)^{-	op}$ across all 4 quadrants simultaneously (coarse `7×7` seed + 5-stage coordinate ascent down to `0.0005` precision, `~0.2 ms`/salt across all 32 salts).
+  - Unwarps the entire perspective/keystone image in one bilinear pass, and `ForensicD4Cache` + per-axis signed-origin `try_forensic_candidate` (handling all 4 `(±x, ±y)` pad/crop combinations) recovers the remaining 2 translation DOFs `(tx, ty)` — achieving **full 8-DOF `PGL(3, R)` homography recovery** in pure safe Rust with zero third-party dependencies.

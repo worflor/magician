@@ -1,4 +1,4 @@
-//! Mark v2 (RC16) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC17) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -48,8 +48,9 @@ use crate::v2::binding::{
 use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
-    compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed, refine_affine_2x2,
-    unwarp_affine_bilinear, unwarp_aniso_bilinear, unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
+    compute_quadrant_spectra, compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed,
+    refine_affine_2x2, refine_projective_6dof, unwarp_affine_bilinear, unwarp_aniso_bilinear,
+    unwarp_projective_bilinear, unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
 };
 use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache, LinearCanvasCache};
 
@@ -372,33 +373,55 @@ fn try_forensic_candidate(
         }));
     }
 
-    // Padded-origin fallback: when an unwarped in-place downscale expanded the canvas around
-    // canonical (0, 0) with opaque/reflected borders, the circular FFT peak sits at (+pad_x, +pad_y)
-    // where canonical lattice cell (0, 0) begins at pixel (ox = pad_x, oy = pad_y).
-    if (tf.pad_x > 0 || tf.pad_y > 0) && tf.pad_x < aw / 2 && tf.pad_y < ah / 2 {
+    // Per-axis signed-origin fallback: handles all 4 sign combinations (+x/+y, +x/-y, -x/+y, -x/-y)
+    // produced by in-place downscales, affine warps, and 8-DOF projective/keystone unwarps.
+    let use_pad_x = tf.pad_x > 0 && tf.pad_x < aw / 2;
+    let use_pad_y = tf.pad_y > 0 && tf.pad_y < ah / 2;
+    if use_pad_x || use_pad_y {
+        let base_x = if use_pad_x { tf.pad_x } else { tf.sx };
+        let base_y = if use_pad_y { tf.pad_y } else { tf.sy };
+        let axis_params = |val: usize, is_pad: bool| -> (usize, usize) {
+            if is_pad {
+                (val, 0)
+            } else {
+                let o = (stride - (val % stride)) % stride;
+                (o, val.saturating_add(o) / stride)
+            }
+        };
         let mut p_best_pz = f64::NEG_INFINITY;
-        let mut p_best_ox = tf.pad_x;
-        let mut p_best_oy = tf.pad_y;
+        let mut p_best_ox = base_x;
+        let mut p_best_oy = base_y;
         let mut p_best_llrs = [0.0f64; 128];
         let mut p_best_nv = 0usize;
-        let mut c_ox = tf.pad_x;
-        let mut c_oy = tf.pad_y;
+        let mut c_ox = base_x;
+        let mut c_oy = base_y;
 
         let mut dy_f = -r_fine;
         while dy_f <= r_fine {
-            let oy = (tf.pad_y as isize + dy_f).max(0) as usize;
+            let cy_v = (base_y as isize + dy_f).max(0) as usize;
+            let (oy, cy0) = axis_params(cy_v, use_pad_y);
             let mut dx_f = -r_fine;
             while dx_f <= r_fine {
-                let ox = (tf.pad_x as isize + dx_f).max(0) as usize;
-                let ap =
-                    PooledCells::pool_from_highpass(aw, ah, &hp, &aligned_rgba, mode, ox, oy, 0, 0);
+                let cx_v = (base_x as isize + dx_f).max(0) as usize;
+                let (ox, cx0) = axis_params(cx_v, use_pad_x);
+                let ap = PooledCells::pool_from_highpass(
+                    aw,
+                    ah,
+                    &hp,
+                    &aligned_rgba,
+                    mode,
+                    ox,
+                    oy,
+                    cx0,
+                    cy0,
+                );
                 let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
                 if pz > p_best_pz {
                     p_best_pz = pz;
-                    c_ox = ox;
-                    c_oy = oy;
-                    p_best_ox = ox;
-                    p_best_oy = oy;
+                    c_ox = cx_v;
+                    c_oy = cy_v;
+                    p_best_ox = cx_v;
+                    p_best_oy = cy_v;
                     p_best_llrs = l;
                     p_best_nv = nv;
                 }
@@ -408,12 +431,14 @@ fn try_forensic_candidate(
         }
         if step_c == 2 {
             for dy2 in -1isize..=1 {
-                let oy = (c_oy as isize + dy2).max(0) as usize;
+                let cy_v = (c_oy as isize + dy2).max(0) as usize;
+                let (oy, cy0) = axis_params(cy_v, use_pad_y);
                 for dx2 in -1isize..=1 {
                     if dx2 == 0 && dy2 == 0 {
                         continue;
                     }
-                    let ox = (c_ox as isize + dx2).max(0) as usize;
+                    let cx_v = (c_ox as isize + dx2).max(0) as usize;
+                    let (ox, cx0) = axis_params(cx_v, use_pad_x);
                     let ap = PooledCells::pool_from_highpass(
                         aw,
                         ah,
@@ -422,14 +447,14 @@ fn try_forensic_candidate(
                         mode,
                         ox,
                         oy,
-                        0,
-                        0,
+                        cx0,
+                        cy0,
                     );
                     let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
                     if pz > p_best_pz {
                         p_best_pz = pz;
-                        p_best_ox = ox;
-                        p_best_oy = oy;
+                        p_best_ox = cx_v;
+                        p_best_oy = cy_v;
                         p_best_llrs = l;
                         p_best_nv = nv;
                     }
@@ -759,6 +784,77 @@ pub fn detect(
                                             attribution: attr,
                                             binding_integrity,
                                         });
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Tier-3c: 8-DOF PGL(3, R) Projective / Keystone Homography Solver (`w,h >= 512`).
+                    // Computes 4 quadrant 256×256 CFAR spectra once (~6 ms), runs 6-DOF analytical
+                    // Jacobian refinement (~0.2 ms/cand), and recovers 2%–6% perspective warps.
+                    if img.w >= 512 && img.h >= 512 {
+                        if let Some(qs) = compute_quadrant_spectra(&ok, &img.rgba) {
+                            let mut proj_cands: Vec<(u8, crate::v2::rst::ProjectiveEstimate)> = Vec::new();
+                            for salt in 0..SALT_PALETTE_SIZE {
+                                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                                let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
+                                let init_est = rst_cands
+                                    .iter()
+                                    .find(|&&(s, _)| s == salt)
+                                    .map(|&(_, e)| e)
+                                    .unwrap_or(RstEstimate {
+                                        angle_deg: 0.0,
+                                        scale: 1.0,
+                                        flip_x: false,
+                                        z_rst: 0.0,
+                                    });
+                                let aff = refine_affine_2x2(&rst_spec, &pilot, init_est);
+                                let proj = refine_projective_6dof(&qs, &pilot, aff);
+                                if proj.score_proj > proj.score_affine + 1.5
+                                    && (proj.px_norm.abs() + proj.py_norm.abs()) >= 0.008
+                                {
+                                    proj_cands.push((salt, proj));
+                                }
+                            }
+                            proj_cands.sort_by(|a, b| b.1.score_proj.total_cmp(&a.1.score_proj));
+                            for &(salt, proj) in proj_cands.iter().take(3) {
+                                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                                let p_unw = unwarp_projective_bilinear(img, proj);
+                                let p_ok = OklabImage::from_rgba8(p_unw.w, p_unw.h, &p_unw.rgba)?;
+                                let p_primary = opts.carrier_override.unwrap_or_else(|| {
+                                    CarrierMode::select_adaptive(p_unw.w, p_unw.h, &p_unw.rgba)
+                                });
+                                let mut p_modes = vec![p_primary];
+                                if opts.carrier_override.is_none() {
+                                    if let Some(&fb) = p_primary.fallback_modes().first() {
+                                        p_modes.push(fb);
+                                    }
+                                }
+                                p_modes.retain(|&m| p_unw.w >= m.period() && p_unw.h >= m.period());
+                                for &mode in &p_modes {
+                                    let p_cache =
+                                        ForensicD4Cache::build_from_oklab(&p_ok, &p_unw.rgba, mode);
+                                    if !p_cache.is_flat {
+                                        let tf = p_cache.match_salt_at(&k_tex, 0, 0);
+                                        if tf.sync_z >= 5.2 {
+                                            if let Some(attr) = try_forensic_candidate(
+                                                &p_unw,
+                                                k_author,
+                                                &opts.role,
+                                                mode,
+                                                salt,
+                                                tf,
+                                                p_cache.ds,
+                                                ebch,
+                                                penalty_rst,
+                                            )? {
+                                                return Ok(MarkReport {
+                                                    attribution: attr,
+                                                    binding_integrity,
+                                                });
+                                            }
+                                        }
                                     }
                                 }
                             }

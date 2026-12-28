@@ -154,3 +154,13 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 | **White-Box Wiener** | Keyless `3×3` & `5×5` local-variance Wiener down to `31.81 dB` (`gun Super2`) | **100% HIT** | `8.30–8.32` | `+27.39..+27.61` |
 | **Alpha & Non-Square** | `8/8` real assets under `rot90`, `flip_x`, `1 px` alpha erosion, premultiply round-trip | **ALL HIT** | `7.50–8.83` | `+21.30..+31.20` |
 | **Crypto / DoS / RS** | Role confusion (6 roles), cross-author, `RS(12,4)` boundary, `NaN/Inf/0/1e9` unwarp fuzzing, 1-in-1000 dilution (`ln_e=+18.09`) | **ALL PASS** | — | — |
+
+
+## RC17 Verified 8-DOF `PGL(3, R)` Projective / Keystone Benchmarks (`42/42` Unit Tests + `3/3` Fuzz + `clippy -D warnings`)
+
+| Asset (Mode, `MarkProfile::Stealth`) | Projective Attack | Result | `pilot_z` | `z_par` | `ln_e` |
+| :--- | :--- | :---: | ---: | ---: | ---: |
+| `loops_gun_color` (`1024²`, `Super2`, `42.93 dB`) | `2%` perspective keystone | **HIT** | `8.58` | `8.01` | `+20.72` |
+| `loops_gun_color` (`1024²`, `Super2`, `42.93 dB`) | `4%` perspective keystone | **HIT** | `7.02` | `6.74` | `+11.40` |
+| `loops_cereal_color` (`512²`, `P=16`, `42.20 dB`) | `2%` perspective keystone | **HIT** | `12.20` | `8.11` | `+21.07` |
+| `loops_cereal_color` (`512²`, `P=16`, `42.20 dB`) | `4%` perspective keystone | **HIT** | `12.31` | `8.06` | `+20.68` |

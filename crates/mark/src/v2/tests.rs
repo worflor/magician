@@ -908,3 +908,62 @@ fn rc16_general_affine_rot_aniso_shear_and_inplace_rebake() {
     assert!(rep_sh.attribution.detected, "4% shear failed: {:?}", rep_sh.attribution);
     assert_eq!(rep_sh.attribution.mod_id, Some(999123));
 }
+
+#[test]
+fn rc17_8dof_projective_keystone_homography() {
+    let k_author = derive_author_key("rc17-projective-homography-key-0123456789abcd");
+    let tex = make_textured_image(512, 512, false, false);
+    let opts = EmbedOptions::new(777888, "color", "rc17_keystone_test.png");
+    let (marked, _, _) = embed(&tex, &k_author, &opts).unwrap();
+
+    // Forward 4% keystone perspective warp: x' = dx / (1 - 0.04*dy/half_h), y' = dy / (1 - 0.04*dy/half_h)
+    let w = marked.w;
+    let h = marked.h;
+    let cx = (w as f64 - 1.0) * 0.5;
+    let cy = (h as f64 - 1.0) * 0.5;
+    let py = -0.04 / (h as f64 * 0.5);
+    let mut warped = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let dy_p = (y as f64) - cy;
+        // Inverse of y' = dy / (1 + py * dy) -> dy = y' / (1 - py * y')
+        let denom = 1.0 - py * dy_p;
+        let sy = (dy_p / denom + cy).clamp(0.0, (h - 1) as f64);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(h - 1);
+        let wy = sy - y0 as f64;
+        for x in 0..w {
+            let dx_p = (x as f64) - cx;
+            let sx = (dx_p / denom + cx).clamp(0.0, (w - 1) as f64);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let wx = sx - x0 as f64;
+            let dst = (y * w + x) * 4;
+            for c in 0..4 {
+                let p00 = marked.rgba[(y0 * w + x0) * 4 + c] as f64;
+                let p10 = marked.rgba[(y0 * w + x1) * 4 + c] as f64;
+                let p01 = marked.rgba[(y1 * w + x0) * 4 + c] as f64;
+                let p11 = marked.rgba[(y1 * w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                warped[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    let persp_img = Image::new(w, h, warped);
+    let rep = detect(
+        &persp_img,
+        &k_author,
+        &DetectOptions {
+            forensic: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rep.attribution.detected,
+        "4% keystone perspective warp failed: {:?}",
+        rep.attribution
+    );
+    assert_eq!(rep.attribution.mod_id, Some(777888));
+    assert!(rep.attribution.ln_e_value > 5.0);
+}
