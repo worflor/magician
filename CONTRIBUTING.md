@@ -73,7 +73,7 @@ These distinctions apply equally to human contributors.
 
 ## 4. Attribution and judgment
 
-Contributions SHOULD identify who submitted them and whose judgment they represent.
+Contributions MUST accurately identify who submitted them and whose judgment they represent.
 
 Examples:
 
@@ -236,7 +236,7 @@ The existence of a workaround does not resolve the question of whether the defau
 
 The attribution raises a separate question: whose judgment does the closure represent?
 
-If Theo independently considered the reported concern, reasoned about its implications, and applied his own judgment to the decision, the response satisfies Magician’s definition of representation.
+If Theo personally considered the reported concern, reasoned about its implications, and applied his own judgment to the decision, the response satisfies Magician’s definition of representation.
 
 If Claude Opus independently evaluated the issue and determined its resolution under general authorization from Theo, the response represents autonomous judgment.
 
