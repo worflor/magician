@@ -26,7 +26,7 @@ pub fn z_to_log_evalue(z: f64, penalty_nats: f64) -> f64 {
     }
     let sum_exp: f64 = terms.iter().map(|&t| (t - max_t).exp()).sum();
     let log_e = max_t + (sum_exp / (lambdas.len() as f64)).ln();
-    log_e - penalty_nats
+    log_e - penalty_nats.max(0.0)
 }
 
 /// Numerically stable `log(mean(exp(log_es)))` (Vovk & Wang arithmetic mean of e-values).

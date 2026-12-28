@@ -388,7 +388,7 @@ impl ForensicD4Cache {
 
         let mut ds = 1usize;
         let max_side = w.max(h);
-        let max_ds = (mode.stride() * mode.supercell() / 2).max(2);
+        let max_ds = (mode.stride() / 2).max(2);
         while max_side / ds > 256 && ds < max_ds {
             ds *= 2;
         }
@@ -582,7 +582,12 @@ impl LinearCanvasCache {
             CarrierMode::RaisedCosine8 => 2,
             CarrierMode::RaisedCosine4 => 1,
         };
-        let canvas_n = 512usize;
+        let canvas_n = match mode {
+            CarrierMode::RaisedCosine16Super2
+            | CarrierMode::RaisedCosine16
+            | CarrierMode::RaisedCosine24 => 512usize,
+            _ => 256usize,
+        };
         (ds_lin, canvas_n)
     }
 

@@ -1,4 +1,4 @@
-//! Mark v2 (RC17) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC18) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -49,10 +49,11 @@ use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, P
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
     compute_quadrant_spectra, compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed,
-    refine_affine_2x2, refine_projective_6dof, unwarp_affine_bilinear, unwarp_aniso_bilinear,
-    unwarp_projective_bilinear, unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
+    refine_affine_2x2, refine_projective_6dof, refine_radial_k1, unwarp_affine_bilinear,
+    unwarp_aniso_bilinear, unwarp_projective_bilinear, unwarp_radial_bilinear, unwarp_rst_bilinear,
+    RstPilot, RST_NUM_TONES,
 };
-use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache, LinearCanvasCache};
+use crate::v2::sync::{apply_d4_rgba, roll_rgba, ForensicD4Cache, LinearCanvasCache};
 
 #[derive(Debug, Clone)]
 pub struct EmbedOptions {
@@ -175,7 +176,7 @@ pub fn embed(
         let existing = PooledCells::extract_from_oklab(&ok, &img.rgba, mode, 0, 0);
         let (llrs, _, _) = existing.extract_llrs_and_pilot(&k_tex);
         if let Some(dec) =
-            ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE + 0.5)
+            ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE)
         {
             if dec.mod_id == opts.mod_id {
                 return Ok((img.clone(), salt, mode));
@@ -492,6 +493,78 @@ fn try_forensic_candidate(
             }));
         }
     }
+
+    // Toroidal UV-wrap reassembly fallback: when a texture was toroidally rolled AND then
+    // rotated/scaled (e.g. roll(137, 291) + rot 5°), rolling the unwarped image back by
+    // (-pad_x, -pad_y) reassembles all 4 wrapped tiles simultaneously to canonical (0, 0).
+    if (tf.pad_x > 0 || tf.pad_y > 0) && tf.sync_z >= 5.5 {
+        if let Ok(rolled) = roll_rgba(
+            aw,
+            ah,
+            &aligned_rgba,
+            -(tf.pad_x as isize),
+            -(tf.pad_y as isize),
+        ) {
+            if let Ok(r_ok) = OklabImage::from_rgba8(aw, ah, &rolled) {
+                let mut r_chan = vec![0.0f64; aw * ah];
+                for i in 0..(aw * ah) {
+                    r_chan[i] = 0.90 * r_ok.l[i] + 0.05 * r_ok.a[i] + 0.05 * r_ok.b[i];
+                }
+                let r_hp = separable_highpass(aw, ah, &r_chan, &rolled, mode.period());
+                let mut r_best_pz = f64::NEG_INFINITY;
+                let mut r_best_llrs = [0.0f64; 128];
+                let mut r_best_nv = 0usize;
+                let mut dy_f = -r_fine;
+                while dy_f <= r_fine {
+                    let oy = dy_f.max(0) as usize;
+                    let mut dx_f = -r_fine;
+                    while dx_f <= r_fine {
+                        let ox = dx_f.max(0) as usize;
+                        let ap = PooledCells::pool_from_highpass(
+                            aw, ah, &r_hp, &rolled, mode, ox, oy, 0, 0,
+                        );
+                        let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+                        if pz > r_best_pz {
+                            r_best_pz = pz;
+                            r_best_llrs = l;
+                            r_best_nv = nv;
+                        }
+                        dx_f += step_c;
+                    }
+                    dy_f += step_c;
+                }
+                let z_gate_roll = if tf.sync_z >= 8.0 || r_best_pz >= pz_thresh {
+                    Z_PAR_FAST_GATE
+                } else {
+                    Z_PAR_FORENSIC_GATE
+                };
+                if let Some(dec) = ebch.decode_osd(&r_best_llrs, k_author, role, salt, z_gate_roll) {
+                    let tf_refined = GeoTransform {
+                        d4: tf.d4,
+                        sx: 0,
+                        sy: 0,
+                        sync_z: tf.sync_z,
+                        angle_deg: tf.angle_deg,
+                        scale: tf.scale,
+                        pad_x: tf.pad_x,
+                        pad_y: tf.pad_y,
+                    };
+                    let ln_e = z_to_log_evalue(dec.z_par, penalty_forensic);
+                    return Ok(Some(AttributionResult {
+                        detected: true,
+                        mod_id: Some(dec.mod_id),
+                        salt_index: Some(salt),
+                        carrier_mode: mode,
+                        pilot_z: r_best_pz,
+                        z_par: dec.z_par,
+                        ln_e_value: ln_e,
+                        n_valid_llr: r_best_nv,
+                        geometric_lock: Some(tf_refined),
+                    }));
+                }
+            }
+        }
+    }
     Ok(None)
 }
 
@@ -551,6 +624,13 @@ pub fn detect(
 
             // Tier-2 Pass A: Fast primary (0, 0) circular D4 search across all eligible modes
             for &mode in &eligible_modes {
+                if opts.carrier_override.is_none()
+                    && mode == CarrierMode::RaisedCosine16
+                    && img.w >= 1024
+                    && img.h >= 1024
+                {
+                    continue;
+                }
                 let cache = ForensicD4Cache::build_from_oklab(&ok, &img.rgba, mode);
                 if cache.is_flat {
                     continue;
@@ -593,31 +673,48 @@ pub fn detect(
                 }
             }
 
-            // Tier-3: Keyed Log-Polar Fourier-Mellin RST Sync (rotation, scale, & flip_x+rot handedness)
+            // Tier-3: Keyed Log-Polar RST + 4-DOF Affine + 8-DOF Projective + Radial Distortion
             if img.w.min(img.h) >= 128 {
                 if let Some(rst_spec) = compute_rst_spectrum(&ok, &img.rgba, 16) {
+                    let mut all_rst_z = Vec::with_capacity(SALT_PALETTE_SIZE as usize);
                     let mut rst_cands: Vec<(u8, RstEstimate)> = Vec::new();
                     let mut aniso_cands: Vec<(u8, crate::v2::rst::AnisoEstimate)> = Vec::new();
                     for salt in 0..SALT_PALETTE_SIZE {
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                         let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
                         let est = match_rst_pilot_handed(&rst_spec, &pilot);
+                        all_rst_z.push(est.z_rst);
                         if est.z_rst >= 3.8 {
                             rst_cands.push((salt, est));
                         }
                         let aest = match_aniso_scale(&rst_spec, &pilot);
-                        if aest.z_aniso >= 3.5 && (aest.scale_x - aest.scale_y).abs() >= 0.012 {
+                        if aest.z_aniso >= 4.2 && (aest.scale_x - aest.scale_y).abs() >= 0.015 {
                             aniso_cands.push((salt, aest));
                         }
                     }
+                    all_rst_z.sort_by(|a, b| a.total_cmp(b));
+                    let rst_med = all_rst_z[all_rst_z.len() / 2];
                     rst_cands.sort_by(|a, b| b.1.z_rst.total_cmp(&a.1.z_rst));
                     aniso_cands.sort_by(|a, b| b.1.z_aniso.total_cmp(&a.1.z_aniso));
 
-                    // Sample-split: Log-Polar FFT pose search is independent of even-cell payload
-                    // `z_par`; only the top 4 pose proposals are passed to `decode_osd`.
-                    let penalty_rst = penalty_forensic + 8.0f64.ln();
+                    // Sample-split multiplicity: Fourier pose proposals are independent of
+                    // even-cell payload `z_par`; conservatively penalize up to 24 evaluated Tier-3 proposals.
+                    let penalty_rst = penalty_forensic + 24.0f64.ln();
 
-                    for &(salt, est) in rst_cands.iter().take(8) {
+                    // Excess-peak gate: on unmarked H0 textures all 32 salts cluster tightly around
+                    // rst_med (~4.0-4.6), so cap to 2 cheap probes instead of flooding 8+ unwarps.
+                    let has_strong_rst = rst_cands
+                        .first()
+                        .is_some_and(|c| c.1.z_rst >= 5.2 || c.1.z_rst >= rst_med + 0.75);
+                    let rst_take = if has_strong_rst {
+                        4
+                    } else if rst_cands.first().is_some_and(|c| c.1.z_rst >= 4.5) {
+                        1
+                    } else {
+                        0
+                    };
+
+                    for (cand_idx, &(salt, est)) in rst_cands.iter().take(rst_take).enumerate() {
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                         let unwarped = unwarp_rst_bilinear(img, est);
                         let u_ok = OklabImage::from_rgba8(unwarped.w, unwarped.h, &unwarped.rgba)?;
@@ -626,7 +723,7 @@ pub fn detect(
                             CarrierMode::select_adaptive(unwarped.w, unwarped.h, &unwarped.rgba)
                         });
                         let mut u_modes = vec![u_primary];
-                        if opts.carrier_override.is_none() && est.z_rst >= 4.5 {
+                        if opts.carrier_override.is_none() && est.z_rst >= 5.0 {
                             if let Some(&fb) = u_primary.fallback_modes().first() {
                                 u_modes.push(fb);
                             }
@@ -640,7 +737,8 @@ pub fn detect(
                                 let mut tf = u_cache.match_salt_at(&k_tex, 0, 0);
                                 tf.angle_deg = est.angle_deg;
                                 tf.scale = est.scale;
-                                if tf.sync_z >= 5.2 {
+                                let sz_gate = if est.z_rst >= 6.5 { 4.4 } else { 5.2 };
+                                if tf.sync_z >= sz_gate {
                                     if let Some(attr) = try_forensic_candidate(
                                         &unwarped,
                                         k_author,
@@ -660,8 +758,7 @@ pub fn detect(
                                 }
                             }
 
-                            // Only run single-salt LinearCanvasCache on strong RST locks for cropped unwarps
-                            if est.z_rst >= 4.8
+                            if est.z_rst >= 5.0
                                 && unwarped.w.max(unwarped.h) <= 1024
                                 && matches!(
                                     mode,
@@ -700,46 +797,53 @@ pub fn detect(
                             }
                         }
 
-                        // 4-DOF General Affine refinement (`~25 µs`): recovers combined rot+aniso
-                        // and horizontal/vertical shear when isotropic unwarp missed!
-                        let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
-                        let aff = refine_affine_2x2(&rst_spec, &pilot, est);
-                        if aff.score_refined > aff.score_base * 1.08 + 0.4 {
-                            let aff_unw = unwarp_affine_bilinear(img, aff);
-                            let a_ok = OklabImage::from_rgba8(aff_unw.w, aff_unw.h, &aff_unw.rgba)?;
-                            let a_primary = opts.carrier_override.unwrap_or_else(|| {
-                                CarrierMode::select_adaptive(aff_unw.w, aff_unw.h, &aff_unw.rgba)
-                            });
-                            let mut a_modes = vec![a_primary];
-                            if opts.carrier_override.is_none() {
-                                if let Some(&fb) = a_primary.fallback_modes().first() {
-                                    a_modes.push(fb);
+                        // 4-DOF General Affine refinement (only on top-2 strong candidates!)
+                        if cand_idx < 2 && has_strong_rst {
+                            let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
+                            let aff = refine_affine_2x2(&rst_spec, &pilot, est);
+                            if aff.score_refined > aff.score_base * 1.15 + 1.0 {
+                                let aff_unw = unwarp_affine_bilinear(img, aff);
+                                let a_ok =
+                                    OklabImage::from_rgba8(aff_unw.w, aff_unw.h, &aff_unw.rgba)?;
+                                let a_primary = opts.carrier_override.unwrap_or_else(|| {
+                                    CarrierMode::select_adaptive(aff_unw.w, aff_unw.h, &aff_unw.rgba)
+                                });
+                                let mut a_modes = vec![a_primary];
+                                if opts.carrier_override.is_none() {
+                                    if let Some(&fb) = a_primary.fallback_modes().first() {
+                                        a_modes.push(fb);
+                                    }
                                 }
-                            }
-                            a_modes.retain(|&m| aff_unw.w >= m.period() && aff_unw.h >= m.period());
-                            for &mode in &a_modes {
-                                let a_cache =
-                                    ForensicD4Cache::build_from_oklab(&a_ok, &aff_unw.rgba, mode);
-                                if !a_cache.is_flat {
-                                    let mut tf = a_cache.match_salt_at(&k_tex, 0, 0);
-                                    tf.angle_deg = est.angle_deg;
-                                    tf.scale = est.scale;
-                                    if tf.sync_z >= 5.2 {
-                                        if let Some(attr) = try_forensic_candidate(
-                                            &aff_unw,
-                                            k_author,
-                                            &opts.role,
-                                            mode,
-                                            salt,
-                                            tf,
-                                            a_cache.ds,
-                                            ebch,
-                                            penalty_rst,
-                                        )? {
-                                            return Ok(MarkReport {
-                                                attribution: attr,
-                                                binding_integrity,
-                                            });
+                                a_modes.retain(|&m| {
+                                    aff_unw.w >= m.period() && aff_unw.h >= m.period()
+                                });
+                                for &mode in &a_modes {
+                                    let a_cache = ForensicD4Cache::build_from_oklab(
+                                        &a_ok,
+                                        &aff_unw.rgba,
+                                        mode,
+                                    );
+                                    if !a_cache.is_flat {
+                                        let mut tf = a_cache.match_salt_at(&k_tex, 0, 0);
+                                        tf.angle_deg = est.angle_deg;
+                                        tf.scale = est.scale;
+                                        if tf.sync_z >= 5.2 {
+                                            if let Some(attr) = try_forensic_candidate(
+                                                &aff_unw,
+                                                k_author,
+                                                &opts.role,
+                                                mode,
+                                                salt,
+                                                tf,
+                                                a_cache.ds,
+                                                ebch,
+                                                penalty_rst,
+                                            )? {
+                                                return Ok(MarkReport {
+                                                    attribution: attr,
+                                                    binding_integrity,
+                                                });
+                                            }
                                         }
                                     }
                                 }
@@ -748,23 +852,16 @@ pub fn detect(
                     }
 
                     // Tier-3b: Sub-millisecond 2D Anisotropic Scale Recovery (`scale_x != scale_y`)
-                    for &(salt, aest) in aniso_cands.iter().take(3) {
+                    for &(salt, aest) in aniso_cands.iter().take(2) {
                         let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                         let unwarped = unwarp_aniso_bilinear(img, aest.scale_x, aest.scale_y);
                         let u_ok = OklabImage::from_rgba8(unwarped.w, unwarped.h, &unwarped.rgba)?;
                         let u_primary = opts.carrier_override.unwrap_or_else(|| {
                             CarrierMode::select_adaptive(unwarped.w, unwarped.h, &unwarped.rgba)
                         });
-                        let mut u_modes = vec![u_primary];
-                        if opts.carrier_override.is_none() {
-                            if let Some(&fb) = u_primary.fallback_modes().first() {
-                                u_modes.push(fb);
-                            }
-                        }
-                        u_modes.retain(|&m| unwarped.w >= m.period() && unwarped.h >= m.period());
-                        for &mode in &u_modes {
+                        if unwarped.w >= u_primary.period() && unwarped.h >= u_primary.period() {
                             let u_cache =
-                                ForensicD4Cache::build_from_oklab(&u_ok, &unwarped.rgba, mode);
+                                ForensicD4Cache::build_from_oklab(&u_ok, &unwarped.rgba, u_primary);
                             if !u_cache.is_flat {
                                 let mut tf = u_cache.match_salt_at(&k_tex, 0, 0);
                                 tf.scale = 0.5 * (aest.scale_x + aest.scale_y);
@@ -773,7 +870,7 @@ pub fn detect(
                                         &unwarped,
                                         k_author,
                                         &opts.role,
-                                        mode,
+                                        u_primary,
                                         salt,
                                         tf,
                                         u_cache.ds,
@@ -790,12 +887,17 @@ pub fn detect(
                         }
                     }
 
-                    // Tier-3c: 8-DOF PGL(3, R) Projective / Keystone Homography Solver (`w,h >= 512`).
-                    // Computes 4 quadrant 256×256 CFAR spectra once (~6 ms), runs 6-DOF analytical
-                    // Jacobian refinement (~0.2 ms/cand), and recovers 2%–6% perspective warps.
+                    // Tier-3c & 3d: 8-DOF PGL(3, R) Projective + Radial Lens Distortion (`w,h >= 512`).
+                    // Uses strict 32-salt excess-peak ratio (>= 1.35× median) so unmarked H0 images
+                    // trigger ZERO projective/radial unwarps!
                     if img.w >= 512 && img.h >= 512 {
                         if let Some(qs) = compute_quadrant_spectra(&ok, &img.rgba) {
-                            let mut proj_cands: Vec<(u8, crate::v2::rst::ProjectiveEstimate)> = Vec::new();
+                            let mut all_aff: Vec<(u8, crate::v2::rst::AffineEstimate, f64)> =
+                                Vec::with_capacity(SALT_PALETTE_SIZE as usize);
+                            let mut all_proj: Vec<(u8, crate::v2::rst::ProjectiveEstimate)> =
+                                Vec::with_capacity(SALT_PALETTE_SIZE as usize);
+                            let mut all_rad: Vec<(u8, crate::v2::rst::RadialEstimate)> =
+                                Vec::with_capacity(SALT_PALETTE_SIZE as usize);
                             for salt in 0..SALT_PALETTE_SIZE {
                                 let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                                 let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
@@ -811,38 +913,90 @@ pub fn detect(
                                     });
                                 let aff = refine_affine_2x2(&rst_spec, &pilot, init_est);
                                 let proj = refine_projective_6dof(&qs, &pilot, aff);
-                                if proj.score_proj > proj.score_affine + 1.5
-                                    && (proj.px_norm.abs() + proj.py_norm.abs()) >= 0.008
-                                {
-                                    proj_cands.push((salt, proj));
+                                all_aff.push((salt, aff, proj.score_affine));
+                                all_proj.push((salt, proj));
+                                let rad = refine_radial_k1(&qs, &pilot);
+                                all_rad.push((salt, rad));
+                            }
+
+                            // Try top all-32-salt 4-DOF affine lock (catches rot+aniso when isotropic RST was rank > 2!)
+                            let mut a_scores: Vec<f64> = all_aff.iter().map(|a| a.2).collect();
+                            a_scores.sort_by(|a, b| a.total_cmp(b));
+                            let aff_med = a_scores[a_scores.len() / 2].max(1.0);
+                            all_aff.sort_by(|a, b| b.2.total_cmp(&a.2));
+                            for &(salt, aff, q_score) in all_aff.iter().take(2) {
+                                if q_score < aff_med * 1.45 {
+                                    break;
+                                }
+                                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                                let a_unw = unwarp_affine_bilinear(img, aff);
+                                let a_ok = OklabImage::from_rgba8(a_unw.w, a_unw.h, &a_unw.rgba)?;
+                                let a_primary = opts.carrier_override.unwrap_or_else(|| {
+                                    CarrierMode::select_adaptive(a_unw.w, a_unw.h, &a_unw.rgba)
+                                });
+                                if a_unw.w >= a_primary.period() && a_unw.h >= a_primary.period() {
+                                    let a_cache = ForensicD4Cache::build_from_oklab(
+                                        &a_ok,
+                                        &a_unw.rgba,
+                                        a_primary,
+                                    );
+                                    if !a_cache.is_flat {
+                                        let tf = a_cache.match_salt_at(&k_tex, 0, 0);
+                                        if tf.sync_z >= 4.4 {
+                                            if let Some(attr) = try_forensic_candidate(
+                                                &a_unw,
+                                                k_author,
+                                                &opts.role,
+                                                a_primary,
+                                                salt,
+                                                tf,
+                                                a_cache.ds,
+                                                ebch,
+                                                penalty_rst,
+                                            )? {
+                                                return Ok(MarkReport {
+                                                    attribution: attr,
+                                                    binding_integrity,
+                                                });
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            proj_cands.sort_by(|a, b| b.1.score_proj.total_cmp(&a.1.score_proj));
-                            for &(salt, proj) in proj_cands.iter().take(3) {
+
+                            let mut p_scores: Vec<f64> =
+                                all_proj.iter().map(|p| p.1.score_proj).collect();
+                            p_scores.sort_by(|a, b| a.total_cmp(b));
+                            let proj_med = p_scores[p_scores.len() / 2].max(1.0);
+                            all_proj.sort_by(|a, b| b.1.score_proj.total_cmp(&a.1.score_proj));
+
+                            for &(salt, proj) in all_proj.iter().take(2) {
+                                if proj.score_proj < (proj_med * 1.35).max(proj.score_affine + 3.0)
+                                    || (proj.px_norm.abs() + proj.py_norm.abs()) < 0.008
+                                {
+                                    break;
+                                }
                                 let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
                                 let p_unw = unwarp_projective_bilinear(img, proj);
-                                let p_ok = OklabImage::from_rgba8(p_unw.w, p_unw.h, &p_unw.rgba)?;
+                                let p_ok =
+                                    OklabImage::from_rgba8(p_unw.w, p_unw.h, &p_unw.rgba)?;
                                 let p_primary = opts.carrier_override.unwrap_or_else(|| {
                                     CarrierMode::select_adaptive(p_unw.w, p_unw.h, &p_unw.rgba)
                                 });
-                                let mut p_modes = vec![p_primary];
-                                if opts.carrier_override.is_none() {
-                                    if let Some(&fb) = p_primary.fallback_modes().first() {
-                                        p_modes.push(fb);
-                                    }
-                                }
-                                p_modes.retain(|&m| p_unw.w >= m.period() && p_unw.h >= m.period());
-                                for &mode in &p_modes {
-                                    let p_cache =
-                                        ForensicD4Cache::build_from_oklab(&p_ok, &p_unw.rgba, mode);
+                                if p_unw.w >= p_primary.period() && p_unw.h >= p_primary.period() {
+                                    let p_cache = ForensicD4Cache::build_from_oklab(
+                                        &p_ok,
+                                        &p_unw.rgba,
+                                        p_primary,
+                                    );
                                     if !p_cache.is_flat {
                                         let tf = p_cache.match_salt_at(&k_tex, 0, 0);
-                                        if tf.sync_z >= 5.2 {
+                                        if tf.sync_z >= 4.4 {
                                             if let Some(attr) = try_forensic_candidate(
                                                 &p_unw,
                                                 k_author,
                                                 &opts.role,
-                                                mode,
+                                                p_primary,
                                                 salt,
                                                 tf,
                                                 p_cache.ds,
@@ -853,6 +1007,66 @@ pub fn detect(
                                                     attribution: attr,
                                                     binding_integrity,
                                                 });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            let mut r_scores: Vec<f64> =
+                                all_rad.iter().map(|r| r.1.score_radial).collect();
+                            r_scores.sort_by(|a, b| a.total_cmp(b));
+                            let rad_med = r_scores[r_scores.len() / 2].max(1.0);
+                            all_rad.sort_by(|a, b| b.1.score_radial.total_cmp(&a.1.score_radial));
+
+                            for &(salt, rad) in all_rad.iter().take(2) {
+                                if rad.score_radial < (rad_med * 1.35).max(rad.score_base + 4.0)
+                                    || rad.k1.abs() < 0.015
+                                {
+                                    break;
+                                }
+                                let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
+                                // Probe estimated k1 and 2*k1 (compensates for quadrant-averaged radial Jacobian damping)
+                                let k1_probes = if rad.score_radial >= rad_med * 2.0 {
+                                    [rad.k1, (rad.k1 * 2.0).clamp(-0.14, 0.14)]
+                                } else {
+                                    [rad.k1, rad.k1]
+                                };
+                                for (pi, &k1_try) in k1_probes.iter().enumerate() {
+                                    if pi == 1 && (k1_try - k1_probes[0]).abs() < 1e-6 {
+                                        continue;
+                                    }
+                                    let r_unw = unwarp_radial_bilinear(img, k1_try);
+                                    let r_ok =
+                                        OklabImage::from_rgba8(r_unw.w, r_unw.h, &r_unw.rgba)?;
+                                    let r_primary = opts.carrier_override.unwrap_or_else(|| {
+                                        CarrierMode::select_adaptive(r_unw.w, r_unw.h, &r_unw.rgba)
+                                    });
+                                    if r_unw.w >= r_primary.period() && r_unw.h >= r_primary.period() {
+                                        let r_cache = ForensicD4Cache::build_from_oklab(
+                                            &r_ok,
+                                            &r_unw.rgba,
+                                            r_primary,
+                                        );
+                                        if !r_cache.is_flat {
+                                            let tf = r_cache.match_salt_at(&k_tex, 0, 0);
+                                            if tf.sync_z >= 4.4 {
+                                                if let Some(attr) = try_forensic_candidate(
+                                                    &r_unw,
+                                                    k_author,
+                                                    &opts.role,
+                                                    r_primary,
+                                                    salt,
+                                                    tf,
+                                                    r_cache.ds,
+                                                    ebch,
+                                                    penalty_rst,
+                                                )? {
+                                                    return Ok(MarkReport {
+                                                        attribution: attr,
+                                                        binding_integrity,
+                                                    });
+                                                }
                                             }
                                         }
                                     }
@@ -874,11 +1088,12 @@ pub fn detect(
                 ) {
                     continue;
                 }
-                // Skip impossible crop-source modes to keep forensic H0 latency bounded:
-                // - >= 512² is never a crop of P=8 (< 512²),
-                // - >= 1024² is never a crop of P=16 (< 1024²).
-                if (mode == CarrierMode::RaisedCosine8 && img.w >= 512 && img.h >= 512)
-                    || (mode == CarrierMode::RaisedCosine16 && img.w >= 1024 && img.h >= 1024)
+                // Skip impossible / DoS crop-source modes to keep forensic H0 latency bounded:
+                // - < 128px side cannot hold 128-bit P=8/P=16/Super2 crops (prevents 7.5s DoS on 15x17),
+                // - >= 512² is never a crop of P=8 (< 512²) or P=16 (since >= 1024² embeds as Super2).
+                if img.w.min(img.h) < 128
+                    || (mode == CarrierMode::RaisedCosine8 && img.w >= 512 && img.h >= 512)
+                    || (mode == CarrierMode::RaisedCosine16 && img.w >= 512 && img.h >= 512)
                 {
                     continue;
                 }

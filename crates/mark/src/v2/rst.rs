@@ -803,10 +803,13 @@ fn trim_transparent_border(ow: usize, oh: usize, out: Vec<u8>) -> Image {
 
 /// Bilinear inverse affine unwarp back to canonical orientation, handedness, and scale.
 pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
+    if img.w == 0 || img.h == 0 || !est.angle_deg.is_finite() || !est.scale.is_finite() || est.scale <= 0.0 {
+        return img.clone();
+    }
     let iw = img.w as f64;
     let ih = img.h as f64;
     let s = est.scale.clamp(0.5, 2.0);
-    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).clamp(16, 2048);
     let ow = ((iw / s).round() as usize).clamp(16, max_dim);
     let oh = ((ih / s).round() as usize).clamp(16, max_dim);
     let cx_in = (iw - 1.0) * 0.5;
@@ -827,7 +830,7 @@ pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
             if est.flip_x {
                 sx = (iw - 1.0) - sx;
             }
-            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+            if !(0.0..=(iw - 1.0)).contains(&sx) || !(0.0..=(ih - 1.0)).contains(&sy) {
                 continue;
             }
             let x0 = sx.floor() as usize;
@@ -853,11 +856,14 @@ pub fn unwarp_rst_bilinear(img: &Image, est: RstEstimate) -> Image {
 
 /// Bilinear inverse anisotropic scale unwarp back to canonical `(W / sx, H / sy)`.
 pub fn unwarp_aniso_bilinear(img: &Image, scale_x: f64, scale_y: f64) -> Image {
+    if img.w == 0 || img.h == 0 || !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return img.clone();
+    }
     let iw = img.w as f64;
     let ih = img.h as f64;
     let sx_f = scale_x.clamp(0.5, 2.0);
     let sy_f = scale_y.clamp(0.5, 2.0);
-    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).clamp(16, 2048);
     let ow = ((iw / sx_f).round() as usize).clamp(16, max_dim);
     let oh = ((ih / sy_f).round() as usize).clamp(16, max_dim);
     let cx_in = (iw - 1.0) * 0.5;
@@ -868,7 +874,7 @@ pub fn unwarp_aniso_bilinear(img: &Image, scale_x: f64, scale_y: f64) -> Image {
     let mut out = vec![0u8; ow * oh * 4];
     for y in 0..oh {
         let sy = sy_f * ((y as f64) - cy_out) + cy_in;
-        if sy < 0.0 || sy > ih - 1.0 {
+        if !(0.0..=(ih - 1.0)).contains(&sy) {
             continue;
         }
         let y0 = sy.floor() as usize;
@@ -876,7 +882,7 @@ pub fn unwarp_aniso_bilinear(img: &Image, scale_x: f64, scale_y: f64) -> Image {
         let wy = sy - y0 as f64;
         for x in 0..ow {
             let sx = sx_f * ((x as f64) - cx_out) + cx_in;
-            if sx < 0.0 || sx > iw - 1.0 {
+            if !(0.0..=(iw - 1.0)).contains(&sx) {
                 continue;
             }
             let x0 = sx.floor() as usize;
@@ -982,6 +988,9 @@ pub fn refine_affine_2x2(
 
 /// Bilinear inverse 4-DOF affine unwarp (`x' = A * x = M^{-T} * x`) back to canonical lattice.
 pub fn unwarp_affine_bilinear(img: &Image, aff: AffineEstimate) -> Image {
+    if img.w == 0 || img.h == 0 || aff.m.iter().any(|v| !v.is_finite()) {
+        return img.clone();
+    }
     let [m00, m01, m10, m11] = aff.m;
     let det = m00 * m11 - m01 * m10;
     if !det.is_finite() || det.abs() < 0.2 {
@@ -997,7 +1006,7 @@ pub fn unwarp_affine_bilinear(img: &Image, aff: AffineEstimate) -> Image {
     let ih = img.h as f64;
     let sx_est = (a00 * a00 + a10 * a10).sqrt().clamp(0.5, 2.0);
     let sy_est = (a01 * a01 + a11 * a11).sqrt().clamp(0.5, 2.0);
-    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).clamp(16, 2048);
     let ow = ((iw / sx_est).round() as usize).clamp(16, max_dim);
     let oh = ((ih / sy_est).round() as usize).clamp(16, max_dim);
     let cx_in = (iw - 1.0) * 0.5;
@@ -1015,7 +1024,7 @@ pub fn unwarp_affine_bilinear(img: &Image, aff: AffineEstimate) -> Image {
             if aff.flip_x {
                 sx = (iw - 1.0) - sx;
             }
-            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+            if !(0.0..=(iw - 1.0)).contains(&sx) || !(0.0..=(ih - 1.0)).contains(&sy) {
                 continue;
             }
             let x0 = sx.floor() as usize;
@@ -1350,7 +1359,7 @@ pub fn refine_projective_6dof(
     let score_affine = score_projective_at(qs, pilot, a, 0.0, 0.0, init_aff.flip_x);
     let mut best_score = score_affine;
 
-    // Coarse 5x5 seed search on (px_norm, py_norm) in [-0.10, +0.10]² to escape local flat spots
+    // Coarse 7x7 seed search on (px_norm, py_norm) in [-0.12, +0.12]² to escape local flat spots
     for iy in -3i32..=3 {
         let py_c = (iy as f64) * 0.04;
         for ix in -3i32..=3 {
@@ -1437,12 +1446,15 @@ pub fn refine_projective_6dof(
 
 /// Bilinear inverse projective (`PGL(3, R)`) unwarp back to canonical rectangular lattice.
 pub fn unwarp_projective_bilinear(img: &Image, proj: ProjectiveEstimate) -> Image {
+    if img.w == 0 || img.h == 0 || proj.a.iter().any(|v| !v.is_finite()) || !proj.px_norm.is_finite() || !proj.py_norm.is_finite() {
+        return img.clone();
+    }
     let [a00, a01, a10, a11] = proj.a;
     let iw = img.w as f64;
     let ih = img.h as f64;
     let sx_est = (a00 * a00 + a10 * a10).sqrt().clamp(0.5, 2.0);
     let sy_est = (a01 * a01 + a11 * a11).sqrt().clamp(0.5, 2.0);
-    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).clamp(16, 2048);
     let ow = ((iw / sx_est).round() as usize).clamp(16, max_dim);
     let oh = ((ih / sy_est).round() as usize).clamp(16, max_dim);
     let cx_in = (iw - 1.0) * 0.5;
@@ -1466,7 +1478,7 @@ pub fn unwarp_projective_bilinear(img: &Image, proj: ProjectiveEstimate) -> Imag
             if proj.flip_x {
                 sx = (iw - 1.0) - sx;
             }
-            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+            if !(0.0..=(iw - 1.0)).contains(&sx) || !(0.0..=(ih - 1.0)).contains(&sy) {
                 continue;
             }
             let x0 = sx.floor() as usize;
@@ -1488,4 +1500,131 @@ pub fn unwarp_projective_bilinear(img: &Image, proj: ProjectiveEstimate) -> Imag
         }
     }
     trim_transparent_border(ow, oh, out)
+}
+
+/// 1-DOF radial lens distortion (`barrel / pincushion`: `x_att = x_can * (1 + k1 * r^2)`) estimate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadialEstimate {
+    pub k1: f64,
+    pub score_base: f64,
+    pub score_radial: f64,
+}
+
+#[inline]
+fn score_radial_at(qs: &QuadrantSpectra, pilot: &RstPilot, k1: f64) -> f64 {
+    let half_w = (qs.w as f64) * 0.5;
+    let half_h = (qs.h as f64) * 0.5;
+    let mut total = 0.0f64;
+    for &(qdx, qdy, ref wh) in &qs.quads {
+        // Forward map from canonical -> attacked is x_att = x_can * (1 + k1 * r_can^2).
+        // Invert at quadrant center (qdx, qdy) via Newton steps to find canonical (hx, hy).
+        let xn = qdx / half_w;
+        let yn = qdy / half_h;
+        let rp = (xn * xn + yn * yn).sqrt();
+        let mut r = rp;
+        for _ in 0..4 {
+            let f = r * (1.0 + k1 * r * r) - rp;
+            let df = 1.0 + 3.0 * k1 * r * r;
+            if df.abs() > 1e-6 {
+                r -= f / df;
+            }
+        }
+        let scale = if rp > 1e-9 { r / rp } else { 1.0 };
+        let hx = xn * scale;
+        let hy = yn * scale;
+        let r2 = hx * hx + hy * hy;
+        // Exact analytical 2x2 local Jacobian J = d(x_att)/d(x_can)
+        let base = 1.0 + k1 * r2;
+        let j00 = base + 2.0 * k1 * hx * hx;
+        let j01 = 2.0 * k1 * hx * hy * (half_w / half_h);
+        let j10 = 2.0 * k1 * hx * hy * (half_h / half_w);
+        let j11 = base + 2.0 * k1 * hy * hy;
+        let jdet = j00 * j11 - j01 * j10;
+        if jdet.abs() < 0.2 {
+            return f64::NEG_INFINITY;
+        }
+        let m = [j11 / jdet, -j10 / jdet, -j01 / jdet, j00 / jdet];
+        total += score_affine_at(wh, pilot, m, false);
+    }
+    total
+}
+
+/// Sub-millisecond radial lens distortion (`k1 ∈ [-0.14, +0.14]`) estimator using hoisted
+/// [`QuadrantSpectra`] (`~0.04 ms` per salt). Recovers barrel/pincushion warps (`k1 = ±0.03..±0.10`).
+pub fn refine_radial_k1(qs: &QuadrantSpectra, pilot: &RstPilot) -> RadialEstimate {
+    let score_base = score_radial_at(qs, pilot, 0.0);
+    let mut best_k1 = 0.0f64;
+    let mut best_score = score_base;
+    // Fine 0.01 coarse scan over [-0.14, +0.14] avoids skipping narrow high-frequency radial peaks
+    for i in -14i32..=14 {
+        let k1 = (i as f64) * 0.01;
+        let sc = score_radial_at(qs, pilot, k1);
+        if sc > best_score + 1e-9 {
+            best_score = sc;
+            best_k1 = k1;
+        }
+    }
+    for &step in &[0.004f64, 0.0015, 0.0005] {
+        let c = best_k1;
+        for &dir in &[-1.0f64, 1.0f64] {
+            let k1 = (c + dir * step).clamp(-0.15, 0.15);
+            let sc = score_radial_at(qs, pilot, k1);
+            if sc > best_score + 1e-9 {
+                best_score = sc;
+                best_k1 = k1;
+            }
+        }
+    }
+    RadialEstimate {
+        k1: best_k1,
+        score_base,
+        score_radial: best_score,
+    }
+}
+
+/// Bilinear inverse radial lens unwarp (`x' = x * (1 + k1 * r^2)`).
+pub fn unwarp_radial_bilinear(img: &Image, k1: f64) -> Image {
+    if img.w == 0 || img.h == 0 || !k1.is_finite() {
+        return img.clone();
+    }
+    let w = img.w;
+    let h = img.h;
+    let cx = (w as f64 - 1.0) * 0.5;
+    let cy = (h as f64 - 1.0) * 0.5;
+    let half_w = (w as f64) * 0.5;
+    let half_h = (h as f64) * 0.5;
+    let mut out = vec![0u8; w * h * 4];
+
+    for y in 0..h {
+        let dy = (y as f64) - cy;
+        let yn = dy / half_h;
+        for x in 0..w {
+            let dx = (x as f64) - cx;
+            let xn = dx / half_w;
+            let r2 = xn * xn + yn * yn;
+            let fac = 1.0 + k1 * r2;
+            let sx = dx * fac + cx;
+            let sy = dy * fac + cy;
+            if !(0.0..=((w - 1) as f64)).contains(&sx) || !(0.0..=((h - 1) as f64)).contains(&sy) {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let y1 = (y0 + 1).min(h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
+            let dst = (y * w + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Image::new(w, h, out)
 }

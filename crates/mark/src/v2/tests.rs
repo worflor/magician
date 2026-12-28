@@ -967,3 +967,60 @@ fn rc17_8dof_projective_keystone_homography() {
     assert_eq!(rep.attribution.mod_id, Some(777888));
     assert!(rep.attribution.ln_e_value > 5.0);
 }
+
+#[test]
+fn rc19_unwarp_1x1_nan_inf_safety_and_negative_penalty_guard() {
+    use crate::v2::rst::{
+        unwarp_affine_bilinear, unwarp_aniso_bilinear, unwarp_projective_bilinear,
+        unwarp_radial_bilinear, unwarp_rst_bilinear, AffineEstimate, ProjectiveEstimate,
+        RstEstimate,
+    };
+
+    let one = Image::new(1, 1, vec![128, 64, 32, 255]);
+    let small = Image::new(16, 16, vec![128u8; 16 * 16 * 4]);
+    for img in [&one, &small] {
+        for &v in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -10.0, 1.0, 1e9] {
+            let u1 = unwarp_rst_bilinear(
+                img,
+                RstEstimate {
+                    angle_deg: v,
+                    scale: v,
+                    flip_x: false,
+                    z_rst: 5.0,
+                },
+            );
+            assert_eq!(u1.rgba.len(), u1.w * u1.h * 4);
+            let u2 = unwarp_aniso_bilinear(img, v, v);
+            assert_eq!(u2.rgba.len(), u2.w * u2.h * 4);
+            let u3 = unwarp_affine_bilinear(
+                img,
+                AffineEstimate {
+                    m: [v, 0.0, 0.0, v],
+                    flip_x: false,
+                    score_base: 0.0,
+                    score_refined: 0.0,
+                },
+            );
+            assert_eq!(u3.rgba.len(), u3.w * u3.h * 4);
+            let u4 = unwarp_projective_bilinear(
+                img,
+                ProjectiveEstimate {
+                    a: [v, 0.0, 0.0, v],
+                    px_norm: v,
+                    py_norm: v,
+                    flip_x: false,
+                    score_affine: 0.0,
+                    score_proj: 0.0,
+                },
+            );
+            assert_eq!(u4.rgba.len(), u4.w * u4.h * 4);
+            let u5 = unwarp_radial_bilinear(img, v);
+            assert_eq!(u5.rgba.len(), u5.w * u5.h * 4);
+        }
+    }
+
+    // Negative penalty_nats must be clamped to 0.0 (never inflate E-value!)
+    let e0 = crate::v2::z_to_log_evalue(5.0, 0.0);
+    let e_neg = crate::v2::z_to_log_evalue(5.0, -10.0);
+    assert!((e0 - e_neg).abs() < 1e-12, "negative penalty inflated e-value: {e_neg} vs {e0}");
+}
