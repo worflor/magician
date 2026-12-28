@@ -110,9 +110,11 @@ pub fn parse_log(text: &str) -> Log {
             *l.svg_unsupported.entry("arc".to_string()).or_default() += 1;
         } else if line.contains("Don't yet support quadratic bezier rendering") {
             *l.svg_unsupported.entry("quadratic".to_string()).or_default() += 1;
-        } else if let Some(id) = single_quoted_after(line, "Unable to find child ").or_else(|| quoted_after(line, "Unable to find child ")) {
-            if !id.is_empty() {
-                l.layout_missing_child.insert(id.to_string());
+        } else if line.contains("FATAL ERROR:") && (line.contains("Unable to find child ")) {
+            if let Some(id) = single_quoted_after(line, "Unable to find child ").or_else(|| quoted_after(line, "Unable to find child ")) {
+                if !id.is_empty() {
+                    l.layout_missing_child.insert(id.to_string());
+                }
             }
         } else if let Some(i) = line.find("Unrecognized panel type") {
             let rest = line[i + "Unrecognized panel type".len()..].trim().trim_start_matches(':').trim();
@@ -325,7 +327,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
                 if let Some(hit) = ev.log.svg_errors.iter().find(|p| {
                     *p != "<svg>"
                         && !ev.vanilla.is_some_and(|v| v.svg_errors.contains(*p))
-                        && p.ends_with(stem)
+                        && (*p == stem || p.ends_with(&format!("/{stem}")))
                 }) {
                     return (Outcome::Confirmed, format!("the game failed to parse the SVG ({hit})"));
                 }
@@ -350,7 +352,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
             let msg_has_tok = |tok: &str| {
                 !tok.is_empty()
                     && f.message
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
                         .any(|w| w == tok)
             };
             if let Some(child) = ev
@@ -374,7 +376,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
                     .log
                     .layout_load_failed
                     .iter()
-                    .find(|p| !ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(*p)) && p.ends_with(stem))
+                    .find(|p| !ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(*p)) && (*p == stem || p.ends_with(&format!("/{stem}"))))
                 {
                     return (Outcome::Confirmed, format!("the game: Unable to load layout file {hit}"));
                 }
@@ -435,7 +437,7 @@ pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
         .collect();
     let m042_mentions = |tok: &str| {
         m042_msgs.iter().any(|m| {
-            m.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == tok)
+            m.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.')).any(|w| w == tok)
         })
     };
 
@@ -444,7 +446,7 @@ pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
             continue;
         }
         let stem = p.rsplit('/').next().unwrap_or("");
-        if *p != "<svg>" && !stem.is_empty() && m074_paths.iter().any(|mp| mp.ends_with(stem)) {
+        if *p != "<svg>" && !stem.is_empty() && m074_paths.iter().any(|mp| mp == stem || mp.ends_with(&format!("/{stem}"))) {
             continue;
         }
         if *p == "<svg>" && !m074_paths.is_empty() {
@@ -478,7 +480,7 @@ pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
     }
     for p in &ev.log.layout_load_failed {
         let stem = p.rsplit('/').next().unwrap_or("");
-        if ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(p)) || (!stem.is_empty() && m042_paths.iter().any(|mp| mp.ends_with(stem))) {
+        if ev.vanilla.is_some_and(|v| v.layout_load_failed.contains(p)) || (!stem.is_empty() && m042_paths.iter().any(|mp| mp == stem || mp.ends_with(&format!("/{stem}")))) {
             continue;
         }
         out.push(format!("FATAL ERROR: Unable to load layout file {p}"));

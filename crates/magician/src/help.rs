@@ -30,6 +30,7 @@ pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("baseline", "snapshot the installed build's file table", &[0, 2]),
     ("ls", "list the files of a pak", &[0, 2]),
     ("diff", "say whether two paks are the same mod", &[0, 1, 2]),
+    ("semantic-diff", "semantic asset diff with reshoot risks and cinematography hints", &[0, 1, 2]),
     ("refs", "what a compiled resource depends on, and where each is", &[0, 2]),
     ("dump", "print a block of a compiled resource", &[0, 2]),
     ("index", "build the index of who uses each game file", &[0, 2]),

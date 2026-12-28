@@ -670,7 +670,7 @@ fn draw_segment(buf: &mut [u8], w: usize, h: usize, ax: f32, ay: f32, bx: f32, b
 }
 
 fn fill_polygon(buf: &mut [u8], w: usize, h: usize, pts: &[(f32, f32)], col: Rgba) {
-    if pts.len() < 3 {
+    if pts.len() < 3 || pts.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
         return;
     }
     let min_x = pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min).floor().max(0.0) as i32;
@@ -758,7 +758,7 @@ fn parse_attrs(s: &str) -> std::collections::HashMap<String, String> {
 }
 
 fn parse_len(s: &str) -> Option<f32> {
-    let trimmed = s.trim().trim_end_matches("px").trim_end_matches("pt").trim();
+    let trimmed = s.trim().trim_end_matches("px").trim_end_matches("pt").trim_end_matches("rem").trim_end_matches("em").trim_end_matches("cm").trim_end_matches("mm").trim_end_matches("in").trim_end_matches('%').trim();
     trimmed.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
@@ -769,7 +769,7 @@ fn parse_numbers(s: &str) -> Vec<f32> {
     let mut i = 0;
     while i < bytes.len() && out.len() < 4096 {
         let c = bytes[i] as char;
-        if c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && (cur.is_empty() || cur.ends_with('e') || cur.ends_with('E'))) || ((c == 'e' || c == 'E') && !cur.is_empty() && !cur.contains('e') && !cur.contains('E')) {
+        if c.is_ascii_digit() || (c == '.' && !cur.contains('.') && !cur.contains('e') && !cur.contains('E')) || ((c == '-' || c == '+') && (cur.is_empty() || cur.ends_with('e') || cur.ends_with('E'))) || ((c == 'e' || c == 'E') && !cur.is_empty() && !cur.contains('e') && !cur.contains('E')) {
             cur.push(c);
             i += 1;
         } else {
@@ -781,7 +781,7 @@ fn parse_numbers(s: &str) -> Vec<f32> {
                 }
                 cur.clear();
             }
-            if c == '-' || c == '+' {
+            if c == '-' || c == '+' || c == '.' {
                 cur.push(c);
             }
             i += 1;
@@ -822,6 +822,21 @@ fn parse_color(s: &str, alpha: f32) -> Option<Rgba> {
             }
             _ => None,
         };
+    }
+    if low == "currentcolor" {
+        return Some(Rgba { r: 255, g: 255, b: 255, a });
+    }
+    if let Some(inner) = low.strip_prefix("rgba(").and_then(|r| r.strip_suffix(')')) {
+        let nums = parse_numbers(inner);
+        if nums.len() >= 4 {
+            let ca = if nums[3].is_finite() { nums[3].clamp(0.0, 1.0) } else { 1.0 };
+            return Some(Rgba {
+                r: nums[0].clamp(0.0, 255.0) as u8,
+                g: nums[1].clamp(0.0, 255.0) as u8,
+                b: nums[2].clamp(0.0, 255.0) as u8,
+                a: a * ca,
+            });
+        }
     }
     if let Some(inner) = low.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
         let nums = parse_numbers(inner);
@@ -953,6 +968,61 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
                     cx = x3;
                     cy = y3;
                     idx += 6;
+                }
+            }
+            b'Q' | b'q' => {
+                while idx + 3 < nums.len() && cur_pts.len() < 1024 {
+                    let (x1, y1, x2, y2) = if cmd == b'q' {
+                        (cx + nums[idx], cy + nums[idx + 1], cx + nums[idx + 2], cy + nums[idx + 3])
+                    } else {
+                        (nums[idx], nums[idx + 1], nums[idx + 2], nums[idx + 3])
+                    };
+                    let (x0, y0) = (cx, cy);
+                    for s in 1..=6 {
+                        let t = s as f32 / 6.0;
+                        let u = 1.0 - t;
+                        cur_pts.push((u * u * x0 + 2.0 * u * t * x1 + t * t * x2, u * u * y0 + 2.0 * u * t * y1 + t * t * y2));
+                    }
+                    cx = x2;
+                    cy = y2;
+                    idx += 4;
+                }
+            }
+            b'S' | b's' => {
+                while idx + 3 < nums.len() && cur_pts.len() < 1024 {
+                    let (x2, y2, x3, y3) = if cmd == b's' {
+                        (cx + nums[idx], cy + nums[idx + 1], cx + nums[idx + 2], cy + nums[idx + 3])
+                    } else {
+                        (nums[idx], nums[idx + 1], nums[idx + 2], nums[idx + 3])
+                    };
+                    let (x0, y0) = (cx, cy);
+                    for s in 1..=6 {
+                        let t = s as f32 / 6.0;
+                        let u = 1.0 - t;
+                        cur_pts.push((u * u * x0 + 2.0 * u * t * x2 + t * t * x3, u * u * y0 + 2.0 * u * t * y2 + t * t * y3));
+                    }
+                    cx = x3;
+                    cy = y3;
+                    idx += 4;
+                }
+            }
+            b'T' | b't' => {
+                while idx + 1 < nums.len() && cur_pts.len() < 1024 {
+                    let (nx, ny) = if cmd == b't' { (cx + nums[idx], cy + nums[idx + 1]) } else { (nums[idx], nums[idx + 1]) };
+                    cx = nx;
+                    cy = ny;
+                    cur_pts.push((cx, cy));
+                    idx += 2;
+                }
+            }
+            b'A' | b'a' => {
+                // Advance endpoint so subsequent relative commands stay anchored even when Panorama skips arc curves
+                while idx + 6 < nums.len() && cur_pts.len() < 1024 {
+                    let (nx, ny) = if cmd == b'a' { (cx + nums[idx + 5], cy + nums[idx + 6]) } else { (nums[idx + 5], nums[idx + 6]) };
+                    cx = nx;
+                    cy = ny;
+                    cur_pts.push((cx, cy));
+                    idx += 7;
                 }
             }
             _ => {}

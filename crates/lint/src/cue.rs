@@ -444,11 +444,17 @@ fn has_vfx_token(s: &str, words: &[&str]) -> bool {
 fn classify_layer_phase(l: &Layer, is_endcap: bool, total_cps: usize) -> VfxPhaseKind {
     let cls = l.class.to_ascii_lowercase();
     let sys = &l.system;
-    if is_endcap || has_vfx_token(sys, &["impact", "hit", "detonate", "detonation", "explode", "explosion", "burst"]) {
+    if is_endcap {
         return VfxPhaseKind::ImpactBurst;
     }
     if cls.contains("projected") || has_vfx_token(sys, &["aoe", "ring", "ground", "decal", "zone"]) {
         return VfxPhaseKind::GroundAoE;
+    }
+    if has_vfx_token(sys, &["smoke", "sparks", "ember", "embers", "ash", "dust"]) && !has_vfx_token(sys, &["muzzle"]) {
+        return VfxPhaseKind::LingeringSmokeSparks;
+    }
+    if has_vfx_token(sys, &["impact", "hit", "detonate", "detonation", "explode", "explosion", "burst"]) {
+        return VfxPhaseKind::ImpactBurst;
     }
     if cls.contains("rope") || cls.contains("cable") || (cls.contains("trail") && total_cps >= 2 && l.drift <= 1.0) || has_vfx_token(sys, &["beam", "tether", "laser"]) {
         return VfxPhaseKind::Beam;
@@ -476,7 +482,11 @@ impl VfxTimeline {
         let mut best_energy = -1.0_f64;
 
         let mut push_layers = |layers: &[Layer], is_endcap: bool| {
-            let base_offset = if is_endcap { out.total_duration } else { 0.0 };
+            let base_offset = if is_endcap {
+                out.phases.iter().filter(|p| !p.infinite).map(|p| p.t_end).fold(0.0_f64, f64::max)
+            } else {
+                0.0
+            };
             for l in layers {
                 if !l.draws() {
                     continue;

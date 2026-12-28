@@ -128,19 +128,22 @@ struct MaterialSlotsHash {
     metal: u64,
     emissive: u64,
     shader_ints: u64,
+    scalar_params: u64,
 }
 
-fn hash_tex_slot(m: &resource::material::Material, slot: &str, read: Read) -> u64 {
-    match m.texture(slot) {
-        Some(t) if !t.is_empty() => match read(&lint::deep::compiled(t)) {
-            Some(b) => holds(&b),
-            None => {
-                let mut h = DefaultHasher::new();
-                t.hash(&mut h);
-                h.finish()
-            }
-        },
-        _ => 0,
+fn hash_tex_value(t: &str, read: Read, h: &mut DefaultHasher) {
+    if t.is_empty() {
+        return;
+    }
+    match read(&lint::deep::compiled(t)) {
+        Some(b) => {
+            1u8.hash(h);
+            holds(&b).hash(h);
+        }
+        None => {
+            0u8.hash(h);
+            t.hash(h);
+        }
     }
 }
 
@@ -152,21 +155,58 @@ fn material_slots_hash(material: &str, read: Read) -> MaterialSlotsHash {
     let Ok(m) = resource::material::from_compiled(&bytes) else {
         return MaterialSlotsHash { all, ..Default::default() };
     };
-    let mut sh = DefaultHasher::new();
-    m.shader.hash(&mut sh);
+    let (mut h_alb, mut h_nr, mut h_met, mut h_em, mut h_sh, mut h_sc) = (
+        DefaultHasher::new(),
+        DefaultHasher::new(),
+        DefaultHasher::new(),
+        DefaultHasher::new(),
+        DefaultHasher::new(),
+        DefaultHasher::new(),
+    );
+    m.shader.hash(&mut h_sh);
     for (k, v) in &m.ints {
         if k.starts_with("F_") {
-            k.hash(&mut sh);
-            v.hash(&mut sh);
+            k.hash(&mut h_sh);
+            v.hash(&mut h_sh);
+        } else {
+            k.hash(&mut h_sc);
+            v.hash(&mut h_sc);
+        }
+    }
+    for (k, v) in &m.floats {
+        k.hash(&mut h_sc);
+        v.to_bits().hash(&mut h_sc);
+    }
+    for (k, v) in &m.vectors {
+        k.hash(&mut h_sc);
+        for x in v {
+            x.to_bits().hash(&mut h_sc);
+        }
+    }
+    for (slot, tex) in &m.textures {
+        let low = slot.to_ascii_lowercase();
+        if low.contains("selfillum") || low.contains("emissive") {
+            slot.hash(&mut h_em);
+            hash_tex_value(tex, read, &mut h_em);
+        } else if low.contains("metal") {
+            slot.hash(&mut h_met);
+            hash_tex_value(tex, read, &mut h_met);
+        } else if low.contains("normal") || low.contains("rough") {
+            slot.hash(&mut h_nr);
+            hash_tex_value(tex, read, &mut h_nr);
+        } else {
+            slot.hash(&mut h_alb);
+            hash_tex_value(tex, read, &mut h_alb);
         }
     }
     MaterialSlotsHash {
         all,
-        albedo: hash_tex_slot(&m, "g_tColor", read),
-        normal_rough: hash_tex_slot(&m, "g_tNormalRoughness", read),
-        metal: hash_tex_slot(&m, "g_tMetalness", read),
-        emissive: hash_tex_slot(&m, "g_tSelfIllumMask", read),
-        shader_ints: sh.finish(),
+        albedo: h_alb.finish(),
+        normal_rough: h_nr.finish(),
+        metal: h_met.finish(),
+        emissive: h_em.finish(),
+        shader_ints: h_sh.finish(),
+        scalar_params: h_sc.finish(),
     }
 }
 
@@ -218,7 +258,7 @@ pub fn diff_report(ours: &Body, read: Read, valve: &Body, valves: Read) -> DiffR
             if ms.shader_ints != vs.shader_ints {
                 bits |= ChangeMask::SHADER_FEATURE;
             }
-            if (bits & !ChangeMask::GEOMETRY) == 0 {
+            if ms.scalar_params != vs.scalar_params || (bits & !ChangeMask::GEOMETRY) == 0 {
                 bits |= ChangeMask::MATERIAL_PARAMS;
             }
         }

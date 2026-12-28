@@ -172,12 +172,16 @@ Every other command:
                                                 archive the build ships, and gameinfo.gi as shipped) and classes.tsv
                                                 (every class the game's libraries describe, with its fields)
   magician ls <vpk> [prefix] [--json]           list files: path, crc, size
-  magician diff <a.vpk> <b.vpk> [--verbose] [--json]
+  magician diff <a.vpk> <b.vpk> [--semantic] [--verbose] [--json]
                                                 whether two paks are the same mod: the same file, or each path only in
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
                                                 different, with what differs in it: a material's parameters, a texture's
                                                 pixels, a model's surfaces, bones, hitboxes and cloth, the values of an
-                                                effect, a sound, a clip or a data file (a few of each; --verbose lists
+                                                effect, a sound, a clip or a data file; `--semantic` adds reshoot risks,
+                                                PBR/cloth/crosshair pre-flight diagnostics and sight hints
+  magician semantic-diff <a.vpk> <b.vpk> [--verbose] [--json]
+                                                Magician Semantic Diff: domain-aware diff with Asset IntelliSense,
+                                                reshoot risks, PBR/cloth/crosshair QA deltas and sight hints (a few of each; --verbose lists
                                                 them all); exit 0 when no file differs in what it holds, 1 when one does
   magician refs <vpk> <path> [--with <vpk>]... [--baseline FILE] [--json]
                                                 what a compiled resource depends on, and where each is found: in the
@@ -534,7 +538,7 @@ use cli::{Shared, Takers};
 
 /// The commands that read the game folder (the game itself, its build, its ledger or its hero table).
 const GAME_TAKERS: &[&str] = &[
-    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "diff", "mesh", "cloth", "changes", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
+    "doctor", "new", "init", "check", "baseline", "index", "corpus", "specimens", "witness", "refs", "scan", "diff", "semantic-diff", "mesh", "cloth", "changes", "lint", "pack", "footprint", "grade", "install", "uninstall", "scene", "build", "release",
     "drift", "patchday", "prove", "paths", "csdk", "material", "heroes", "inspect", "rehearse", "headless", "sight",
 ];
 
@@ -661,6 +665,7 @@ fn dispatch(args: &[String]) -> R {
         Some("baseline") => cmd_baseline(&args[1..]),
         Some("ls") => cmd_ls(&args[1..]),
         Some("diff") => diffcmd::cmd_diff(&args[1..]),
+        Some("semantic-diff") => diffcmd::cmd_semantic_diff(&args[1..]),
         Some("refs") => cmd_refs(&args[1..]),
         Some("dump") => cmd_dump(&args[1..]),
         Some("kv") => cmd_kv(&args[1..]),
@@ -824,14 +829,14 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 /// Every command `main` dispatches, for "did you mean" on a typo.
 const COMMANDS: &[&str] = &[
-    "baseline", "ls", "diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "changes", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
+    "baseline", "ls", "diff", "semantic-diff", "refs", "dump", "kv", "index", "corpus", "specimens", "witness", "textures", "mesh", "cloth", "changes", "lint", "cache", "pack", "unpack", "rules", "scan", "footprint", "grade", "rubric",
     "policy", "expr", "build", "release", "drift", "patchday", "prove", "install", "uninstall", "scene", "sign", "paths", "project", "heroes", "inspect", "rehearse", "headless", "sight", "csdk", "material", "verify", "init", "new", "doctor", "check", "update", "help", "session", "reprove", "camera", "bundle", "source", "publish",
 ];
 
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--semantic", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
@@ -858,7 +863,7 @@ pub(crate) fn positional(args: &[String]) -> Vec<&String> {
 const MOST: &[(&str, usize)] = &[
     ("doctor", 0), ("baseline", 0), ("index", 0), ("corpus", 0), ("specimens", 0), ("patchday", 0), ("project", 0), ("inspect", 0), ("rehearse", 0), ("rubric", 0), ("policy", 0), ("paths", 0), ("csdk", 0), ("update", 0),
     ("new", 1), ("check", 1), ("cache", 1), ("footprint", 1), ("uninstall", 1), ("release", 1), ("sign", 1), ("verify", 1), ("prove", 1), ("sight", 1), ("expr", 1),
-    ("ls", 2), ("diff", 2), ("refs", 2), ("dump", 2), ("textures", 2), ("scan", 2), ("mesh", 2), ("cloth", 2), ("changes", 2), ("build", 2), ("scene", 2),
+    ("ls", 2), ("diff", 2), ("semantic-diff", 2), ("refs", 2), ("dump", 2), ("textures", 2), ("scan", 2), ("mesh", 2), ("cloth", 2), ("changes", 2), ("build", 2), ("scene", 2),
     ("kv", 3), ("unpack", 3), ("material", 3),
 ];
 

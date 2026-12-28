@@ -499,6 +499,89 @@ impl<'a> MeshArea<'a> {
     }
 }
 
+
+/// Rest-pose collider penetration and stray-radius leash saturation finding for one free cloth node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClothGeomFinding {
+    pub node: usize,
+    pub name: String,
+    /// Minimum signed clearance to same-layer colliders at rest (`< 0.0` means rest-pose penetration).
+    pub min_clearance: f64,
+    pub collider_node: Option<usize>,
+    /// `offset_under(HERO_FALL, f, g, arc) / stray_radius`; `> 1.0` means the node rides its leash.
+    pub leash_ratio: Option<f64>,
+}
+
+fn point_tapered_capsule_clearance(p: [f64; 3], a: [f64; 4], b: [f64; 4]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let t = if len2 > 1e-12 {
+        ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = a[0] + ab[0] * t;
+    let cy = a[1] + ab[1] * t;
+    let cz = a[2] + ab[2] * t;
+    let cr = (a[3] + (b[3] - a[3]) * t).max(0.0);
+    let dist = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2) + (p[2] - cz).powi(2)).sqrt();
+    dist - cr
+}
+
+/// Evaluate rest-pose node-vs-collider signed clearance (same collision layer) and fall-acceleration
+/// stray-radius leash saturation across all free nodes of a decoded `mesh::cloth::Cloth`.
+pub fn rest_and_leash(fe: &mesh::cloth::Cloth) -> Vec<ClothGeomFinding> {
+    let n = fe.node_count.max(fe.names.len());
+    let (ns, fpd) = (fe.static_nodes.min(n), fe.first_driven.min(n));
+    let dist = arcs(fe);
+    let mut stray_map = vec![None; n];
+    for (&idx, &r) in &fe.stray {
+        if idx < n && r.is_finite() && r > 0.0 {
+            stray_map[idx] = Some(r);
+        }
+    }
+    let shapes: Vec<(usize, u32, [[f64; 4]; 2])> = fe
+        .shapes
+        .iter()
+        .filter_map(|s| fe.shape_at_rest(s).map(|ends| (s.node, s.mask, ends)))
+        .collect();
+    let mut out = Vec::new();
+    for i in ns..fpd {
+        let it = fe.integrator.get(i).copied().unwrap_or_default();
+        let node_r = fe.radius(i).max(0.0);
+        let mask = fe.node_mask(i);
+        let mut min_clearance = f64::INFINITY;
+        let mut collider_node = None;
+        if let Some(p) = fe.rest_pos(i) {
+            for &(snode, smask, ends) in &shapes {
+                if (mask & smask) == 0 {
+                    continue;
+                }
+                let clr = point_tapered_capsule_clearance(p, ends[0], ends[1]) - node_r;
+                if clr.is_finite() && clr < min_clearance {
+                    min_clearance = clr;
+                    collider_node = Some(snode);
+                }
+            }
+        }
+        let leash_ratio = stray_map[i].map(|sr| {
+            let off = offset_under(HERO_FALL, it.goal, it.gravity, dist[i]);
+            if off.is_finite() { off / sr } else { f64::INFINITY }
+        });
+        if min_clearance < 0.0 || leash_ratio.is_some_and(|r| r > 1.0) {
+            out.push(ClothGeomFinding {
+                node: i,
+                name: fe.name(i).to_string(),
+                min_clearance: if min_clearance.is_finite() { min_clearance } else { f64::INFINITY },
+                collider_node,
+                leash_ratio,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod unit {
     use super::*;
