@@ -31,8 +31,9 @@ pub struct Shot {
     /// What its animation graph was playing then.
     pub pose: String,
     pub origin: [f64; 3],
-    /// The box round the hero, from its origin: the engine looks for hitboxes only along rays that cross it.
-    pub bounds: [[f64; 3]; 2],
+    /// The box round the hero, from its origin: the engine looks for hitboxes only along rays that cross it. None in a
+    /// record that doesn't say.
+    pub bounds: Option<[[f64; 3]; 2]>,
     pub step: f64,
     /// Hits where the scan's own reach ends: there may be more of the hero than it saw.
     pub rim: usize,
@@ -55,12 +56,12 @@ pub fn read(j: &Json) -> Option<Shot> {
         *o = v.num()?;
     }
     let Json::Obj(views) = j.get("views")? else { return None };
-    let mut bounds = [[f64::MIN; 3], [f64::MAX; 3]];
-    for (b, side) in bounds.iter_mut().zip(j.get("bounds").map(Json::arr).unwrap_or_default()) {
-        for (o, v) in b.iter_mut().zip(side.arr()) {
-            *o = v.num()?;
-        }
-    }
+    let corner = |side: &Json| -> Option<[f64; 3]> { side.arr().iter().map(Json::num).collect::<Option<Vec<f64>>>()?.try_into().ok() };
+    let bounds = match j.get("bounds").map(Json::arr) {
+        None => None,
+        Some([least, most]) => Some([corner(least)?, corner(most)?]),
+        Some(_) => return None,
+    };
     let mut shot = Shot { origin, bounds, step: j.get("step")?.num()?, rim: j.get("rim").and_then(Json::num).unwrap_or(0.0) as usize, ..Shot::default() };
     for (b, n) in boxes.iter().zip(&names) {
         shot.called.entry(b.to_string()).or_insert_with(|| n.to_string());
@@ -81,18 +82,19 @@ pub fn read(j: &Json) -> Option<Shot> {
 /// Does a ray of a view cross the box round the hero? A ray that doesn't is never looked along, whatever the hitboxes
 /// are.
 fn crosses(s: &Shot, view: &str, place: u32) -> bool {
+    let Some(bounds) = s.bounds else { return true };
     let Some(v) = scan::VIEWS.iter().find(|v| v.name == view) else { return false };
     let (from, to) = scan::ray([0.0; 3], v, place as usize, s.step as f32);
     let (mut near, mut far) = (0f64, 1f64);
     for a in 0..3 {
         let (from, along) = (f64::from(from[a]), f64::from(to[a]) - f64::from(from[a]));
         if along == 0.0 {
-            if from < s.bounds[0][a] || from > s.bounds[1][a] {
+            if from < bounds[0][a] || from > bounds[1][a] {
                 return false;
             }
             continue;
         }
-        let (t0, t1) = ((s.bounds[0][a] - from) / along, (s.bounds[1][a] - from) / along);
+        let (t0, t1) = ((bounds[0][a] - from) / along, (bounds[1][a] - from) / along);
         near = near.max(t0.min(t1));
         far = far.min(t0.max(t1));
     }
@@ -121,8 +123,9 @@ pub struct Difference {
     pub shifted: f64,
     /// Hits at the end of the scan's reach, in either.
     pub rim: usize,
-    /// The lowest any hitbox is, as a height from the hero's feet, in the game's own and with the mod.
-    pub low: (f64, f64),
+    /// The lowest any hitbox is, as a height from the hero's feet, in the game's own and with the mod. None when no ray
+    /// from below met one in both.
+    pub low: Option<(f64, f64)>,
 }
 
 impl Difference {
@@ -133,8 +136,8 @@ impl Difference {
 
 /// The lowest point of any box that the rays both runs can see reach, from the feet up: what a ray from below meets
 /// first.
-fn low(s: &Shot, seen: impl Fn(&(String, u32)) -> bool) -> f64 {
-    s.hits.iter().filter(|(k, _)| k.0 == "+z" && seen(k)).map(|(_, (_, d))| d - f64::from(scan::REACH - scan::MIDDLE)).fold(f64::MAX, f64::min)
+fn low(s: &Shot, seen: impl Fn(&(String, u32)) -> bool) -> Option<f64> {
+    s.hits.iter().filter(|(k, _)| k.0 == "+z" && seen(k)).map(|(_, (_, d))| d - f64::from(scan::REACH - scan::MIDDLE)).reduce(f64::min)
 }
 
 pub fn compare(own: &Shot, with: &Shot) -> Difference {
@@ -143,7 +146,9 @@ pub fn compare(own: &Shot, with: &Shot) -> Difference {
     // a ray that skims what either run hit says nothing: a box that did move is met square by others
     let skimmed = |k: &(String, u32)| own.skims.contains(k) || with.skims.contains(k);
     let shifted = own.origin.iter().zip(&with.origin).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
-    let mut d = Difference { bounds: own.bounds.iter().flatten().zip(with.bounds.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max), rays: own.hits.keys().filter(|k| both(k)).count(), low: (low(own, both), low(with, both)), shifted, rim: own.rim.max(with.rim), ..Difference::default() };
+    let sides = |s: &Shot| s.bounds.map(|b| b.concat());
+    let bounds = sides(own).zip(sides(with)).map_or(0.0, |(a, b)| a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max));
+    let mut d = Difference { bounds, rays: own.hits.keys().filter(|k| both(k)).count(), low: low(own, both).zip(low(with, both)), shifted, rim: own.rim.max(with.rim), ..Difference::default() };
     let mut changed: BTreeMap<String, usize> = BTreeMap::new();
     let mut note = |n: &str| *changed.entry(n.to_string()).or_default() += 1;
     for (ray, (name, at)) in own.hits.iter().filter(|(k, _)| both(k) && !skimmed(k)) {
@@ -264,8 +269,8 @@ pub fn say(m: &Moment) -> String {
         }
     }
     // a box that reaches under the feet where the game's doesn't is in the ground
-    if d.low.1 < d.low.0 - 1.0 && d.low.1 < -1.0 {
-        parts.push(format!("the lowest box {:.1} units under the feet, where the game's is at {:+.1}", -d.low.1, d.low.0));
+    if let Some((own, with)) = d.low.filter(|(own, with)| *with < own - 1.0 && *with < -1.0) {
+        parts.push(format!("the lowest box {:.1} units under the feet, where the game's is at {own:+.1}", -with));
     }
     format!("{} +{}: {} of {} rays ({})", m.cue, m.after, parts.join(", "), d.rays, boxes(&d.where_))
 }
@@ -287,7 +292,7 @@ mod tests {
         let d = compare(&a, &b);
         assert_eq!((d.lost, d.gained, d.boxed, d.moved), (1, 1, 1, 1), "a twentieth of a unit is nothing");
         assert!((d.furthest - 3.0).abs() < 1e-9 && d.where_[0] == ("foot".into(), 2));
-        assert_eq!(d.low, (-2.0, -2.0));
+        assert_eq!((d.low, d.bounds), (Some((-2.0, -2.0)), 0.0));
         assert!(!compare(&a, &a).any() && compare(&a, &a).rays == 5);
         let m = &moments(&[a], &[b])[0];
         assert!(m.changed() && say(m).starts_with("shoot +0: 1 shots that hit the game's hero miss, 1 hit where"), "{}", say(m));
@@ -352,11 +357,18 @@ mod tests {
         assert!(read(&parse_json("{\"tick\":1}").unwrap()).is_none());
         // level, 59 up and 41 to the side
         let mut wide = shot("shoot", "p", "7119:0:10000");
-        wide.bounds = [[-60.0, -60.0, -20.0], [60.0, 60.0, 130.0]];
+        wide.bounds = Some([[-60.0, -60.0, -20.0], [60.0, 60.0, 130.0]]);
         let mut narrow = shot("shoot", "p", "");
-        narrow.bounds = [[-20.0, -20.0, 0.0], [20.0, 20.0, 100.0]];
+        narrow.bounds = Some([[-20.0, -20.0, 0.0], [20.0, 20.0, 100.0]]);
         let d = compare(&wide, &narrow);
         assert!(d.lost == 0 && d.rays == 0 && d.bounds == 40.0, "a ray that only one box lets through says nothing of the hitboxes: {d:?}");
+        // a record that says nothing of the box, and a hero no ray from below met: no numbers of either
+        narrow.bounds = None;
+        narrow.hits.clear();
+        let d = compare(&wide, &narrow);
+        assert!(d.bounds == 0.0 && d.low.is_none(), "{d:?}");
+        let m = &moments(std::slice::from_ref(&wide), std::slice::from_ref(&narrow))[0];
+        assert!(!say(m).contains("lowest box"), "{}", say(m));
         for bad in ["{\"scan\":\"h\"}", "{\"scan\":\"h\",\"origin\":[1,2,3],\"names\":[],\"boxes\":[],\"views\":{\"+x\":\"1:0:5\"}}"] {
             assert!(read(&parse_json(bad).unwrap()).is_none(), "{bad}");
         }

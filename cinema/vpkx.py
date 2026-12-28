@@ -67,8 +67,10 @@ class Vpk:
         if length:
             if arch == 0x7FFF:
                 src, at = self.path, self.data_start + off
+            elif self.path.lower().endswith("_dir.vpk"):
+                src, at = self.path[:-len("_dir.vpk")] + f"_{arch:03d}.vpk", off
             else:
-                src, at = self.path.replace("_dir.vpk", f"_{arch:03d}.vpk"), off
+                raise VpkError(f"{self.path}: {inner} is in the numbered archive {arch:03d}, which only a *_dir.vpk has")
             with open(src, "rb") as f:
                 f.seek(at)
                 body = f.read(length)

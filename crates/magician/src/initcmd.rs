@@ -168,6 +168,15 @@ fn place(from: &Path, dir: &Path, made: &mut Vec<PathBuf>) -> Result<PathBuf, St
     Ok(dest)
 }
 
+/// Remove a pak that was copied, and the chunks copied with it: nothing else reads those.
+fn take_back(pak: &Path, made: &[PathBuf]) -> Result<(), String> {
+    let of_it = [pak.to_path_buf()];
+    for f in made.iter().filter(|f| is_chunk(f, &of_it)).chain(&of_it) {
+        std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
 /// One pak against another, by path, crc and size: how many of `b`'s files `a` ships too, and how many of those differ.
 pub(crate) struct Overlap {
     pub shared: usize,
@@ -397,7 +406,7 @@ pub fn cmd_init(args: &[String]) -> R {
     for (p, why) in &left_out {
         let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if made.files.contains(p) {
-            std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            take_back(p, &made.files)?;
             left_lines.push(format!("{n}: {why} (its copy removed)"));
         } else {
             left_lines.push(format!("{n}: {why} (not listed in paks; the file is untouched)"));
@@ -577,6 +586,12 @@ mod tests {
         std::fs::write(d.join("pak02_000.vpk"), b"chunk").unwrap();
         let found = paks_in(&d).unwrap();
         assert!(!found.contains(&d.join("pak02_000.vpk")) && found.contains(&clash), "{found:?}");
+        // a copy that isn't wanted goes with its own chunks, and no other pak's
+        let copies: Vec<PathBuf> = ["pak07_dir.vpk", "pak07_000.vpk", "pak07_001.vpk", "pak08_dir.vpk", "pak08_000.vpk"].iter().map(|n| d.join(n)).collect();
+        copies.iter().for_each(|c| std::fs::write(c, b"copied").unwrap());
+        take_back(&copies[0], &copies).unwrap();
+        assert_eq!(copies.iter().map(|c| c.exists()).collect::<Vec<_>>(), [false, false, false, true, true]);
+        copies[3..].iter().for_each(|c| std::fs::remove_file(c).unwrap());
         // a copy proves itself, and never writes over a different file of that name
         let into = d.join("mod");
         std::fs::create_dir_all(&into).unwrap();

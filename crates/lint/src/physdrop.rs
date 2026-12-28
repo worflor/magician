@@ -9,13 +9,17 @@
 
 use resource::kv3::Value;
 
-/// What a model's PHYS block holds: the ragdoll's parts by bone, and the cloth's node count. `None`: no PHYS block, or
-/// one that does not decode.
-pub fn read(data: &[u8]) -> Option<(Vec<String>, usize)> {
-    let p = resource::kv3_block(data, b"PHYS")?.ok()?;
+/// What a model's PHYS block holds: the ragdoll's parts by bone, and the cloth's node count. Nothing without the block;
+/// `Err` when it is there and can't be read.
+pub fn read(data: &[u8]) -> Result<(Vec<String>, usize), String> {
+    let p = match resource::kv3_block(data, b"PHYS") {
+        Some(p) => p?,
+        None if resource::parse(data).is_ok_and(|r| r.block(b"PHYS").is_some()) => return Err("its PHYS block is not key values".into()),
+        None => return Ok(Default::default()),
+    };
     let parts = p.get("m_boneNames").map(|a| a.as_array().iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     let cloth = ::mesh::cloth::from_value(&p).map_or(0, |c| c.node_count);
-    Some((parts, cloth))
+    Ok((parts, cloth))
 }
 
 fn names(list: &[String]) -> String {
@@ -26,10 +30,13 @@ fn names(list: &[String]) -> String {
     }
 }
 
-/// The M160 messages for our model against Valve's at the same path.
-pub fn judge(ours: &[u8], valve: &[u8]) -> Vec<String> {
-    let Some((vparts, vcloth)) = read(valve) else { return Vec::new() };
-    let (oparts, ocloth) = read(ours).unwrap_or_default();
+/// The M160 messages for our model against Valve's at the same path, or why the two can't be compared.
+pub fn judge(ours: &[u8], valve: &[u8]) -> Result<Vec<String>, String> {
+    let (vparts, vcloth) = read(valve).map_err(|e| format!("Valve's model's physics could not be read ({e})"))?;
+    if vparts.is_empty() && vcloth == 0 {
+        return Ok(Vec::new());
+    }
+    let (oparts, ocloth) = read(ours).map_err(|e| format!("the model's physics could not be read ({e})"))?;
     let mut out = Vec::new();
     if vcloth > 0 && ocloth == 0 {
         out.push(format!(
@@ -44,5 +51,5 @@ pub fn judge(ours: &[u8], valve: &[u8]) -> Vec<String> {
             "Valve's model has physics of {parts} (its ragdoll, or a prop's body) and {ours_has}: when it dies, falls or breaks, what those parts hold is not simulated and keeps its last pose (seen on 6880: a skin without Valve's weapon part left the hero's gun hanging in the air where his hand was while the body was gone, until he came back); keep Valve's physics (a decompile loses its joints), or accept this with a reason in magician.allow"
         ));
     }
-    out
+    Ok(out)
 }

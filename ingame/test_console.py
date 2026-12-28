@@ -340,6 +340,43 @@ class Maps(unittest.TestCase):
             C.MapWatch.read(path).check()
 
 
+    def test_a_byte_that_is_not_utf8_does_not_move_the_watch_past_the_log(self):
+        watch = C.MapWatch("new_player_basics")
+        with open(C.LOG, "ab") as f:
+            f.write(b'chat \x93hello\x94\nLoading map "new_player_basics"\nhalf a li')
+        watch.check()
+        with open(C.LOG, "rb") as f:
+            whole = f.read().rfind(b"\n") + 1
+        self.assertEqual(watch.offset, whole, "the byte after the last whole line")
+        self.log('ne\nLoading map "dl_hideout"\n')
+        with self.assertRaises(C.MapChanged):
+            watch.check()
+
+    def test_the_last_word_of_a_log_wait_is_seconds_only_when_it_is_a_number(self):
+        for words, got in ((["build", "1.2.3"], ("build 1.2.3", 60.0)), (["build", "1.2.3", "5"], ("build 1.2.3", 5.0)),
+                           (["120"], ("120", 60.0)), (['"Playing', 'Demo"', "120"], ("Playing Demo", 120.0)),
+                           (["room", "\u00b2"], ("room \u00b2", 60.0)), (["ver", "."], ("ver .", 60.0))):
+            self.assertEqual(C.log_wait(words), got, words)
+        self.log("build 1.2.3\n")
+        saved = C.wait_log
+        self.addCleanup(setattr, C, "wait_log", saved)
+        asked = []
+        C.wait_log = lambda text, timeout, offset, watch=None: asked.append((text, timeout)) or True
+        self.script("@log build 1.2.3")
+        self.assertEqual(asked, [("build 1.2.3", 60.0)])
+
+    def test_a_picture_named_outside_the_out_dir_is_found_before_the_game_is_opened(self):
+        for line in ("@shot ../x", "@shot /tmp/x menu", "@burst a/../../x 5 5", "@hold w C:/x 5 5",
+                     "@turntable 8 90 ../t", "@orbit 8 100 0 0 0 0 .."):
+            wrong = C.mistakes(line)
+            self.assertEqual(len(wrong), 1, line)
+            self.assertIn("inside the output folder", wrong[0])
+        self.assertEqual(C.mistakes("@shot angles/up45\n@burst run 18 9"), [])
+        with self.assertRaises(ValueError):
+            self.script("@shot ../x")
+        self.assertEqual(self.ran, [])
+
+
 class Turntable(unittest.TestCase):
     """@turntable walks the camera round the bot: where the script put the player and the bot, and the ring."""
 

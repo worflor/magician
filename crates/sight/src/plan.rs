@@ -9,11 +9,16 @@
 use crate::lens::{placing, Camera};
 use crate::see::{crowded, glance, glimpse, walled, Glance, Moment, Picture, Target};
 use crate::taste::{judge, would_pick, Parts, Taste};
-use geom::v3::{add, dist, scale, V3};
+use geom::v3::{add, dist, dot, len, scale, sub, V3};
 
 /// The picture's shape a shot is judged at, in cells.
 const W: usize = 128;
 const H: usize = 72;
+
+/// Degrees round the target from one place to the next that is given beside it: less is the same view again.
+const APART: f64 = 35.0;
+/// A place given beside the best has to make this much of its picture.
+const WORTH: f64 = 0.35;
 
 /// Room a camera needs round it.
 pub const ROOM: f64 = 10.0;
@@ -324,7 +329,7 @@ fn find_at(s: &Subject, at: &[At], w: &Wish, height: f64) -> Vec<Found> {
     let floor = if best >= lines::FOUND { lines::FOUND } else { best - 0.03 };
     let mut run: Vec<usize> = order.iter().filter(|o| o.0 >= floor && o.0 > 0.0).map(|o| o.1).collect();
     run.truncate(64);
-    let mut found = still(s, at, &few, run.iter().map(|&i| spots[i]).collect(), w);
+    let mut found = still(s, at, &few, run.iter().map(|&i| spots[i]).collect(), middle, w);
     let works = found.first().is_some_and(|f| f.review.worst >= lines::HIDDEN && f.review.wrong.is_empty());
     if w.moves && !works && at.len() > 2 {
         if let Some(m) = moving(s, at, w, height, &mid) {
@@ -348,8 +353,8 @@ fn thin(at: &[At]) -> Vec<usize> {
     v
 }
 
-/// The best still places of those in the running, no two alike.
-fn still(s: &Subject, at: &[At], few: &[usize], run: Vec<Camera>, w: &Wish) -> Vec<Found> {
+/// The best still places round `middle` of those in the running, no two alike.
+fn still(s: &Subject, at: &[At], few: &[usize], run: Vec<Camera>, middle: V3, w: &Wish) -> Vec<Found> {
     let scored: Vec<(Camera, Taste, f64)> = lint::par::map(&run, |c| {
         let eye = c.eye(s.aspect);
         let mut sum = Taste::default();
@@ -385,12 +390,17 @@ fn still(s: &Subject, at: &[At], few: &[usize], run: Vec<Camera>, w: &Wish) -> V
         .collect();
     rank.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut out: Vec<Found> = Vec::new();
-    for (_, lovely, c) in rank {
-        if out.len() >= w.count {
+    // (where even the best is crowded, all of them are said)
+    let least = rank.first().map(|r| r.0).filter(|best| *best > 0.0).map_or(f64::MIN, |best| best * WORTH);
+    let alike = |a: V3, b: V3| {
+        let (a, b) = (sub(a, middle), sub(b, middle));
+        dot(a, b) > len(a) * len(b) * APART.to_radians().cos()
+    };
+    for (worth, lovely, c) in rank {
+        if out.len() >= w.count || worth < least {
             break;
         }
-        // another view, not the same one a step to the side
-        if out.iter().any(|f| f.path.first().is_some_and(|p| dist(p.pos, c.pos) < 40.0)) {
+        if out.iter().any(|f| f.path.first().is_some_and(|p| alike(p.pos, c.pos))) {
             continue;
         }
         let review = review(s, at, &vec![c; at.len()]);
@@ -631,6 +641,26 @@ mod tests {
         let f = moving(&me, &at, &Wish { heights: vec![90.0], up: (0.0, 8.0), ..Wish::default() }, 90.0, &vec![[0.0, 0.0, 47.0]; at.len()]).expect("a move");
         let fast = (1..at.len()).map(|k| dist(f.path[k].pos, f.path[k - 1].pos) * 8.0).fold(0.0, f64::max);
         assert!(fast < 250.0, "{fast:.0} units/s");
+    }
+
+    #[test]
+    fn places_given_together_are_other_views_and_worth_giving() {
+        let (b, s) = (man(), Stage::bare(0.0));
+        let whole = Target::whole("Hero", &b).unwrap();
+        let me = Subject { target: &whole, parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE };
+        let at = [At { t: 0.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }];
+        for height in [60.0, 110.0, 400.0] {
+            let f = find(&me, &at, &Wish { heights: vec![height], count: 4, ..Wish::default() });
+            assert!(f.len() > 1, "{height}: a body in the open has more than one good side");
+            let way = |f: &Found| sub(f.path[0].pos, whole.middle);
+            for (i, a) in f.iter().enumerate() {
+                assert!(a.lovely >= f[0].lovely * WORTH, "{} beside {}", a.lovely, f[0].lovely);
+                for b in &f[..i] {
+                    let apart = (dot(way(a), way(b)) / (len(way(a)) * len(way(b)))).clamp(-1.0, 1.0).acos().to_degrees();
+                    assert!(apart >= APART - 1e-6, "{height}: {apart:.0} degrees apart");
+                }
+            }
+        }
     }
 
     #[test]

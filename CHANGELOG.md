@@ -27,6 +27,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   round each shot, and leaves out whoever is too far off to be in the way.
   - Ivy and Mina stand like everybody else. Their standing clips have names of their own, so both were filmed as they were modelled, arms out.
   - `doctor` says whether the camera can read a recording, and how to set it up. On Linux it looked for the Windows program.
+- **The camera looks at a pass as a whole.** `camera check` and `camera seen` say when most of the shots of a thing don't show it and
+  what is in the way, when they look at it from far above or below, and when they are all from one side. Advice, never a failure.
+  - `camera find --count` gives views that differ. The second and third used to be the first one a step to the side, or a poor picture.
 - **`diff` compares bytes.** It went by the CRC each pak's directory states, so two paks with different files in them could be
   "the same". `judge` lists the SHA-256 of a split pak's numbered parts as well as its `_dir` file's.
 - **A policy's fingerprint says whether fair play was asked,** and an entry let by because it wasn't says what it would have been.
@@ -84,6 +87,36 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 
 - The MCP server has `new`, `footprint`, `pack`, `unpack`, `scan`, `kv`, `textures` and `rubric`. It holds every call to its tool's
   schema, and nothing it writes can go into the game's folder.
+- `rules` works when the tool prints a warning. Calls in the same second keep a log each, and an argument of several lines no longer
+  shows up in the answer. A notification is never answered, and arguments that aren't an object are refused.
+
+**Numbers**
+
+- **An effect's curve is read as the game draws it.** Between its points a curve bends by its slopes, and it can go past them: 59 of the
+  94 curves in three finished skins do, by up to a fifth. Reach, size, brightness and time are measured on the bend now.
+- `expr` says when an expression can give something that isn't a number: the root of a negative, or a negative to a broken power. A value
+  that grew past what a number holds is no longer taken for a finite one.
+- M160 says it couldn't compare a model whose physics it can't read (M144). It used to say the cloth was dropped.
+
+**In the game**
+
+- **A name that leads out of its folder is refused before anything is written:** a picture, a take, a shot list, a shot file, an
+  acting file, or an entry of the pak it is built on.
+- `session --as` takes a pak slot in any letter case, and nothing but `pak01_dir.vpk` to `pak99_dir.vpk`.
+- `reprove` writes its report when every mod fails before the filming. It used to end in a traceback.
+- A byte in the console's log that isn't UTF-8 no longer makes a scenario read old map loads again.
+- `@log build 1.2.3` waits for all of it. The version was read as the seconds to wait.
+- A step that isn't whole, a time that isn't finite, a bar of no beats, a negative `--retakes` and a film with no frame rate are named.
+- A numbered pak is found when a folder above it has `_dir.vpk` in its name.
+
+**Installing**
+
+- **`doctor` says when a mod folder is mounted below the game's own files,** where it loads nothing the game has too.
+- `gameinfo.gi` is read by its blocks and keys, so a comment, a quoted name or the same key somewhere else can't be taken for the
+  setting. A search path that only moved is a change.
+- `install`, `patchday` and proofs agree on whose pak it is, however the name is spelled. A lock's holder is read from the lock itself.
+- `judge` keeps an option's value when it reads the same as a submission's name.
+- `init` takes a pak back with its numbered parts when the copy didn't hold.
 
 **Under it**
 

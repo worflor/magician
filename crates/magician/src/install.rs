@@ -24,7 +24,8 @@ use std::time::Duration;
 
 pub const ADDONS_LINE: &str = "Game\t\t\t\tcitadel/addons";
 
-/// Insert `Game citadel/addons` directly above the first `Game citadel` line inside SearchPaths.
+/// Insert `Game citadel/addons` directly above the first `Game citadel` line inside SearchPaths, unless it is mounted
+/// above that line already.
 /// Keep the stock MOD and DEFAULT_WRITE_PATH roots when the addon becomes the first Game path.
 /// `repair_legacy` is only used for a mount previously written by Magician.
 pub fn add_addons_search_path(gameinfo: &str) -> Result<Option<String>, String> {
@@ -34,7 +35,7 @@ pub fn add_addons_search_path(gameinfo: &str) -> Result<Option<String>, String> 
 pub fn configure_addons_search_path(gameinfo: &str, repair_legacy: bool) -> Result<Option<String>, String> {
     let (sp, end) = search_paths_block(gameinfo)?;
     let lines: Vec<&str> = gameinfo[sp..end].split_inclusive('\n').collect();
-    let path_key = |key: &str, path: &str| lines.iter().any(|line| {
+    let line_of = |key: &str, path: &str| lines.iter().position(|line| {
         let mut fields = line.split_whitespace().map(|s| s.trim_matches('"'));
         fields.next().is_some_and(|s| s.eq_ignore_ascii_case(key))
             && fields.next().is_some_and(|s| s.eq_ignore_ascii_case(path))
@@ -42,7 +43,8 @@ pub fn configure_addons_search_path(gameinfo: &str, repair_legacy: bool) -> Resu
     let explicit_key = |key: &str| lines.iter().any(|line| {
         line.split_whitespace().next().is_some_and(|s| s.trim_matches('"').eq_ignore_ascii_case(key))
     });
-    let has = path_key("Game", "citadel/addons");
+    // the first path that holds a file wins, so a mount under the game's own folder loads nothing the game has too
+    let has = line_of("Game", "citadel/addons").is_some_and(|mount| line_of("Game", "citadel").is_none_or(|own| mount < own));
     if has && (!repair_legacy || !lines.iter().any(|line| line.trim() == ADDONS_LINE)) {
         return Ok(None);
     }
@@ -307,6 +309,11 @@ fn check_owner(owner: &str) -> Result<(), Stop> {
 pub fn same_mod(a: &str, b: &str) -> bool {
     let key = |s: &str| s.chars().map(|c| if c == '-' { '_' } else { c.to_ascii_lowercase() }).collect::<String>();
     key(a) == key(b)
+}
+
+/// Whether a ledger row's owner is one of a mod's own names.
+pub fn is_owned(owners: &[String], owner: &str) -> bool {
+    owners.iter().any(|o| same_mod(o, owner))
 }
 
 /// `pakNN_dir.vpk` with NN in 01..99, lowercase.
@@ -748,22 +755,10 @@ fn remove_rows(ip: &Paths, force: bool, pick: &mut dyn FnMut(&Installed, Option<
     Ok(removed)
 }
 
-/// The `"holder"` of a gamelock.py lock file (a flat JSON object). None when absent or unreadable.
+/// The `"holder"` of a gamelock.py lock file (a JSON object). None when absent or unreadable.
 pub fn lock_holder(lock_json: &str) -> Option<String> {
-    let k = lock_json.find("\"holder\"")?;
-    let rest = &lock_json[k + 8..];
-    let rest = rest[rest.find(':')? + 1..].trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return if out.is_empty() { None } else { Some(out) },
-            '\\' => out.push(chars.next()?),
-            c => out.push(c),
-        }
-    }
-    None
+    let lock = mesh::glb::parse_json(lock_json).ok()?;
+    lock.get("holder")?.str().filter(|h| !h.is_empty()).map(str::to_string)
 }
 
 /// May this caller change the installed paks right now? Swapping a pak under a running game changes what
@@ -1004,6 +999,10 @@ mod tests {
         assert_eq!(lock_holder(r#"{"holder":"a\"b","x":1}"#).as_deref(), Some("a\"b"));
         assert_eq!(lock_holder(r#"{"what": "x"}"#), None);
         assert_eq!(lock_holder("not json"), None);
+        // the key itself: not a value that reads the same, nor one further in
+        assert_eq!(lock_holder(r#"{"role": "holder", "other": "spoof", "holder": "real"}"#).as_deref(), Some("real"));
+        assert_eq!(lock_holder(r#"{"meta": {"holder": "inner"}, "holder": "real"}"#).as_deref(), Some("real"));
+        assert_eq!(lock_holder(r#"{"meta": {"holder": "inner"}, "holder": ""}"#), None);
     }
 
     const STOCK: &str = "\"GameInfo\"\r\n{\r\n\tFileSystem\r\n\t{\r\n\t\tSearchPaths\r\n\t\t{\r\n\t\t\tGame_LowViolence\tcitadel_lv\r\n\r\n\t\t\tGame\t\t\t\tcitadel\r\n\t\t\tGame\t\t\t\tcore\r\n\t\t}\r\n\t}\r\n}\r\n";
@@ -1039,6 +1038,22 @@ mod tests {
     fn respects_an_existing_manual_or_manager_edit() {
         let manual = STOCK.replace("\t\t\tGame\t\t\t\tcitadel\r\n", "\t\t\tGame citadel/addons\r\n\t\t\tGame\t\t\t\tcitadel\r\n");
         assert_eq!(add_addons_search_path(&manual).unwrap(), None);
+    }
+
+    #[test]
+    fn a_mod_owns_its_rows_however_its_name_is_spelled() {
+        let owners = ["maid_lash".to_string(), "maid-voice".to_string()];
+        assert!(is_owned(&owners, "Maid-Lash") && is_owned(&owners, "maid_voice"));
+        assert!(!is_owned(&owners, "maid") && !is_owned(&[], "maid_lash"));
+    }
+
+    #[test]
+    fn a_mount_below_the_games_own_folder_is_no_mount() {
+        let below = STOCK.replace("\t\t\tGame\t\t\t\tcitadel\r\n", "\t\t\tGame\t\t\t\tcitadel\r\n\t\t\tGame citadel/addons\r\n");
+        let out = add_addons_search_path(&below).unwrap().unwrap();
+        let at = |what: &str| out.find(what).unwrap();
+        assert!(at("Game\t\t\t\tcitadel/addons\r\n") < at("Game\t\t\t\tcitadel\r\n"), "{out}");
+        assert_eq!(add_addons_search_path(&out).unwrap(), None, "and once is enough");
     }
 
     #[test]

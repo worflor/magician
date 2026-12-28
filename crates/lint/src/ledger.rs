@@ -8,6 +8,7 @@
 //!
 //! So a setting no one has thought of is a hole too, never a pass: the lists say what is known, not what is feared.
 
+use crate::curve::Curve;
 use resource::kv3::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -230,23 +231,21 @@ fn essence(v: &Value, out: &mut String) {
 /// The least and the most a value can be, when the file says: a number, or a float input that takes nothing from the
 /// game. An empty list or a value from the game is None.
 pub fn range(v: &Value) -> Option<(f64, f64)> {
+    // (`min` and `max` drop what is not a number and keep the other)
+    let span = |a: f64, b: f64| (!a.is_nan() && !b.is_nan()).then(|| (a.min(b), a.max(b)));
     if let Some(x) = v.as_f64() {
-        return Some((x, x));
+        return span(x, x);
     }
     let f = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
-    let span = |a: f64, b: f64| Some((a.min(b), a.max(b)));
     match v.get("m_nType").and_then(Value::as_str)? {
-        "PF_TYPE_LITERAL" => Some((f("m_flLiteralValue", 0.0), f("m_flLiteralValue", 0.0))),
+        "PF_TYPE_LITERAL" => span(f("m_flLiteralValue", 0.0), f("m_flLiteralValue", 0.0)),
         "PF_TYPE_RANDOM_UNIFORM" | "PF_TYPE_RANDOM_BIASED" => {
             let (a, b) = (f("m_flRandomMin", 0.0), f("m_flRandomMax", 1.0));
-            if v.get("m_bHasRandomSignFlip").and_then(Value::as_bool) == Some(true) { span(-a.abs().max(b.abs()), a.abs().max(b.abs())) } else { span(a, b) }
+            let (least, most) = span(a, b)?;
+            if v.get("m_bHasRandomSignFlip").and_then(Value::as_bool) == Some(true) { span(least.min(-most), most.max(-least)) } else { Some((least, most)) }
         }
         _ => match v.get("m_nMapType").and_then(Value::as_str) {
-            Some("PF_MAP_TYPE_CURVE") => {
-                let ys = || v.at("m_Curve.m_spline").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|p| p.get("y").and_then(Value::as_f64));
-                ys().next()?;
-                Some((ys().fold(f64::MAX, f64::min), ys().fold(f64::MIN, f64::max)))
-            }
+            Some("PF_MAP_TYPE_CURVE") => Curve::of(v).span(),
             Some("PF_MAP_TYPE_REMAP" | "PF_MAP_TYPE_REMAP_BIASED") => span(f("m_flOutput0", 0.0), f("m_flOutput1", 1.0)),
             _ => None,
         },

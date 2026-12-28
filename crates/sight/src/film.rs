@@ -194,7 +194,7 @@ fn grey(rgb: &[u8]) -> Vec<f32> {
 fn steep(g: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut out = vec![0.0; g.len()];
     for y in 1..h.saturating_sub(1) {
-        for x in 1..w - 1 {
+        for x in 1..w.saturating_sub(1) {
             let p = |dx: isize, dy: isize| g[((y as isize + dy) * w as isize + x as isize + dx) as usize];
             let gx = p(1, -1) + 2.0 * p(1, 0) + p(1, 1) - p(-1, -1) - 2.0 * p(-1, 0) - p(-1, 1);
             let gy = p(-1, 1) + 2.0 * p(0, 1) + p(1, 1) - p(-1, -1) - 2.0 * p(0, -1) - p(1, -1);
@@ -943,6 +943,13 @@ mod tests {
         assert_eq!(begins(&opening_of(1.4, 9.0..9.0, false)), None, "it only got livelier");
         assert_eq!(begins(&opening_of(9.0, 9.0..9.0, true)), None);
         assert_eq!(begins(&opening_of(0.6, 0.4..1.0, true)), None);
+    }
+
+    #[test]
+    fn a_picture_with_no_inside_has_nothing_steep() {
+        for (w, h) in [(0, 0), (0, 3), (1, 3), (3, 1), (2, 2)] {
+            assert!(steep(&vec![1.0; w * h], w, h).iter().all(|x| *x == 0.0), "{w}x{h}");
+        }
     }
 
     #[test]

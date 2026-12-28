@@ -8,6 +8,8 @@
 Without a pak (argument or MAGICIAN_TEST_PAK) it packs a one-file pak of its own with `magician pack`. Linting needs
 the game installed; without it the lint, grade, check and patchday checks are skipped and the rest still runs. Standard library only. Exit 0 when every check passes.
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -189,7 +191,53 @@ def fake_game_tools():
     c.close()
 
 
+def server_itself():
+    """What a real binary won't do on demand: warn on stderr, take an argument of several lines, fail to start."""
+    sys.path.insert(0, HERE)
+    import server
+    saved = (server.subprocess.Popen, server.find_binary, server.LOG_DIR, server.time.strftime, server.tmp_json)
+
+    class Run:
+        def __init__(self, argv, stdout, stderr, **_):
+            stderr = stdout if stderr == subprocess.STDOUT else stderr
+            stderr.write(b"warning: something on stderr\n")
+            stdout.write(b'{"schema": "magician.rules/1", "rules": [{"code": "M001"}]}\n')
+
+        def wait(self, timeout=None):
+            return 0
+
+    def cannot_start(*a, **k):
+        raise OSError("cannot start")
+    try:
+        server.subprocess.Popen, server.find_binary, server.LOG_DIR = Run, lambda: sys.executable, folder("logs-")
+        server.time.strftime = lambda fmt: "20260101-000000"   # two calls in one second
+        r = server.call_tool("rules", {})
+        check(r["isError"] is False and r["structuredContent"]["count"] == 1, "rules: a warning on stderr is not part of the JSON")
+        first, second = (server.run_magician("rules", ["rules"]) for _ in range(2))
+        check(first["log"] != second["log"], "two calls in one second keep a log each")
+        r = server.run_magician("kv", ["kv", "a\nleaked echo"])
+        check("leaked echo" not in r["text"] and r["text"].startswith("warning:"), "the command echo is not the output (%r)" % r["text"][:40])
+        for bad in (["not", "an", "object"], "x", 0):
+            r = server.call_tool("rules", bad)
+            check(r["isError"] is True and "arguments must be an object" in r["structuredContent"]["error"], "arguments %r are refused" % (bad,))
+        check(server.call_tool("rules", None)["isError"] is False, "no arguments at all is an empty object")
+        made = []
+        server.tmp_json = lambda: made.append(saved[4]()) or made[-1]
+        server.subprocess.Popen = cannot_start
+        r = server.call_tool("mesh", {"vpk": os.path.abspath(__file__), "model": "m.vmdl_c"})
+        check(r["isError"] is True and len(made) == 1 and not os.path.exists(made[0]), "mesh: its temporary file goes however the run ends")
+        for msg in ({"jsonrpc": "2.0", "method": "ping"}, {"jsonrpc": "2.0", "method": "tools/list"},
+                    {"jsonrpc": "2.0", "method": "ping", "params": 3}, {"jsonrpc": "2.0", "method": "no/such"}):
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                server.handle(msg)
+            check(said.getvalue() == "", "a notification is never answered: %s" % json.dumps(msg))
+    finally:
+        server.subprocess.Popen, server.find_binary, server.LOG_DIR, server.time.strftime, server.tmp_json = saved
+
+
 def main():
+    server_itself()
     pak = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MAGICIAN_TEST_PAK") or synthetic_pak() or ""
     c = Client()
     r = c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})

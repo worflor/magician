@@ -65,11 +65,24 @@ game, and `session film` warns and films anyway.
 
 A camera also needs 10 units of clear room round it, and can't stand in a wall or in somebody.
 
+**A whole pass.** Each shot can be fine and the pass still miss the point, so `check` and `seen` end with a `note:` for what
+three or more shots of one thing have in common (`together` in the JSON). A note never changes the exit code: a pass of
+one side can be what you wanted.
+
+| Note | When |
+|---|---|
+| Most of the shots don't show it, and what is in the way | Half of them or more |
+| They look at it from far above or below | Half of them or more, past 50 degrees from start to end |
+| They are all from one side | Every camera is inside 90 degrees round the hero. Not said of a face, which has one side, or of `ahead` |
+
 **Two scores, kept apart.** *Can you see it* is the share of the target in sight, and it is a floor: no picture is offered
 because it is pretty. *Is it lovely* only orders the places that see. It is Secord's five-number model of which view of
 a thing people pick, times how well the outline stands clear of what is behind it, headroom, room in front of the way the
 hero faces, a face that shows, a lens near their own height, and nobody else in the picture. "88 people in 100 would pick
 it over yours" is that model's own unit: people were shown pairs. It was fitted on single objects, so read it as a hint.
+
+**Other places.** With `--count`, the places given beside the best are other views of it: at least 35 degrees round the
+target from one another, and never one that makes less than 35% of the best one's picture. There can be fewer than you asked for.
 
 **A move** is offered when no still place sees the target all the way through. It is planned over the whole shot at
 once, smoothed, looked at again, kept to about 160 units a second (more only when the subject itself is faster), and

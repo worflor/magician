@@ -435,7 +435,8 @@ def _run(o, keep=None):
     results = [{"slug": m["slug"], "state": "failed", "reasons": [why], "sheets": []} for m, why in failed]
     for m, why in failed:
         say(f"{m['slug']}: failed: {why}")
-    holder = pipeline or (vanilla[0][0] if vanilla else (games[0][0] if games else alone[0]))["holder"] or "reprove"
+    first = [m for m, _, _ in vanilla] + [m for g in games for m in g] + alone   # none: every mod failed the plan
+    holder = pipeline or (first[0]["holder"] if first else None) or "reprove"
     ok, bad = _vanilla(vanilla, root, build, stamp, holder)
     results += bad
     if not ok:

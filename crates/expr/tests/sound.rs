@@ -1,5 +1,5 @@
 //! The analyser's two promises, checked against evaluating the expressions for real: the interval reported holds
-//! every value the expression takes, and a divide by zero that can happen is noted.
+//! every value the expression takes, and a divide by zero or a root of a negative that can happen is noted.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // a test that cannot unwrap has failed
 
@@ -66,6 +66,39 @@ fn a_smoothstep_or_a_power_can_divide_by_zero() {
     assert!(!divides("return smoothstep(1, 0, $AmmoPercent);"));
     assert!(!divides("return smoothstep(float2(0, 2), float2(1, 3), $AmmoPercent);"));
     assert!(!divides("return pow($AmmoPercent, 2) + pow(1 + $AmmoPercent, -1);"));
+}
+
+#[test]
+fn a_root_or_a_power_of_less_than_nothing_is_not_a_number() {
+    for src in ["return sqrt(-1);", "return sqrt($AmmoPercent - 1);", "return pow($AmmoPercent - 1, .5);"] {
+        assert_eq!(run(src), (Iv::ALL, vec![Note::NotANumber]), "{src}");
+    }
+    // what is built on one knows no more than it does
+    assert_eq!(run("return !sqrt(-1);").0, Iv::new(0.0, 1.0));
+    assert_eq!(run("return sqrt(-1) ? 10 : 0;").0, Iv::new(0.0, 10.0));
+    assert_eq!(run("return sqrt(-1) != 0;").0, Iv::new(0.0, 1.0));
+    assert!(divides("return 1 / (!sqrt(-1));") && divides("return smoothstep(sqrt(-1), 2, .5);"));
+    // and one that can't be below zero, or is raised to a whole number, is a number
+    assert_eq!(run("return sqrt($AmmoPercent * 4);"), (Iv::new(0.0, 2.0), vec![]));
+    assert_eq!(run("return sqrt(max(0, $AmmoPercent - 1));"), (Iv::pt(0.0), vec![]));
+    assert_eq!(run("return pow($AmmoPercent - 1, 2);").1, vec![]);
+}
+
+#[test]
+fn an_overflow_is_not_a_limit() {
+    // infinity itself: `inf - inf` and `0 * inf` are not numbers
+    assert_eq!(run("return frac(1e308 * 10);").0, Iv::ALL);
+    assert_eq!(run("return 0 * (1e308 * 10);").0, Iv::ALL);
+    // no limit, which is never reached
+    assert_eq!(run("return frac(time());").0, Iv::new(0.0, 1.0));
+    assert_eq!(run("return 0 * time();").0, Iv::pt(0.0));
+    // two ends further apart than a number can say
+    assert_eq!(run("return RemapVal($AmmoPercent, -1e308, 1e308, 0, 1);").0, Iv::ALL);
+    assert_eq!(run("return smoothstep(-1e308, 1e308, 0);").0, Iv::new(0.0, 1.0));
+    assert_eq!(run("return lerp(-1e308, 1e308, .5);").0, Iv::pt(0.0));
+    // either zero to a negative power
+    let zeros = HashMap::from([("z".to_string(), Iv::new(-0.0, 0.0))]);
+    assert_eq!(analyze(&parse("return pow($z, -1);").unwrap(), &zeros).value.range(), Iv::ALL);
 }
 
 #[test]
@@ -202,7 +235,7 @@ fn value(e: &E, at: &[f64], flip: bool, zero: &mut bool, edge: &mut bool) -> f64
                         _ => a[0].ceil(),
                     }
                 }
-                "sqrt" => a[0].max(0.0).sqrt(),
+                "sqrt" => a[0].sqrt(),
                 "saturate" => a[0].clamp(0.0, 1.0),
                 "min" => a[0].min(a[1]),
                 "max" => a[0].max(a[1]),
@@ -257,6 +290,7 @@ fn random_expressions_stay_inside_their_intervals() {
             let (mut zero, mut edge) = (false, false);
             let v = value(&e, &at, r.chance(2), &mut zero, &mut edge);
             assert!(!zero || a.notes.contains(&Note::DivideByZero), "{src} divides by zero at {at:?}, unnoted");
+            assert!(zero || !v.is_nan() || a.notes.contains(&Note::NotANumber), "{src} is not a number at {at:?}, unnoted");
             let slack = 1e-9 * (1.0 + v.abs());
             assert!(edge || v.is_nan() || v.is_infinite() || (v >= range.lo - slack && v <= range.hi + slack), "{src} is {v} at {at:?}, outside {range}");
         }

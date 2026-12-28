@@ -1559,6 +1559,30 @@ fn m160_valve_s_cloth_or_ragdoll_dropped() {
     // Valve's own physics, and a skin's own cloth of another size: nothing
     assert!(run_game(vec![file(MODEL, physics(&["pelvis", "spine_1", "head"], 3))], &g, &fake).iter().all(|x| x.code != "M160"));
     assert!(run_game(vec![file(MODEL, physics(&["pelvis", "spine_1", "head", "tail"], 40))], &g, &fake).iter().all(|x| x.code != "M160"));
+    // physics that can't be read is not physics that is gone
+    let mut broken = physics(&["pelvis"], 3);
+    let last = broken.windows(3).rposition(|w| w == b"3VK").unwrap();
+    broken[last] = b'?';
+    let f = run_game(vec![file(MODEL, broken.clone())], &g, &fake);
+    assert!(f.iter().all(|x| x.code != "M160"), "{f:?}");
+    assert!(f.iter().any(|x| x.code == "M144" && x.message.starts_with("the model's physics could not be read (") && x.message.ends_with("(M160)")), "{f:?}");
+    fake.files.insert(MODEL.into(), broken);
+    let f = run_game(vec![file(MODEL, physics(&["pelvis"], 0))], &g, &fake);
+    assert!(f.iter().any(|x| x.code == "M144" && x.message.starts_with("Valve's model's physics could not be read (")), "{f:?}");
+}
+
+#[test]
+fn a_value_on_a_curve_reaches_what_its_slopes_take_it_to() {
+    let of = |v: &str| crate::ledger::range(&resource::kv3::parse_text(v).unwrap());
+    let curve = |points: &str| of(&format!(r#"{{ m_nType = "PF_TYPE_PARTICLE_AGE_NORMALIZED" m_nMapType = "PF_MAP_TYPE_CURVE" m_Curve = {{ m_spline = [ {points} ] }} }}"#));
+    // a released skin's: 0 to 1000 by its points
+    let (least, most) = curve("{ x = 0.0 y = 0.0 m_flSlopeIncoming = 0.0 m_flSlopeOutgoing = 0.0 }, { x = 0.143389 y = 0.0 m_flSlopeIncoming = 1663.6844 m_flSlopeOutgoing = 1663.6844 }, { x = 0.601076 y = 1000.0 m_flSlopeIncoming = 1648.5032 m_flSlopeOutgoing = 1648.5032 }, { x = 0.75 y = 1000.0 m_flSlopeIncoming = 0.0 m_flSlopeOutgoing = 0.0 }").unwrap();
+    assert!((least + 35.3).abs() < 0.1 && (most - 1036.4).abs() < 0.1, "{least} {most}");
+    assert_eq!(curve(""), None);
+    // a number that is not one is not known
+    let nan = |k: &str| Value::Object(vec![("m_nType".into(), Value::Str("PF_TYPE_RANDOM_UNIFORM".into())), (k.into(), Value::Double(f64::NAN))]);
+    assert_eq!((crate::ledger::range(&Value::Double(f64::NAN)), crate::ledger::range(&nan("m_flRandomMin")), crate::ledger::range(&nan("m_flRandomMax"))), (None, None, None));
+    assert_eq!(of(r#"{ m_nType = "PF_TYPE_RANDOM_UNIFORM" m_flRandomMin = 2.0 m_flRandomMax = 5.0 m_bHasRandomSignFlip = true }"#), Some((-5.0, 5.0)));
 }
 
 const GOBO: &str = "materials/maid_lash/fx/lace_gobo.vtex";

@@ -694,6 +694,20 @@ fn sheet(csv: &str, subs: &[PathBuf]) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The options every submission is judged with: what was asked, without the submissions, how the answers are shown and
+/// how long one may take.
+fn passed_on(args: &[String]) -> Vec<String> {
+    // by where each stands: an option's value can read the same as a submission's name
+    let named = positional(args);
+    let mut value = false;
+    let ours = |a: &&String| {
+        let of_ours = std::mem::take(&mut value);
+        value = matches!(a.as_str(), "--csv" | "--timeout");
+        !of_ours && !value && a.as_str() != "--json" && !named.iter().any(|n| std::ptr::eq(*n, *a))
+    };
+    args.iter().filter(ours).cloned().collect()
+}
+
 pub fn cmd_judge(args: &[String]) -> R {
     let usage = "judge <folder | archive | pak>... [--policy FILE] [--allow FILE]... [--csv FILE] [--timeout SECS] [--json]";
     let named: Vec<PathBuf> = positional(args).iter().map(PathBuf::from).collect();
@@ -723,21 +737,7 @@ pub fn cmd_judge(args: &[String]) -> R {
         sheet(&f, &subs)?;
     }
     let policy_name = paths::policy(flag(args, "--policy")).map(|f| name_for_json(&f.path)).unwrap_or_else(|| "built-in".into());
-    let rest: Vec<String> = {
-        let given: BTreeSet<&String> = positional(args).into_iter().collect();
-        let mut skip = false;
-        args.iter()
-            .filter(|a| {
-                let drop = std::mem::take(&mut skip);
-                if matches!(a.as_str(), "--csv" | "--timeout") {
-                    skip = true;
-                    return false;
-                }
-                !drop && !given.contains(a) && a.as_str() != "--json"
-            })
-            .cloned()
-            .collect()
-    };
+    let rest = passed_on(args);
     let me = std::env::current_exe().map_err(|e| format!("this program's own path: {e}"))?;
     let area = std::env::temp_dir().join(format!("magician-judge-{}", std::process::id()));
     std::fs::create_dir_all(&area).map_err(|e| format!("{}: {e}", area.display()))?;
@@ -834,6 +834,13 @@ pub fn cmd_judge(args: &[String]) -> R {
 mod tests {
     use super::*;
     use crate::heroes::Hero;
+
+    #[test]
+    fn an_option_keeps_its_value_whatever_a_submission_is_called() {
+        let of = |line: &str| passed_on(&line.split(' ').map(String::from).collect::<Vec<_>>()).join(" ");
+        assert_eq!(of("cup --policy cup --json"), "--policy cup");
+        assert_eq!(of("a.zip --csv a.zip b.zip --timeout 9 --game g"), "--game g");
+    }
 
     #[test]
     fn a_hero_out_of_matches_for_now_is_named_when_the_model_folder_is_nobody_elses() {

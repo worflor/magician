@@ -134,6 +134,26 @@ class PakFreshness(unittest.TestCase):
         self.assertIn("no build stamp", film.stale_pak([self.scene]))
 
 
+class MusicNumbers(unittest.TestCase):
+    SHOT = '[[shot]]\nlength = 1\ntick = 1000\ncamera = "side_track"\n'
+
+    def test_a_bar_is_a_whole_number_of_beats(self):
+        for bad in ("0", "-4", "2.5", '"four"', "true", "inf"):
+            with self.assertRaises(scn.SceneError, msg=bad) as e:
+                load(self.SHOT + f"[music]\nbpm = 120\nmeter = {bad}\n")
+            self.assertIn("meter", str(e.exception))
+        self.assertEqual(load(self.SHOT + "[music]\nbpm = 120\nmeter = 3.0\n").music.meter, 3)
+
+    def test_times_are_finite(self):
+        for text in ("[music]\nbpm = 120\nstart = nan\n", "[music]\nbpm = 120\ngain = inf\n"):
+            with self.assertRaises(scn.SceneError, msg=text):
+                load(self.SHOT + text)
+        for bad in ("inf", "nan"):
+            with self.assertRaises(scn.SceneError, msg=bad) as e:
+                load(self.SHOT.replace("length = 1", f"length = {bad}"))
+            self.assertIn("finite", str(e.exception))
+
+
 class ShotLanguage(unittest.TestCase):
     def test_real_time_is_two_ticks_a_frame(self):
         sc = load('[[shot]]\nlength = 1\ntick = 1000\n[shot.camera]\ntype = "fixed"\npos = [0, -300, 60]\nlook = "Lash"\n')
@@ -190,6 +210,7 @@ class ShotLanguage(unittest.TestCase):
             ('[[shot]]\nlength = 1\ntick = 1000\n[shot.camera]\ntype = "track"\nactor = "Abrams"\n', "actor 'Abrams' is not in"),
             ('[[shot]]\nlength = 1\ntick = "cast nothing"\n' + cam, "no cast of 'nothing'"),
             ('[[shot]]\nlength = 1\ntick = "after"\n' + cam, '"after" on the first shot'),
+            ('[[shot]]\nlength = 1\ntick = "after +\u00b2"\n' + cam, "tick 'after +\u00b2': a number"),
             ('[[shot]]\ntick = 1000\n' + cam, "missing length"),
             ('[[shot]]\nname = "bad name"\nlength = 1\ntick = 1000\n' + cam, "letters, digits and _ only"),
         ]:

@@ -40,6 +40,7 @@ run exits 8 at the end.
 """
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -47,6 +48,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import names  # noqa: E402
 
 MOVE_KEYS = ("w", "a", "s", "d")
 MOUSE = {"m1": 1, "m2": 2, "m3": 3, "m4": 4, "m5": 5}   # left, right, middle, back, forward (gameos.py)
@@ -66,7 +68,7 @@ def parse_events(text):
             raise ValueError(f"an event is T:ACTION, got {e!r}")
         if a[0] == "m" and "," in a:
             v = a[1:].split(",")
-            if len(v) > 3 or not all(x.lstrip("+-").isdigit() for x in v[:2]):
+            if len(v) > 3 or not all(re.fullmatch(r"[+-]?[0-9]+", x) for x in v[:2]):
                 raise ValueError(f"a mouse move is mDX,DY[,SECONDS] in whole steps, got {a!r}")
             v[2:] and _number(v[2])
         else:
@@ -86,6 +88,14 @@ def _number(word, whole=False):
     if not math.isfinite(n) or n < 0 or (whole and n == 0):
         raise ValueError(f"{word} can't be a number of {'pictures' if whole else 'seconds'}")
     return n
+
+
+def _name(word):
+    """A take or a shot: what its pictures are saved as under the out dir."""
+    why = names.outside(word)
+    if why:
+        raise ValueError(why)
+    return word
 
 
 def parse_plan(text, kind):
@@ -119,13 +129,15 @@ def _step(line, kind):
     if w[0] == "wait" and len(w) == 2:
         return "wait", _number(w[1])
     if w[0] == "shot" and len(w) == 2:
-        return "shot", w[1]
+        return "shot", _name(w[1])
     if w[0] == "home" and len(w) in (1, 6):
         for x in w[1:]:
             try:
-                float(x)
+                finite = math.isfinite(float(x))
             except ValueError:
-                raise ValueError(f"{x!r} is not a number") from None
+                finite = False
+            if not finite:
+                raise ValueError(f"{x!r} is not a number")
         return "home", w[1:] or None
     if w[0] == "cam" and len(w) == 2 and (w[1] == "BACK" or w[1] in CAMS):
         return "cam", w[1]
@@ -135,7 +147,7 @@ def _step(line, kind):
         if kind == "live":
             if len(h) < 4 or h[4:] not in ([], ["full"]):
                 raise ValueError("take NAME FRAMES FPS [full] : EVENT ...")
-            return "take", {"name": h[1], "frames": _number(h[2], True), "fps": _number(h[3], True),
+            return "take", {"name": _name(h[1]), "frames": _number(h[2], True), "fps": _number(h[3], True),
                             "full": "full" in h[4:], "events": parse_events(ev)}
         if len(h) != 3:
             raise ValueError("beat NAME SECONDS : EVENT ...")

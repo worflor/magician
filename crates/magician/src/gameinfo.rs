@@ -8,6 +8,8 @@
 //! while any party member is running Tools-mode, or has unsupported changes`, on one community page, UNVERIFIED here).
 //! The stock file is the backup `install` keeps of each build's file before its first edit.
 
+use std::ops::Range;
+
 /// A KeyValues node: a key with a value or a block of nodes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -33,11 +35,17 @@ impl Node {
 /// The sections whose change the community reports keeps a player out of matchmaking.
 pub const RESTRICTED: &[&str] = &["Engine2", "MaterialSystem2", "NetworkSystem", "Particles", "RenderSystem", "SceneSystem", "WorldRenderer"];
 
-/// The nodes of a KeyValues text (`//` comments, quoted or bare tokens, `{` `}` blocks; a conditional `[$X]` after a
-/// value is kept with it). A text that does not close its blocks is read as far as it goes.
-pub fn parse(text: &str) -> Vec<Node> {
-    let mut toks: Vec<String> = Vec::new();
-    let b = text.as_bytes();
+/// A token of a KeyValues text: a brace, or a word with where it stands (without its quotes).
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Open,
+    Close,
+    Word(Range<usize>),
+}
+
+/// The tokens of a KeyValues text: `//` comments, quoted or bare words, `{` `}` blocks.
+fn tokens(b: &[u8]) -> Vec<Token> {
+    let mut toks = Vec::new();
     let mut i = 0;
     while i < b.len() {
         match b[i] {
@@ -52,11 +60,11 @@ pub fn parse(text: &str) -> Vec<Node> {
                 while i < b.len() && b[i] != b'"' {
                     i += 1;
                 }
-                toks.push(format!("\"{}", text.get(start..i).unwrap_or("")));
+                toks.push(Token::Word(start..i));
                 i += 1;
             }
-            b'{' | b'}' => {
-                toks.push((b[i] as char).to_string());
+            c @ (b'{' | b'}') => {
+                toks.push(if c == b'{' { Token::Open } else { Token::Close });
                 i += 1;
             }
             c if c.is_ascii_whitespace() => i += 1,
@@ -67,15 +75,45 @@ pub fn parse(text: &str) -> Vec<Node> {
                 while !ends(i) {
                     i += 1;
                 }
-                toks.push(format!("\"{}", text.get(start..i).unwrap_or("")));
+                toks.push(Token::Word(start..i));
             }
         }
     }
-    let mut at = 0;
-    nodes(&toks, &mut at, 0)
+    toks
 }
 
-fn nodes(t: &[String], at: &mut usize, depth: usize) -> Vec<Node> {
+/// The nodes of a KeyValues text (a conditional `[$X]` after a value is kept with it). A text that does not close its
+/// blocks is read as far as it goes.
+pub fn parse(text: &str) -> Vec<Node> {
+    nodes(text, &tokens(text.as_bytes()), &mut 0, 0)
+}
+
+/// Where the value of `key` stands in the first block called `block`, however deep that is.
+pub fn value_at(text: &[u8], block: &str, key: &str) -> Option<Range<usize>> {
+    let t = tokens(text);
+    let is = |r: &Range<usize>, name: &str| text[r.clone()].eq_ignore_ascii_case(name.as_bytes());
+    let named = |w: &[Token]| matches!(w, [Token::Word(r), Token::Open] if is(r, block));
+    let mut at = t.windows(2).position(named)? + 2;
+    let mut depth = 0;
+    loop {
+        match (t.get(at)?, t.get(at + 1)) {
+            (Token::Open, _) => depth += 1,
+            (Token::Close, _) if depth == 0 => return None,
+            (Token::Close, _) => depth -= 1,
+            (Token::Word(k), Some(Token::Word(v))) => {
+                if depth == 0 && is(k, key) {
+                    return Some(v.clone());
+                }
+                at += 1;
+            }
+            (Token::Word(_), _) => {}
+        }
+        at += 1;
+    }
+}
+
+fn nodes(text: &str, t: &[Token], at: &mut usize, depth: usize) -> Vec<Node> {
+    let word = |r: &Range<usize>| text.get(r.clone()).unwrap_or("").to_string();
     let mut out = Vec::new();
     // the game's own nests a few deep; a file that nests without end is read no further
     if depth == 64 {
@@ -83,26 +121,24 @@ fn nodes(t: &[String], at: &mut usize, depth: usize) -> Vec<Node> {
     }
     while *at < t.len() {
         let tok = &t[*at];
-        if tok == "}" {
-            *at += 1;
-            return out;
-        }
-        if tok == "{" {
-            // a block with no key: read through it
-            *at += 1;
-            out.extend(nodes(t, at, depth + 1));
-            continue;
-        }
-        let key = tok.trim_start_matches('"').to_string();
         *at += 1;
-        match t.get(*at).map(String::as_str) {
-            Some("{") => {
-                *at += 1;
-                out.push(Node::Block(key, nodes(t, at, depth + 1)));
+        let key = match tok {
+            Token::Close => return out,
+            Token::Open => {
+                // a block with no key: read through it
+                out.extend(nodes(text, t, at, depth + 1));
+                continue;
             }
-            Some(v) if v != "}" => {
+            Token::Word(r) => word(r),
+        };
+        match t.get(*at) {
+            Some(Token::Open) => {
                 *at += 1;
-                out.push(Node::Leaf(key, v.trim_start_matches('"').to_string()));
+                out.push(Node::Block(key, nodes(text, t, at, depth + 1)));
+            }
+            Some(Token::Word(v)) => {
+                *at += 1;
+                out.push(Node::Leaf(key, word(v)));
             }
             _ => out.push(Node::Leaf(key, String::new())),
         }
@@ -137,6 +173,8 @@ pub struct Diff {
     pub missing: Vec<String>,
     /// Entries the file adds that are not Magician's addons mount (another manager's, or a pasted block's).
     pub added: Vec<String>,
+    /// The stock entries the file does have, when it has them in another order.
+    pub reordered: bool,
     /// Restricted sections that differ from the stock file's, or that the stock file has not.
     pub restricted: Vec<String>,
 }
@@ -151,6 +189,13 @@ pub fn diff(current: &str, stock: &str) -> Diff {
     let line = |(k, v): &(String, String)| format!("{k} {v}");
     let same = |a: &(String, String), b: &(String, String)| a.0.eq_ignore_ascii_case(&b.0) && a.1.eq_ignore_ascii_case(&b.1);
     let (cur, st) = (search_paths(current), search_paths(stock));
+    let order = |of: &[(String, String)]| {
+        let mut out: Vec<usize> = of.iter().filter_map(|x| st.iter().position(|s| same(x, s))).collect();
+        let mut met = std::collections::BTreeSet::new();
+        out.retain(|i| met.insert(*i));
+        out
+    };
+    let reordered = !order(&cur).is_sorted();
     let missing = st.iter().filter(|s| !cur.iter().any(|c| same(c, s))).map(line).collect();
     let added = cur.iter().filter(|c| !st.iter().any(|s| same(c, s)) && !magicians(&c.0, &c.1)).map(line).collect();
     let (cs, ss) = (sections(current), sections(stock));
@@ -162,7 +207,7 @@ pub fn diff(current: &str, stock: &str) -> Diff {
         })
         .map(|r| r.to_string())
         .collect();
-    Diff { missing, added, restricted }
+    Diff { missing, added, reordered, restricted }
 }
 
 #[cfg(test)]
@@ -198,5 +243,25 @@ mod tests {
         assert_eq!(search_paths(STOCK).len(), 4);
         assert_eq!(search_paths(STOCK)[0], ("Game_UILanguage".to_string(), "citadel_*LANGUAGE*".to_string()));
         assert!(search_paths("not keyvalues {").is_empty());
+    }
+
+    #[test]
+    fn the_first_path_wins_so_their_order_is_a_change() {
+        let core_first = STOCK.replace("\t\t\tGame\t\t\t\tcitadel\n\t\t\tGame\t\t\t\tcore\n", "\t\t\tGame\t\t\t\tcore\n\t\t\tGame\t\t\t\tcitadel\n");
+        assert_eq!(diff(&core_first, STOCK), Diff { reordered: true, ..Diff::default() });
+        // one entry twice is met where it first stands
+        let twice = STOCK.replace("\t\t\tGame\t\t\t\tcore\n", "\t\t\tGame\t\t\t\tcore\n\t\t\tGame\t\t\t\tcitadel\n");
+        assert_eq!(diff(&twice, STOCK), Diff::default());
+    }
+
+    #[test]
+    fn a_value_is_found_by_its_block_and_key() {
+        let of = |text: &str| value_at(text.as_bytes(), "ModelDoc", "features").map(|r| text[r].to_string());
+        assert_eq!(of("GameInfo { ModelDoc { \"features\" \"a;b\" // \"c\"\n } }").as_deref(), Some("a;b"));
+        assert_eq!(of("// ModelDoc { features no }\nModelDoc\n{\n\tmore { features inner }\n\tfeatures a;b\n}").as_deref(), Some("a;b"));
+        assert_eq!(of("\"title\" \"ModelDoc\" modeldoc { \"other\" \"features\" Features \"\" }").as_deref(), Some(""));
+        for none in ["", "ModelDoc", "ModelDoc { features", "ModelDoc { } features a", "ModelDoc { features { a b } }"] {
+            assert_eq!(of(none), None, "{none}");
+        }
     }
 }
