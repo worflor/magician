@@ -164,6 +164,12 @@ class Source(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("does not match the sha256", r.stderr)
 
+    def test_a_date_is_a_real_day(self):
+        self.assertEqual(source.iso_date("2026-11-22").day, 22)
+        for bad in ("2026-02-30", "2026-13-01", "20261122", "2026-W47-7", "\u0662\u0660\u0662\u0666-11-22", None):
+            self.assertIsNone(source.iso_date(bad), repr(bad))
+        self.assertIn("is not YYYY-MM-DD", self.run_source(self.source(self.bundle(date="2026-02-30"))).stderr)
+
     def test_a_plain_zip_with_anything_divine_or_dmm_would_refuse_is_refused(self):
         for rel in ("mod.config.json", "SHA256SUMS.txt", "install-scene.cmd", "tools/magician.exe", "previews/x.zip"):
             z = self.bundle(plain=True, extra_members={rel: b"x"})

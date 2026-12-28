@@ -87,7 +87,7 @@ added and said. Only files this tool wrote are replaced or removed; a file alrea
 never overwritten. Old release zips under files/ stay (in-progress downloads) until --prune.
 Same inputs and same earlier tree, same bytes.
 """
-import hashlib, html, io, json, os, posixpath, re, shutil, sys, urllib.parse, zipfile
+import datetime, hashlib, html, io, json, os, posixpath, re, shutil, sys, urllib.parse, zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
 import clihelp  # noqa: E402
@@ -113,6 +113,17 @@ def resolve(base, p):
     if p.startswith("~/"):
         return os.path.join(ROOT, p[2:])
     return p if os.path.isabs(p) else os.path.join(base, p)
+
+
+def iso_date(v):
+    """`v` as a date when it is a real day written YYYY-MM-DD, else None. (`fromisoformat` alone also takes 20261227
+    and 2026-W52-1, which nothing that reads these files does.)"""
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", str(v)):
+        return None
+    try:
+        return datetime.date.fromisoformat(str(v))
+    except ValueError:
+        return None
 
 
 def sha256_file(path):
@@ -272,7 +283,7 @@ def read_bundle(entry, base, taxonomy):
             die(f"{spec_path}: a listing needs {k}")
     if not isinstance(spec.get("nsfw"), bool):
         die(f"{spec_path}: nsfw must be true or false (DMM hides an unknown classification with adult content)")
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(spec["date"])):
+    if not iso_date(spec["date"]):
         die(f"{spec_path}: date {spec['date']!r} is not YYYY-MM-DD")
     if spec["content_type"] not in (taxonomy["contentTypes"] if taxonomy else CONTENT_TYPES):
         die(f"{spec_path}: content_type {spec['content_type']!r} is not a DMM content type")
@@ -1028,7 +1039,7 @@ def main():
         for k in ("tagline", "note", "hero", "when", "author"):
             if u.get(k) is not None and (not isinstance(u[k], str) or not u[k].strip()):
                 die(f"{where}: {k} must be words")
-        if u.get("date") is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(u["date"])):
+        if u.get("date") is not None and not iso_date(u["date"]):
             die(f"{where}: date {u['date']!r} is not YYYY-MM-DD")
         # Its copy: the page it will have, cut to what can be said before it is out, or the card's note. With a
         # page it gets its own page at <id>/, the address its mod's page takes over when it is released.

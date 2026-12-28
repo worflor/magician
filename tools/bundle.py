@@ -72,7 +72,7 @@ changelog [{tag: added|fixed|changed|removed|improved, text}], ai {art, models, 
 none|helped|partly|mostly; tools [Divine's ids, e.g. "claude"]; tools_other; notes [..]}. The picture order is the
 spec's, as given.
 """
-import contextlib, datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile, zlib
+import contextlib, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, zipfile, zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
@@ -396,10 +396,11 @@ def check_spec(spec, base, args, target="dmm"):
     if spec.get("zip") is not None and not plain_name(spec["zip"]):
         sys.exit(f"zip {spec['zip']!r} must be a plain name")
     if spec.get("date") is not None:
-        try:
-            datetime.date.fromisoformat(spec["date"])
-        except (TypeError, ValueError):
+        day = source.iso_date(spec["date"])
+        if not day:
             sys.exit(f"date {spec['date']!r} is not YYYY-MM-DD")
+        if not 1980 <= day.year <= 2107:
+            sys.exit(f"date {spec['date']!r} is outside 1980 to 2107, the years a zip can record")
     out = spec.get("divine", {}).get("out") if target == "divine" and isinstance(spec.get("divine"), dict) else spec.get("out")
     if out is None and "--out" not in args:
         sys.exit("the spec has no out and no --out was given")
