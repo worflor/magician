@@ -1024,3 +1024,89 @@ fn rc19_unwarp_1x1_nan_inf_safety_and_negative_penalty_guard() {
     let e_neg = crate::v2::z_to_log_evalue(5.0, -10.0);
     assert!((e0 - e_neg).abs() < 1e-12, "negative penalty inflated e-value: {e_neg} vs {e0}");
 }
+
+#[test]
+fn rc26_luma_ou_elastic_liquify_and_safety() {
+    use crate::v2::elastic::{unwarp_elastic_bilinear, ElasticFlowEstimate};
+
+    // 1. Safety: 1x1, NaN, Inf, and malformed grid dimensions must return exact identity with 0 panics
+    let img1 = Image::new(1, 1, vec![10, 20, 30, 255]);
+    let bad_flow = ElasticFlowEstimate {
+        grid_n: 2,
+        centers_x: vec![0.0, f64::NAN],
+        centers_y: vec![0.0, 1.0],
+        dx: vec![f64::INFINITY, 0.0, 0.0, f64::NEG_INFINITY],
+        dy: vec![0.0; 4],
+        mean_z: 0.0,
+        max_disp_px: 0.0,
+        n_locked: 0,
+    };
+    let u1 = unwarp_elastic_bilinear(&img1, &bad_flow);
+    assert_eq!(u1.rgba, img1.rgba);
+
+    let short_flow = ElasticFlowEstimate {
+        grid_n: 4,
+        centers_x: vec![0.0, 1.0],
+        centers_y: vec![0.0, 1.0],
+        dx: vec![0.0; 4],
+        dy: vec![0.0; 4],
+        mean_z: 0.0,
+        max_disp_px: 0.0,
+        n_locked: 0,
+    };
+    let u2 = unwarp_elastic_bilinear(&img1, &short_flow);
+    assert_eq!(u2.rgba, img1.rgba);
+
+    // 2. Functional: 16px non-rigid sinusoidal Liquify warp on 512x512 textured image
+    let w = 512usize;
+    let h = 512usize;
+    let img = make_textured_image(w, h, false, false);
+    let k = derive_author_key("rc26-elastic-unit-key");
+    let mut opts = EmbedOptions::new(0x424242, "color", "elastic_512");
+    opts.profile = MarkProfile::Stealth;
+    let (marked, _, _) = embed(&img, &k, &opts).unwrap();
+
+    let amp = 16.0f64;
+    let mut warped = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let yn = y as f64 / h as f64;
+        for x in 0..w {
+            let xn = x as f64 / w as f64;
+            let sx = (x as f64 + amp * (2.0 * std::f64::consts::PI * yn).sin() * (std::f64::consts::PI * xn).sin())
+                .clamp(0.0, (w - 1) as f64);
+            let sy = (y as f64 + amp * (2.0 * std::f64::consts::PI * xn).cos() * (std::f64::consts::PI * yn).sin())
+                .clamp(0.0, (h - 1) as f64);
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let y1 = (y0 + 1).min(h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
+            let dst = (y * w + x) * 4;
+            for c in 0..4 {
+                let p00 = marked.rgba[(y0 * w + x0) * 4 + c] as f64;
+                let p10 = marked.rgba[(y0 * w + x1) * 4 + c] as f64;
+                let p01 = marked.rgba[(y1 * w + x0) * 4 + c] as f64;
+                let p11 = marked.rgba[(y1 * w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                warped[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    let warped_img = Image::new(w, h, warped);
+    let rep = detect(
+        &warped_img,
+        &k,
+        &DetectOptions {
+            role: "color".into(),
+            forensic: true,
+            carrier_override: None,
+            normal_map: None,
+            reference_dqft_signature: None,
+        },
+    )
+    .unwrap();
+    assert!(rep.attribution.detected, "16px Liquify warp should be recovered via Luma-OU elastic flow");
+    assert_eq!(rep.attribution.mod_id, Some(0x424242));
+}

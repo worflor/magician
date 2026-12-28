@@ -98,7 +98,7 @@ fn apply_d4_scalar(w: usize, h: usize, src: &[f64], d4: u8) -> (usize, usize, Ve
     (ow, oh, out)
 }
 
-fn downsample_box(src: &[f64], w: usize, h: usize, ds: usize) -> (usize, usize, Vec<f64>) {
+pub(crate) fn downsample_box(src: &[f64], w: usize, h: usize, ds: usize) -> (usize, usize, Vec<f64>) {
     if ds <= 1 {
         return (w, h, src.to_vec());
     }
@@ -224,7 +224,7 @@ pub(crate) fn apply_local_variance_weighting(w: usize, h: usize, hp: &mut [f64],
 }
 
 /// Shared high-pass + flat-image guard + median clip + `VAR-W` preparation for sync caches.
-fn prepare_sync_highpass(ok: &OklabImage, rgba: &[u8], mode: CarrierMode) -> Option<Vec<f64>> {
+pub(crate) fn prepare_sync_highpass(ok: &OklabImage, rgba: &[u8], mode: CarrierMode) -> Option<Vec<f64>> {
     let w = ok.w;
     let h = ok.h;
     let mut chan = vec![0.0f64; w * h];
@@ -263,7 +263,7 @@ fn prepare_sync_highpass(ok: &OklabImage, rgba: &[u8], mode: CarrierMode) -> Opt
 /// Build the box-downsampled aperiodic sync pilot field directly at resolution `(dw, dh)`
 /// when `ds` divides `mode.stride()` and `mode.period()` (algebraically identical to full-res
 /// synthesis + `downsample_box`, but up to 64× faster and 64× less memory).
-fn build_downsampled_sync_pilot_at(
+pub(crate) fn build_downsampled_sync_pilot_at(
     orig_x: usize,
     orig_y: usize,
     dw: usize,
