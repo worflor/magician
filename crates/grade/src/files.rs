@@ -166,26 +166,32 @@ impl Kind {
 /// taken for the world's until it is listed here. An invisible wall or a small bush shows a player what others can't see,
 /// and no rule measures that.
 pub fn in_the_world(path: &str) -> bool {
-    const NOT: [&str; 15] = [
+    const NOT: [&str; 19] = [
         // heroes and what is theirs
-        "models/heroes", "models/weapons/", "models/abilities/", "materials/models/heroes", "materials/models/weapons/",
+        "models/heroes/", "models/heroes_staging/", "models/heroes_wip/", "models/weapons/", "models/abilities/", "materials/models/heroes/", "materials/models/heroes_staging/", "materials/models/heroes_wip/", "materials/models/weapons/",
         // what effects are drawn with
         "models/particle/", "materials/particle/", "materials/particles/", "materials/models/particle/", "materials/models/statuseffects/", "materials/status/",
         // what is on the screen, not in the world
         "models/ui/", "materials/ui/", "materials/vgui/", "materials/voting/",
     ];
-    let p = path.to_ascii_lowercase().replace('\\', "/");
+    let p = as_looked_up(path);
     (p.starts_with("models/") || p.starts_with("materials/")) && !NOT.iter().any(|d| p.starts_with(d))
 }
 
-/// A path as the game looks it up: lowercase, folders parted by one forward slash, none in front.
+/// A path as the game looks it up: lowercase, folders parted by one forward slash, none in front, `.` and `..` followed.
 pub fn as_looked_up(path: &str) -> String {
     let p = path.trim().to_ascii_lowercase().replace('\\', "/");
-    let mut out = String::with_capacity(p.len());
-    for c in p.chars() {
-        if c != '/' || !(out.is_empty() || out.ends_with('/')) {
-            out.push(c);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in p.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            _ => parts.push(part),
         }
+    }
+    let mut out = parts.join("/");
+    if p.ends_with('/') && !out.is_empty() {
+        out.push('/');
     }
     out
 }
@@ -228,6 +234,11 @@ mod tests {
         for p in ["models/a.vmdl_c", " Models//A.vmdl_c ", "\\models\\a.VMDL_C", "/models/a.vmdl_c"] {
             assert_eq!(as_looked_up(p), "models/a.vmdl_c", "{p}");
         }
+        for (p, plain) in [("./models/./a", "models/a"), ("models/x/../a", "models/a"), ("../models/a", "models/a"), ("models/x/..", "models"), ("cfg/", "cfg/"), ("./cfg//", "cfg/"), ("models/a..b", "models/a..b"), ("/", "")] {
+            assert_eq!(as_looked_up(p), plain, "{p}");
+        }
+        assert!(in_the_world("models/heroes/../foliage/bush_01.vmdl_c") && in_the_world("./models/foliage/bush_01.vmdl_c") && in_the_world("models/heroes_of_the_map/bush.vmdl_c"));
+        assert!(!in_the_world("models/heroes_staging/lash/lash.vmdl_c") && !in_the_world("materials/models/heroes_wip/lash/a.vmat_c"));
     }
 
     #[test]

@@ -176,7 +176,7 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             // a base in another file is the same on both sides unless an event names another one
             let (mine, theirs) = (|n: &str| x.get(n).cloned(), |n: &str| y.get(n).cloned());
             let play = |ours: bool, p: &str| bytes(if ours { a } else { b }, p).map(|d| heard(&d));
-            let (quieter, _, far) = lint::deep::sound_events(&x, &y, &fp, &theirs);
+            let (quieter, _, far) = lint::deep::sound_events(&x, &y, &fp, &mine, &theirs);
             let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play, &|p| bytes(a, p) != bytes(b, p));
             louder = told.loud.into_iter().map(|(_, m)| m).chain(far).collect();
             less = quieter.into_iter().chain(told.less).collect();

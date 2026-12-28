@@ -16,9 +16,12 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - **Louder than Valve's is a fair-play finding: M182 sound-cue-boosted (error).** Enemy footsteps turned up to 20 dB were allowed.
   How loud a sound is heard is measured as a whole, its event's level, its parts' levels and its samples, so three small
   raises add up. How far it carries is held to Valve's too.
-  - Two new policy limits: `sound_louder_db` (6) and `sound_reach_ratio` (1.1).
+  - Two new policy limits: `sound_louder_db` (6) and `sound_reach_ratio` (1.1). No allowance waives it.
+  - A sound event is compared with everything its bases give it, so a reach or a level changed on an inherited key is measured like any
+    other. A sound where Valve's event names none, a second sound for an occasion, a level picked at random and a key set twice are read.
 - **Nothing in a download hides from `judge`.** A pak named like a Mac's note or like a numbered part of another pak was dropped
   without a word, and so was one that a zip's own list left out. The first two are judged now, and such a zip is undecided.
+  A file under a wandering name (`./models/x`, `models/heroes/../x`) or in capitals is undecided, and `not_paths` sees through both.
 - `diff` names two paks of one name by the folders that tell them apart.
 - **`patchday` checks every mod the game loads.** A mod put there by hand or by a mod manager was passed over, and the verdict still said
   that every installed pak holds. Now each is checked by its file and the heroes it changes, a manager's profile folders included,
@@ -90,6 +93,15 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - `rules` works when the tool prints a warning. Calls in the same second keep a log each, and an argument of several lines no longer
   shows up in the answer. A notification is never answered, and arguments that aren't an object are refused.
 
+**Reading files**
+
+- **A `mod.toml` is held to the whole of TOML 1.0:** quotes right before a long text's end and quoted keys read as they should, and a
+  key or table given twice, a malformed number or date and a stray control character are named with their line.
+- **A path that a pak can't hold as it is written is refused by `pack`,** and so is one given twice.
+- A damaged `.glb` is an error where it used to be read as other data. So is text after a KV3 value's end, and a `.vmat` with a value that
+  isn't a finite number or a feature that isn't a number.
+- The distance to a triangle with no area is a number.
+
 **Numbers**
 
 - **An effect's curve is read as the game draws it.** Between its points a curve bends by its slopes, and it can go past them: 59 of the
@@ -116,6 +128,9 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
   setting. A search path that only moved is a change.
 - `install`, `patchday` and proofs agree on whose pak it is, however the name is spelled. A lock's holder is read from the lock itself.
 - `judge` keeps an option's value when it reads the same as a submission's name.
+- `--no-cache` reaches the commands that `release` and `judge` run.
+- `material export --images` can't be led out of `source/reference` by a `..`, and a path in a folder that only begins with the material's
+  name stays as it is.
 - `init` takes a pak back with its numbered parts when the copy didn't hold.
 
 **Under it**

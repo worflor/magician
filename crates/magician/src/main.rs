@@ -789,6 +789,10 @@ fn cache_dir() -> Option<PathBuf> {
 
 fn configure_cache(off: bool) {
     let off = off || std::env::var_os("MAGICIAN_NO_CACHE").is_some_and(|v| !v.is_empty() && v != "0");
+    if off {
+        // for the Magicians this one starts too (`release` runs `lint` and `grade`, `judge` one of itself a submission)
+        std::env::set_var("MAGICIAN_NO_CACHE", "1");
+    }
     lint::cache::set_dir(if off { None } else { cache_dir() });
 }
 
@@ -1354,8 +1358,10 @@ fn dump_sound(path: &str, data: &[u8], doc: jsonout::Obj) -> R {
     let db = |x: f64| (x > resource::sound::SILENCE).then(|| 20.0 * x.log10());
     if json_mode() {
         let level = |x: f64| db(x).map_or("null".to_string(), |d| format!("{d:.1}"));
-        let sound = jsonout::Obj::new().str("format", &format).int("rate", rate as i64).int("channels", channels as i64).raw("seconds", format!("{:.3}", heard.seconds)).raw("says_seconds", format!("{says:.3}"))
-            .bool("loops", heard.loops).raw("peak_db", level(heard.peak)).raw("loud_db", level(heard.loud)).raw("begins", format!("{:.3}", heard.begins)).int("bytes", data.len() as i64).opt_str("disagrees", odd.as_deref()).build();
+        // what a file says can be no number at all, which JSON has no word for
+        let seconds = |x: f64| if x.is_finite() { format!("{x:.3}") } else { "null".into() };
+        let sound = jsonout::Obj::new().str("format", &format).int("rate", rate as i64).int("channels", channels as i64).raw("seconds", seconds(heard.seconds)).raw("says_seconds", seconds(says))
+            .bool("loops", heard.loops).raw("peak_db", level(heard.peak)).raw("loud_db", level(heard.loud)).raw("begins", seconds(heard.begins)).int("bytes", data.len() as i64).opt_str("disagrees", odd.as_deref()).build();
         outln!("{}", doc.raw("sound", sound).build());
         return Ok(ExitCode::SUCCESS);
     }
@@ -1641,7 +1647,7 @@ pub(crate) fn shown(kept: &[lint::Finding]) -> Vec<Shown> {
                     ([p], Some(q)) if *p == q => q,
                     _ => break,
                 };
-                let up = |a: &str, b: &str| a.len() == b.len() && a.parse::<u64>().ok().map(|x| x + 1) == b.parse::<u64>().ok();
+                let up = |a: &str, b: &str| a.len() == b.len() && a.parse::<u64>().ok().and_then(|x| x.checked_add(1)).is_some_and(|x| b.parse() == Ok(x));
                 if !up(prev[p], n2[p]) {
                     break;
                 }
@@ -4098,6 +4104,9 @@ mod exclude_tests {
         run.push(f("M061", "models/y.vmdl_c", "original referenced 'fx_01.vsnap_c'"));
         run.push(f("M061", "models/y.vmdl_c", "original referenced 'fx_03.vsnap_c'"));
         run.push(f("M061", "models/y.vmdl_c", "original referenced 'fx_04.vsnap_c'"));
+        // the last number there is has none after it
+        run.push(f("M061", "models/z.vmdl_c", "original referenced 'fx_18446744073709551615.vsnap_c'"));
+        run.push(f("M061", "models/z.vmdl_c", "original referenced 'fx_18446744073709551616.vsnap_c'"));
         let s: Vec<String> = shown(&run).into_iter().map(|x| format!("{} {}: {}", x.code, x.path, x.message)).collect();
         assert_eq!(s, vec![
             "M030 soundevents/hero/x.vsndevts_c: needs 'sounds/melee/swing_long_01..25.vsnd_c' (25 findings)".to_string(),
@@ -4112,6 +4121,8 @@ mod exclude_tests {
             "M061 models/y.vmdl_c: original referenced 'fx_01.vsnap_c'".into(),
             "M061 models/y.vmdl_c: original referenced 'fx_03.vsnap_c'".into(),
             "M061 models/y.vmdl_c: original referenced 'fx_04.vsnap_c'".into(),
+            "M061 models/z.vmdl_c: original referenced 'fx_18446744073709551615.vsnap_c'".into(),
+            "M061 models/z.vmdl_c: original referenced 'fx_18446744073709551616.vsnap_c'".into(),
         ]);
     }
 

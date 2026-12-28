@@ -91,25 +91,26 @@ pub struct Applicable {
     pub stacks: bool,
     pub data: bool,
     pub ships: Vec<Shipped>,
-    /// One of Valve's files, under a name the game never looks up (`lash.VMDL_C`): no rule compared it.
+    /// Files under a name the game never looks up (`lash.VMDL_C`, `./lash.vmdl_c`): no rule compared them with Valve's.
     pub misnamed: Vec<String>,
 }
 
 impl Applicable {
     /// From the paths a mod ships (less the ones byte-identical to Valve's) and whether Valve has a file at a path.
     pub fn of<'a>(paths: impl IntoIterator<Item = &'a str> + Clone, valves: impl Fn(&str) -> bool) -> Applicable {
-        let replaced = |ext: &str| paths.clone().into_iter().any(|p| p.ends_with(ext) && valves(p));
+        let is = |p: &str, ext: &str| p.to_ascii_lowercase().ends_with(ext);
+        let replaced = |ext: &str| paths.clone().into_iter().any(|p| is(p, ext) && valves(p));
         let ships = files::shipped(paths.clone(), &valves);
         let any = |kind: Kind| ships.iter().any(|s| s.kind == kind);
-        let effects = paths.clone().into_iter().any(|p| p.ends_with(".vpcf_c"));
+        let effects = paths.clone().into_iter().any(|p| is(p, ".vpcf_c"));
         let named: std::collections::BTreeSet<&str> = paths.clone().into_iter().collect();
         // beside one of the right name the game reads that, and the rules did
-        let misnamed = named.iter().filter(|p| Kind::of(p).reads() == Reads::Judged).filter(|p| { let l = files::as_looked_up(p); l != **p && valves(&l) && !named.contains(l.as_str()) }).map(|p| p.to_string()).collect();
+        let misnamed = named.iter().filter(|p| Kind::of(&files::as_looked_up(p)).reads() == Reads::Judged).filter(|p| { let l = files::as_looked_up(p); l != **p && !named.contains(l.as_str()) }).map(|p| p.to_string()).collect();
         Applicable {
             models: replaced(".vmdl_c"),
             particles: replaced(".vpcf_c"),
             sounds: replaced(".vsndevts_c") || replaced(".vsnd_c"),
-            materials: paths.clone().into_iter().any(|p| p.ends_with(".vmat_c")),
+            materials: paths.clone().into_iter().any(|p| is(p, ".vmat_c")),
             effects,
             stacks: any(Kind::Stacks),
             data: lint::DATA_EXTS.iter().any(|e| replaced(&format!(".{e}"))),
@@ -279,6 +280,8 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M081" if message.starts_with("colour x alpha") => one("times_valves_glow", times(after(message, "overbright "), valves), f.particle_energy_ratio, "fair_play.particle_energy_ratio"),
         "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
         "M182" if message.contains("it is heard ") => one("db_louder", after(message, "it is heard "), f.sound_louder_db, "fair_play.sound_louder_db"),
+        // a floor is a level, below nothing: how far over Valve's is a difference, not a share
+        "M182" if message.contains("it carries further") && valves.is_some_and(|v| v < 0.0) => one("db_louder", before(message, ", Valve's ").zip(valves).map(|(a, b)| a - b), f.sound_louder_db, "fair_play.sound_louder_db"),
         "M182" if message.contains("it carries further") => one("times_as_far", times(before(message, ", Valve's "), valves.or(Some(0.0))), f.sound_reach_ratio, "fair_play.sound_reach_ratio"),
         "M082" if message.contains(" lumens, ") => one("times_valves_lumens", times(before(message, " lumens, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
         "M082" if message.contains(" intensity, ") => one("times_valves_intensity", times(before(message, " intensity, "), valves), f.light_lumens_ratio, "fair_play.light_lumens_ratio"),
@@ -313,7 +316,7 @@ pub fn judge(findings: &[Finding], allowances: &[Allowance], depth: Depth, appli
     }
     if let Some(first) = applicable.misnamed.first() {
         let more = applicable.misnamed.len() - 1;
-        unknown.push(Unknown { rules: Vec::new(), path: Some(first.clone()), why: format!("{first}{}: the game looks files up in lowercase, so it never reads this one, and it wasn't compared with Valve's (M001)", if more > 0 { format!(" and {more} more") } else { String::new() }) });
+        unknown.push(Unknown { rules: Vec::new(), path: Some(first.clone()), why: format!("{first}{}: the game looks files up in lowercase and by their plain path, so it never reads this one, and it wasn't compared with Valve's (M001)", if more > 0 { format!(" and {more} more") } else { String::new() }) });
     }
     let not_run: Vec<&String> = unknown.iter().flat_map(|u| u.rules.iter()).collect();
     let checks_run: Vec<&'static str> = wanted.iter().map(|(c, _)| *c).filter(|c| !not_run.iter().any(|n| n.as_str() == *c)).collect();
@@ -439,6 +442,33 @@ mod tests {
         assert!(r.state == State::Unknown && r.unknown.iter().any(|u| u.why.contains("lowercase") && u.why.contains("Lash.vmdl_c")), "{r:?}");
         assert_eq!(of(&[REAL]).state, State::Pass);
         assert!(!of(&[REAL, "models/heroes_wip/lash/Lash.vmdl_c"]).unknown.iter().any(|u| u.why.contains("lowercase")), "the one the game reads is there and was judged");
+    }
+
+    #[test]
+    fn a_name_that_wanders_or_shouts_is_never_a_pass() {
+        let of = |p: &'static str| Applicable::of([p], |x| x == "models/foliage/bush.vmdl_c");
+        for p in ["./models/foliage/bush.vmdl_c", "/models/foliage/bush.vmdl_c", "models/heroes/../foliage/bush.vmdl_c", "particles/CUSTOM.VPCF_C", "x/../particles/a.vpcf_c"] {
+            let r = judge(&[], &[], Depth::Deep, of(p), &Policy::default());
+            assert!(r.state == State::Unknown && r.unknown.iter().any(|u| u.path.as_deref() == Some(p)), "{p}: {r:?}");
+        }
+        assert!(of("particles/CUSTOM.VPCF_C").effects);
+    }
+
+    #[test]
+    fn a_louder_enemy_is_waived_by_nothing() {
+        for m in ["Lash.Cast: it is heard 40.0 dB louder than Valve's", "Lash.Cast: it carries further (volume_falloff_max 99999, Valve's 1000)", "Lash.Cast: it plays sounds/mine/airhorn.vsnd_c, and Valve's plays silence"] {
+            let f = Finding { code: "M182", name: "sound-cue-boosted", severity: lint::Severity::Error, path: Some("soundevents/hero/lash.vsndevts_c".into()), message: m.into() };
+            let r = judge(&[f], &allow("M182\t*\t*\tit is funnier\n"), Depth::Deep, Applicable { sounds: true, ..Default::default() }, &Policy::default());
+            assert_eq!(r.state, State::Fail, "{m}");
+        }
+    }
+
+    #[test]
+    fn a_floor_is_measured_in_decibels() {
+        let p = Policy::default();
+        let of = |a: f64, b: f64| measured("M182", &format!("X: it carries further (volume_falloff_floor {a}, Valve's {b})"), &p).into_iter().map(|m| (m.name, m.value)).collect::<Vec<_>>();
+        assert_eq!(of(-5.0, -20.0), [("db_louder", 15.0)]);
+        assert_eq!(of(3000.0, 1000.0), [("times_as_far", 3.0)]);
     }
 
     #[test]

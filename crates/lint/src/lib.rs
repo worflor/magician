@@ -1430,7 +1430,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
         let theirs = |n: &str| -> Option<Value> { vk.get(n).cloned().or_else(|| all_events().get(n).cloned()) };
         let mine = |n: &str| -> Option<Value> { kv.get(n).cloned().or_else(|| all_events().get(n).cloned()) };
         let told = soundkeys::compare(kv, vk, fp, &mine, &theirs, &heard, &|q| by_path.contains_key(q));
-        let (less, more, far) = deep::sound_events(kv, vk, fp, &events);
+        let (less, more, far) = deep::sound_events(kv, vk, fp, &mine, &theirs);
         less.into_iter().for_each(|m| out.push(finding("M063", Some(p), m)));
         // what is too loud is said once
         let said = |m: &String| told.loud.iter().any(|(name, _)| m.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with(':')));

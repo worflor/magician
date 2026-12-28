@@ -468,7 +468,9 @@ fn tokenise(p: &str, material: &str) -> String {
     let base = material.strip_suffix(".vmat").unwrap_or(material);
     let dir = base.rsplit_once('/').map(|x| x.0).unwrap_or("");
     let (pl, bl, dl) = (p.to_ascii_lowercase(), base.to_ascii_lowercase(), dir.to_ascii_lowercase());
-    if pl.starts_with(&bl) && pl.len() > bl.len() {
+    // beside it with its name, or in a folder of its name: `lash_v2/x.png` is another material's than `lash`
+    let own = pl.strip_prefix(&bl).is_some_and(|rest| rest.starts_with('/') || !rest.is_empty() && !rest.contains('/'));
+    if own {
         format!("{{base}}{}", p.get(base.len()..).unwrap_or(""))
     } else if !dl.is_empty() && pl.starts_with(&format!("{dl}/")) && !pl.get(dl.len() + 1..).unwrap_or("").contains('/') {
         format!("{{dir}}{}", p.get(dir.len()..).unwrap_or(""))
@@ -608,11 +610,29 @@ fn stays_inside(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains(':') && Path::new(&rel).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
+/// An absolute path with its `..` followed the way the disk does: up from where a link leads, not from its name.
+fn plain(abs: &Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                if out.is_symlink() {
+                    out = out.canonicalize().unwrap_or(out);
+                }
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Images taken out of a compiled material may be Valve's, so they go only where git will not take them: a mod's
 /// `source/reference` or `source/generated` (ignored by `magician new`), or, outside a mod, a new or empty folder that
 /// is given a `.gitignore` of everything.
 fn images_folder(dir: &Path) -> Result<(), crate::Stop> {
-    let abs = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let abs = plain(&std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?);
     if let Some(toml) = crate::modctx::find_upward(&abs) {
         let root = toml.parent().unwrap_or(&abs);
         if ["reference", "generated"].iter().any(|d| abs.starts_with(root.join("source").join(d))) {
@@ -1270,6 +1290,8 @@ mod tests {
     #[test]
     fn paths_are_written_against_the_material() {
         assert_eq!(tokenise("materials/a/cloth_color.png", "materials/a/cloth.vmat"), "{base}_color.png");
+        assert_eq!(tokenise("materials/a/cloth/color.png", "materials/a/cloth.vmat"), "{base}/color.png");
+        assert_eq!(tokenise("materials/a/cloth_v2/color.png", "materials/a/cloth.vmat"), "materials/a/cloth_v2/color.png");
         assert_eq!(tokenise("materials/a/trim.png", "materials/a/cloth.vmat"), "{dir}/trim.png");
         assert_eq!(tokenise("materials/a/sub/trim.png", "materials/a/cloth.vmat"), "materials/a/sub/trim.png");
         assert_eq!(untokenise("{base}_color.png", "materials/b/silk.vmat"), "materials/b/silk_color.png");

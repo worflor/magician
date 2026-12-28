@@ -146,6 +146,10 @@ fn images_go_only_where_git_will_not_take_them_and_stay_inside() {
     let (code, out) = export("mod/addon");
     assert!(code == 3 && out.contains("source"), "{out}");
     assert!(!d.join("mod/addon").exists());
+    // and by way of one of them
+    std::fs::create_dir_all(d.join("mod/source/reference")).unwrap();
+    let (code, out) = export("mod/source/reference/../textures");
+    assert!(code == 3 && !d.join("mod/source/textures").exists(), "{out}");
     // outside a mod: a new folder is ignored whole, and a second export does not write over the first
     let (code, out) = export("loose");
     assert_eq!(code, 0, "{out}");

@@ -4,6 +4,7 @@
 
 use resource::kv3::Value;
 use resource::texture::{self, TexInfo};
+use std::collections::{BTreeMap, BTreeSet};
 
 // ------------------------------------------------------------------------------------------ helpers
 
@@ -411,27 +412,6 @@ pub fn base_closure(name: &str, events: &dyn Fn(&str) -> Option<Value>) -> std::
     seen
 }
 
-/// When our base is one Valve's base inherits from, the difference is exactly the fields the events in between set:
-/// (event, key, value) for each, from the game's own base events. None when ours is not one of its ancestors (another
-/// branch, or a base the game does not define).
-pub fn base_difference(ours: &str, valve: &str, events: &dyn Fn(&str) -> Option<Value>) -> Option<Vec<(String, String, Value)>> {
-    let theirs = base_closure(valve, events);
-    if ours.is_empty() || !theirs.contains(ours) {
-        return None;
-    }
-    let mine = base_closure(ours, events);
-    let mut out = Vec::new();
-    for e in theirs.difference(&mine) {
-        let def = events(e)?;
-        for (k, v) in def.members() {
-            if k != "base" && k != "type" {
-                out.push((e.clone(), k.clone(), v.clone()));
-            }
-        }
-    }
-    Some(out)
-}
-
 /// The stack an event plays through: its own `type`, or the first its bases give it, nearest first. None when none of
 /// them names one, or a base is defined nowhere `events` looks.
 fn stack_of(event: &Value, events: &dyn Fn(&str) -> Option<Value>) -> Option<String> {
@@ -470,9 +450,9 @@ pub fn stacks_swapped(ours: &Value, valve: &Value, events: &dyn Fn(&str) -> Opti
 }
 
 /// Compare a replaced sound-event file with Valve's. Returns (reduced cues, louder cues, cues that carry too far): the first
-/// and the last at the fair-play limits in `fp` (M063, M182), the second at the mix limits in `mesh::rules` (M064). `events` gives an event's definition
-/// from the game's sound-event files, to read what a changed base really changes.
-pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, events: &dyn Fn(&str) -> Option<Value>) -> (Vec<String>, Vec<String>, Vec<String>) {
+/// and the last at the fair-play limits in `fp` (M063, M182), the second at the mix limits in `mesh::rules` (M064). `mine` and
+/// `theirs` give an event of each side by name: a key an event leaves to its base is the base's.
+pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, mine: &dyn Fn(&str) -> Option<Value>, theirs: &dyn Fn(&str) -> Option<Value>) -> (Vec<String>, Vec<String>, Vec<String>) {
     use crate::mesh::rules::SOUND_LOUDER_SLACK_DB;
     let (mut less, mut more, mut far) = (Vec::new(), Vec::new(), Vec::new());
     for (name, ve) in valve.members() {
@@ -480,9 +460,9 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, e
             less.push(format!("{name}: event removed"));
             continue;
         };
-        let num = |e: &Value, k: &str| e.get(k).and_then(Value::as_f64);
-        let ov = num(oe, "volume").unwrap_or(0.0);
-        let vv = num(ve, "volume").unwrap_or(0.0);
+        let (o, v) = (crate::soundkeys::whole(oe, mine), crate::soundkeys::whole(ve, theirs));
+        let num = |e: &BTreeMap<String, Value>, k: &str| e.get(k).and_then(Value::as_f64);
+        let (ov, vv) = (num(&o, "volume").unwrap_or(0.0), num(&v, "volume").unwrap_or(0.0));
         if ov < vv - fp.sound_volume_slack_db {
             less.push(format!("{name}: volume {ov} dB, Valve's {vv}"));
         } else if ov > vv + SOUND_LOUDER_SLACK_DB {
@@ -491,54 +471,32 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, e
         let ob = bases(oe.get("base"));
         let vb = bases(ve.get("base"));
         if ob != vb {
-            let (o, v) = (ob.join(" + "), vb.join(" + "));
-            // `whose` is (event, key, value) from the base events in between; `sign` is +1 when they belong to Valve's
-            // side (a level there is what ours lacks), -1 when they are extra on ours (a level there is what ours adds)
-            let mut judge = |fields: Vec<(String, String, Value)>, sign: f64| {
-                for (e, k, val) in fields {
-                    let lk = k.to_ascii_lowercase();
-                    let level = lk == "volume" || lk.starts_with("volume_offset");
-                    let raw = val.as_f64();
-                    match raw.map(|db| db * sign) {
-                        Some(db) if level && db < 0.0 => more.push(format!("{name}: base {o:?}, Valve's {v:?}, where {e} sets {k} {}: ours plays {:.1} dB louder", raw.unwrap_or(0.0), -db)),
-                        Some(db) if level && db > 0.0 => less.push(format!("{name}: base {o:?}, Valve's {v:?}, where {e} sets {k} {}: ours plays {db:.1} dB quieter", raw.unwrap_or(0.0))),
-                        _ if is_reach_key(&k) => less.push(format!("{name}: base {o:?}, Valve's {v:?}, where {e} sets {k}: how far it carries differs")),
-                        _ => {}
-                    }
+            let on = format!("{name}: base {:?}, Valve's {:?}", ob.join(" + "), vb.join(" + "));
+            let all = |of: &[String], events: &dyn Fn(&str) -> Option<Value>| -> BTreeSet<String> { of.iter().flat_map(|b| base_closure(b, events)).collect() };
+            let (a, b) = (all(&ob, mine), all(&vb, theirs));
+            let keeps = !vb.is_empty() && vb.iter().all(|x| ob.contains(x));
+            // ours is an ancestor of Valve's, or keeps Valve's and adds more: what the events in between set is compared
+            // key by key like the rest, so long as all of them can be read
+            let below = ob.len() == 1 && vb.len() == 1 && b.contains(&ob[0]) && b.difference(&a).all(|e| theirs(e).is_some());
+            if !keeps && !below {
+                less.push(format!("{on} (the base stack sets falloff and perspective)"));
+            }
+            less.extend(a.difference(&b).filter(|e| keeps && mine(e).is_none()).map(|e| format!("{on}: {e} is not a sound event the game defines")));
+            // of two bases that set one key, which one counts is the game's to say
+            let given: Vec<BTreeMap<String, Value>> = ob.iter().filter_map(|b| mine(b)).map(|e| crate::soundkeys::whole(&e, mine)).collect();
+            let own: BTreeSet<String> = oe.members().iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
+            let heard = |k: &str| k == "volume" || k.starts_with("volume_offset") || is_reach_key(k);
+            for k in given.iter().flat_map(BTreeMap::keys).filter(|k| heard(k) && !own.contains(*k)).collect::<BTreeSet<_>>() {
+                let mut set = given.iter().filter_map(|g| g.get(k));
+                let first = set.next();
+                if set.any(|x| Some(x) != first) {
+                    less.push(format!("{on}: its bases set {k} to different values, and which one counts is not known"));
                 }
-            };
-            if let ([o1], [v1]) = (ob.as_slice(), vb.as_slice()) {
-                match base_difference(o1, v1, events) {
-                    // ours is an ancestor of Valve's base: only the fields in between differ, and only level and reach are heard
-                    Some(fields) => judge(fields, 1.0),
-                    None => less.push(format!("{name}: base {o:?}, Valve's {v:?} (the base stack sets falloff and perspective)")),
-                }
-            } else if !vb.is_empty() && vb.iter().all(|b| ob.contains(b)) {
-                // ours keeps every base Valve's has and adds more: only what the added bases set beyond Valve's can differ
-                let theirs: std::collections::BTreeSet<String> = vb.iter().flat_map(|b| base_closure(b, events)).collect();
-                let (mut extra, mut unknown) = (Vec::new(), Vec::new());
-                for x in ob.iter().filter(|x| !vb.contains(x)) {
-                    for e in base_closure(x, events).difference(&theirs) {
-                        match events(e) {
-                            Some(def) => extra.extend(def.members().iter().filter(|(k, _)| k != "base" && k != "type").map(|(k, val)| (e.clone(), k.clone(), val.clone()))),
-                            None => unknown.push(format!("{name}: base {o:?}, Valve's {v:?}: {e} is not a sound event the game defines")),
-                        }
-                    }
-                }
-                judge(extra, -1.0);
-                less.extend(unknown);
-            } else {
-                less.push(format!("{name}: base {o:?}, Valve's {v:?} (the base stack sets falloff and perspective)"));
             }
         }
-        let keys: Vec<&str> = ve.members().iter().chain(oe.members()).map(|(k, _)| k.as_str()).collect();
-        let mut seen = std::collections::BTreeSet::new();
-        for k in keys {
-            if !seen.insert(k) {
-                continue;
-            }
+        for k in o.keys().chain(v.keys().filter(|k| !o.contains_key(*k))) {
             if is_reach_key(k) {
-                if let (true, Some(a), Some(b)) = (reach_is_ordered(k), num(oe, k), num(ve, k)) {
+                if let (true, Some(a), Some(b)) = (reach_is_ordered(k), num(&o, k), num(&v, k)) {
                     if a < b - 1e-3 {
                         less.push(format!("{name}: {k} {a}, Valve's {b}"));
                     } else if a > if b < 0.0 { b + fp.sound_louder_db } else { b * fp.sound_reach_ratio + 1e-3 } {
@@ -546,24 +504,16 @@ pub fn sound_events(ours: &Value, valve: &Value, fp: &crate::policy::FairPlay, e
                     } else if a > b + 1e-3 {
                         more.push(format!("{name}: {k} {a}, Valve's {b}"));
                     }
-                } else if oe.get(k).is_some() != ve.get(k).is_some() {
-                    less.push(format!("{name}: {k} {} (Valve's {})", if oe.get(k).is_some() { "added" } else { "removed" }, if ve.get(k).is_some() { "has it" } else { "doesn't" }));
+                } else if o.contains_key(k) != v.contains_key(k) {
+                    less.push(format!("{name}: {k} {} (Valve's {})", if o.contains_key(k) { "added" } else { "removed" }, if v.contains_key(k) { "has it" } else { "doesn't" }));
                 }
             }
             if k.starts_with("block_") {
-                let a = oe.get(k).and_then(Value::as_bool).unwrap_or(false);
-                let b = ve.get(k).and_then(Value::as_bool).unwrap_or(false);
+                let a = o.get(k).and_then(Value::as_bool).unwrap_or(false);
+                let b = v.get(k).and_then(Value::as_bool).unwrap_or(false);
                 if a && !b {
                     less.push(format!("{name}: {k} turned on (fewer players hear it)"));
                 }
-            }
-        }
-        // a voice line's event is not judged by its length, as its file is not (`vsnd_compare`): Valve's own voices
-        // fail that test against each other on 46% of shared lines (`magician corpus`)
-        let speaks = |e: &Value| e.get("vsnd_files").map(vsnd_refs).is_some_and(|f| !f.is_empty() && f.iter().all(|x| x.starts_with("sounds/vo/")));
-        if let (false, Some(a), Some(b)) = (speaks(ve), num(oe, "vsnd_duration"), num(ve, "vsnd_duration")) {
-            if b > 0.0 && a < b * fp.sound_duration_ratio {
-                less.push(format!("{name}: plays {a:.2} s, Valve's {b:.2} s"));
             }
         }
     }

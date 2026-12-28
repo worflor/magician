@@ -999,7 +999,8 @@ fn m030_vsndevts_string_reference_dangling() {
     fake.files.insert(EVTS.into(), res_kv(&[], &[(b"DATA", events(3.0, &[]))]));
     let files = vec![file(EVTS, res_kv(&[], &[(b"DATA", events(3.0, &["sounds/maid_lash/abilities/lash_ground_strike_impact_02.vsnd"]))]))];
     let f = run_game(files, &g, &fake);
-    assert_eq!(codes(&f), BTreeSet::from(["M030"]), "{f:?}");
+    // Valve's event names no sound, so what it gets one for is a person's to say
+    assert_eq!(codes(&f), BTreeSet::from(["M030", "M144"]), "{f:?}");
     assert!(f[0].message.contains("lash_ground_strike_impact_02.vsnd_c"));
 }
 
@@ -1016,7 +1017,7 @@ fn m031_silent_for_a_take_named_by_the_event_file() {
         file(&format!("{take}_c"), ledger_fixtures::tone(2.0, 0.5, 0.0)),
     ];
     let f = run_game(files, &g, &fake);
-    assert!(f.is_empty(), "{f:?}");
+    assert!(!codes(&f).contains("M031"), "{f:?}");
 }
 
 #[test]
@@ -1039,12 +1040,12 @@ fn m063_reads_only_the_keys_that_set_how_far_a_sound_carries() {
     // and how far a limiter counts instances name a distance but are not reach: changing or adding them hides no cue.
     let valve = kv("{ Lash.Cast = { volume = 0.0 mono_downmix_min_distance = 400.0 distance_lpf_on = 1.0 limiter_global_event_distance_max = 2000.0 volume_falloff_max = 3000.0 } }");
     let ours = kv("{ Lash.Cast = { volume = 0.0 mono_downmix_min_distance = 100.0 mono_downmix_max_distance = 300.0 distance_lpf_on = 0.0 limiter_global_event_distance_max = 500.0 volume_falloff_max = 3000.0 } }");
-    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None, &|_| None);
     assert!(less.is_empty(), "{less:?}");
     // the true catches still fire: a shorter falloff, a cut-off added, a falloff curve dropped, occlusion sooner
     let valve = kv("{ Lash.Cast = { volume = 0.0 volume_falloff_max = 3000.0 volume_falloff_curve_db = [ 0.0, -6.0 ] occlusion_radius = 40.0 } }");
     let ours = kv("{ Lash.Cast = { volume = 0.0 volume_falloff_max = 1500.0 cull_at_distance = 1000.0 occlusion_radius = 10.0 } }");
-    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None, &|_| None);
     for want in ["volume_falloff_max 1500", "cull_at_distance added", "volume_falloff_curve_db removed", "occlusion_radius 10"] {
         assert!(less.iter().any(|l| l.contains(want)), "{want}: {less:?}");
     }
@@ -1057,7 +1058,7 @@ fn m063_a_voice_lines_event_is_not_judged_by_its_length() {
     // so neither is its event; a shorter ability sound still is.
     let valve = kv(r#"{ Atlas.Kill = { vsnd_files = [ "sounds/vo/atlas/atlas_kill_01.vsnd" ] vsnd_duration = 2.28 } Atlas.Cast = { vsnd_files = "sounds/abilities/atlas/cast.vsnd" vsnd_duration = 1.0 } }"#);
     let ours = kv(r#"{ Atlas.Kill = { vsnd_files = [ "sounds/vo/atlas/atlas_kill_01.vsnd" ] vsnd_duration = 1.95 } Atlas.Cast = { vsnd_files = "sounds/abilities/atlas/cast.vsnd" vsnd_duration = 0.5 } }"#);
-    let (less, ..) = deep::sound_events(&ours, &valve, &policy::DEFAULT, &|_| None);
+    let less = soundkeys::compare(&ours, &valve, &policy::DEFAULT, &|_| None, &|_| None, &|_, _| None, &|_| false).less;
     assert_eq!(less, vec!["Atlas.Cast: plays 0.50 s, Valve's 1.00 s".to_string()]);
 }
 
@@ -1092,7 +1093,7 @@ fn m063_a_base_valve_inherits_from_differs_only_by_what_lies_between() {
     let f = ours(r#"{ Lash.Cast = { base = "Base.Ability" } Lash.Swing = { base = "Base.Melee" } }"#);
     assert!(!f.iter().any(|x| x.code == "M063"), "an ancestor whose difference is no level or reach: {f:?}");
     let m = f.iter().find(|x| x.code == "M064").unwrap_or_else(|| panic!("{f:?}"));
-    assert!(m.message.contains("Lash.Swing") && m.message.contains("2.0 dB louder"), "{}", m.message);
+    assert!(m.message.contains("Lash.Swing") && m.message.contains("volume 0 dB, Valve's -2"), "{}", m.message);
     // a base on another branch is still read as Valve's stack replaced
     let f = ours(r#"{ Lash.Cast = { base = "Base.Other" } Lash.Swing = { base = "Hero.Melee" } }"#);
     assert!(f.iter().any(|x| x.code == "M063" && x.message.contains("the base stack sets falloff")), "{f:?}");
@@ -1115,7 +1116,7 @@ fn m063_a_list_of_bases_is_read_as_its_events() {
     let flag = ours(r#"{ Lash.Cast = { base = [ { event_name = "Base.Ability.Cast" } { event_name = "Base.Flag" } ] } }"#);
     assert!(!flag.iter().any(|x| x.code == "M063"), "an added base that sets no level or reach: {flag:?}");
     let quiet = ours(r#"{ Lash.Cast = { base = [ { event_name = "Base.Ability.Cast" } { event_name = "Base.Quiet" } ] } }"#);
-    assert!(quiet.iter().any(|x| x.code == "M063" && x.message.contains("3.0 dB quieter")), "an added base that lowers it: {quiet:?}");
+    assert!(quiet.iter().any(|x| x.code == "M063" && x.message.contains("volume -3 dB, Valve's 0")), "an added base that lowers it: {quiet:?}");
     let other = ours(r#"{ Lash.Cast = { base = [ { event_name = "Base.Flag" } ] } }"#);
     assert!(other.iter().any(|x| x.code == "M063" && x.message.contains("the base stack sets falloff")), "Valve's base dropped: {other:?}");
 }

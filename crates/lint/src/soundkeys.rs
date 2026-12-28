@@ -1,6 +1,6 @@
-//! What of a sound event's settings is accounted for (M063, M064, M182). `deep::sound_events` holds an event's volume, reach,
-//! base and length to Valve's. This holds every other key: the sounds it plays, by what is in them; the levels of its
-//! parts; when it starts, at what pitch, and how many of it may play. A key that is none of these is either known to
+//! What of a sound event's settings is accounted for (M063, M064, M182). `deep::sound_events` holds an event's volume, reach
+//! and base to Valve's. This holds every other key: the sounds it plays, by what is in them; how long it says they last; the
+//! levels of its parts; when it starts, at what pitch, and how many of it may play. A key that is none of these is either known to
 //! hide nothing (`HARMLESS`, with the reason beside each group) or said to be unread (M144). So a key no one has
 //! thought of is said, never passed.
 //!
@@ -34,7 +34,7 @@ const HARMLESS: &[&str] = &[
     "mono_downmix_min_distance", "hrtf_mix", "hrtf_on", "hrtf_on_neutral", "hrtf_on_opponent", "hrtf_on_player", "hrtf_on_team", "panner_mode", "doppler_factor", "doppler_on",
     // which of its sounds is chosen: every one of them is judged
     "recency_bias_max_scale", "recency_bias_min_scale",
-    // held to Valve's by `deep::sound_events`
+    // held to Valve's by `deep::sound_events`, and below
     "volume", "vsnd_duration",
 ];
 
@@ -65,10 +65,13 @@ pub(crate) fn is_one_hum(before: usize, changed: usize) -> bool {
 const TRACK_FILES: &str = ".track_vsnd_files";
 const TRACK_LEVELS: [&str; 3] = [".vsnd_track_vol_offset_db", ".vsnd_track_volume_rand_min", ".vsnd_track_volume_rand_max"];
 
+/// The span a level is picked from at every play, in dB beside the event's own.
+const RANDOM: [&str; 2] = ["volume_rand_min", "volume_rand_max"];
+
 fn kind(k: &str) -> Kind {
     let has = |w: &str| k.contains(w);
     let track = k.starts_with("track_");
-    if k == "vsnd_files" || track && (k.ends_with(TRACK_FILES) || TRACK_LEVELS.iter().any(|t| k.ends_with(t))) {
+    if k == "vsnd_files" || RANDOM.contains(&k) || track && (k.ends_with(TRACK_FILES) || TRACK_LEVELS.iter().any(|t| k.ends_with(t))) {
         Kind::Plays(String::new())
     } else if let Some(cue) = k.strip_prefix("vsnd_files_").or_else(|| k.strip_suffix("_vol_offset_db").filter(|_| !track)) {
         Kind::Plays(cue.to_string())
@@ -175,6 +178,11 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
         for cue in &cues {
             sounds(name, cue, &o, &v, fp, heard, &mut out);
         }
+        // which one of two the game takes is not known, and only the first was read
+        let mut once = BTreeSet::new();
+        if let Some((k, _)) = oe.members().iter().find(|(k, _)| !once.insert(k.to_ascii_lowercase())) {
+            out.unread.push(format!("{name}: it sets {k} twice"));
+        }
         if levels {
             let own = String::new();
             for cue in cues.iter().chain((!cues.contains("")).then_some(&own)) {
@@ -182,6 +190,17 @@ pub fn compare(ours: &Value, valve: &Value, fp: &FairPlay, mine: &dyn Fn(&str) -
                     out.loud.push((name.clone(), format!("{name}: {m}")));
                     break;
                 }
+            }
+        }
+        // the length an event states is its sounds' as a rule, and those are measured (`sounds`): it is held to Valve's
+        // where it says less than they last. A voice line is not judged by its length, as its file is not
+        // (`deep::vsnd_compare`): Valve's own voices fail that against each other on 46% of shared lines (`magician corpus`)
+        let speaks = v.get("vsnd_files").map(crate::deep::vsnd_refs).is_some_and(|f| !f.is_empty() && f.iter().all(|x| x.starts_with("sounds/vo/")));
+        let states = |m: &BTreeMap<String, Value>| m.get("vsnd_duration").and_then(Value::as_f64);
+        if let (false, Some(a), Some(b)) = (speaks, states(&o), states(&v)) {
+            let lasts = total("", &o, true, heard).seconds;
+            if a < b * fp.sound_duration_ratio && (lasts <= 0.0 || a + 0.06 < lasts * fp.sound_duration_ratio) {
+                out.less.push(format!("{name}: plays {a:.2} s, Valve's {b:.2} s"));
             }
         }
         if cues.contains("") {
@@ -269,16 +288,21 @@ struct Total {
     loops: bool,
     begins: f64,
     sounds: Vec<String>,
+    /// What the event plays its own sounds at, on average and at the most, in dB.
+    levels: (f64, f64),
     unread: Vec<String>,
 }
 
 fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>) -> Total {
     // each part: its sounds, its level in dB on average, at the least and at the most
     let mut parts: Vec<(Vec<String>, f64, f64, f64)> = Vec::new();
+    let [a, b] = RANDOM.map(|k| get(m, k, 0.0));
+    let random = (a.min(b), a.max(b));
     let mut part = |files: &str, offset: f64, low: f64, high: f64| {
         let list = m.get(files).map(crate::deep::vsnd_refs).unwrap_or_default();
         let level = get(m, "volume", 0.0) + offset;
-        parts.push((list, level + (low + high) / 2.0, level + low.min(high), level + low.max(high)));
+        let (low, high) = (low.min(high) + random.0, low.max(high) + random.1);
+        parts.push((list, level + (low + high) / 2.0, level + low, level + high));
     };
     if cue.is_empty() {
         let of = |t: &str| TRACK_LEVELS.map(|k| get(m, &format!("{t}{k}"), 0.0));
@@ -291,7 +315,7 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
     } else {
         part(&format!("vsnd_files_{cue}"), get(m, &format!("{cue}_vol_offset_db"), 0.0), 0.0, 0.0);
     }
-    let mut out = Total::default();
+    let mut out = Total { levels: parts.first().map_or((0.0, 0.0), |p| (p.1, p.3)), ..Total::default() };
     let mut read: Vec<(f64, f64, String, Vec<Heard>)> = Vec::new();
     for (list, mean, low, high) in parts {
         if list.len() > MOST {
@@ -331,12 +355,16 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
 /// together, since each of them alone can stay under any limit. `raised` is what a level for an occasion adds.
 fn louder(cue: &str, o: &BTreeMap<String, Value>, v: &BTreeMap<String, Value>, raised: f64, fp: &FairPlay, heard: &dyn Fn(bool, &str) -> Option<Result<Heard, String>>) -> Option<String> {
     let whose = if cue.is_empty() { String::new() } else { format!(" ({cue})") };
-    let (a, b) = (total(cue, o, true, heard), total(cue, v, false, heard));
-    // one that names no sound on either side is played with one the game picks, at its level all the same
-    if a.sounds.is_empty() != b.sounds.is_empty() || a.sounds.is_empty() && !cue.is_empty() {
+    let (a, mut b) = (total(cue, o, true, heard), total(cue, v, false, heard));
+    if !cue.is_empty() && b.sounds.is_empty() {
+        // a sound for an occasion Valve has none for: it is heard beside Valve's own, or in its place
+        b = total("", v, false, heard);
+    }
+    // one that names no sound is played with one the game picks, at its level all the same
+    if a.sounds.is_empty() && !(b.sounds.is_empty() && cue.is_empty()) {
         return None;
     }
-    let level = get(o, "volume", 0.0) - get(v, "volume", 0.0);
+    let level = (a.levels.0 - b.levels.0).max(a.levels.1 - b.levels.1);
     let silent = resource::sound::SILENCE.powi(2);
     let by = if !a.unread.is_empty() || !b.unread.is_empty() || a.quietest.is_empty() || b.quietest.is_empty() {
         // what can't be measured, or is in neither pak, is said elsewhere; the level it is played at is known all the same
@@ -357,6 +385,14 @@ fn sounds(name: &str, cue: &str, o: &BTreeMap<String, Value>, v: &BTreeMap<Strin
     let silent = resource::sound::SILENCE.powi(2);
     let whose = if cue.is_empty() { String::new() } else { format!(" ({cue})") };
     let unknown = |out: &mut Told, whys: &[String]| out.unread.push(format!("{name}: what it plays could not be measured{whose} ({})", whys.iter().take(2).cloned().collect::<Vec<_>>().join("; ")));
+    if b.sounds.is_empty() && cue.is_empty() {
+        if let Some(first) = a.sounds.first() {
+            out.unread.push(format!("{name}: it plays {first}, and Valve's names no sound: what the game plays for it is not known"));
+        } else if a.levels.0 < b.levels.0 - fp.sound_volume_slack_db {
+            out.less.push(format!("{name}: it is played at {:.1} dB on average, Valve's at {:.1}", a.levels.0, b.levels.0));
+        }
+        return;
+    }
     if b.sounds.is_empty() {
         // a sound for an occasion Valve has none for: whether it is one more or takes another's place is the stack's to say
         if !a.sounds.is_empty() {

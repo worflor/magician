@@ -364,6 +364,52 @@ fn m182_a_sound_much_louder_or_further_than_valves() {
 }
 
 #[test]
+fn m182_what_an_event_leaves_to_its_base_is_the_bases() {
+    const BASE: &str = r#"Base.Near = { type = "x" volume = -6.0 volume_falloff_max = 1000.0 } "#;
+    let of_base = |more: &str| kv(&format!(r#"{{ {BASE} Lash.Cast = {{ base = "Base.Near" vsnd_files = [ "sounds/abilities/lash/cast.vsnd" ] {more} }} }}"#));
+    let run = |more: &str| heard(of_base(""), of_base(more), &[]);
+    let one = |more: &str, code: &str, why: &str| { let f = run(more); assert!(f.iter().any(|x| x.code == code && x.message.contains(why)), "{more}: {f:?}") };
+    assert!(run("").is_empty() && run("volume = -6.0 volume_falloff_max = 1000.0").is_empty(), "the base's own values, written out");
+    one("volume_falloff_max = 99999.0", "M182", "it carries further (volume_falloff_max 99999, Valve's 1000)");
+    one("Volume_Falloff_Max = 99999.0", "M182", "it carries further");
+    one("volume_falloff_max = 100.0", "M063", "volume_falloff_max 100, Valve's 1000");
+    one("volume = 6.0", "M182", "12.0 dB louder");
+    one("volume = -6.0 Volume = 20.0", "M144", "sets Volume twice");
+    // a base's sound swapped for a shorter one of the event's own is judged by the sounds, not by what they are said to last
+    let whole = |more: &str| kv(&format!(r#"{{ Base.Move = {{ type = "x" vsnd_files = "sounds/abilities/lash/cast.vsnd" vsnd_duration = 2.0 }} Lash.Cast = {{ base = "Base.Move" {more} }} }}"#));
+    let short = |says: f64| heard(whole(""), whole(&format!(r#"vsnd_files = "sounds/mine/a.vsnd" vsnd_duration = {says:.2}"#)), &[("sounds/mine/a.vsnd_c", tone(1.96, 0.5, 0.0))]);
+    assert!(of(&short(1.96), "M063").is_empty(), "{:?}", short(1.96));
+    assert!(of(&short(0.2), "M063").iter().any(|x| x.message.contains("plays 0.20 s")), "{:?}", short(0.2));
+    // a second base that says otherwise
+    let f = heard(kv(&format!(r#"{{ {BASE} Base.Far = {{ volume_falloff_max = 9000.0 }} Lash.Cast = {{ base = "Base.Near" }} }}"#)), kv(&format!(r#"{{ {BASE} Base.Far = {{ volume_falloff_max = 9000.0 }} Lash.Cast = {{ base = [ "Base.Near", "Base.Far" ] }} }}"#)), &[]);
+    assert!(f.iter().any(|x| x.code == "M063" && x.message.contains("set volume_falloff_max to different values")), "{f:?}");
+}
+
+#[test]
+fn m182_a_sound_where_valves_names_none() {
+    let bare = |more: &str| kv(&format!("{{ Lash.Cast = {{ volume = 0.0 {more} }} }}"));
+    const HORN: &str = r#"vsnd_files = "sounds/mine/a.vsnd""#;
+    let f = heard(bare(""), kv(&format!("{{ Lash.Cast = {{ volume = 20.0 {HORN} }} }}")), &[("sounds/mine/a.vsnd_c", tone(1.0, 0.5, 0.0))]);
+    assert!(of(&f, "M182").iter().any(|x| x.message.contains("heard 20.0 dB louder")) && of(&f, "M144").iter().any(|x| x.message.contains("names no sound")), "{f:?}");
+    // for an occasion Valve's event has no sound of its own for
+    let occasion = |db: f64| heard(lash(""), lash(&format!(r#"vsnd_files_headshot = [ "sounds/abilities/lash/impact.vsnd" ] headshot_vol_offset_db = {db:.1}"#)), &[]);
+    assert!(of(&occasion(30.0), "M182").iter().any(|x| x.message.contains("30.0 dB louder than Valve's (headshot)")), "{:?}", occasion(30.0));
+    assert!(of(&occasion(1.0), "M182").is_empty());
+}
+
+#[test]
+fn m063_a_level_picked_at_random_is_judged_as_what_it_comes_to() {
+    let run = |low: f64, high: f64| heard(lash(""), lash(&format!("volume_rand_min = {low:.1} volume_rand_max = {high:.1}")), &[]);
+    assert!(run(-2.0, 2.0).is_empty(), "{:?}", run(-2.0, 2.0));
+    let f = run(-4.0, 7.0);
+    assert!(of(&f, "M182").iter().any(|x| x.message.contains("7.0 dB louder")) && of(&f, "M063").is_empty(), "{f:?}");
+    assert_eq!(of(&run(-40.0, 0.0), "M063").len(), 1, "{:?}", run(-40.0, 0.0));
+    // and with no sound named, by its level alone
+    let bare = |more: &str| kv(&format!("{{ Lash.Cast = {{ volume = 0.0 {more} }} }}"));
+    assert_eq!(of(&heard(bare(""), bare("volume_rand_min = -40.0"), &[]), "M063").len(), 1);
+}
+
+#[test]
 fn m182_a_louder_sound_under_valves_own_event() {
     let run = |ours: f64, events: Option<Value>| {
         let mut files = vec![(IMPACT, tone(2.0, ours, 0.0))];
