@@ -3,7 +3,7 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
-## Unreleased
+## 0.12.0 (2026-12-28)
 
 **Judgement changed in the lint rules (M181 and M182 are new), in the grading rubric (3.5.0, one more fair-play rule) and in the
 built-in policy (two new limits). A mod that replaces something of the map's is `fair play not checked`, where it used to read
@@ -138,8 +138,7 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - `gameinfo.gi` is read by its blocks and keys, so a comment, a quoted name or the same key somewhere else can't be taken for the
   setting. A search path that only moved is a change.
 - `install`, `patchday` and proofs agree on whose pak it is, however the name is spelled. A lock's holder is read from the lock itself.
-- `judge` keeps an option's value when it reads the same as a submission's name.
-- `--no-cache` reaches the commands that `release` and `judge` run.
+- `--no-cache` reaches the commands that `release` runs.
 - `material export --images` can't be led out of `source/reference` by a `..`, and a path in a folder that only begins with the material's
   name stays as it is.
 - `init` takes a pak back with its numbered parts when the copy didn't hold.
