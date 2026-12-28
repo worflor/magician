@@ -37,7 +37,11 @@ pub const MAX_OBSTACLES: usize = 8;
 pub const ROOM: f32 = 12.0; // Camera clearance radius (u); 2 * ROOM = 24.0 u
 pub const SIGHTLINE_CLEAR_MIN: f32 = 6.0; // Min SDF margin from obstacle surface to camera-to-hero ray (u)
 pub const ANTICIPATE_CLEAR_MIN: f32 = 14.0; // Look-ahead SDF margin for anticipatory QP knot pre-bias (u)
-pub const HERO_TORSO_HEIGHT: f32 = 30.0; // Mid-torso height for dual-ray sightline clearance (u)
+pub const HERO_TORSO_HEIGHT: f32 = 30.0;
+pub const HERO_EYE_HEIGHT_DEFAULT: f32 = 64.0;
+pub const DEFAULT_CUT_DIST_THRESHOLD: f32 = 250.0;
+pub const SPLIT_FIGHT_MIN_RATIO: f32 = 0.72;
+pub const SPLIT_FIGHT_MIN_SEP_U: f32 = 220.0; // Mid-torso height for dual-ray sightline clearance (u)
 pub const BT_FEAT_DIM: usize = 16;
 pub const BT_MLP_HIDDEN: usize = 7;
 
@@ -556,20 +560,37 @@ impl Default for AuHierarchyHead {
 }
 
 impl AuHierarchyHead {
+    #[allow(clippy::approx_constant)]
     pub const fn distilled_v6() -> Self {
         Self {
-            vis_w: [0.5204, -0.7774, 1.1447, 0.9790],
+            vis_w: [0.5339, -0.7755, 1.1583, 0.9331],
             vis_bias: -0.4000,
             alpha_vis: 5.0000,
             w_mode: [
-                [-0.1613, 0.6888, 0.4129, 0.5867, 0.6851, 0.6098, -0.0367, 0.4502, 0.3983, 0.5488, 0.2994, -0.2492, 0.9365, 0.5492, 0.8525, 0.4204],
-                [0.5968, 0.9086, 0.0430, -0.8321, 1.2052, -0.0602, 0.3040, 0.6815, 0.1075, -0.1457, -0.2386, -0.2212, 0.6192, -0.0300, -0.0594, -0.3786],
-                [-0.4793, -0.3302, 0.1763, 1.4674, -0.6790, 0.5990, -0.1423, -0.2816, 0.0897, 0.2755, 0.7013, 0.0296, -0.1280, -0.0111, 0.0895, 0.3510],
-                [0.5400, 0.6018, -0.2472, 0.0902, -0.1756, 0.3198, -0.2298, 0.9682, 0.6954, -0.2917, -0.1900, -0.3321, 0.7614, -0.3126, -0.3264, 0.7968],
-                [-0.7469, 0.0969, 0.5977, 0.5636, -0.2063, 0.6803, -0.1946, -0.8523, -0.5775, 0.5175, -0.1948, 0.2216, -0.3767, 0.6492, 0.6688, 0.0991],
+                [-0.1585, 0.7830, 0.4613, 0.6716, 0.7160, 0.7705, -0.0438, 0.4931, 0.3962, 0.5700, 0.2815, -0.2715, 0.9767, 0.6221, 0.9441, 0.4697],
+                [0.6051, 0.9424, 0.0564, -0.8096, 1.2351, 0.0223, 0.2957, 0.6975, 0.1088, -0.1385, -0.2416, -0.2224, 0.6343, 0.0016, -0.0183, -0.3627],
+                [-0.4604, -0.2863, 0.1907, 1.5097, -0.6598, 0.6813, -0.1489, -0.2568, 0.0907, 0.2759, 0.6793, 0.0250, -0.1096, 0.0054, 0.1184, 0.3659],
+                [0.5396, 0.6357, -0.2337, 0.1348, -0.1857, 0.4171, -0.2386, 0.9755, 0.6875, -0.2927, -0.2010, -0.3450, 0.7648, -0.2781, -0.2849, 0.8177],
+                [-0.7437, 0.1329, 0.6184, 0.6085, -0.2212, 0.7809, -0.2058, -0.8455, -0.5845, 0.5235, -0.2206, 0.2213, -0.3691, 0.6838, 0.7087, 0.1227],
             ],
-            g_au: [-0.1858, 0.0281, -0.6199, -0.1327, 0.1250, 0.1047, -0.1340, 0.1218, -0.2791, -0.0248, 0.0042, -0.2075, -0.1305, 0.1311, 0.1310, 0.1373],
+            g_au: [0.0000, 0.0302, 0.0000, -0.1978, 0.0000, 0.1134, 0.0000, 0.1333, 0.0000, -0.0150, 0.0000, -0.1897, 0.0000, 0.1048, 0.0000, 0.1337],
         }
+    }
+
+    /// Level-1 Autogenic Unity algebraic clarity gate `0.5 * (1 + v / sqrt(1 + v^2))` in `(0, 1)`.
+    /// Used both for editorial gating and for clarity-weighted IIA-immune candidate pool context.
+    #[inline]
+    pub fn clarity_gate(&self, phi: &[f32; BT_FEAT_DIM]) -> f32 {
+        let v = self.vis_bias
+            + self.vis_w[0] * phi[5]
+            + self.vis_w[1] * phi[6]
+            + self.vis_w[2] * phi[9]
+            + self.vis_w[3] * phi[11];
+        if !v.is_finite() {
+            return 0.0;
+        }
+        let qv = 1.0_f32 / (1.0_f32 + v * v).sqrt();
+        0.5_f32 * (1.0_f32 + v * qv)
     }
 
     /// Score candidate feature vector `phi` against rival-pool context `ctx` under editorial `mode`.
@@ -746,8 +767,9 @@ pub struct AngleCandidate {
     pub features: [f32; BT_FEAT_DIM],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorWarning {
+    #[default]
     None = 0,
     AllAnglesWashedOut = 1,
     GeoCostLimit = 2,
@@ -790,7 +812,7 @@ impl ColorWarning {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ColorEvalResult {
     pub selected_idx: usize,
     pub subj_de: f32,
@@ -847,6 +869,8 @@ pub struct CueTWeights {
     pub lead_time: f32,
     pub target_bias: f32,
     pub override_decay: f32,
+    pub override_max_offset: f32,
+    pub candidate_switch_penalty: f32,
     // Luma-T v0.6 Harmonic Dual-Channel OKLab weights + subject-contrast floor
     pub w_delta_l: f32,
     pub w_delta_c: f32,
@@ -889,6 +913,8 @@ impl Default for CueTWeights {
             lead_time: 0.14,
             target_bias: 0.35,
             override_decay: 6.0,
+            override_max_offset: 90.0,
+            candidate_switch_penalty: 0.04,
             w_delta_l: 0.55,
             w_delta_c: 0.35,
             w_delta_e: 0.90,
@@ -901,7 +927,7 @@ impl Default for CueTWeights {
             subj_floor_penalty: 3.5,
             wash_warn_thresh: 0.50,
             geo_cost_limit: 0.25,
-            residual_gain: 0.08,
+            residual_gain: 0.22,
             buf_s: 0.50,
             beta: 4.0,
             lam_a: 0.008,
@@ -1644,7 +1670,8 @@ impl MiniQp {
             for j in k_start..i {
                 sum -= self.chol[i][i - j] * y[j];
             }
-            y[i] = sum / self.chol[i][0];
+            let diag = self.chol[i][0];
+            y[i] = if diag.abs() > 1e-12 { sum / diag } else { 0.0 };
         }
 
         // Backward substitution: L^T x = y
@@ -1655,7 +1682,8 @@ impl MiniQp {
             for j in (i + 1)..j_end {
                 sum -= self.chol[j][j - i] * x[j];
             }
-            x[i] = sum / self.chol[i][0];
+            let diag = self.chol[i][0];
+            x[i] = if diag.abs() > 1e-12 { sum / diag } else { 0.0 };
         }
 
         self.knots[axis][1..(FREE_KNOTS + 1)].copy_from_slice(&x[..FREE_KNOTS]);
@@ -1880,8 +1908,9 @@ impl Obstacle {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FallbackTier {
+    #[default]
     None = 0,
     PullAlongRay = 1,
     ElevateOverObstacle = 2,
@@ -1920,6 +1949,8 @@ pub struct StepInput {
     pub human_override: Vec3,
     pub override_active: bool,
     pub bg_srgb: [f32; 3],
+    pub hero_srgb: [f32; 3],
+    pub vfx_srgb: [f32; 3],
     pub dt: f32,
     pub corridor: Corridor,
     pub obstacles: [Obstacle; MAX_OBSTACLES],
@@ -1946,10 +1977,12 @@ impl Default for StepInput {
             hero_pos: Vec3::zero(),
             hero_vel: Vec3::zero(),
             hero_forward: Vec3::new(1.0, 0.0, 0.0),
-            hero_eye_height: 64.0,
+            hero_eye_height: HERO_EYE_HEIGHT_DEFAULT,
             human_override: Vec3::zero(),
             override_active: false,
             bg_srgb: [0.22, 0.25, 0.30],
+            hero_srgb: [0.76, 0.24, 0.18],
+            vfx_srgb: [0.95, 0.96, 0.98],
             dt: 1.0 / 64.0,
             corridor: Corridor { min: Vec3::new(-4000.0, -4000.0, -100.0), max: Vec3::new(4000.0, 4000.0, 1200.0) },
             obstacles: [Obstacle::default(); MAX_OBSTACLES],
@@ -1960,7 +1993,7 @@ impl Default for StepInput {
             mode: DirectorialMode::Universal,
             fov_override_deg: None,
             force_cut: false,
-            cut_dist_threshold: 250.0,
+            cut_dist_threshold: DEFAULT_CUT_DIST_THRESHOLD,
         }
     }
 }
@@ -2194,9 +2227,37 @@ pub struct StepOutput {
 
 /// Convert `cam_pos` + `look_at` into exact Source 2 `(cam_forward, pitch_deg, yaw_deg, roll_deg)`.
 /// Matches `crates/sight/src/lens.rs::Camera::looking_at`: Z-up, yaw CCW from `+x`, pitch down-positive.
+/// Ergonomic Source 2 camera pose matching `crates/sight/src/lens.rs::Camera`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CameraPoseSource2 {
+    pub pos: Vec3,
+    pub pitch_deg: f32,
+    pub yaw_deg: f32,
+    pub roll_deg: f32,
+    pub fov_deg: f32,
+}
+
+impl StepOutput {
+    /// Convert directly into a `CameraPoseSource2` ready for `crates/sight` or `spec_goto`.
+    #[inline]
+    pub fn to_source2_pose(&self) -> CameraPoseSource2 {
+        CameraPoseSource2 {
+            pos: self.cam_pos,
+            pitch_deg: self.pitch_deg,
+            yaw_deg: self.yaw_deg,
+            roll_deg: self.roll_deg,
+            fov_deg: self.fov_deg,
+        }
+    }
+}
+
 #[inline]
 pub fn pose_angles_source2(cam_pos: Vec3, look_at: Vec3) -> (Vec3, f32, f32, f32) {
     let d = look_at.sub(cam_pos);
+    if !d.is_finite() || d.norm_sq() <= 1e-10 {
+        return (Vec3::new(1.0, 0.0, 0.0), 0.0, 0.0, 0.0);
+    }
     let fwd = d.normalize_or(Vec3::new(1.0, 0.0, 0.0));
     let horiz = d.x.hypot(d.y);
     let pitch_deg = (-d.z.atan2(horiz)).to_degrees().clamp(-89.0, 89.0);
@@ -2261,6 +2322,8 @@ impl CueT {
                 lead_time: 0.14,
                 target_bias: 0.35,
                 override_decay: 6.0,
+            override_max_offset: 90.0,
+            candidate_switch_penalty: 0.04,
                 w_delta_l: 0.55,
                 w_delta_c: 0.35,
                 w_delta_e: 0.90,
@@ -2325,7 +2388,7 @@ impl CueT {
         self.look_at = Vec3::new(0.0, 0.0, 64.0);
         self.last_aim_override = self.look_at;
         self.aim_blend = 0.0;
-        self.active_fov_deg = 73.74;
+        self.active_fov_deg = DirectorialMode::Universal.default_fov_deg();
         self.last_candidate_idx = 0;
         self.candidate_hold_ticks = 0;
         self.prev_hero_pos = Vec3::zero();
@@ -2359,6 +2422,12 @@ impl CueT {
     pub fn camera_pose_source2(&self) -> (Vec3, f32, f32, f32) {
         let (_, pitch_deg, yaw_deg, _) = pose_angles_source2(self.cam_pos, self.look_at);
         (self.cam_pos, pitch_deg, yaw_deg, self.active_fov_deg)
+    }
+
+    #[inline]
+    pub fn to_source2_pose(&self) -> CameraPoseSource2 {
+        let (_, pitch_deg, yaw_deg, roll_deg) = pose_angles_source2(self.cam_pos, self.look_at);
+        CameraPoseSource2 { pos: self.cam_pos, pitch_deg, yaw_deg, roll_deg, fov_deg: self.active_fov_deg }
     }
 
     #[inline]
@@ -2534,7 +2603,7 @@ impl CueT {
         let cut_thresh = if input.cut_dist_threshold.is_finite() && input.cut_dist_threshold > 1.0 {
             input.cut_dist_threshold
         } else {
-            250.0
+            DEFAULT_CUT_DIST_THRESHOLD
         };
         let hero_jump = if self.tick > 0 {
             hero_pos.sub(self.prev_hero_pos).norm()
@@ -2622,7 +2691,7 @@ impl CueT {
                 let s1 = self.arena.entities[sec_idx].salience.max(0.0);
                 let ratio = (s1 / s0).clamp(0.0, 1.0);
                 let sep = self.arena.entities[sec_idx].pos.sub(primary_pos).norm();
-                (Some(sec_idx), ratio, ratio >= 0.72 && sep >= 220.0)
+                (Some(sec_idx), ratio, ratio >= SPLIT_FIGHT_MIN_RATIO && sep >= SPLIT_FIGHT_MIN_SEP_U)
             } else {
                 (None, 0.0, false)
             };
@@ -2730,7 +2799,7 @@ impl CueT {
             };
             let sl_dual = sl_hero.min(sl_opp);
             // Smooth geometric cost penalizing abrupt candidate switching (hysteresis!)
-            let switch_pen = if i == self.last_candidate_idx { 0.0 } else { 0.04 };
+            let switch_pen = if i == self.last_candidate_idx { 0.0 } else { self.weights.candidate_switch_penalty.max(0.0) };
             let phi = extract_view_features(
                 cp,
                 focus,
@@ -2755,21 +2824,69 @@ impl CueT {
             };
         }
 
-        let hero_srgb = [0.76, 0.24, 0.18];
-        let vfx_srgb = [0.95, 0.96, 0.98];
+        let hero_srgb = [
+            if input.hero_srgb[0].is_finite() { input.hero_srgb[0].clamp(0.0, 1.0) } else { 0.76 },
+            if input.hero_srgb[1].is_finite() { input.hero_srgb[1].clamp(0.0, 1.0) } else { 0.24 },
+            if input.hero_srgb[2].is_finite() { input.hero_srgb[2].clamp(0.0, 1.0) } else { 0.18 },
+        ];
+        let vfx_srgb = [
+            if input.vfx_srgb[0].is_finite() { input.vfx_srgb[0].clamp(0.0, 1.0) } else { 0.95 },
+            if input.vfx_srgb[1].is_finite() { input.vfx_srgb[1].clamp(0.0, 1.0) } else { 0.96 },
+            if input.vfx_srgb[2].is_finite() { input.vfx_srgb[2].clamp(0.0, 1.0) } else { 0.98 },
+        ];
         let (chosen_idx, chosen_taste_score) = if matches!(self.residual_mode, ResidualMode::AuHierarchy408B) {
+            // Unified AuHierarchy + Dual-CVD OKLab Color/Washout Guard + Clarity-Gated IIA-Immune ctx_phi
             let mut ctx_phi = [0.0_f32; BT_FEAT_DIM];
+            let mut w_sum = 0.0_f32;
             for c in &angle_cands {
-                for j in 0..BT_FEAT_DIM {
-                    ctx_phi[j] += c.features[j] * (1.0_f32 / 6.0_f32);
+                if c.sightline_clear_u >= 0.0 && c.wall_clear_u >= ROOM {
+                    let g = self.au_head.clarity_gate(&c.features).max(1e-3);
+                    for j in 0..BT_FEAT_DIM {
+                        ctx_phi[j] += g * c.features[j];
+                    }
+                    w_sum += g;
                 }
             }
+            if w_sum > 1e-6 {
+                let inv_w = 1.0_f32 / w_sum;
+                for v in &mut ctx_phi {
+                    *v *= inv_w;
+                }
+            } else {
+                for c in &angle_cands {
+                    for j in 0..BT_FEAT_DIM {
+                        ctx_phi[j] += c.features[j] * (1.0_f32 / 6.0_f32);
+                    }
+                }
+            }
+
+            let h_ok = srgb_to_oklab(hero_srgb);
+            let h_deut = srgb_to_oklab_deuteranopia(hero_srgb);
+            let h_prot = srgb_to_oklab_protanopia(hero_srgb);
+            let v_ok = srgb_to_oklab(vfx_srgb);
+
             let mut best_i = self.last_candidate_idx.min(5);
             let mut best_s = f32::NEG_INFINITY;
             for (i, c) in angle_cands.iter().enumerate() {
-                let s_au = self.au_head.score(&c.features, &ctx_phi, input.mode) - c.geo_cost;
-                if s_au > best_s {
-                    best_s = s_au;
+                let b_ok = srgb_to_oklab(c.bg_srgb);
+                let b_deut = srgb_to_oklab_deuteranopia(c.bg_srgb);
+                let b_prot = srgb_to_oklab_protanopia(c.bg_srgb);
+                let subj_de = oklab_de(h_ok, b_ok)
+                    .min(oklab_de(h_deut, b_deut))
+                    .min(oklab_de(h_prot, b_prot));
+                let vfx_de = oklab_de(v_ok, b_ok);
+                let harm = compute_harmonic_de(subj_de, vfx_de);
+                let wash = compute_washout(subj_de, vfx_de);
+                let floor_pen = if subj_de < self.weights.subj_de_floor {
+                    self.weights.subj_floor_penalty * (self.weights.subj_de_floor - subj_de)
+                } else {
+                    0.0
+                };
+                let color_term = self.weights.w_harmonic * harm - self.weights.w_wash_pen * wash - floor_pen;
+                let au_term = self.au_head.score(&c.features, &ctx_phi, input.mode);
+                let s_total = au_term + 0.35 * color_term - c.geo_cost;
+                if s_total > best_s {
+                    best_s = s_total;
                     best_i = i;
                 }
             }
@@ -2815,7 +2932,7 @@ impl CueT {
             self.override_offset = self
                 .override_offset
                 .add(input.human_override.scale(dt))
-                .clamp_mag(90.0);
+                .clamp_mag(self.weights.override_max_offset.max(1.0));
         } else {
             let decay = (-self.weights.override_decay * dt).exp();
             self.override_offset = self.override_offset.scale(decay);
@@ -3159,7 +3276,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<Obstacle>(), 48);
         assert_eq!(core::mem::size_of::<DirectorialModeBank>(), 320);
         assert_eq!(core::mem::size_of::<AuHierarchyHead>(), 408);
-        assert_eq!(core::mem::size_of::<CueT>(), 5496);
+        assert_eq!(core::mem::size_of::<CueT>(), 5504);
     }
 
     #[test]
@@ -3517,5 +3634,23 @@ mod tests {
         for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (clean_skill[i] + clean_macro[i]); }
         assert!(au.score(&clean_macro, &ctx, DirectorialMode::TacticalMacro) > au.score(&clean_skill, &ctx, DirectorialMode::TacticalMacro));
         assert!(au.score(&clean_skill, &ctx, DirectorialMode::IndividualSkill) > au.score(&clean_macro, &ctx, DirectorialMode::IndividualSkill));
+    }
+
+    #[test]
+    fn au_clarity_gated_context_resists_obstructed_decoy_and_exposes_source2_pose() {
+        let au = AuHierarchyHead::distilled_v6();
+        let a = [-0.45, 0.45, 0.95, 0.95, 0.35, 0.92, 0.14, 0.22, 0.72, 0.92, 0.90, 0.92, 0.55, 0.80, 0.78, 0.90];
+        let b = [-0.02, 0.84, 0.92, 0.30, 0.88, 0.90, 0.16, 0.55, 0.74, 0.86, 0.55, 0.90, 0.74, 0.80, 0.88, 0.65];
+        let junk = [0.0, 0.95, 0.40, 0.50, 0.10, 0.05, 0.92, 0.10, 0.20, 0.10, 0.20, 0.05, 0.20, 0.50, 0.20, 0.20];
+        let ga = au.clarity_gate(&a);
+        let gb = au.clarity_gate(&b);
+        let gj = au.clarity_gate(&junk);
+        assert!(ga > 0.75 && gb > 0.75 && gj < 0.25, "junk decoy gate must be strongly suppressed: ga={ga}, gb={gb}, gj={gj}");
+
+        let mut cuet = CueT::new();
+        let out = cuet.step(&StepInput::default());
+        let pose = out.to_source2_pose();
+        assert!(pose.pos.is_finite() && pose.pitch_deg.is_finite() && pose.yaw_deg.is_finite());
+        assert_eq!(pose.roll_deg, 0.0);
     }
 }
