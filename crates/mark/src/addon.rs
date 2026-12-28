@@ -134,21 +134,19 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
             let mut trans: BTreeMap<String, String> = BTreeMap::new();
             let mut metal: BTreeMap<String, String> = BTreeMap::new();
             let mut norm: BTreeMap<String, String> = BTreeMap::new();
-            let mut additive_shader = false;
 
             if let Ok(mat) = resource::material::from_source(&text) {
                 let shader_low = mat.shader.to_ascii_lowercase();
                 let is_additive = mat.ints.iter().any(|(k, v)| {
                     *v != 0 && (k.eq_ignore_ascii_case("F_ADDITIVE_BLEND") || k.eq_ignore_ascii_case("F_ADDITIVE"))
                 }) || shader_low.contains("additive");
-                additive_shader = is_additive;
 
                 for (raw_k, raw_v) in &mat.textures {
                     if !is_image(raw_v) {
                         continue;
                     }
                     let k = raw_k.to_ascii_lowercase();
-                    let v = raw_v.to_ascii_lowercase();
+                    let v = raw_v.replace('\\', "/").to_ascii_lowercase();
                     if let Some(sfx) = k.strip_prefix("texturecolor").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
                         if is_additive {
                             vfx_unsafe.entry(v.clone()).or_insert_with(|| "additive-blend VFX material (dark lift risk)".into());
@@ -180,6 +178,19 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                 }
             } else {
                 // Fallback for partial/shaderless KV1 fragments
+                let mut kv1_additive = false;
+                for line in text.lines() {
+                    let low = line.trim_start().to_ascii_lowercase();
+                    if low.starts_with("//") {
+                        continue;
+                    }
+                    if (low.contains("f_additive_blend") || low.contains("f_additive")) && low.contains('1') {
+                        kv1_additive = true;
+                    }
+                    if low.contains("shader") && low.contains("additive") {
+                        kv1_additive = true;
+                    }
+                }
                 for line in text.lines() {
                     if line.trim_start().starts_with("//") {
                         continue;
@@ -190,6 +201,11 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                     }
                     let (k, v) = (q[0].to_ascii_lowercase(), q[1].replace('\\', "/").to_ascii_lowercase());
                     if let Some(sfx) = k.strip_prefix("texturecolor").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
+                        if kv1_additive {
+                            vfx_unsafe.entry(v.clone()).or_insert_with(|| "additive-blend VFX material (dark lift risk)".into());
+                        } else if v.contains("ramp") || v.contains("_lut") || v.contains("/lut") || v.contains("gradient") || v.contains("color_curve") {
+                            vfx_unsafe.entry(v.clone()).or_insert_with(|| "VFX colour ramp / LUT texture (not safe to modulate)".into());
+                        }
                         colour.insert(sfx.to_string(), v);
                     } else if let Some(sfx) = k.strip_prefix("texturetranslucency").filter(|s| s.chars().all(|c| c.is_ascii_digit())) {
                         trans.insert(sfx.to_string(), v.clone());
@@ -205,7 +221,6 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                     }
                 }
             }
-            let _ = additive_shader;
             for (sfx, img) in colour {
                 albedo.entry(img.clone()).or_default().push(f.clone());
                 if let Some(t) = trans.get(&sfx) {
@@ -236,11 +251,9 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                 }
             }
             let cookie = lower.contains("gobo") || lower.contains("cookie");
-            let is_lut_or_ramp = lower.contains("ramp")
-                || lower.contains("_lut")
-                || lower.contains("/lut")
-                || lower.contains("gradient")
-                || lower.contains("color_curve");
+            let is_lut_path = |p: &str| {
+                p.contains("ramp") || p.contains("_lut") || p.contains("/lut") || p.contains("gradient") || p.contains("color_curve")
+            };
             for inp in inputs {
                 if inp.ends_with(".mks") {
                     // frames named in the sheet, relative to its folder
@@ -255,7 +268,7 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
                 } else if is_image(&inp) {
                     if cookie {
                         cookies.insert(inp.clone());
-                    } else if is_lut_or_ramp {
+                    } else if is_lut_path(&inp) {
                         vfx_unsafe.entry(inp.clone()).or_insert_with(|| "VFX colour ramp / LUT texture (not safe to modulate)".into());
                         vtex_fmt.insert(inp.clone(), fmt.clone());
                         vtex_in.insert(inp, f.clone());
@@ -658,8 +671,9 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
         };
         if !o.force {
             if let Some(k_author) = o.v2_author_key {
+                let want_mod_id = crate::v2::mod_id_26(&o.mod_name);
                 if let Ok(rep) = crate::v2::detect(&img, &k_author, &crate::v2::DetectOptions::new("color", false)) {
-                    if rep.attribution.detected {
+                    if rep.attribution.detected && rep.attribution.mod_id == Some(want_mod_id) {
                         let mut e = blank(String::new());
                         e.status = Status::Already;
                         e.hash = fnv64(&bytes);
@@ -700,8 +714,10 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
         if o.v2_author_key.is_some() {
             if let Some(np) = s.normals.first() {
                 if let Ok((nimg, _)) = image::load(&root.join(np)) {
-                    if let Ok((_, sign)) = crate::v2::normal_holonomy_chirality(nimg.w, nimg.h, &nimg.rgba) {
+                    if let Ok((_, sign)) = crate::v2::normal_holonomy_chirality_encoded(nimg.w, nimg.h, &nimg.rgba, crate::v2::NormalEncoding::TangentRgb) {
                         e.normal_chirality = Some(sign);
+                        let ch_tag = format!("normal_chirality={sign:+}");
+                        e.note = if e.note.is_empty() { ch_tag } else { format!("{}; {ch_tag}", e.note) };
                     }
                 }
             }

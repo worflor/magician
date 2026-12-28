@@ -21,7 +21,7 @@ pub const NO_KEY: &str = "no maker's mark key: give --key NAME, or name the auth
 
 /// Maximum Hamming errors out of 127 BCH bits tolerated for an SE(3) Plücker mesh binding match
 /// (eBCH(128, 50) corrects up to 13 errors cleanly).
-const MESH_BINDING_MAX_HAMMING: u8 = 13;
+const MESH_BINDING_MAX_HAMMING: u8 = 6;
 
 /// A key named in a mod.toml: `[mark] key`, else `[mod] author`, with which of them it was.
 pub fn key_in_toml(text: &str) -> Option<(String, &'static str)> {
@@ -315,7 +315,7 @@ pub fn cmd_sign(args: &[String]) -> R {
                 use std::io::Write;
                 let mut f = std::fs::OpenOptions::new().append(true).open(&m).map_err(|e| format!("{}: {e}", m.display()))?;
                 for b in &bindings {
-                    let _ = writeln!(f, "# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26);
+                    writeln!(f, "# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26).map_err(|e| format!("{}: {e}", m.display()))?;
                 }
                 outln!("mesh bindings -> {} SE(3) Plücker record(s) appended to {}", bindings.len(), m.display());
             }
@@ -387,9 +387,10 @@ fn verify_many(
                         v2_detected += 1;
                     }
                     if keep(&r.path) && a.ln_e_value.is_finite() {
-                        let bucket = a.salt_index.unwrap_or(0);
-                        v2_buckets.insert(bucket);
-                        v2_entries.push((bucket, a.ln_e_value));
+                        if let Some(bucket) = a.salt_index {
+                            v2_buckets.insert(bucket);
+                            v2_entries.push((bucket, a.ln_e_value));
+                        }
                     }
                 }
                 if let Some(w) = r.found.as_mut().and_then(|f| f.canonical.take()) {
@@ -711,8 +712,7 @@ pub fn cmd_verify(args: &[String]) -> R {
         let mesh_recs = find_mesh_bindings_for_vpk(&vpath, ctx.as_ref());
         for rec in &mesh_recs {
             let vpk_entry = v.find(&rec.path).or_else(|| {
-                let tail = rec.path.rsplit('/').next().unwrap_or(&rec.path);
-                v.entries.iter().find(|e| e.path.ends_with(tail))
+                v.entries.iter().find(|e| e.path.eq_ignore_ascii_case(&rec.path))
             });
             let Some(entry) = vpk_entry else { continue };
             let Ok(bytes) = v.read(entry) else { continue };
@@ -831,7 +831,7 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
     let m = res.results.len();
     let n = res.results.iter().filter(|r| r.signed()).count();
     let (zp, lp) = res.pool.presence(key);
-    let v2_note = if v2_key.is_some() && res.v2_detected > 0 {
+    let v2_note = if v2_key.is_some() && res.v2_checked > 0 {
         format!(", Mark v2 {}/{} (lnE {:.1})", res.v2_detected, res.v2_checked, res.v2_pooled_log_e())
     } else {
         String::new()
