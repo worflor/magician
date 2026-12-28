@@ -403,6 +403,7 @@ pub enum ResidualMode {
     Linear64B = 1,
     Mlp508B = 2,
     ModeBank320B = 3,
+    AuHierarchy408B = 4,
 }
 
 /// Canonical 16-feature names and ordering for `AngleCandidate::features` (`phi`).
@@ -512,6 +513,96 @@ impl DirectorialModeBank {
     #[inline]
     pub fn score(&self, phi: &[f32; BT_FEAT_DIM], mode: DirectorialMode) -> f32 {
         self.effective_linear(mode).score(phi)
+    }
+}
+
+/// 408-byte Hierarchical Autogenic Unity (`AU-Hierarchy`) Directorial Head (`102 f32`).
+///
+/// Combines two psychologically grounded stages using zero `exp()`/`tanh()` (pure `f32::sqrt`):
+/// 1. **Level 1 — One-Sided Perceptual Clarity Gate** over `[opp_clear_vis, bg_clutter, vfx_beam_read, tangent_clean]`:
+///    - Obstructed cameras (`v < 0`) receive a smooth one-sided clarity deficit penalty AND their
+///      Autogenic Unity algebraic gate `0.5 * (1 + v / sqrt(1 + v^2))` suppresses editorial bonuses.
+///    - When competing cameras are both clear (`v > 0`), the clarity deficit vanishes so minor
+///      visibility noise never hijacks specialized editorial modes.
+/// 2. **Level 2 — Per-Mode Editorial Weights + Semantic Autogenic Unity (`au_g`) Symplectic Attention**
+///    (from `worflor/luma`): radial coherence `j = u*du + w*dw` and trade-off wedge `k = u*dw - w*du`
+///    saturated by `y / sqrt(1 + y^2)` across 8 psychologically coupled directorial pairs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct AuHierarchyHead {
+    pub vis_w: [f32; 4],
+    pub vis_bias: f32,
+    pub alpha_vis: f32,
+    pub w_mode: [[f32; BT_FEAT_DIM]; 5],
+    pub g_au: [f32; BT_FEAT_DIM],
+}
+
+/// 8 psychologically coupled directorial trade-off pairs for Autogenic Unity (`au_g`) attention.
+pub const AU_SEMANTIC_PAIRS: [(usize, usize); 8] = [
+    (0, 3),   // pitch_norm <-> heroes_in_frame
+    (1, 5),   // action_fill <-> opp_clear_vis
+    (7, 6),   // fg_parallax <-> bg_clutter
+    (12, 9),  // rim_light_score <-> vfx_beam_read
+    (14, 15), // lead_not_short <-> depth_separation
+    (4, 10),  // face_visibility <-> subj_sep
+    (2, 13),  // headroom_ok <-> rule_of_thirds
+    (8, 11),  // warmth_contrast <-> tangent_clean
+];
+
+impl Default for AuHierarchyHead {
+    fn default() -> Self {
+        Self::distilled_v6()
+    }
+}
+
+impl AuHierarchyHead {
+    pub const fn distilled_v6() -> Self {
+        Self {
+            vis_w: [0.5204, -0.7774, 1.1447, 0.9790],
+            vis_bias: -0.4000,
+            alpha_vis: 5.0000,
+            w_mode: [
+                [-0.1613, 0.6888, 0.4129, 0.5867, 0.6851, 0.6098, -0.0367, 0.4502, 0.3983, 0.5488, 0.2994, -0.2492, 0.9365, 0.5492, 0.8525, 0.4204],
+                [0.5968, 0.9086, 0.0430, -0.8321, 1.2052, -0.0602, 0.3040, 0.6815, 0.1075, -0.1457, -0.2386, -0.2212, 0.6192, -0.0300, -0.0594, -0.3786],
+                [-0.4793, -0.3302, 0.1763, 1.4674, -0.6790, 0.5990, -0.1423, -0.2816, 0.0897, 0.2755, 0.7013, 0.0296, -0.1280, -0.0111, 0.0895, 0.3510],
+                [0.5400, 0.6018, -0.2472, 0.0902, -0.1756, 0.3198, -0.2298, 0.9682, 0.6954, -0.2917, -0.1900, -0.3321, 0.7614, -0.3126, -0.3264, 0.7968],
+                [-0.7469, 0.0969, 0.5977, 0.5636, -0.2063, 0.6803, -0.1946, -0.8523, -0.5775, 0.5175, -0.1948, 0.2216, -0.3767, 0.6492, 0.6688, 0.0991],
+            ],
+            g_au: [-0.1858, 0.0281, -0.6199, -0.1327, 0.1250, 0.1047, -0.1340, 0.1218, -0.2791, -0.0248, 0.0042, -0.2075, -0.1305, 0.1311, 0.1310, 0.1373],
+        }
+    }
+
+    /// Score candidate feature vector `phi` against rival-pool context `ctx` under editorial `mode`.
+    #[inline]
+    pub fn score(&self, phi: &[f32; BT_FEAT_DIM], ctx: &[f32; BT_FEAT_DIM], mode: DirectorialMode) -> f32 {
+        let v = self.vis_bias
+            + self.vis_w[0] * phi[5]
+            + self.vis_w[1] * phi[6]
+            + self.vis_w[2] * phi[9]
+            + self.vis_w[3] * phi[11];
+        let qv = 1.0_f32 / (1.0_f32 + v * v).sqrt();
+        let gate = 0.5_f32 * (1.0_f32 + v * qv);
+        let deficit = 0.5_f32 * ((v * v + 0.16_f32).sqrt() - v);
+
+        let wm = &self.w_mode[mode.index().min(4)];
+        let mut e = 0.0_f32;
+        for i in 0..BT_FEAT_DIM {
+            e += wm[i] * phi[i];
+        }
+        // Autogenic Unity (au_g) symplectic attention over 8 semantic trade-off pairs
+        for (r, &(ia, ib)) in AU_SEMANTIC_PAIRS.iter().enumerate() {
+            let u = phi[ia];
+            let w = phi[ib];
+            let du = ctx[ia] - u;
+            let dw = ctx[ib] - w;
+            let j = u * du + w * dw;
+            let k = u * dw - w * du;
+            let fj = j / (1.0_f32 + j * j).sqrt();
+            let fk = k / (1.0_f32 + k * k).sqrt();
+            e += self.g_au[2 * r] * fj + self.g_au[2 * r + 1] * fk;
+        }
+        let out = -self.alpha_vis * deficit + gate * e;
+        if out.is_finite() { out } else { 0.0 }
     }
 }
 
@@ -1089,7 +1180,7 @@ pub fn select_best_angle_luma_t(
         ) {
             match residual_mode {
                 ResidualMode::Disabled => 0.0,
-                ResidualMode::Linear64B | ResidualMode::ModeBank320B => w.residual_gain * linear_bt.score(&c.features),
+                ResidualMode::Linear64B | ResidualMode::ModeBank320B | ResidualMode::AuHierarchy408B => w.residual_gain * linear_bt.score(&c.features),
                 ResidualMode::Mlp508B => match mlp_bt {
                     Some(mlp) => w.residual_gain * mlp.score(&c.features),
                     None => 0.0,
@@ -2118,6 +2209,7 @@ pub struct CueT {
     pub weights: CueTWeights,
     pub linear_bt: LinearBtResidual,
     pub mode_bank: DirectorialModeBank,
+    pub au_head: AuHierarchyHead,
     pub residual_mode: ResidualMode,
     pub arena: EntityArena,
     pub qp: MiniQp,
@@ -2192,7 +2284,8 @@ impl CueT {
             },
             linear_bt: LinearBtResidual::broadcast_distilled_v10(),
             mode_bank: DirectorialModeBank::collaborative_v4(),
-            residual_mode: ResidualMode::ModeBank320B,
+            au_head: AuHierarchyHead::distilled_v6(),
+            residual_mode: ResidualMode::AuHierarchy408B,
             arena: EntityArena::new(),
             qp: MiniQp::new(0.50),
             ring: RingBuffer::new(),
@@ -2662,40 +2755,59 @@ impl CueT {
             };
         }
 
-        let (eff_linear, eff_mode) = match self.residual_mode {
-            ResidualMode::Disabled => (self.linear_bt, ResidualMode::Disabled),
-            ResidualMode::Linear64B => (self.linear_bt, ResidualMode::Linear64B),
-            ResidualMode::Mlp508B => (self.linear_bt, ResidualMode::Mlp508B),
-            ResidualMode::ModeBank320B => (self.mode_bank.effective_linear(input.mode), ResidualMode::Linear64B),
-        };
         let hero_srgb = [0.76, 0.24, 0.18];
         let vfx_srgb = [0.95, 0.96, 0.98];
-        let mlp_ref = if matches!(self.residual_mode, ResidualMode::Mlp508B) {
-            Some(MlpBtResidual::broadcast_distilled_v10())
+        let (chosen_idx, chosen_taste_score) = if matches!(self.residual_mode, ResidualMode::AuHierarchy408B) {
+            let mut ctx_phi = [0.0_f32; BT_FEAT_DIM];
+            for c in &angle_cands {
+                for j in 0..BT_FEAT_DIM {
+                    ctx_phi[j] += c.features[j] * (1.0_f32 / 6.0_f32);
+                }
+            }
+            let mut best_i = self.last_candidate_idx.min(5);
+            let mut best_s = f32::NEG_INFINITY;
+            for (i, c) in angle_cands.iter().enumerate() {
+                let s_au = self.au_head.score(&c.features, &ctx_phi, input.mode) - c.geo_cost;
+                if s_au > best_s {
+                    best_s = s_au;
+                    best_i = i;
+                }
+            }
+            (best_i, best_s)
         } else {
-            None
+            let (eff_linear, eff_mode) = match self.residual_mode {
+                ResidualMode::Disabled => (self.linear_bt, ResidualMode::Disabled),
+                ResidualMode::Linear64B => (self.linear_bt, ResidualMode::Linear64B),
+                ResidualMode::Mlp508B => (self.linear_bt, ResidualMode::Mlp508B),
+                ResidualMode::ModeBank320B => (self.mode_bank.effective_linear(input.mode), ResidualMode::Linear64B),
+                ResidualMode::AuHierarchy408B => unreachable!(),
+            };
+            let mlp_ref = if matches!(self.residual_mode, ResidualMode::Mlp508B) {
+                Some(MlpBtResidual::broadcast_distilled_v10())
+            } else {
+                None
+            };
+            let taste_eval = select_best_angle_luma_t(
+                &angle_cands,
+                self.last_candidate_idx.min(5),
+                hero_srgb,
+                vfx_srgb,
+                &self.weights,
+                &eff_linear,
+                mlp_ref.as_ref(),
+                eff_mode,
+                true,
+                true,
+                true,
+            );
+            (taste_eval.selected_idx.min(5), taste_eval.total_score)
         };
-        let taste_eval = select_best_angle_luma_t(
-            &angle_cands,
-            self.last_candidate_idx.min(5),
-            hero_srgb,
-            vfx_srgb,
-            &self.weights,
-            &eff_linear,
-            mlp_ref.as_ref(),
-            eff_mode,
-            true,
-            true,
-            true,
-        );
-        let chosen_idx = taste_eval.selected_idx.min(5);
         if chosen_idx == self.last_candidate_idx {
             self.candidate_hold_ticks = self.candidate_hold_ticks.saturating_add(1);
         } else {
             self.last_candidate_idx = chosen_idx;
             self.candidate_hold_ticks = 0;
         }
-        let chosen_taste_score = taste_eval.total_score;
         let mut desired = cand_positions[chosen_idx];
 
         // Stage 7: Human Positional Override Blending (exponential decay)
@@ -3046,7 +3158,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<MlpBtResidual>(), 508);
         assert_eq!(core::mem::size_of::<Obstacle>(), 48);
         assert_eq!(core::mem::size_of::<DirectorialModeBank>(), 320);
-        assert_eq!(core::mem::size_of::<CueT>(), 5088);
+        assert_eq!(core::mem::size_of::<AuHierarchyHead>(), 408);
+        assert_eq!(core::mem::size_of::<CueT>(), 5496);
     }
 
     #[test]
@@ -3384,5 +3497,25 @@ mod tests {
         assert!(out2.cut_recommended && out2.cut_reason == CutReason::Teleport);
         cuet.snap_to_pose(Vec3::new(390.0, 0.0, 100.0), Vec3::new(500.0, 0.0, 64.0));
         assert_eq!(cuet.cam_vel.norm(), 0.0);
+    }
+
+    #[test]
+    fn au_hierarchy_maslow_gate_vetoes_obstructed_drama_and_honors_clean_macro() {
+        let au = AuHierarchyHead::distilled_v6();
+        let drama_obstructed = [0.22, 0.78, 0.80, 0.60, 0.55, 0.05, 0.90, 0.90, 0.85, 0.15, 0.40, 0.10, 0.92, 0.70, 0.70, 0.80];
+        let clean_neutral    = [-0.20, 0.62, 0.95, 0.80, 0.60, 0.95, 0.12, 0.30, 0.60, 0.92, 0.85, 0.95, 0.50, 0.82, 0.82, 0.75];
+        let mut ctx = [0.0f32; BT_FEAT_DIM];
+        for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (drama_obstructed[i] + clean_neutral[i]); }
+        assert!(
+            au.score(&clean_neutral, &ctx, DirectorialMode::CinematicDrama)
+                > au.score(&drama_obstructed, &ctx, DirectorialMode::CinematicDrama),
+            "Level-1 AU clarity gate must veto obstructed dramatic shot"
+        );
+
+        let clean_skill = [-0.02, 0.85, 0.92, 0.30, 0.90, 0.90, 0.15, 0.55, 0.75, 0.85, 0.55, 0.90, 0.75, 0.80, 0.90, 0.65];
+        let clean_macro = [-0.48, 0.42, 0.95, 0.95, 0.35, 0.92, 0.15, 0.20, 0.70, 0.92, 0.92, 0.92, 0.55, 0.80, 0.75, 0.92];
+        for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (clean_skill[i] + clean_macro[i]); }
+        assert!(au.score(&clean_macro, &ctx, DirectorialMode::TacticalMacro) > au.score(&clean_skill, &ctx, DirectorialMode::TacticalMacro));
+        assert!(au.score(&clean_skill, &ctx, DirectorialMode::IndividualSkill) > au.score(&clean_macro, &ctx, DirectorialMode::IndividualSkill));
     }
 }
