@@ -1,8 +1,8 @@
 # Magician
 
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents.
+Magician is a compiler for Deadlock mods. The mod is the program, and the build of Deadlock you have installed is what it compiles for. Magician builds the mod, checks it, tests it, and tells you when a Valve patch breaks it. If you've modded Minecraft, think of it like the toolchain around Fabric.
 
-It treats a mod the way a compiler treats a program, and each game build as the target. Give it a mod's sources and it builds them, then checks every file against the Deadlock you have installed. It plays the mod on the game's own server with no window, then in the real game, and films it for you to look at. When Valve ships an update, one command tells you what changed under each of your mods. All of it runs from a script or an agent while you're away, or from your own terminal.
+You run it from your own terminal, or leave it to a script or an autonomous agent while you're asleep. Say, a spare Linux PC hiding in your closet.
 
 **[See it work](https://woflo.dev/magician/)** · [How it compares](#how-it-compares) · [Getting started](#getting-started)
 
@@ -26,13 +26,81 @@ I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.
 </tr>
 </table>
 
-Between late November and Christmas 2026 that was 28 releases in five weeks, with in-game proofs on 15 different builds of Deadlock. [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of the skins, warnings included.
+I've kept them all alive with it since November, through 28 releases and 15 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
 
 The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
 
 I also break my own mods on purpose. [Deadlock mod specimens](https://github.com/worflor/deadlock-mod-specimens) is 277 labelled cases made from those releases on build 6950, free for anyone testing a mod manager or a tool of their own.
 
 Other people's mods get the same checks. I ran Magician over 75 of the most downloaded on GameBanana, 10.2 GB in 121 paks, and it got through all of them without a crash. It also raised some false alarms, and [the write-up](docs/research/rule-calibration-6871.md#the-community-corpus) lists them with their fixes.
+
+## Find the mistake without opening the game
+
+The usual way to test a mod is to pack it, launch Deadlock, load a map, squint at it, close the game and do it again.
+
+I took one texture out of my Lash gauntlet on purpose, and Magician told me:
+
+```
+$ magician lint pak09_dir.vpk
+error M030 dangling-ref               models/heroes_wip/lash/materials/lash_glove.vmat_c
+        needs 'materials/lash_ghost_gauntlet/ghost_glove_color_png_50c75f96.vtex_c'
+```
+
+In under a second. There are over a hundred rules just like that, and each one is about something the game can do with a faulty file. If Valve's own file has the same fault, your mod isn't blamed for it.
+
+`magician build` runs them too. It compiles your sources with the CSDK's compiler, works around the quirks that compiler is known for, and packs the result into one file.
+
+## It tests itself
+
+Deadlock comes with a server that can run a match without drawing any of it. [`magician headless check`](docs/reference/headless.md) puts the mod on that server, has the hero perform some actions, then compares it tick by tick with Valve's own. It also fires 115,200 rays at a time (aka a lot) at the hero to see if the hitboxes are still where they should be. All without opening the game window, and with nothing of your Steam login.
+
+A server can't see what a skin looks like, so for that Magician launches the actual game, plays the test scene by itself and films it. You come back to a page of screenshots. This is what that caught under Maid Lash's petticoat, before and after the fix:
+
+<p>
+  <img src="site/img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="49%">
+  <img src="site/img/hem-after.jpg" alt="After: the stockings sit clean under the petticoat" width="49%">
+</p>
+
+Once somebody has looked, it writes down exactly which files were seen working, and on which build. Change just one byte and that mod counts as untested again. Magician can then simply retest it:) [How proofs work](docs/reference/proofs.md) shows what that record looks like.
+
+## It knows what the camera will see
+
+Filming a test falls apart if there's a wall between the camera and the hero. Give Magician a recorded match and the shots you want, and it works out each one before the game is even open. It already knows the real map, and it puts every hero where they were.
+
+I tried it on an old shot of Lash on his grapple, one I'd already filmed. From the recording alone, it said a brick wall fills the picture from 4.1 to 4.5 seconds. In my footage, it does.
+
+`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. [The camera](docs/reference/camera.md) has a page of its own.
+
+## Fair play
+
+A skin shouldn't change how a hero reads in a fight. Magician lines it up with Valve's hero and measures how much bigger or smaller the outline got, and how far the costume sticks out past the hitboxes. It does the same for every ability's effects and sounds.
+
+<p>
+  <img src="site/img/sil-lash.png" alt="Maid Lash's silhouette over stock Lash, front and side: the skirt adds a bell at the hips" height="200">
+  <img src="site/img/sil-viscous.png" alt="Lööps Viscous's silhouette over stock Viscous, front and side: almost unchanged" height="200">
+</p>
+
+My Maid Lash wears a big skirt. It reaches 11.3 units past where bullets land, and Magician says exactly where. I can pull it back in, or keep it and write down why. The limits are [yours to move](docs/reference/judging.md).
+
+## Uh oh, Valve patched the game
+
+One command, offline, a few seconds (post patch download):
+
+```
+$ magician patchday
+maid_lash: RE-PROVE (last proven on 6861)
+  pak10_dir.vpk: review on 6864: 45 changed original(s), 1 changed stock dependency file(s)
+```
+
+That was the day Valve exported Lash's animations again. Every mod comes back as fine, needs another look, or broken, with the reason. Then `magician reprove` plays the ones that need it and films them for you. You look, and `magician reprove accept` records it.
+
+[The runbook](docs/PATCH-DAY.md) has every message and its fix.
+
+## Sign your work
+
+`magician sign` puts your name in the mod's own textures, as a pattern too faint to see. It survives the game's compression and being shrunk to a quarter of the size, so if somebody posts your skin as their own, `magician verify` finds your name in their copy.
+
+Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find.
 
 ## How it compares
 
@@ -92,56 +160,6 @@ On a first look that's a good result. Nothing in the files breaks the mod, and n
 
 To start a new skin, `magician new lash` lays out the folder from the game's own data.
 
-## What it does to a mod
-
-1. **Build the mod and pack it.** `magician build` compiles an addon's sources with the CSDK's compiler, packs what belongs in the mod into one VPK and lints it, working round the compiler's known quirks and naming anything it leaves out. Packing is deterministic: the same compiled files give the same pak, byte for byte, so a proof can name exact bytes.
-2. **Check every file the way the game will read it.** Each file in the mod is set beside Valve's at the same path in the build you have installed, and the report says what a player would see if it shipped: a pink checkerboard where a material is missing, a hero that breaks at the next patch because the mod ships Valve's skeleton, a hem you can see through from below. What Valve's own file already does is never blamed on the mod.
-3. **Fair play.** Some players don't mind what an enemy looks like as long as they know where to shoot. Others want a skin that changes nothing about how the hero reads in a fight. Magician compares the skin with the stock hero (its silhouette from every side, how far it reaches past the hitboxes, each ability's effect against Valve's) so those players can check before they install. If you make skins, the same numbers show how far a part goes past the limit and where, so you can pull it back in or keep it with a written reason.
-
-   <p>
-     <img src="site/img/sil-lash.png" alt="Maid Lash's silhouette over stock Lash, front and side: the skirt adds a bell at the hips" height="200">
-     <img src="site/img/sil-viscous.png" alt="Lööps Viscous's silhouette over stock Viscous, front and side: almost unchanged" height="200">
-   </p>
-
-4. **Play it with no window.** Deadlock comes with a server that runs a whole match without drawing any of it. `magician headless check` starts it on your own PC, from a private folder and with nothing of your Steam login, and has the hero shoot, reload, swing, jump and cast, once with the mod and once without. Then it compares the two tick by tick. It also fires thousands of rays at the hero from eighteen directions, so a hitbox that a mod's model moved, resized or lost is found and named. It runs on Windows, and on Linux through Wine. It has no textures, effects or sound, which is what the next step is for.
-5. **Look at it in the game.** A clean check is not the end. Magician launches the real game, plays the mod's own scenarios, and cuts each take into a contact sheet for a person, or an agent that reads images, to look at. This is what the look caught under Maid Lash's petticoat, before and after the fix:
-
-   <p>
-     <img src="site/img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="49%">
-     <img src="site/img/hem-after.jpg" alt="After: the stockings sit clean under the petticoat" width="49%">
-   </p>
-
-   Filming has a check of its own. Give `magician camera` a recorded match and your shots, and it works out what each one will show before the game is started: who stands in the way, when the camera ends up in a wall, and a better place to put it. Afterwards it reads the films and says which to take again.
-
-6. **Record the proof.** Once someone has looked at the frames, Magician records the game build and the exact bytes they saw.
-7. **Survive the patch.** When Valve ships an update, one offline command says what changed under every installed mod: still fine, needs a look in game, or broken, and why.
-8. **Sign your work.** `magician sign` puts your name in the mod's own textures, as a pattern too faint to see. It survives the game's texture compression and being shrunk to a quarter of the size, so if somebody posts your skin as their own, `magician verify` finds your name in their copy. Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find.
-
-[Lint, grading and policy](docs/reference/judging.md) covers what the checks look for and which limits you can move. [The headless server](docs/reference/headless.md) and [the camera](docs/reference/camera.md) have pages of their own.
-
-## A proof belongs to bytes
-
-A clean check only says the files look right. Magician calls a mod proven once somebody has seen it working in the real game, and the proof names the build and the hash of every file they saw.
-
-Rebuild the pak and it's unproven again, even if you only changed one byte. An old proof never carries over to new files, and a check that couldn't run is reported as not checked. [How proofs work](docs/reference/proofs.md) shows the ledger, which is plain text you can read yourself.
-
-## Patch day
-
-This is the job Magician is shaped around: a spare machine that's always on, with Deadlock and your mods installed. When Steam brings in a new build, your scheduler runs one command, offline:
-
-```
-magician patchday --capture
-```
-
-A few seconds later you know which mods are fine, which need another look in game, and which are broken and why. When Valve re-exported Lash's clips, it said:
-
-```
-maid_lash: RE-PROVE (last proven on 6861)
-  pak10_dir.vpk: review on 6864: 45 changed original(s), 1 changed stock dependency file(s)
-```
-
-`magician reprove` then plays each mod that needs it and puts the pictures in one report. Somebody looks, and `magician reprove accept` records the proof. [The runbook](docs/PATCH-DAY.md) has every failure message and its fix.
-
 ## For scripts and agents
 
 Every command answers with an exit code, so a script knows what to do before it reads a word:
@@ -159,7 +177,7 @@ Most of the checking commands take `--json`. The same input gives the same answe
 
 Agents get [an MCP server](mcp/README.md) and two skills: [using-magician](skills/using-magician/SKILL.md) for driving it, and [moving-to-magician](skills/moving-to-magician/SKILL.md) for bringing in mods made another way. The MCP server can't install a mod or launch the game. Those stay commands that something has to choose to run.
 
-Magician never updates itself or checks for updates unless you ask, so the judge doesn't change between two grades. [Commands](docs/reference/commands.md) lists everything it can do.
+Magician never updates itself or checks for updates unless you ask, so the rules don't change between two grades. [Commands](docs/reference/commands.md) lists everything it can do.
 
 ## How it reads the game
 

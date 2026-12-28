@@ -119,7 +119,7 @@ figcaption{margin-top:.8rem}
 .kept .board td{font-size:.8rem}
 .kept .board a{gap:.7rem}
 .kept .board b{font-size:.95rem}.kept .board i{font-size:.82rem}
-@media(max-width:45.99rem){.fair>figure{width:min(100%,14.5rem);justify-self:center}.kept .board th{flex-basis:100%}.kept .board tr{justify-content:flex-start;row-gap:.1rem}.kept .board th{padding:0}.kept .board td{line-height:1.3}.bytes span{padding:.3em 0}.set summary{padding:.3rem 0}.group>summary{padding:.5rem 0}.board b{line-height:1.2}.links{grid-template-columns:1fr 1fr!important;gap:1rem!important}.links li{font-size:.95rem}}
+@media(max-width:45.99rem){.fair>figure{width:min(100%,14.5rem);justify-self:center}.kept .board th{flex-basis:100%}.kept .board tr{justify-content:flex-start;row-gap:.1rem}.kept .board th{padding:0}.kept .board td{line-height:1.3}.set summary{padding:.3rem 0}.group>summary{padding:.5rem 0}.board b{line-height:1.2}.links{grid-template-columns:1fr 1fr!important;gap:1rem!important}.links li{font-size:.95rem}}
 
 h3{font-size:1.0625rem}
 .second h3,h3.second,#proof>h3,.kept>h3,#camera .second h3{font-size:1.35rem;letter-spacing:-.02em}
@@ -210,23 +210,14 @@ input[type=range]::-moz-range-thumb{width:1.15rem;height:1.15rem;border-radius:5
 @media(max-width:45.99rem){.shapes{grid-template-columns:1fr 1fr;gap:1rem;align-items:start}.shapes img{height:9rem}}
 @media(min-width:72rem){.fair{grid-template-columns:minmax(0,26rem) minmax(0,20rem) minmax(0,1fr)}.shapes{grid-column:auto;grid-template-columns:1fr;gap:1.5rem}.shapes img{height:auto;width:100%}}
 
-/* the bytes */
-.bytes{font:500 clamp(.72rem,.45rem + 1.12vw,1.02rem)/1 var(--mono);display:grid;grid-template-columns:repeat(16,1fr);max-width:46rem;user-select:none;-webkit-user-select:none;cursor:crosshair;color:var(--dim);touch-action:manipulation}
-.bytes span{padding:.55em 0;text-align:center;border-radius:3px}
-.bytes span:focus-visible{outline-offset:-2px}
-.bytes span:hover{background:rgb(245 245 245/.14);color:var(--ink)}
-.bytes .word{color:var(--ink)}
-.bytes .hit{background:var(--ink);color:#0a0a0a;font-weight:700}
+/* a proof */
 .proof{display:grid;gap:2rem clamp(2rem,5vw,4.5rem);margin-top:1.8rem;align-items:start}
 @media(min-width:64rem){.proof{grid-template-columns:minmax(0,43rem) minmax(0,1fr)}}
-@media(max-width:44rem){.bytes{grid-template-columns:repeat(12,1fr);font-size:clamp(.74rem,3.3vw,1rem)}}
 .sum{color:var(--ink);margin:0 0 1rem;font:600 clamp(1.7rem,1.2rem + 2.4vw,2.8rem)/1.1 var(--mono);letter-spacing:-.03em}
-.sum.off{color:var(--dim);text-decoration:line-through;text-decoration-thickness:2px}
 .ledger{list-style:none;padding:0;margin:0 0 1.3rem;max-width:46rem}
 .ledger li{display:flex;flex-wrap:wrap;gap:.1rem 1.2rem;justify-content:space-between;padding:.55rem 0;border-top:1px solid var(--line);color:var(--soft)}
 .ledger b{font-weight:560;color:var(--ink)}
 @media(max-width:44rem){.ledger li{font-size:.94rem;gap:0 .6rem}}
-.off~.ledger b{color:var(--dim);font-weight:400}
 
 /* the mods */
 .board{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-top:1.6rem}
@@ -365,7 +356,7 @@ rest +0: 160 hit where the game's hero isn't, 209 hit another box, 357 hit neare
 <section class="w" id="patch">
   <div class="patched">
   <div class="told">
-  <h2>Then Valve ships a patch</h2>
+  <h2>Uh oh, Valve patched the game</h2>
   <p>This is the job Magician is built around. After a game update, <strong>one command</strong> says what changed under each mod. This was the day Valve exported Lash's animations again:</p>
   <pre class="answered">$ magician patchday
 maid_lash: RE-PROVE (last proven on 6861)
@@ -374,20 +365,17 @@ maid_lash: RE-PROVE (last proven on 6861)
 
   <div class="second" id="proof">
     <h3>A proof covers exact files</h3>
-    <p>Once somebody has seen a mod work, Magician records the game build and a fingerprint (a checksum) of each file.<span class="needs"> Change one byte of my Lash skin.</span></p>
+    <p>Once somebody has seen a mod work, Magician records the game build and a fingerprint (a checksum) of each file. Change just one byte and that mod counts as untested again. This is my Lash skin.</p>
     <div class="proof">
-    <div class="bytes needs" id="bytes" aria-label="The first bytes of the pak" role="img"></div>
-    <div><p class="sum" id="sum">ec5c87d0</p>
-    <ul class="ledger" id="ledger">
+    <div><p class="sum">ec5c87d0</p>
+    <ul class="ledger">
       <li>Build 6913, 18 December 2026 <b>seen working</b></li>
       <li>Build 6940, 23 December 2026 <b>seen working</b></li>
       <li>Build 6942, 23 December 2026 <b>seen working</b></li>
       <li>Build 6947, 23 December 2026 <b>seen working</b></li>
-    </ul>
-    <p class="bar needs"><button type="button" id="flip">Change a byte for me</button> <button type="button" id="back" disabled>Put it back</button></p></div>
+    </ul></div>
     </div>
     <details class="how"><summary>How it does that</summary>
-      <p class="needs">You're looking at 192 of 57,093,633 bytes, and the words in them are file paths. Your browser works out the checksum of the whole file.</p>
       <p>Every mod not proven on the new build is on patch day's list. One with nothing changed under it needs a shorter look.</p>
       <p><code>magician reprove</code> plays each mod on that list, somebody looks at the pictures, and <code>magician reprove accept</code> records the new proof.</p>
     </details>
@@ -643,7 +631,7 @@ maid_lash: RE-PROVE (last proven on 6861)
       <div><code>magician init --json</code><p>Writes <code>mod.toml</code> and says what it found.</p></div>
       <div><code>magician check --json</code><p>Exit 0 is clean, 1 is broken, 4 means somebody has to see it in the game.</p></div>
       <div><code>magician new lash</code><p>Makes a folder for a new Lash skin.</p></div>
-      <p>Give your agent <a href="llms.txt">llms.txt</a> first.</p>
+      <p>Give your agent <a href="llms.txt">llms.txt</a> first. Then it can run the whole loop while you're asleep, say on a spare Linux PC hiding in your closet.</p>
     </div>
   </div>
   </div>
@@ -675,7 +663,7 @@ maid_lash: RE-PROVE (last proven on 6861)
 
 <script type="module">
 // Everything here is progressive: the page is whole without it. Three jobs: draw the two recordings the game's server
-// answered (data/, written by scan.py), make the pictures and the bytes move, and ask the store and GitHub what's new.
+// answered (data/, written by scan.py), make the pictures move, and ask the store and GitHub what's new.
 
 const $ = (s, el = document) => el.querySelector(s), $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const still = matchMedia('(prefers-reduced-motion: reduce)');
@@ -1756,44 +1744,6 @@ for (const w of $$('.wipe')) {
   const set = v => { on = v; play.setAttribute('aria-pressed', v); play.setAttribute('aria-label', v ? 'Pause' : 'Play the shot'); wake(); };
   shot.oninput = () => { set(false); t = +shot.value; show(); };
   play.onclick = () => { if (!on && t >= 158) t = 0; set(!on); };
-  show();
-}
-
-// ---- the bytes: the first 192 of LashGreySweatpants 1.0.6's pak, the size of the file, and its checksum
-
-{
-  const HEX = '3412aa55020000006b1b00007a126703000000000000000000000000766d61745f63006d6174657269616c732f6c6173685f677265795f737765617470616e74730067686f73745f6672616d6500de4e491a0000ff7f00000000af120000ffff67686f73745f676c61737300145726150000ff7faf1200004f140000ffff67686f73745f77697265002c98a7290000ff7ffe2600004f120000ffff6c6173685f626f64795f657874005b13e6bf0000ff7f4d3900005f130000ffff7761726d75', SIZE = 57093633, CRC = 0xec5c87d0;
-  const was = Uint8Array.from(HEX.match(/../g), h => parseInt(h, 16)), now = was.slice(), box = $('#bytes'), P = 0xedb88320;
-  const times = (a, b) => { let r = 0; for (let i = 31; i >= 0; i--) { if (a >>> i & 1) r ^= b; b = b & 1 ? b >>> 1 ^ P : b >>> 1; } return r >>> 0; };  // two polynomials modulo CRC-32's
-  // A checksum is linear: the change in it is the checksum of the change, carried over every byte that follows. So 192
-  // bytes and the file's length are enough to know what the other 57 million would have given.
-  let past = 0x80000000; { let n = (SIZE - was.length) * 8, x = 0x40000000; for (; n; n = Math.floor(n / 2)) { if (n % 2) past = times(past, x); x = times(x, x); } }
-  const sum = () => { let c = 0; for (let i = 0; i < was.length; i++) { c ^= was[i] ^ now[i]; for (let k = 0; k < 8; k++) c = c & 1 ? c >>> 1 ^ P : c >>> 1; } return (CRC ^ times(c >>> 0, past)) >>> 0; };
-  const word = [];  // four letters or more in a row read as text
-  for (let i = 0, from = 0; i <= was.length; i++) if (!(was[i] > 32 && was[i] < 127)) { if (i - from > 3) for (let k = from; k < i; k++) word[k] = true; from = i + 1; }
-  const cells = [...was].map((_, i) => { const s = box.appendChild(document.createElement('span')); s.dataset.i = i; return s; });
-  const show = () => {
-    cells.forEach((s, i) => { const same = now[i] === was[i]; text(s, same && word[i] ? String.fromCharCode(was[i]) : now[i].toString(16).padStart(2, '0')); s.className = same ? word[i] ? 'word' : '' : 'hit'; });
-    const c = sum(), same = c === CRC;
-    text($('#sum'), c.toString(16).padStart(8, '0')); $('#sum').classList.toggle('off', !same);
-    $$('#ledger b').forEach(b => text(b, same ? 'seen working' : 'not these bytes')); $('#back').disabled = same;
-  };
-  const change = i => { now[i] = now[i] === was[i] ? was[i] ^ (1 << (Math.random() * 8 | 0)) : was[i]; show(); };
-  box.onclick = e => { const i = e.target.dataset.i; if (i) { here(+i); change(+i); } };
-  // one stop for Tab; the arrows walk the bytes, Enter changes one
-  let at = 0;
-  const here = i => { cells[at].tabIndex = -1; at = i; cells[at].tabIndex = 0; };
-  box.setAttribute('role', 'group');
-  for (const s of cells) { s.tabIndex = -1; s.setAttribute('role', 'button'); }
-  here(0);
-  box.onkeydown = e => {
-    const across = cells.findIndex(s => s.offsetTop > cells[0].offsetTop), to = { ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - across, ArrowDown: at + across, Home: 0, End: cells.length - 1 }[e.key];
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) change(at); }
-    else if (to !== undefined) { e.preventDefault(); if (to >= 0 && to < cells.length) { here(to); cells[at].focus(); } }
-  };
-  $('#flip').onclick = () => { let i; do i = Math.random() * was.length | 0; while (now[i] !== was[i]); change(i); };
-  $('#back').onclick = () => { now.set(was); show(); };
   show();
 }
 
