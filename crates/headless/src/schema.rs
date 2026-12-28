@@ -327,8 +327,8 @@ pub mod tests {
         assert!(d.schema().classes.contains_key("Curve") && d.schema().classes.len() == 1);
         // a base from another DLL isn't there yet either
         let (types, base) = (d.mem.data.clone(), d.records["CEntityInstance"]);
-        for (i, w) in types.chunks_exact(8).enumerate() {
-            if u64::from_le_bytes(w.try_into().unwrap()) as usize == base {
+        for (i, w) in types.as_chunks::<8>().0.iter().enumerate() {
+            if u64::from_le_bytes(*w) as usize == base {
                 d.mem.put_u64(BASE_AT + i * 8, 0xF000_0000_0000_000A);
             }
         }
