@@ -103,13 +103,16 @@ def run_magician(tool, args, timeout=None, json_out=False):
         raise ToolError("magician binary not found at %s (build it: cargo build --release, or set MAGICIAN_BIN)" % exe)
     timeout = check_timeout(timeout) or DEFAULT_TIMEOUT.get(tool, 300)
     os.makedirs(LOG_DIR, exist_ok=True)
-    log = os.path.join(LOG_DIR, "%s-%s-%d.log" % (time.strftime("%Y%m%d-%H%M%S"), tool, os.getpid()))
+    # mkstemp: two calls of one tool in the same second must not share a log, or the JSON beside it
+    fd, log = tempfile.mkstemp(prefix="%s-%s-%d-" % (time.strftime("%Y%m%d-%H%M%S"), tool, os.getpid()), suffix=".log", dir=LOG_DIR)
+    os.close(fd)
     out_path = log[:-len(".log")] + ".json"
     t0 = time.time()
     timed_out = False
     with open(log, "wb") as fh, open(out_path if json_out else os.devnull, "wb") as out:
         fh.write(("$ %s %s\n" % (exe, " ".join(args))).encode("utf-8", "replace"))
         fh.flush()
+        output_at = fh.tell()   # past the echo, which is as many lines as the arguments have
         proc = subprocess.Popen([exe] + args, stdin=subprocess.DEVNULL, stdout=out if json_out else fh,
                                 stderr=fh if json_out else subprocess.STDOUT, cwd=REPO,
                                 start_new_session=os.name != "nt")
@@ -125,8 +128,8 @@ def run_magician(tool, args, timeout=None, json_out=False):
             code = None
             fh.write(("\n[mcp] timed out after %.0f s and was killed\n" % timeout).encode())
     with open(log, "rb") as fh:
-        text = fh.read().decode("utf-8", "replace")
-    lines = text.splitlines()[1:]  # drop the command echo
+        fh.seek(output_at)
+        lines = fh.read().decode("utf-8", "replace").splitlines()
     data = read_json_file(out_path) if json_out else None
     return {"exit_code": code, "timed_out": timed_out, "seconds": round(time.time() - t0, 2),
             "log": log, "text": "\n".join(lines), "tail": lines[-TAIL_LINES:], "json": data}
@@ -237,25 +240,9 @@ def fail_unless_ran(r, what):
 # ---------------------------------------------------------------------------------------------- tools
 
 def t_rules(a):
-    r = run_meta_call("rules", ["rules", "--json"], a)
-    data = parse_stdout_json(r)
-    if data is None:
-        raise ToolError("rules --json gave no JSON (is the binary older than the --json flag?); log: %s" % r["log"])
-    data.update({"count": len(data.get("rules", []))})
+    data = json_result(run_magician("rules", ["rules", "--json"], a.get("timeout"), json_out=True), "rules")
+    data["count"] = len(data.get("rules", []))
     return data
-
-
-def run_meta_call(tool, argv, a):
-    r = run_magician(tool, argv, a.get("timeout"))
-    fail_unless_ran(r, tool)
-    return r
-
-
-def parse_stdout_json(r):
-    try:
-        return json.loads(r["text"])
-    except Exception:
-        return None
 
 
 def t_lint(a):
@@ -281,10 +268,8 @@ def t_mesh(a):
     argv += ["--json-out", out]
     try:
         r = run_magician("mesh", argv, a.get("timeout"))
-    except ToolError:
-        read_json_file(out)  # removes it
-        raise
-    data = read_json_file(out)
+    finally:
+        data = read_json_file(out)   # reads the verdict and removes the file, however the run ended
     fail_unless_ran(r, "mesh")
     if data is None:
         raise ToolError("mesh produced no verdict (exit %s); log: %s\n%s" % (r["exit_code"], r["log"], "\n".join(r["tail"])))
@@ -1002,9 +987,10 @@ def call_tool(name, args):
     fn = TOOL_FUNCS.get(name)
     if fn is None:
         return None
-    if not isinstance(args, dict):
-        args = {}
     try:
+        args = {} if args is None else args
+        if not isinstance(args, dict):
+            raise ToolError("arguments must be an object of named values, got %s" % json.dumps(args)[:80])
         data = fn(check_arguments(name, args))
         return {"content": [{"type": "text", "text": json.dumps(data, indent=2)}], "structuredContent": data, "isError": False}
     except ToolError as e:
@@ -1034,17 +1020,22 @@ def handle(msg):
         reply(msg.get("id") if isinstance(msg, dict) else None, error={"code": -32603, "message": "internal error: %s: %s" % (type(e).__name__, e)})
 
 
+def notification(msg):
+    """A method with no id: JSON-RPC 2.0 says it is never answered. (No method and no id is an invalid request.)"""
+    return isinstance(msg.get("method"), str) and "id" not in msg
+
+
 def dispatch(msg):
     if not isinstance(msg, dict):
         reply(None, error={"code": -32600, "message": "invalid request"})
         return
+    if notification(msg):
+        return   # notifications/initialized, cancelled, ...: nothing here acts on one
     method, id_, params = msg.get("method"), msg.get("id"), msg.get("params")
-    is_request = "id" in msg
     if params is None:
         params = {}
     if not isinstance(params, dict):
-        if is_request:
-            reply(id_, error={"code": -32602, "message": "params must be an object"})
+        reply(id_, error={"code": -32602, "message": "params must be an object"})
         return
     if method == "initialize":
         want = params.get("protocolVersion")
@@ -1064,9 +1055,8 @@ def dispatch(msg):
             reply(id_, error={"code": -32602, "message": "unknown tool: %s" % params.get("name")})
         else:
             reply(id_, res)
-    elif is_request:
+    elif "id" in msg:
         reply(id_, error={"code": -32601, "message": "method not found: %s" % method})
-    # notifications (notifications/initialized, cancelled, ...) need no reply
 
 
 def main():
