@@ -1,4 +1,4 @@
-# Mark v2 (RC9.1) — Audited Architecture, 4-Property Threat Model & Pure-Rust Implementation
+# Mark v2 Architecture, Cryptographic Specification & Implementation Blueprint
 
 > **Target crate:** `crates/mark/src/v2/` (`magician-mark`, `#![forbid(unsafe_code)]`, **zero third-party dependencies** beyond `magician-resource`, `overflow-checks = true` in release)
 > **Status:** Implemented in pure safe Rust on local branch `rd/mark-v2-rc9` (`38/38` unit tests + `3/3` fuzz tests + full 13-crate `cargo clippy --workspace --all-targets -- -D warnings` clean).

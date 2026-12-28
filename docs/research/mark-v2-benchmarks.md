@@ -1,4 +1,4 @@
-# Mark v2 (RC10) — Audited Benchmarks, V1 Comparison & Real Rust Latency
+# Mark v2 Adversarial Benchmarks, Breaking-Point Cartography & Convergence Ledger
 
 > **Companion to:** `docs/research/mark-v2-rc9-architecture.md`
 > **Epistemic Discipline:** Every table below separates **compiled Rust `--release` measurements** on real unseen Deadlock assets from **Python prototype torture results**. Negative results and exact physical floors are reported verbatim.

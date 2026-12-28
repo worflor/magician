@@ -1174,8 +1174,8 @@ pub fn detect(
             }
 
             // Tier-3e: Non-Rigid Elastic / Liquify Flow-Field Recovery via Luma's Associative
-            // Ornstein-Uhlenbeck Markov-Field Smoother (`v2/elastic.rs`) with 1-step anchored
-            // fixed-point refinement (output-space halting when residual max_disp < 1.0 px).
+            // Ornstein-Uhlenbeck Markov-Field Smoother (`v2/elastic.rs`) with up to 4-step anchored
+            // fixed-point refinement (output-space halting when residual max_disp < 0.75 px).
             if img.w >= 256 && img.h >= 256 && img.w.max(img.h) <= 1024 {
                 if let Some(el_cache) =
                     crate::v2::elastic::ElasticFlowCache::build_from_oklab(&ok, &img.rgba, primary_mode)

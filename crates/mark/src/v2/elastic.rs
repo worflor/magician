@@ -4,7 +4,7 @@
 //! Recovers smooth non-rigid warps (Photoshop Liquify, StirMark random bending, UV stretching) up to
 //! `±24 px` where global `PGL(3, R)` projective/affine/radial models break down:
 //! 1. Partitions the image into an overlapping `6 × 6` grid of local tiles and measures each tile's
-//!    local shift `(dx, dy)` + correlation precision `p = max(0, z - 3.5)^2` against the aperiodic
+//!    local shift `(dx, dy)` + correlation precision `p = (z - 3.0)^2 for z >= 3.5` against the aperiodic
 //!    sync pilot at its canonical origin via `64 × 64` local FFT cross-correlation.
 //! 2. Runs a separable 2-pass exact **Associative Ornstein-Uhlenbeck (OU) Markov-Field Smoother**
 //!    (row-wise then column-wise) using closed-form Gaussian interval composition. High-precision
