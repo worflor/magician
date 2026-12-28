@@ -412,55 +412,60 @@ class Renderer:
         # a full shot goes straight into a lossless FFV1 file (raw frames piped to ffmpeg: no PNG pile on the disk,
         # a 4K frame would be 12 MB); stills stay PNGs to look at
         sink = None if stills else FrameSink(os.path.join(dest, "shot.mkv"), w, h, self.sc.fps)
-        for i, f in enumerate(todo):
-            if i == 0 or stills:
-                # stills are each their own tick: seek to every one (a seek costs a second or two). Stills are warmed
-                # too (cut 2 of the trailer): a seek drops every effect an event spawned before it, so a cold still
-                # of a Death Slam showed no cloche, no ribbons, nothing but the hero
-                warm = shot.warm_ticks()
-                self.seek(f.tick - warm, camera=f.spec_goto())
-                if warm:   # play up to the first frame so cloth arrives simulated, not from the seek's teleport
-                    self.cmd(f"demo_step_tick {warm}", 0.0)
-                    time.sleep(warm / scn.TICK_RATE + 0.5)
-                    self.wait_still(f.tick)
-                self.at_tick = f.tick
-                if i == 0:
-                    for line in self.sc.pre + shot.pre:
-                        self.cmd(line, 0.4)
-                    if route == "keys":
-                        self.cmd(f"exec cinema/{name};bind {KEY_NEXT} cin_next", 0.5)
-                    self.look()
-                console.ensure_focus()
-            if route == "keys":
-                if i == 0:   # the lead alias: the first camera once, not captured
+        try:
+            for i, f in enumerate(todo):
+                if i == 0 or stills:
+                    # stills are each their own tick: seek to every one (a seek costs a second or two). Stills are warmed
+                    # too (cut 2 of the trailer): a seek drops every effect an event spawned before it, so a cold still
+                    # of a Death Slam showed no cloche, no ribbons, nothing but the hero
+                    warm = shot.warm_ticks()
+                    self.seek(f.tick - warm, camera=f.spec_goto())
+                    if warm:   # play up to the first frame so cloth arrives simulated, not from the seek's teleport
+                        self.cmd(f"demo_step_tick {warm}", 0.0)
+                        time.sleep(warm / scn.TICK_RATE + 0.5)
+                        self.wait_still(f.tick)
+                    self.at_tick = f.tick
+                    if i == 0:
+                        for line in self.sc.pre + shot.pre:
+                            self.cmd(line, 0.4)
+                        if route == "keys":
+                            self.cmd(f"exec cinema/{name};bind {KEY_NEXT} cin_next", 0.5)
+                        self.look()
+                    console.ensure_focus()
+                if route == "keys":
+                    if i == 0:   # the lead alias: the first camera once, not captured
+                        console.tap(KEY_NEXT, 0.01)
+                        time.sleep(0.5)
                     console.tap(KEY_NEXT, 0.01)
-                    time.sleep(0.5)
-                console.tap(KEY_NEXT, 0.01)
-            else:
-                self.cmd((f"demo_step_tick {f.step};" if f.step > 0 and i > 0 and not stills else "") + f.spec_goto(), 0.0)
-            wait = self.sc.settle + (f.step / scn.TICK_RATE if not stills else 0) + (0.6 if i == 0 else 0)
-            time.sleep(wait)
-            if i == 0 or stills:
-                # the first camera after a seek can be overridden as the seek lands (2026-11-21: first stills of
-                # several shots showed the camera somewhere else): set it once more before the grab
-                self.cmd(f.spec_goto(), 0.0)
-                time.sleep(0.4)
-            px = grab(x, y, w, h, hwnd)
-            if _flat(px, w, h):
-                dark.append(f.k)
+                else:
+                    self.cmd((f"demo_step_tick {f.step};" if f.step > 0 and i > 0 and not stills else "") + f.spec_goto(), 0.0)
+                wait = self.sc.settle + (f.step / scn.TICK_RATE if not stills else 0) + (0.6 if i == 0 else 0)
+                time.sleep(wait)
+                if i == 0 or stills:
+                    # the first camera after a seek can be overridden as the seek lands (2026-11-21: first stills of
+                    # several shots showed the camera somewhere else): set it once more before the grab
+                    self.cmd(f.spec_goto(), 0.0)
+                    time.sleep(0.4)
+                px = grab(x, y, w, h, hwnd)
+                if _flat(px, w, h):
+                    dark.append(f.k)
+                if sink is not None:
+                    sink.write(px)
+                else:
+                    th = threading.Thread(target=write_png, args=(os.path.join(dest, f"f{f.k:05d}.png"), w, h, px))
+                    th.start()
+                    writers.append(th)
+                    if len(writers) > 8:
+                        writers.pop(0).join()
+                if i % 50 == 0 or i == len(todo) - 1:
+                    self.say(f"  {shot.name} frame {f.k} ({i + 1}/{len(todo)}) tick {f.tick}, "
+                             f"{(time.perf_counter() - t0) / (i + 1):.2f} s/frame")
+            for th in writers:
+                th.join()
+        except BaseException:
             if sink is not None:
-                sink.write(px)
-            else:
-                th = threading.Thread(target=write_png, args=(os.path.join(dest, f"f{f.k:05d}.png"), w, h, px))
-                th.start()
-                writers.append(th)
-                if len(writers) > 8:
-                    writers.pop(0).join()
-            if i % 50 == 0 or i == len(todo) - 1:
-                self.say(f"  {shot.name} frame {f.k} ({i + 1}/{len(todo)}) tick {f.tick}, "
-                         f"{(time.perf_counter() - t0) / (i + 1):.2f} s/frame")
-        for th in writers:
-            th.join()
+                sink.abandon()
+            raise
         if sink is not None:
             sink.close()
         self.at_tick = todo[-1].tick   # stepped frame by frame (or sought still by still) and left paused there
@@ -637,7 +642,10 @@ class Renderer:
         self.cmd("demo_pause;demo_timescale 1", 0.3)
         if not bridge:
             self.cmd(f"unbind {KEY_NEXT}", 0.3)
-        self.say("  " + (out.strip().splitlines() or ["record: no output"])[-1])
+        said = (out.strip().splitlines() or ["record: no output"])[-1]
+        if p.returncode != 0:
+            raise RuntimeError(f"{shot.where}: the recorder failed (exit {p.returncode}): {said}")
+        self.say("  " + said)
         start = _first_cut(rec)
         self.say(f"  {shot.name}: realtime take, first camera frame at {start:.3f} s of the recording")
         with safefile.written_whole(os.path.join(dest, "shot.mkv")) as cut:

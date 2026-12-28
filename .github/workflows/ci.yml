@@ -40,7 +40,7 @@ jobs:
                    "ingame/test_capture.py", "ingame/test_console.py", "ingame/test_sweep.py", "ingame/test_launch.py",
                    "ingame/test_logdiff.py", "ingame/test_walk.py", "ingame/test_reprove.py", "ingame/test_steam_console.py", "ingame/test_overlay.py", "cinema/test_session.py", "cinema/test_replay.py", "cinema/test_look.py",
                    "mcp/test_server.py", "tools/test_bundle.py", "tools/test_scene_install.py", "tools/test_source.py",
-                   "tools/test_publish.py", "harness/test_hud_topbar.py"
+                   "tools/test_publish.py", "harness/test_hud_topbar.py", "harness/test_harness_cli.py"
           foreach ($t in $tests) {
             Write-Host "== $t"
             python $t
@@ -80,7 +80,7 @@ jobs:
                    ingame/test_capture.py ingame/test_console.py ingame/test_sweep.py ingame/test_launch.py \
                    ingame/test_walk.py ingame/test_reprove.py ingame/test_steam_console.py ingame/test_overlay.py cinema/test_session.py cinema/test_replay.py cinema/test_look.py mcp/test_server.py \
                    tools/test_bundle.py tools/test_scene_install.py tools/test_source.py tools/test_publish.py \
-                   harness/test_hud_topbar.py; do
+                   harness/test_hud_topbar.py harness/test_harness_cli.py; do
             echo "== $t"
             (cd "$(dirname "$t")" && python "$(basename "$t")")
           done
