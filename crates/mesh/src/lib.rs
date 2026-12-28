@@ -61,8 +61,7 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
         .map(|j| {
             j.arr()
                 .iter()
-                .filter_map(|n| n.num())
-                .map(|n| g.json.get("nodes").and_then(|x| x.at(n as usize)).and_then(|x| x.get("name")).and_then(glb::Json::str).unwrap_or("").to_string())
+                .map(|n| n.index().and_then(|n| g.json.get("nodes")?.at(n)?.get("name")?.str()).unwrap_or("").to_string())
                 .collect()
         })
         .unwrap_or_default();
@@ -81,8 +80,8 @@ pub fn prove(model: &Model, glb_bytes: &[u8]) -> Result<Proof, String> {
         }
         for (di, (prim, d)) in prims.iter().zip(&mesh.draws).enumerate() {
             proof.draws += 1;
-            let attr = |k: &str| prim.get("attributes").and_then(|a| a.get(k)).and_then(glb::Json::num).map(|x| x as usize);
-            let gidx = g.indices(prim.get("indices").and_then(glb::Json::num).ok_or("primitive without indices")? as usize)?;
+            let attr = |k: &str| prim.get("attributes").and_then(|a| a.get(k)).map(|v| v.index().unwrap_or(usize::MAX));
+            let gidx = g.indices(prim.get("indices").and_then(glb::Json::index).ok_or("primitive without indices")?)?;
             let (_, gpos) = g.accessor(attr("POSITION").ok_or("no POSITION")?)?;
             let gnrm = attr("NORMAL").map(|i| g.accessor(i)).transpose()?;
             let guv = attr("TEXCOORD_0").map(|i| g.accessor(i)).transpose()?;

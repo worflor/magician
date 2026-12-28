@@ -984,7 +984,8 @@ fn write(v: &Value, marks: &Marks, packed: bool) -> Vec<u8> {
 // ------------------------------------------------------------------------------------------------ text
 
 /// Parse KV3 text (Source 2 Viewer's decompiled form, or a hand-written fixture). The `<!-- kv3 ... -->`
-/// header is optional. Flags (`resource_name:"..."`, `soundevent:"..."`) are dropped; the value is kept.
+/// header is optional. Flags (`resource_name:"..."`, `soundevent:"..."`) are dropped; the value is kept. Only comments
+/// may follow the value.
 pub fn parse_text(src: &str) -> Result<Value, String> {
     let mut p = TextParser { s: src.as_bytes(), i: 0, depth: 0 };
     p.ws();
@@ -995,6 +996,9 @@ pub fn parse_text(src: &str) -> Result<Value, String> {
     p.ws();
     let v = p.value()?;
     p.ws();
+    if p.i < p.s.len() {
+        return p.err("more text after the value's end");
+    }
     Ok(v)
 }
 
@@ -1017,7 +1021,8 @@ impl<'a> TextParser<'a> {
             } else if self.s[self.i..].starts_with(b"/*") {
                 match find(&self.s[self.i + 2..], b"*/") {
                     Some(e) => self.i += e + 4,
-                    None => self.i = self.s.len(),
+                    // never closed: not a comment, so what reads next refuses it
+                    None => break,
                 }
             } else {
                 break;
@@ -1206,6 +1211,16 @@ mod tests {
 	blob = #[ 00 FF 10 ]
 	m_empty = {}
 }"#;
+
+    #[test]
+    fn only_comments_follow_the_value() {
+        for good in ["123", "123 // note", "{ a = 1 }\n/* b */\n// c\n", "<!-- kv3 -->\n{ a = 1 }  "] {
+            assert!(parse_text(good).is_ok(), "{good:?}");
+        }
+        for bad in ["123 garbage", "{ a = 1 } }}} junk", "true false", "{ a = 1 }\n{ b = 2 }", "{ a = 1 } /* never closed", "[1] ,", "1 \0"] {
+            assert!(parse_text(bad).unwrap_err().contains("after the value"), "{bad:?}");
+        }
+    }
 
     #[test]
     fn text_parses() {

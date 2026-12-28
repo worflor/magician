@@ -9,10 +9,13 @@
 //! and a mesh's signed volume is summed exactly (`Exact`). The one rounding is `Exact::approx`,
 //! taken only for reporting, as in scene3d's `toNumber`.
 //!
-//! Range: exact unless an intermediate overflows (|x| > ~1e300) or underflows below ~1e-300, which
-//! model coordinates (|x| < 1e5, steps > 1e-30) never approach.
+//! Range: exact unless a result overflows a double or underflows below ~1e-300, which model coordinates
+//! (|x| < 1e5, steps > 1e-30) never approach. A product that overflows is an infinity, and a NaN has no sign.
 
 const SPLITTER: f64 = 134_217_729.0; // 2^27 + 1
+/// 2^995: the largest number `SPLITTER` can multiply without overflowing.
+const SPLIT_SAFE: f64 = f64::from_bits((1023 + 995) << 52);
+const SPLIT_SCALE: f64 = 268_435_456.0; // 2^28
 const EPS: f64 = 1.1102230246251565e-16; // 2^-53
 const CCW_ERRBOUND_A: f64 = (3.0 + 16.0 * EPS) * EPS;
 const O3D_ERRBOUND_A: f64 = (7.0 + 56.0 * EPS) * EPS;
@@ -35,6 +38,10 @@ fn two_diff(a: f64, b: f64) -> (f64, f64) {
 
 #[inline]
 fn split(a: f64) -> (f64, f64) {
+    if a.abs() > SPLIT_SAFE {
+        let (hi, lo) = split(a / SPLIT_SCALE);
+        return (hi * SPLIT_SCALE, lo * SPLIT_SCALE);
+    }
     let c = SPLITTER * a;
     let big = c - a;
     let hi = c - big;
@@ -47,7 +54,9 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
     let (ah, al) = split(a);
     let (bh, bl) = split(b);
     let err = x - ah * bh - al * bh - ah * bl;
-    (x, al * bl - err)
+    let y = al * bl - err;
+    // at the very top of the range the halves overflow where the product did not
+    (x, if y.is_finite() { y } else { 0.0 })
 }
 
 /// An exact sum of non-overlapping doubles, increasing magnitude, zeros eliminated.
@@ -207,13 +216,9 @@ impl Exact {
         }
         self.0 = out;
     }
-    /// -1, 0 or 1: the sign of the exact value.
+    /// -1, 0 or 1: the sign of the exact value. A NaN has none: 0.
     pub fn sign(&self) -> i8 {
-        match self.0.iter().rev().find(|x| **x != 0.0) {
-            Some(x) if *x > 0.0 => 1,
-            Some(_) => -1,
-            None => 0,
-        }
+        self.0.iter().rev().find(|x| **x != 0.0).map_or(0, |x| sgn(*x))
     }
     /// The one rounding: the nearest double (components summed smallest first).
     pub fn approx(&self) -> f64 {
@@ -373,6 +378,18 @@ mod tests {
         let above = [500.0, 0.25, f64::from_bits(500.0f64.to_bits() - 1)];
         assert_ne!(orient3d(p, q, r, above), 0);
         assert_eq!(orient3d(p, q, r, [500.0, 0.25, 500.0]), 0);
+    }
+
+    #[test]
+    fn a_product_near_the_top_of_the_range_is_still_exact() {
+        assert_eq!(Exact::product(1e301, 1.0), Exact(vec![1e301]));
+        // the same two numbers, one of them 2^1000 up: the same expansion, that far up
+        let up = 2f64.powi(1000);
+        let x = 1.0 + 2f64.powi(-30);
+        let low = Exact::product(x, x);
+        assert_eq!(Exact::product(x * up, x), Exact(low.0.iter().map(|v| v * up).collect()));
+        assert_eq!(Exact::product(1e300, 1e300), Exact(vec![f64::INFINITY]));
+        assert_eq!(Exact(vec![f64::NAN]).sign(), 0);
     }
 
     #[test]

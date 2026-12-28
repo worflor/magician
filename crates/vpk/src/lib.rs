@@ -436,41 +436,69 @@ pub fn fits_one_file(total: usize) -> Result<()> {
 }
 
 /// Write a single-file v2 VPK: every file inline (archive 0x7FFF), no MD5 or signature sections.
-/// Paths are written exactly as given; normalisation is the caller's (and the linter's) job.
+/// Paths are written exactly as given; normalisation is the caller's (and the linter's) job. A path that would not read
+/// back as given is refused, and so is one given twice.
 /// Output is deterministic: entries are sorted, so identical inputs give byte-identical archives.
 pub fn write(out: impl AsRef<Path>, files: &[(String, Vec<u8>)]) -> Result<()> {
     // before the file is made, so a refusal leaves nothing behind
-    fits_one_file(files.iter().map(|f| f.1.len()).sum())?;
-    write_to(&mut File::create(out)?, files)
+    let tree = directory(files)?;
+    write_to(&mut File::create(out)?, files, &tree)
 }
 
 /// The bytes `write` writes.
 pub fn to_bytes(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_to(&mut out, files)?;
+    write_to(&mut out, files, &directory(files)?)?;
     Ok(out)
 }
 
-fn write_to(f: &mut impl Write, files: &[(String, Vec<u8>)]) -> Result<()> {
+/// ext -> dir -> [(name, index into files)], the names in order.
+type Directory = BTreeMap<String, BTreeMap<String, Vec<(String, usize)>>>;
+
+/// The files as the directory tree lists them, or why they cannot be listed.
+fn directory(files: &[(String, Vec<u8>)]) -> Result<Directory> {
     fits_one_file(files.iter().map(|f| f.1.len()).sum())?;
-    // ext -> dir -> [(name, index into files)]
-    let mut tree: BTreeMap<String, BTreeMap<String, Vec<(String, usize)>>> = BTreeMap::new();
+    let mut tree = Directory::new();
     for (i, (path, _)) in files.iter().enumerate() {
         let (dir, name, ext) = split_path(path);
+        unchanged(path, &dir, &name, &ext)?;
         tree.entry(ext).or_default().entry(dir).or_default().push((name, i));
     }
+    for names in tree.values_mut().flat_map(BTreeMap::values_mut) {
+        names.sort();
+        if let Some(twice) = names.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(Error::Format(format!("{:?} is given twice: a pak holds one file at a path", files[twice[0].1].0)));
+        }
+    }
+    Ok(tree)
+}
+
+/// Whether the reader gets `path` back from the three strings it is stored as.
+fn unchanged(path: &str, dir: &str, name: &str, ext: &str) -> Result<()> {
+    if path.is_empty() {
+        return Err(Error::Format("a file with an empty path".into()));
+    }
+    if path.contains('\0') {
+        return Err(Error::Format(format!("{path:?} has a NUL byte, which ends a name in a pak's list")));
+    }
+    let back = join_path(dir, name, ext);
+    if back != path {
+        return Err(Error::Format(format!("{path:?} cannot be stored in a pak: it would read back as {back:?}")));
+    }
+    Ok(())
+}
+
+fn write_to(f: &mut impl Write, files: &[(String, Vec<u8>)], tree: &Directory) -> Result<()> {
     let mut t = Vec::new();
     let mut data = Vec::new();
-    for (ext, dirs) in &tree {
+    for (ext, dirs) in tree {
         t.extend_from_slice(ext.as_bytes());
         t.push(0);
         for (dir, names) in dirs {
             t.extend_from_slice(dir.as_bytes());
             t.push(0);
-            let mut names = names.clone();
-            names.sort();
             for (name, i) in names {
-                let bytes = &files[i].1;
+                let bytes = &files[*i].1;
                 t.extend_from_slice(name.as_bytes());
                 t.push(0);
                 t.extend_from_slice(&crc32(bytes).to_le_bytes());
@@ -531,6 +559,23 @@ mod tests {
             assert_eq!(data.unwrap(), v.read(e).unwrap(), "{}", e.path);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_that_would_not_read_back_is_refused_and_nothing_is_written() {
+        let out = std::env::temp_dir().join(format!("magician-vpk-refused-{}.vpk", std::process::id()));
+        let one = |path: &str| (path.to_string(), b"x".to_vec());
+        for bad in ["a/b\0c.txt", "a/b.", "a/ .txt", "a/b/ ", "/a.txt", " /a.txt", " . ", "a. ", ""] {
+            let why = write(&out, &[one("fine.txt"), one(bad)]).unwrap_err().to_string();
+            assert!(why.contains(&format!("{bad:?}")) || bad.is_empty() && why.contains("empty path"), "{bad:?}: {why}");
+            assert!(to_bytes(&[one(bad)]).is_err() && !out.exists(), "{bad:?}");
+        }
+        let why = write(&out, &[one("a.txt"), one("b.txt"), one("a.txt")]).unwrap_err().to_string();
+        assert!(why.contains("\"a.txt\" is given twice") && !out.exists(), "{why}");
+        // odd ones that do read back are still packed
+        let odd = [".txt", "a/", "a//b", "a/ /b", "a/b.c.d", "a.b/c", "a /b .t ", "A.txt", "a.txt"].map(one);
+        let paths = |b: &[u8]| parse_tree(&b[28..]).unwrap().into_iter().map(|e| e.path).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(paths(&to_bytes(&odd).unwrap()), odd.iter().map(|f| f.0.clone()).collect());
     }
 
     #[test]

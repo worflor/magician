@@ -294,12 +294,17 @@ pub fn parse_kv1(src: &str) -> Result<Value, String> {
     object(&toks, &mut pos, 0)
 }
 
-/// `[1 0.5 0 1]` or `[1, 0.5, 0, 1]` as numbers, None when it is not a bracketed list.
+/// The pieces of a number or of a `[...]` list of them.
+fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | '[' | ']')).filter(|x| !x.is_empty())
+}
+
+/// `[1 0.5 0 1]` or `[1, 0.5, 0, 1]` as numbers, None when it is not a bracketed list of them.
 pub fn parse_vector(s: &str) -> Option<[f64; 4]> {
     let t = s.trim();
     let inner = t.strip_prefix('[')?.strip_suffix(']')?;
     let n: Vec<f64> = inner.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|x| !x.is_empty()).map(|x| x.parse::<f64>()).collect::<Result<_, _>>().ok()?;
-    if n.is_empty() || n.len() > 4 {
+    if n.is_empty() || n.len() > 4 || !n.iter().all(|x| x.is_finite()) {
         return None;
     }
     Some(vec4(&n))
@@ -342,10 +347,16 @@ pub fn from_source(text: &str) -> Result<Material, String> {
             continue;
         };
         let lk = k.to_ascii_lowercase();
+        // `nan`, `inf` and `1e999` all parse, and are no value of anything a shader takes
+        let numeric = k.starts_with("F_") || lk.starts_with("g_") || lk.starts_with("texture") && val.trim().starts_with('[');
+        if numeric && words(&val).any(|w| w.parse::<f64>().is_ok_and(|x| !x.is_finite())) {
+            return Err(format!("{k} is {val:?}: not a finite number"));
+        }
         if lk == "shader" {
             m.shader = val;
         } else if k.starts_with("F_") {
-            m.ints.push((k.clone(), val.trim().parse::<f64>().unwrap_or(0.0) as i64));
+            let x = val.trim().parse::<f64>().map_err(|_| format!("{k} is {val:?}: a feature is a number"))?;
+            m.ints.push((k.clone(), x as i64));
         } else if lk.starts_with("texture") {
             match parse_vector(&val) {
                 Some(c) => m.constants.push((k.clone(), c)),
@@ -462,6 +473,18 @@ mod tests {
         assert_eq!(m.vector("g_vTint"), Some([1.0, 0.5, 0.0, 0.0]));
         assert_eq!(m.inputs, ["materials/x/a_color.png"], "Valve's defaults are left out");
         assert!(from_compiled(&crate::synth_with(&[], &[(*b"DATA", crate::kv3::encode(&Value::Object(vec![])))])).is_err());
+    }
+
+    #[test]
+    fn a_value_that_is_no_finite_number_is_an_error_not_zero() {
+        let source = |k: &str, v: &str| from_source(&format!("\"Layer0\" {{ \"shader\" \"pbr.vfx\" \"{k}\" \"{v}\" }}"));
+        for (k, v) in [("F_SHEEN", "nan"), ("F_SHEEN", "inf"), ("F_SHEEN", "yes"), ("F_SHEEN", ""), ("g_flX", "inf"), ("g_flX", "1e999"), ("g_nX", "NaN"), ("g_vX", "[1 nan 0 0]"), ("TextureColor1", "[inf 0 0 0]")] {
+            let why = source(k, v).unwrap_err();
+            assert!(why.contains(k), "{k} {v}: {why}");
+        }
+        assert_eq!(source("F_SHEEN", " 1.0 ").unwrap().int("F_SHEEN"), Some(1));
+        assert_eq!(source("TextureColor1", "materials/nan/inf.png").unwrap().textures.len(), 1);
+        assert_eq!(parse_vector("[1 nan]"), None);
     }
 
     #[test]
