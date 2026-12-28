@@ -20,6 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import clihelp  # noqa: E402
 
 
 def monitor_of(x, y):
@@ -42,15 +43,13 @@ def monitor_of(x, y):
 
 
 def main(a):
-    def opt(name, default, cast=str):
-        return cast(a[a.index(name) + 1]) if name in a else default
-
     if not a or a[0].startswith("--"):
         sys.exit(__doc__)
     out = a[0]
-    seconds, fps = opt("--seconds", 10, float), opt("--fps", 60, int)
+    seconds = clihelp.number(a, "--seconds", 10, above=0)
+    fps = clihelp.number(a, "--fps", 60, int, lowest=1)
     import gameos
-    method, codec = opt("--method", "ddagrab" if gameos.WINDOWS else "x11grab"), opt("--codec", "lossless")
+    method, codec = clihelp.value(a, "--method", "ddagrab" if gameos.WINDOWS else "x11grab"), clihelp.value(a, "--codec", "lossless")
     from capture import find_window, client_rect
     hwnd = find_window()
     if not hwnd:
@@ -88,7 +87,7 @@ def main(a):
         from console import Console, focus_game
         time.sleep(0.8)
         focus_game()
-        Console(opt("--key", None)).run(opt("--then", ""))
+        Console(clihelp.value(a, "--key")).run(clihelp.value(a, "--then", ""))
     p.wait()
     if p.returncode == 0:
         # packets, not frames: a packet is a frame here, and decoding them all to count took 46 s a shot (2026-12-25)

@@ -50,7 +50,10 @@ KEY_NEXT = "scrolllock"   # the key the alias-chain route taps per frame (consol
 SPEC_EYE = 0.0    # spec_goto z is the eye (2026-11-21: z 2 puts the lens at street level); the old 61 was the fly-up drift
 INGAME = os.path.join(os.path.dirname(HERE), "ingame")
 sys.path.insert(0, INGAME)
+sys.path.insert(0, HERE)   # python -I leaves the script folder off the path
+import clihelp  # noqa: E402
 import names  # noqa: E402
+import safefile  # noqa: E402
 
 
 def ease(u, kind):
@@ -241,11 +244,17 @@ def render(shot, out_dir, first, last, settle, key, route="keys"):
 
 def encode(out_dir, fps, keep_frames=False):
     src = os.path.join(out_dir, "frames", "f%05d.png")
-    first = min(int(f[1:6]) for f in os.listdir(os.path.join(out_dir, "frames")) if f.endswith(".png"))
+    folder = os.path.join(out_dir, "frames")
+    frames = [f for f in os.listdir(folder) if f.startswith("f") and f.endswith(".png")] if os.path.isdir(folder) else []
+    if not frames:
+        sys.exit(f"shoot: no frames to encode in {folder}: render the shot first")
+    first = min(int(f[1:6]) for f in frames)
     common = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-framerate", str(fps), "-start_number", str(first), "-i", src]
-    subprocess.run(common + ["-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p",
-                             "-movflags", "+faststart", os.path.join(out_dir, "preview.mp4")], check=True)
-    subprocess.run(common + ["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", os.path.join(out_dir, "master.mkv")], check=True)
+    with safefile.written_whole(os.path.join(out_dir, "preview.mp4")) as preview:
+        subprocess.run(common + ["-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p",
+                                 "-movflags", "+faststart", preview], check=True)
+    with safefile.written_whole(os.path.join(out_dir, "master.mkv")) as master:
+        subprocess.run(common + ["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", master], check=True)
     for f in ("preview.mp4", "master.mkv"):
         p = os.path.join(out_dir, f)
         print(f"ENCODE {p} {os.path.getsize(p) / 1e6:.1f} MB")
@@ -257,13 +266,10 @@ def encode(out_dir, fps, keep_frames=False):
 if __name__ == "__main__":
     a = sys.argv[1:]
 
-    def opt(name, default, cast=str):
-        return cast(a[a.index(name) + 1]) if name in a else default
-
     if len(a) < 2:
         sys.exit(__doc__)
     if a[0] == "encode":
-        encode(a[1], opt("--fps", 30, int), "--keep-frames" in a)
+        encode(a[1], clihelp.number(a, "--fps", 30, int, lowest=1), "--keep-frames" in a)
         sys.exit(0)
     try:
         shot = read_shot(a[1])
@@ -281,7 +287,8 @@ if __name__ == "__main__":
         else:
             sys.stdout.write(chain_cfg(shot))
     elif a[0] == "render":
-        render(shot, opt("--out", os.path.join(os.getcwd(), shot["name"])), opt("--from", 0, int), opt("--to", 10 ** 9, int),
-               opt("--settle", 0.25, float), opt("--key", None), opt("--route", "keys"))
+        render(shot, clihelp.value(a, "--out", os.path.join(os.getcwd(), shot["name"])),
+               clihelp.number(a, "--from", 0, int), clihelp.number(a, "--to", 10 ** 9, int),
+               clihelp.number(a, "--settle", 0.25), clihelp.value(a, "--key"), clihelp.value(a, "--route", "keys"))
     else:
         sys.exit(__doc__)

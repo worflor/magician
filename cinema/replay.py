@@ -45,6 +45,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
+import clihelp  # noqa: E402
 import names  # noqa: E402
 import track as T  # noqa: E402
 
@@ -79,7 +80,15 @@ def read_shots(text):
         why = names.outside(w[0])   # the shot's film is <out dir>/<name>.mkv
         if why:
             raise ValueError(f"shot {why}")
-        out.append((w[0], dict(x.split("=", 1) for x in w[1:] if "=" in x), {x for x in w[1:] if "=" not in x}))
+        k = dict(x.split("=", 1) for x in w[1:] if "=" in x)
+        for key, cast, kind in (("scale", float, "a number"), ("fps", int, "a whole number")):   # both are divided by
+            try:
+                ok = key not in k or 0 < cast(k[key]) < float("inf")
+            except ValueError:
+                ok = False
+            if not ok:
+                raise ValueError(f"shot {w[0]}: {key} is {kind} above 0, got {k[key]!r}")
+        out.append((w[0], k, {x for x in w[1:] if "=" not in x}))
     return out
 
 
@@ -190,7 +199,7 @@ def main(a):
         print("actors:", ", ".join(tr.names()))
         return 0
     take, marks, shots, out = a[1], a[2], a[4], a[5]
-    actor = a[a.index("--actor") + 1] if "--actor" in a else (tr.names() or ["?"])[0]
+    actor = clihelp.value(a, "--actor", (tr.names() or ["?"])[0])
     beats = read_marks(open(marks, encoding="utf-8").read()) if os.path.exists(marks) else {}
     try:
         w0 = take_start(os.path.getmtime(take), tr.total_ticks, beats) if a[3] == "auto" else float(a[3])
@@ -207,8 +216,8 @@ def main(a):
         import time
         import console as C
         os.makedirs(out, exist_ok=True)
-        rfps = a[a.index("--fps") + 1] if "--fps" in a else "30"
-        con = C.Console(a[a.index("--key") + 1] if "--key" in a else None)
+        rfps = str(clihelp.number(a, "--fps", 30, int, lowest=1))
+        con = C.Console(clihelp.value(a, "--key"))
         C.release_stuck()
         C.focus_game()
         started = C.log_size()     # demo-end lines are looked for from here on
