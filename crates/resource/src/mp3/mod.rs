@@ -199,14 +199,15 @@ fn gains(s: &mut Bits, h: &Header, g: &Granule, second: bool, held: &mut [u8; 40
     out
 }
 
-/// The power in one granule of one channel: over the band an ear has, and over all of it. `end` is the bit its data stops at.
-fn power(s: &mut Bits, h: &Header, g: &Granule, gains: &[i32; 40], end: usize) -> (f64, f64) {
+/// The power in one granule of one channel: over the band an ear has, over all of it, and over that band as an ear weighs
+/// it (`weight`, per line). `end` is the bit its data stops at.
+fn power(s: &mut Bits, h: &Header, g: &Granule, gains: &[i32; 40], end: usize, weight: &[f64; 576]) -> (f64, f64, f64) {
     let (widths, long) = bands(h, g);
     // a short block is three transforms of a third the length, each heard for a third of the time
     let part = |band: usize| if g.short && band >= long { 1.0 / 3.0 } else { 1.0 };
     let hz = f64::from(h.rate) / 2.0 / 576.0;
     let heard = ((HEARD.0 / hz) as usize)..((HEARD.1 / hz) as usize).min(576);
-    let (mut band, mut left, mut line, mut sum) = (0usize, usize::from(widths[0]), 0usize, (0.0f64, 0.0f64));
+    let (mut band, mut left, mut line, mut sum) = (0usize, usize::from(widths[0]), 0usize, (0.0f64, 0.0f64, 0.0f64));
     let mut gain = part(0) * 2f64.powf(f64::from(gains[0]) / 2.0);
     let small: [f64; 16] = std::array::from_fn(|x| (x as f64).powf(8.0 / 3.0));
     let mut add = |x: u32, line: &mut usize| {
@@ -215,6 +216,7 @@ fn power(s: &mut Bits, h: &Header, g: &Granule, gains: &[i32; 40], end: usize) -
             sum.1 += p;
             if heard.contains(line) {
                 sum.0 += p;
+                sum.2 += p * weight.get(*line).copied().unwrap_or(0.0);
             }
         }
         *line += 1;
@@ -290,6 +292,8 @@ pub struct Levels {
     pub step: usize,
     /// The power in the band `HEARD`, and in all of the spectrum.
     pub power: Vec<(f32, f32)>,
+    /// The power in the band `HEARD` as an ear weighs it, one for each of `power`.
+    pub ear: Vec<f32>,
 }
 
 /// Where the first frame of a stream starts: after an ID3v2 tag, whose size is four bytes of seven bits and counts
@@ -309,7 +313,9 @@ pub fn start(stream: &[u8]) -> usize {
 pub fn levels(stream: &[u8]) -> Option<Levels> {
     let mut at = start(stream);
     let first = header(stream.get(at..)?)?;
-    let mut out = Levels { rate: first.rate, channels: first.channels, step: 576, power: Vec::new() };
+    let mut out = Levels { rate: first.rate, channels: first.channels, step: 576, power: Vec::new(), ear: Vec::new() };
+    let line = f64::from(first.rate) / 2.0 / 576.0;
+    let weight: [f64; 576] = std::array::from_fn(|i| crate::sound::a_weight((i as f64 + 0.5) * line));
     let mut kept: Vec<u8> = Vec::new();
     let mut held = [[0u8; 40]; 2];
     while let Some(h) = stream.get(at..).and_then(header) {
@@ -322,7 +328,7 @@ pub fn levels(stream: &[u8]) -> Option<Levels> {
             (false, _) => 9,
         };
         let granules = if h.first { 2 } else { 1 };
-        let mut heard = [(0.0f64, 0.0f64); 2];
+        let mut heard = [(0.0f64, 0.0f64, 0.0f64); 2];
         if let (Some(si), Some(body)) = (frame.get(info..info + long), frame.get(info + long..)) {
             let read = side(&mut Bits { b: si, at: 0 }, &h);
             let have = kept.len();
@@ -334,9 +340,10 @@ pub fn levels(stream: &[u8]) -> Option<Levels> {
                 for (i, g) in all.iter().enumerate() {
                     let (ch, end) = (i % h.channels, s.at + g.bits);
                     let gain = gains(&mut s, &h, g, ch == 1, &mut held[ch]);
-                    let p = power(&mut s, &h, g, &gain, end);
+                    let p = power(&mut s, &h, g, &gain, end, &weight);
                     let to = &mut heard[i / h.channels];
-                    (to.0, to.1) = (to.0 + p.0 / h.channels as f64, to.1 + p.1 / h.channels as f64);
+                    let of = |x: f64| x / h.channels as f64;
+                    (to.0, to.1, to.2) = (to.0 + of(p.0), to.1 + of(p.1), to.2 + of(p.2));
                     s.at = end;
                 }
             }
@@ -344,6 +351,7 @@ pub fn levels(stream: &[u8]) -> Option<Levels> {
             kept.drain(..drop);
         }
         out.power.extend(heard[..granules].iter().map(|p| ((p.0 * SCALE) as f32, (p.1 * SCALE) as f32)));
+        out.ear.extend(heard[..granules].iter().map(|p| (p.2 * SCALE) as f32));
     }
     Some(out)
 }
@@ -396,6 +404,18 @@ mod tests {
         // twice the lines, twice the power
         let c = read(synth_frame(32, 170, None));
         assert!((c.power[3].1 / a.power[3].1 - 2.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_frame_is_weighed_as_an_ear_weighs_its_lines() {
+        // one on each of the first `lines` lines, the two under 80 Hz not heard
+        for quads in [4, 40] {
+            let l = levels(&synth_frame(quads, 210, None)).unwrap();
+            let lines = 2..quads * 4;
+            let mean = lines.clone().map(|i| crate::sound::a_weight((i as f64 + 0.5) * 22_050.0 / 576.0)).sum::<f64>() / lines.len() as f64;
+            let got = f64::from(l.ear[1] / l.power[1].0);
+            assert!((got / mean - 1.0).abs() < 0.01, "{quads}: {got} {mean}");
+        }
     }
 
     #[test]

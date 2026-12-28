@@ -129,6 +129,9 @@ pub const SOUND_PEAK_LOUDER_DB: f64 = 1.5;
 /// the pressure (6 dB) is heard from about twice as far. No released skin measured is over either.
 pub const SOUND_LOUDER_DB: f64 = 6.0;
 pub const SOUND_REACH_RATIO: f64 = 1.1;
+/// M182, the same weighed as an ear does (A-weighting): 10 dB is heard as twice as loud. A voice line that is another
+/// take than Valve's moves 7 dB this way on a level meter that reads the same; a released skin's do.
+pub const SOUND_EAR_DB: f64 = 10.0;
 /// SKIN-FLAWS A1: share of our area outside Valve's range that warns; absolute black and white.
 pub const ALBEDO_OUTSIDE: f64 = 0.10;
 pub const ALBEDO_BLACK: f64 = 0.003;

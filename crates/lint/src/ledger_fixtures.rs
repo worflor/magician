@@ -226,11 +226,16 @@ fn m176_a_recolour_that_shines_like_valves_is_no_more_of_it() {
 /// A compiled sound of `seconds` of a 440 Hz tone at `level`, silent for its first `quiet` seconds, that says of itself
 /// what is in it.
 pub(crate) fn tone(seconds: f64, level: f64, quiet: f64) -> Vec<u8> {
+    pitched(440.0, seconds, level, quiet)
+}
+
+/// The same at another pitch.
+fn pitched(hz: f64, seconds: f64, level: f64, quiet: f64) -> Vec<u8> {
     let rate = 22050.0;
     let samples: Vec<u8> = (0..(seconds * rate) as usize)
         .flat_map(|i| {
             let t = i as f64 / rate;
-            (((if t < quiet { 0.0 } else { level }) * 32767.0 * (t * 440.0 * std::f64::consts::TAU).sin()) as i16).to_le_bytes()
+            (((if t < quiet { 0.0 } else { level }) * 32767.0 * (t * hz * std::f64::consts::TAU).sin()) as i16).to_le_bytes()
         })
         .collect();
     said(seconds, level * 0.7, &samples, -1)
@@ -243,6 +248,19 @@ pub(crate) fn said(seconds: f64, peak: f64, samples: &[u8], loop_start: i64) -> 
         samples.len()
     ));
     blocks(&[(*b"CTRL", resource::kv3::encode(&ctrl))], samples)
+}
+
+#[test]
+fn m182_a_thud_made_a_shriek_at_the_same_level() {
+    let run = |ours: f64| judged(&[(IMPACT, pitched(150.0, 2.0, 0.5, 0.0))], &[(IMPACT, pitched(ours, 2.0, 0.5, 0.0))], None);
+    let f = run(3500.0);
+    assert!(of(&f, "M182").len() == 1 && of(&f, "M182")[0].message.starts_with("to an ear it is 1") && of(&f, "M064").is_empty(), "{f:?}");
+    // an octave up is heard better and not twice as loud
+    assert!(of(&run(300.0), "M182").is_empty(), "{:?}", run(300.0));
+    // the same through an event of the mod's: a sound of its own at a shriek's pitch, turned up to just under the limit
+    let ours = kv(&lash("").to_text().replacen("volume = 0.0", "volume = 5.5", 1).replacen("\"sounds/abilities/lash/impact.vsnd\"", "\"sounds/mine/a.vsnd\"", 1));
+    let f = heard(lash(""), ours, &[("sounds/mine/a.vsnd_c", pitched(3500.0, 2.0, 0.5, 0.0))]);
+    assert!(of(&f, "M182").len() == 1 && of(&f, "M182")[0].message.contains("to an ear it is 1"), "{f:?}");
 }
 
 #[test]

@@ -36,6 +36,7 @@ pub struct FairPlay {
     pub sound_pitch_ratio: f64,
     pub sound_louder_db: f64,
     pub sound_reach_ratio: f64,
+    pub sound_ear_db: f64,
 }
 
 /// Magician's own line: the constants in `mesh/rules.rs`.
@@ -66,6 +67,7 @@ pub const DEFAULT: FairPlay = FairPlay {
     sound_pitch_ratio: r::SOUND_PITCH_RATIO,
     sound_louder_db: r::SOUND_LOUDER_DB,
     sound_reach_ratio: r::SOUND_REACH_RATIO,
+    sound_ear_db: r::SOUND_EAR_DB,
 };
 
 impl Default for FairPlay {
@@ -111,6 +113,7 @@ pub const KEYS: &[Key] = &[
     Key { name: "sound_pitch_ratio", rules: "M063", min: 0.0, max: 1.0, what: "a replaced sound event may play at no less than this share of the speed Valve's plays at, and no more than its inverse" },
     Key { name: "sound_louder_db", rules: "M182", min: 0.0, max: 60.0, what: "one of Valve's sounds may be heard this many dB louder than Valve's, its level and its samples together" },
     Key { name: "sound_reach_ratio", rules: "M182", min: 1.0, max: 100.0, what: "one of Valve's sounds may carry this many times as far as Valve's" },
+    Key { name: "sound_ear_db", rules: "M182", min: 0.0, max: 60.0, what: "one of Valve's sounds may be heard this many dB louder than Valve's as an ear weighs it (A-weighting), which a swap to a pitch heard better reaches at the same level" },
 ];
 
 impl FairPlay {
@@ -142,6 +145,7 @@ impl FairPlay {
             "sound_pitch_ratio" => self.sound_pitch_ratio,
             "sound_louder_db" => self.sound_louder_db,
             "sound_reach_ratio" => self.sound_reach_ratio,
+            "sound_ear_db" => self.sound_ear_db,
             _ => return None,
         })
     }
@@ -178,6 +182,7 @@ impl FairPlay {
             "sound_pitch_ratio" => &mut self.sound_pitch_ratio,
             "sound_louder_db" => &mut self.sound_louder_db,
             "sound_reach_ratio" => &mut self.sound_reach_ratio,
+            "sound_ear_db" => &mut self.sound_ear_db,
             _ => &mut self.sound_peak_slack_db,
         };
         *slot = v;

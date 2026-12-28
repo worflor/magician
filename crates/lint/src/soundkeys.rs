@@ -294,6 +294,9 @@ struct Total {
     least: f64,
     /// Its power with the loudest of each part.
     most: f64,
+    /// `mean` and `most` of the sounds as an ear weighs them.
+    ear_mean: f64,
+    ear_most: f64,
     /// The quietest sound of the loudest part.
     quietest: String,
     /// Of the parts that are heard beside the loudest: how long the longest lasts at the least, and is heard, whether it
@@ -350,6 +353,8 @@ fn total(cue: &str, m: &BTreeMap<String, Value>, ours: bool, heard: &dyn Fn(bool
         let power = |db: f64| 10f64.powf(db / 10.0);
         let level = all.iter().map(|(_, h)| h.loud * h.loud).sum::<f64>() / all.len() as f64 * power(mean);
         out.most += all.iter().map(|(_, h)| h.loud * h.loud).fold(0.0, f64::max) * power(high);
+        out.ear_mean += all.iter().map(|(_, h)| h.ear * h.ear).sum::<f64>() / all.len() as f64 * power(mean);
+        out.ear_most += all.iter().map(|(_, h)| h.ear * h.ear).fold(0.0, f64::max) * power(high);
         read.push((level, quiet * quiet * power(low), name, all.into_iter().map(|x| x.1).collect()));
     }
     out.mean = read.iter().map(|x| x.0).sum();
@@ -381,16 +386,21 @@ fn louder(cue: &str, o: &BTreeMap<String, Value>, v: &BTreeMap<String, Value>, r
     }
     let level = (a.levels.0 - b.levels.0).max(a.levels.1 - b.levels.1);
     let silent = resource::sound::SILENCE.powi(2);
-    let by = if !a.unread.is_empty() || !b.unread.is_empty() || a.quietest.is_empty() || b.quietest.is_empty() {
+    let db = |x: f64, y: f64| 10.0 * (x.max(1e-12) / y.max(1e-12)).log10();
+    let (by, ear) = if !a.unread.is_empty() || !b.unread.is_empty() || a.quietest.is_empty() || b.quietest.is_empty() {
         // what can't be measured, or is in neither pak, is said elsewhere; the level it is played at is known all the same
-        level
+        (level, level)
     } else if b.most <= silent {
         return (a.most > silent).then(|| format!("it plays {}, and Valve's plays silence{whose}", a.sounds.first().map_or("a sound", String::as_str)));
     } else {
-        let db = |x: f64, y: f64| 10.0 * (x.max(1e-12) / y.max(1e-12)).log10();
-        db(a.mean, b.mean).max(db(a.most, b.most))
-    } + raised;
-    (by > fp.sound_louder_db).then(|| format!("it is heard {by:.1} dB louder than Valve's{whose}"))
+        let ear = |x: f64, y: f64| db(x.max(silent), y.max(silent));
+        (db(a.mean, b.mean).max(db(a.most, b.most)), ear(a.ear_mean, b.ear_mean).max(ear(a.ear_most, b.ear_most)))
+    };
+    let (by, ear) = (by + raised, ear + raised);
+    if by > fp.sound_louder_db {
+        return Some(format!("it is heard {by:.1} dB louder than Valve's{whose}"));
+    }
+    (ear > fp.sound_ear_db).then(|| format!("to an ear it is {ear:.1} dB louder than Valve's{whose}"))
 }
 
 /// What one cue of an event plays on both sides, by what is in the sounds and at the levels the event plays them.

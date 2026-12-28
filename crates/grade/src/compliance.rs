@@ -279,6 +279,7 @@ pub fn measured(code: &str, message: &str, p: &Policy) -> Vec<Measure> {
         "M063" if message.starts_with("envelope peak ") => one("db_under_valves_peak", after(message, "envelope peak ").map(|x| -x), f.sound_peak_slack_db, "fair_play.sound_peak_slack_db"),
         "M081" if message.starts_with("colour x alpha") => one("times_valves_glow", times(after(message, "overbright "), valves), f.particle_energy_ratio, "fair_play.particle_energy_ratio"),
         "M081" if message.starts_with("largest sprite") => one("times_valves_radius", times(after(message, "sprite radius "), valves), f.particle_radius_ratio, "fair_play.particle_radius_ratio"),
+        "M182" if message.contains("to an ear it is ") => one("db_louder_to_ear", after(message, "to an ear it is "), f.sound_ear_db, "fair_play.sound_ear_db"),
         "M182" if message.contains("it is heard ") => one("db_louder", after(message, "it is heard "), f.sound_louder_db, "fair_play.sound_louder_db"),
         // a floor is a level, below nothing: how far over Valve's is a difference, not a share
         "M182" if message.contains("it carries further") && (message.contains("_floor ") && valves.is_some_and(|v| v <= 0.0)) => one("db_louder", before(message, ", Valve's ").zip(valves).map(|(a, b)| a - b), f.sound_louder_db, "fair_play.sound_louder_db"),

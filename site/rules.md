@@ -87,7 +87,7 @@ A sound stack of Valve's that the mod changes, drops or takes the name of. Every
 ### sound-cue-boosted (M182)
 Error where fair play is enforced.
 
-One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064.
+One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. An ear is not a level meter, and hears a pitch near 3 kHz far better than one near 150 Hz, so the samples are also weighed as an ear does: a swap that keeps the level and is heard twice as loud counts too (`sound_ear_db`). How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064.
 
 ### silhouette-fair-play-angle (M183)
 Warning.

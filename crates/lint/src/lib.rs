@@ -311,7 +311,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M181", name: "clip-climb-lost", severity: Severity::Error,
         in_game: "A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more." },
     Rule { code: "M182", name: "sound-cue-boosted", severity: Severity::Error,
-        in_game: "One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064." },
+        in_game: "One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. An ear is not a level meter, and hears a pitch near 3 kHz far better than one near 150 Hz, so the samples are also weighed as an ear does: a swap that keeps the level and is heard twice as loud counts too (`sound_ear_db`). How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064." },
     Rule { code: "M183", name: "silhouette-fair-play-angle", severity: Severity::Warn,
         in_game: "Our in-game silhouette is smaller than Valve's seen at an angle, above, below or from the other side, though not in the five straight views (M124): a target is harder to see from there." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
@@ -1687,11 +1687,14 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 };
                 if let (Some(Ok(a)), Some(Ok(b))) = (heard(true, p), heard(false, p)) {
                     let silent = resource::sound::SILENCE;
-                    let by = 20.0 * (a.loud.max(1e-9) / b.loud.max(1e-9)).log10();
+                    let db = |x: f64, y: f64| 20.0 * (x.max(1e-9) / y.max(1e-9)).log10();
+                    let (by, ear) = (db(a.loud, b.loud), db(a.ear.max(silent), b.ear.max(silent)));
                     if b.peak <= silent && a.peak > silent && as_valve_plays_it() {
                         out.push(finding("M182", Some(p), "it is a sound, and Valve's is silence".into()));
                     } else if b.peak > silent && by > fp.sound_louder_db && as_valve_plays_it() {
                         out.push(finding("M182", Some(p), format!("it is heard {by:.1} dB louder than Valve's")));
+                    } else if b.peak > silent && ear > fp.sound_ear_db && as_valve_plays_it() {
+                        out.push(finding("M182", Some(p), format!("to an ear it is {ear:.1} dB louder than Valve's")));
                     }
                 }
                 match (heard(true, p), heard(false, p)) {
