@@ -147,6 +147,12 @@ impl Val {
             n => self.0[i.min(n - 1)],
         }
     }
+    /// Component `i` as a swizzle reads it. A scalar stands for every component. What a vector gives past its width
+    /// (`float2(1, 2).z`) is not documented and the compiler takes it, so either of nothing and the last one.
+    fn picked(&self, i: usize) -> Iv {
+        let width = self.comps();
+        if width > 1 && i >= width { Iv::hull(self.comp(i), Iv::pt(0.0)) } else { self.comp(i) }
+    }
     fn zip(a: &Val, b: &Val, mut f: impl FnMut(Iv, Iv) -> Iv) -> Val {
         let n = a.comps().max(b.comps());
         Val((0..n).map(|i| f(a.comp(i), b.comp(i))).collect())
@@ -245,6 +251,10 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             // the engine's vectors hold four; a longer one would also grow without limit as locals are read
             if i - st > 4 {
                 return Err("a swizzle names at most four components".into());
+            }
+            // refused by the game's compiler too
+            if let Some(c) = s[st..i].iter().find(|c| !"xyzwrgba".contains(**c)) {
+                return Err(format!("'{c}' in a swizzle: only xyzw or rgba are allowed"));
             }
             out.push(Tok::Dot(s[st..i].iter().collect()));
             continue;
@@ -443,6 +453,10 @@ impl P {
                             self.want(",")?;
                         }
                     }
+                    if let Some(n) = arity(&id).filter(|n| *n != args.len()) {
+                        let s = if n == 1 { "" } else { "s" };
+                        return Err(format!("{id}() expects {n} argument{s}, found {}", args.len()));
+                    }
                     self.bounded(Ex::Call(id, args))
                 } else {
                     Ok(Ex::Local(id))
@@ -457,6 +471,19 @@ impl P {
             other => Err(format!("unexpected {other:?} at token {}", self.i)),
         }
     }
+}
+
+/// How many arguments a function known here takes. The game's compiler refuses any other number.
+fn arity(function: &str) -> Option<usize> {
+    Some(match function {
+        "time" => 0,
+        "sin" | "cos" | "abs" | "frac" | "floor" | "ceil" | "sqrt" | "saturate" => 1,
+        "float2" | "min" | "max" | "pow" | "random" => 2,
+        "float3" | "clamp" | "lerp" | "smoothstep" => 3,
+        "float4" => 4,
+        "RemapVal" => 5,
+        _ => return None,
+    })
 }
 
 /// A parsed expression program: local assignments then a return.
@@ -615,12 +642,13 @@ impl Cx<'_> {
             }
             Ex::Swizzle(x, sw) => {
                 let v = self.ev(x);
-                Val(sw.chars().map(|c| v.comp(match c { 'x' | 'r' => 0, 'y' | 'g' => 1, 'z' | 'b' => 2, _ => 3 })).collect())
+                Val(sw.chars().map(|c| v.picked(match c { 'x' | 'r' => 0, 'y' | 'g' => 1, 'z' | 'b' => 2, _ => 3 })).collect())
             }
             Ex::Call(f, args) => {
                 self.cost += 1;
                 let a: Vec<Val> = args.iter().map(|x| self.ev(x)).collect();
-                let arg = |i: usize| a.get(i).cloned().unwrap_or(Val::s(Iv::pt(0.0)));
+                // the parser has seen to the count of every function named here
+                let arg = |i: usize| a[i].clone();
                 match f.as_str() {
                     "time" => {
                         self.note(Note::UsesTime);
@@ -722,11 +750,7 @@ impl Cx<'_> {
                         for v in &a {
                             comps.extend(v.0.iter().copied());
                         }
-                        let n = f.as_bytes()[5] as usize - b'0' as usize;
-                        while comps.len() < n {
-                            comps.push(*comps.last().unwrap_or(&Iv::pt(0.0)));
-                        }
-                        comps.truncate(n);
+                        comps.truncate(args.len());
                         Val(comps)
                     }
                     other => {

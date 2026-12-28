@@ -296,3 +296,33 @@ fn random_expressions_stay_inside_their_intervals() {
         }
     }
 }
+
+#[test]
+fn a_swizzle_letter_that_names_no_component_is_refused() {
+    for src in ["return $A.q;", "return $A.foo;", "return $A.xyq;", "return 1.q;"] {
+        assert!(parse(src).is_err(), "{src}");
+    }
+    assert!(parse("return $A.q;").is_err_and(|e| e.contains("'q'")));
+    assert!(parse("return $A.xyzw + $A.rgba;").is_ok());
+}
+
+#[test]
+fn a_component_past_a_vectors_width_is_not_taken_for_its_last_one() {
+    assert_eq!(run("return float2(1, 2).z;").0, Iv::new(0.0, 2.0));
+    assert_eq!(run("return float2(1, 2).y;").0, Iv::pt(2.0));
+    assert_eq!(run("return $AmmoPercent.z;").0, Iv::new(0.0, 1.0), "a scalar is every component");
+}
+
+#[test]
+fn a_function_given_the_wrong_number_of_arguments_is_an_error_naming_it() {
+    for (src, name) in [("min(5)", "min"), ("sin()", "sin"), ("sin(1,2,3)", "sin"), ("float2(1,2,3)", "float2"), ("float4(1)", "float4"), ("time(1)", "time"), ("clamp(1,0)", "clamp"), ("RemapVal(1,2,3,4)", "RemapVal"), ("1 + lerp(1,2,abs(1,2))", "abs")] {
+        let e = parse(&format!("return {src};")).err().unwrap_or_else(|| panic!("{src} read"));
+        assert!(e.starts_with(&format!("{name}() expects ")) && e.contains("found"), "{src}: {e}");
+    }
+    assert!(parse("return nosuch(1,2,3,4,5,6);").is_ok(), "a function not known here is a note, not a count to check");
+}
+
+#[test]
+fn a_quotient_of_two_overflowed_values_is_not_nothing() {
+    assert_eq!(run("return (1e308+1e308)/(1e308+1e308);").0, Iv::ALL);
+}
