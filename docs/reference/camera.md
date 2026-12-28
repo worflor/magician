@@ -53,8 +53,9 @@ what can be seen at all, and at the end how much no place sees: the inside of a 
 | | From | Good to |
 |---|---|---|
 | The set | The map's own files: world nodes, props, breakables and their collision | What the game draws. Effects, decals and moving scenery are not in it |
-| Where everybody stands and looks | The take, through Boon | The take's own ticks |
+| Where everybody stands and looks | The take: a recording, through Boon, or [a run of the game's server](headless.md#a-run-as-a-take) | The take's own ticks |
 | How the cast is posed | One clip of the hero's own (`weapon_stand_idle` or what that hero calls it, or `--clip NAME[@S]`) on its compiled model, the mod's when it has one | A hand's width for somebody standing, a limb's for somebody casting or running |
+| The same, in a take from the server | Every bone as the animation graph held it, at each moment looked at | The game's own pose, without cloth and what else only a client moves |
 | The camera | The shot line or the scene | `spec_goto`'s |
 | What flies through | Nothing | Not forecast. The film says |
 
@@ -213,7 +214,8 @@ reads the answer; anything that knows where everybody stands can ask one.
 The cast's first member is the subject. A sample is one moment: seconds into the shot, the camera (x, y, z, pitch, yaw and
 maybe a zoom; none when a place is wanted) and where each of the cast stands (x, y, z, yaw; `null` for somebody who isn't
 there). In place of `cam`, `player` is the camera one of the cast looks through: `who` (their place in the cast), `view` (pitch, yaw), `zoom` and, with the
-camera overrides on, their `offset` (forward, left, up); everybody in that sample comes down to the ground. `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
+camera overrides on, their `offset` (forward, left, up); everybody in that sample comes down to the ground. `bones` says how each of the
+cast is held at that moment (`null` where it isn't known): for every bone of their model in its own order, its place against its parent, its size and its turn (x y z w), as `@take` writes them. `clip` stands in for the rest. `film.zero` is the film's second at which the shot starts and `speed` how much of the shot a film's second holds;
 with `film.warm`, the film seconds the take plays before the shot, the start is read off the film and `zero` is for when it can't be.
 `film.against` is another film of the same shot of the same take and `film.twin` a second one of what `film.file` is of, with
 `against_fps` and `twin_fps`. `cover` in place of `find` asks for places that show all of it between them.
@@ -247,7 +249,7 @@ expected, and the share counted:
 | Counted | 77% | 85% | 77%, 79% | 64% | 66% | 40% |
 
 On average it is close. Moment by moment it isn't: in every cast the hand sweeps the thing behind the body for a
-moment, down to 1 to 24% of it, and one still pose can't know that.
+moment, down to 1 to 24% of it, and one still pose can't know that. A take from the server has the pose of every moment.
 
 ## Where it is weakest
 

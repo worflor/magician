@@ -118,6 +118,9 @@ magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures 
 magician camera compare shots.txt film/ other/film/ --again film2/ --take take.dem     # what a change to the mod changed on film
 ```
 
+A take can also be a run of the game's own server, which holds every bone of every hero: a cast is judged as it is cast, and the game is never
+started ([a run as a take](../docs/reference/headless.md#a-run-as-a-take)). Give the run's folder as `--take`.
+
 `check` says which shots won't show what they are of, before the game is started: what hides it, who stands in front and
 for how long, and a line to film instead. `find` takes what you want to see and gives the shot, and `cover` the few that show it from every side. `seen` holds each film
 against what was worked out, says what is wrong in it and proposes the retake. `compare` holds two films of one take against each other and says where

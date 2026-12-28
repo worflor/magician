@@ -19,6 +19,8 @@ pub enum Value {
     Entity(Option<usize>),
     /// The length of a list.
     Count(u32),
+    /// Every bone of a body as its animation left it, against its parent: its place, its size, and how it is turned (x y z w).
+    Bones(Vec<[f32; 8]>),
 }
 
 impl Value {
@@ -33,6 +35,11 @@ impl Value {
             Value::Text(t) => quote(t),
             Value::Entity(e) => e.map_or("null".into(), |i| i.to_string()),
             Value::Count(c) => c.to_string(),
+            // together they put a hand within a thirtieth of a unit of where the engine has it
+            Value::Bones(b) => {
+                let at = |v: f32, places: i32| n((f64::from(v) * 10f64.powi(places)).round() as f32 / 10f32.powi(places));
+                format!("[{}]", b.iter().flat_map(|b| b.iter().enumerate().map(|(i, v)| at(*v, if i < 3 { 2 } else { 4 }))).collect::<Vec<_>>().join(","))
+            }
         }
     }
     /// As a number, for a script to compare. Text and vectors have none.
@@ -43,7 +50,7 @@ impl Value {
             Value::Num(v) => Some(f64::from(*v)),
             Value::Count(c) => Some(f64::from(*c)),
             Value::Entity(e) => Some(e.map_or(-1.0, |i| i as f64)),
-            Value::Text(_) | Value::Vector(_) => None,
+            Value::Text(_) | Value::Vector(_) | Value::Bones(_) => None,
         }
     }
 }
@@ -102,7 +109,7 @@ struct Route {
 
 /// The fields the server is read by, each with the class that has it. One that is gone after an update is a scan or a
 /// check that can't be done, and the game's files say so before a server is started.
-pub const READS: [(&str, &str); 22] = [
+pub const READS: [(&str, &str); 24] = [
     ("CEntityInstance", "m_pEntity"),
     ("CEntityIdentity", "m_designerName"),
     ("CEntityIdentity", "m_name"),
@@ -112,8 +119,10 @@ pub const READS: [(&str, &str); 22] = [
     ("CBaseEntity", "m_vecAbsVelocity"),
     ("CBodyComponentSkeletonInstance", "m_skeletonInstance"),
     ("CGameSceneNode", "m_vecAbsOrigin"),
+    ("CGameSceneNode", "m_angAbsRotation"),
     ("CSkeletonInstance", "m_modelState"),
     ("CModelState", "m_hModel"),
+    ("CModelState", "m_ModelName"),
     ("CCollisionProperty", "m_vecSurroundingMins"),
     ("CCollisionProperty", "m_vecSurroundingMaxs"),
     ("CHitBox", "m_name"),
@@ -248,11 +257,23 @@ impl World {
         })
     }
 
-    /// Read a field of an entity, or its `pose`. `Err` says which name of the path isn't there; `Ok(None)` is a path that leads
+    /// How the animation holds every bone of an entity against its parent, in the order of its model's skeleton.
+    fn bones(&mut self, mem: &dyn Memory, e: &Entity) -> Result<Option<Value>, String> {
+        const NODE: &str = "m_CBodyComponent.m_skeletonInstance";
+        let Some(Value::Vector(origin)) = self.read(mem, e, &format!("{NODE}.m_vecAbsOrigin"))? else { return Ok(None) };
+        let Some(r) = self.route(mem, e, &format!("{NODE}.m_modelState"))? else { return Ok(None) };
+        let size = self.schema.classes.get("CModelState").map(|c| c.size).ok_or("CModelState has no size on this build")?;
+        Ok(self.walk(mem, e.object, &r.steps).and_then(|at| skeleton(mem, at, size, origin)).map(Value::Bones))
+    }
+
+    /// Read a field of an entity, its `pose` or its `bones`. `Err` says which name of the path isn't there; `Ok(None)` is a path that leads
     /// nowhere at the moment (a null pointer, an empty list).
     pub fn read(&mut self, mem: &dyn Memory, e: &Entity, path: &str) -> Result<Option<Value>, String> {
         if path == "pose" {
             return self.pose(mem, e);
+        }
+        if path == "bones" {
+            return self.bones(mem, e);
         }
         let key = (e.class.clone(), path.to_string());
         let route = match self.routes.get(&key) {
@@ -320,6 +341,33 @@ impl World {
         }
         Ok(Some(r))
     }
+}
+
+/// The most bones a model is believed to have.
+const MOST_BONES: usize = 2048;
+
+/// The bones a model state holds, each against its parent. The engine doesn't describe the fields, so they are known by what
+/// is in them: a pointer to places that are each a point, a size and a turn of length 1, then another pointer and two
+/// numbers, the second of them how many there are. The list that begins where the entity itself is has each bone in the world,
+/// but the server only works out the ones its hitboxes hang on and leaves the rest where they were; what it is good for is how many
+/// bones there are. The list of as many that begins at nought is what the animation made of every one, fingers and all.
+fn skeleton(mem: &dyn Memory, state: usize, size: usize, origin: [f32; 3]) -> Option<Vec<[f32; 8]>> {
+    let bone = |list: usize, i: usize| {
+        let mut b = [0u8; 32];
+        mem.read(list.checked_add(32 * i)?, &mut b).then_some(())?;
+        let f: [f32; 8] = std::array::from_fn(|k| f32::from_le_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]]));
+        let turned = f[4..].iter().map(|v| v * v).sum::<f32>();
+        ((turned - 1.0).abs() < 0.01 && (0.0..100.0).contains(&f[3]) && f[..3].iter().all(|v| v.is_finite() && v.abs() < 1e6)).then_some(f)
+    };
+    let listed = |from: [f32; 3], of: Option<usize>| (0..(size / 8).min(512)).find_map(|w| {
+        let at = state.checked_add(8 * w)?;
+        let list = mem.ptr(at)?;
+        bone(list, 0).filter(|b| (0..3).all(|k| (b[k] - from[k]).abs() < 0.1))?;
+        let held = mem.u32(at.checked_add(20)?)? as usize;
+        ((2..=MOST_BONES).contains(&held) && of.is_none_or(|n| n == held)).then(|| (0..held).map(|i| bone(list, i)).collect::<Option<Vec<_>>>())?
+    });
+    let there = listed(origin, None)?.len();
+    listed([0.0; 3], Some(there))
 }
 
 /// The text between two marks after a word: the item type of `CNetworkUtlVectorBase< CHandle< CBaseEntity > >`.
@@ -460,6 +508,40 @@ pub mod tests {
         assert_ne!(w.read(&d.mem, &pawn, "pose"), Ok(Some(Value::Text("01020304:ab1".into()))));
         let ability = w.entities(&d.mem)[2].clone();
         assert!(w.read(&d.mem, &ability, "pose").is_err(), "it has no body to pose");
+    }
+
+    #[test]
+    fn bones_are_known_by_where_they_are_and_how_many_there_are() {
+        let (mut d, _) = world();
+        let state = d.alloc(0x100);
+        let list = |d: &mut Dll, n: usize, from: [f32; 3]| {
+            let at = d.alloc(32 * n);
+            for i in 0..n {
+                for (k, v) in [from[0], from[1], from[2] + i as f32, 1.0, 0.0, 0.6, 0.0, 0.8].iter().enumerate() {
+                    d.mem.put_u32(at + 32 * i + 4 * k, v.to_bits());
+                }
+            }
+            at
+        };
+        let (local, placed) = (list(&mut d, 3, [0.0; 3]), list(&mut d, 3, [100.0, -50.0, 8.0]));
+        d.mem.put_u64(state + 0x18, local);
+        d.mem.put_u32(state + 0x18 + 16, 1);
+        d.mem.put_u32(state + 0x18 + 20, 3);
+        d.mem.put_u64(state + 0x80, placed);
+        d.mem.put_u64(state + 0x88, 7 << 32 | 9);
+        d.mem.put_u32(state + 0x90, 5);
+        d.mem.put_u32(state + 0x94, 3);
+        let here = [100.0, -50.0, 8.0];
+        let got = skeleton(&d.mem, state, 0x100, here).unwrap();
+        assert_eq!((got.len(), got[2]), (3, [0.0, 0.0, 2.0, 1.0, 0.0, 0.6, 0.0, 0.8]), "each against its parent, not in the world");
+        assert!(Value::Bones(got).json().starts_with("[0,0,0,1,0,0.6,0,0.8,0,0,1,1,"));
+        assert_eq!(skeleton(&d.mem, state, 0x100, [0.0, 0.0, 500.0]), None, "nothing there is where the entity is");
+        assert_eq!(skeleton(&d.mem, state, 0x40, here), None, "past the end of the state");
+        d.mem.put_u32(state + 0x18 + 20, 2);
+        assert_eq!(skeleton(&d.mem, state, 0x100, here), None, "a list of some other length is another list");
+        d.mem.put_u32(state + 0x18 + 20, 3);
+        d.mem.put_u32(local + 32 + 16, 3f32.to_bits());
+        assert_eq!(skeleton(&d.mem, state, 0x100, here), None, "one of them is no turn: it isn't a list of bones");
     }
 
     #[test]

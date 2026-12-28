@@ -20,6 +20,10 @@ and where the take says they stood, and says which will not show what they are o
 them, each with how much has been shown by then: `cover changed` is everything a mod drew, from every side it can be
 seen from. None of them starts the game.
 
+A take is a SourceTV recording, or the folder of a run of the game's own server (`magician headless run`, with a `@take` line
+in its script). A recording says where everyone stood, and one pose of the game's (or --clip's) stands in for how. A
+server run says how too, bone by bone, so a cast is seen as it is cast. Its `@mark`s are its beats.
+
 `seen` watches the film of each shot (<film folder>/<shot>.mkv, as `magician session film` leaves them) and holds it
 against what was worked out: was it filmed from where it was meant to be, did something nobody accounts for fill the
 picture, did the hero blink, is a material missing, did a region that must stay dark light up (`keep = "dark"` below).
@@ -194,8 +198,9 @@ class Take:
     def __init__(self, path, marks, w0, actor):
         import track
         self.path = path
-        self.tr = track.Tracks(path)
-        self.beats = {}
+        self.tr = track.tracks_of(path)
+        # a server run wrote its own beats, on its own clock
+        self.beats = dict(getattr(self.tr, "beats", {}))
         if marks:
             with open(marks, encoding="utf-8") as f:
                 self.beats = R.read_marks(f.read())
@@ -225,6 +230,11 @@ class Take:
         yaw = a.yaw[i] + (turn(a.yaw[i + 1] - a.yaw[i]) * s if s else 0.0)
         return [round(x, 2), round(y, 2), round(z, 2), round(yaw % 360, 2)]
 
+    def pose(self, name, tick):
+        """How somebody's bones are at a tick, where the take knows it (a server run's does) and they are there."""
+        bones = getattr(self.tr, "bones", None)
+        return bones(name, tick) if bones and self.place(name, tick) else None
+
 
 def ask(take, shots, o):
     """Put shots ({name, see, actor, samples: [(t, tick, cam or None)], ...}) to `magician sight`. Shots of another actor
@@ -235,12 +245,16 @@ def ask(take, shots, o):
         cast = [who] + [n for n in take.names if n != who]
         mine = [s for s in shots if s["actor"] == who]
         clip, _, at = (o.get("clip") or "").partition("@")
+        models = getattr(take.tr, "models", {})
+        # a clip somebody names is the pose they want
+        held = {} if clip else {(n, tick): b for n in cast for s in mine for _, tick, _ in s["samples"] if (b := take.pose(n, tick))}
         q = {"schema": "magician.sight.question/1", "map": take.tr.map, "paks": o["paks"],
-             "cast": [dict(name=n, hero=n.split("#")[0], **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
+             "cast": [dict(name=n, hero=n.split("#")[0], **({"model": models[n]} if models.get(n) else {}), **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
              "shots": []}
         for s in mine:
             row = {k: v for k, v in s.items() if k not in ("samples", "actor")}
             row["samples"] = [dict({"t": round(t, 4), "at": [take.place(n, tick) for n in cast]},
+                                   **({"bones": [held.get((n, tick)) for n in cast]} if held else {}),
                                    **({"player": dict(cam, who=cast.index(take.actor))} if isinstance(cam, dict) else {"cam": list(cam)} if cam else {}))
                               for t, tick, cam in s["samples"]]
             q["shots"].append(row)
@@ -861,7 +875,7 @@ def matte(a, o):
 
 def opened(o):
     if not o.get("take"):
-        raise LookError("--take <take.dem>: the performance the shots are of")
+        raise LookError("--take <take.dem | server run folder>: the performance the shots are of")
     marks = o.get("marks")
     if not marks:
         near = os.path.join(os.path.dirname(os.path.abspath(o["take"])), "marks.tsv")
@@ -937,6 +951,9 @@ class Pass:
         self.actor, self.names, self.at = f"{hero}#0", [f"{hero}#0"], []
         self.tr = self
         self.map = game_map
+
+    def pose(self, name, tick):
+        return None         # a pass keeps where they stood, not how
 
     def place(self, name, tick):
         i = self.names.index(name)

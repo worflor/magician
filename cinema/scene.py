@@ -612,7 +612,7 @@ class Scene:
             if self.planned(key):   # planned, not shot: check and the animatic work; render refuses
                 self._tracks[key] = track.PlannedTracks(self.d.get("blocking"))
             else:
-                self._tracks[key] = track.Tracks(self.takes[key])
+                self._tracks[key] = track.tracks_of(self.takes[key])
         return self._tracks[key]
 
     def planned(self, key="main"):

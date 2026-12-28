@@ -6,6 +6,7 @@
 //! @at 10s                                  let the game's own clock come to 10 seconds
 //! @until player m_iHealth < 100 640        go on when it is so, or fail after 640 ticks
 //! @watch player m_iHealth m_vecVelocity    record these from now on
+//! @take                                    record all a camera needs of every hero (`@take hero_lash`: of one)
 //! @mark reload                             a word in the record at this tick
 //! @step 8                                  let 8 ticks pass, then stand still until there is another line
 //! @entities                                list every entity in the record
@@ -51,6 +52,15 @@ impl Test {
     }
 }
 
+/// What a camera needs of a hero: which model, where it stands, which way it looks, and how each of its bones is held.
+pub const TAKE: [&str; 5] = [
+    "m_CBodyComponent.m_skeletonInstance.m_modelState.m_ModelName",
+    "m_CBodyComponent.m_skeletonInstance.m_vecAbsOrigin",
+    "m_CBodyComponent.m_skeletonInstance.m_angAbsRotation",
+    "m_lifeState",
+    "bones",
+];
+
 /// Ticks to a second.
 pub const RATE: u64 = 64;
 /// How long an `@until` waits when it doesn't say: ten seconds.
@@ -83,6 +93,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
         }
         ("scan", [who, step @ ..]) if step.len() < 2 => Ok(Line::Scan { who: who.to_string(), step: step.first().map_or(Ok(crate::scan::DEFAULT_STEP), |s| s.parse().map_err(|_| format!("@scan's spacing is a number, not {s:?}")))? }),
         ("watch", [who, paths @ ..]) if !paths.is_empty() => Ok(Line::Watch { who: who.to_string(), paths: paths.iter().map(|p| p.to_string()).collect() }),
+        ("take", who) if who.len() < 2 => Ok(Line::Watch { who: who.first().unwrap_or(&"CCitadelPlayerPawn").to_string(), paths: TAKE.map(String::from).to_vec() }),
         ("until", [who, path, op, value, limit @ ..]) if limit.len() < 2 => Ok(Line::Until {
             who: who.to_string(),
             path: path.to_string(),
@@ -101,7 +112,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             },
             limit: limit.first().map_or(Ok(UNTIL), |l| ticks(l))?,
         }),
-        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@entities`, `@fields`, `@ray`, `@scan`)")),
+        _ => Err(format!("{line:?} is not a line a script can have (`@wait`, `@at`, `@until`, `@watch`, `@take`, `@mark`, `@step`, `@entities`, `@fields`, `@ray`, `@scan`)")),
     }
 }
 
@@ -118,12 +129,14 @@ mod tests {
         assert_eq!(parse("@step 1"), Ok(Line::Step(1)));
         assert_eq!(parse("@mark two words"), Ok(Line::Mark("two words".into())));
         assert_eq!(parse("@watch player a b.c"), Ok(Line::Watch { who: "player".into(), paths: vec!["a".into(), "b.c".into()] }));
+        assert_eq!(parse("@take #3"), Ok(Line::Watch { who: "#3".into(), paths: TAKE.map(String::from).to_vec() }));
+        assert!(matches!(parse("@take"), Ok(Line::Watch { who, .. }) if who == "CCitadelPlayerPawn"));
         assert_eq!(parse("@until #3 m_bInReload = true"), Ok(Line::Until { who: "#3".into(), path: "m_bInReload".into(), test: Test::Same, value: 1.0, limit: UNTIL }));
         assert_eq!(parse("@until player m_iHealth < 5 2s"), Ok(Line::Until { who: "player".into(), path: "m_iHealth".into(), test: Test::Less, value: 5.0, limit: 128 }));
         assert_eq!(parse("@ray 1 2 3 4 5 6"), Ok(Line::Ray([1.0, 2.0, 3.0], [4.0, 5.0, 6.0])));
         assert_eq!(parse("@scan player"), Ok(Line::Scan { who: "player".into(), step: 2.0 }));
         assert_eq!(parse("@scan #3 4"), Ok(Line::Scan { who: "#3".into(), step: 4.0 }));
-        for bad in ["@ray 1 2 3 4 5", "@ray a 2 3 4 5 6", "@scan", "@scan a b", "@scan a 2 3", "@", "@wait", "@wait x", "@wait -1", "@wait -1s", "@wait 1e99s", "@watch player", "@until a b ~ 1", "@until a b < x", "@until a b < 1 2 3", "@mark", "@nope 1"] {
+        for bad in ["@ray 1 2 3 4 5", "@ray a 2 3 4 5 6", "@scan", "@scan a b", "@scan a 2 3", "@", "@wait", "@wait x", "@wait -1", "@wait -1s", "@wait 1e99s", "@watch player", "@take a b", "@until a b ~ 1", "@until a b < x", "@until a b < 1 2 3", "@mark", "@nope 1"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

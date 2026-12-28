@@ -85,6 +85,7 @@ Between two ticks nothing of the game is running. The server hands that moment o
 |---|---|
 | `@wait 64`, `@wait 2s` | Let that many ticks, or seconds of game time, pass (64 ticks are a second) |
 | `@watch <who> <field>...` | Record these fields from now on |
+| `@take [<who>]` | Record what a camera needs of every hero, or of one: its model, where it stands, which way it faces and its `bones` ([below](#a-run-as-a-take)) |
 | `@at 10s` | Go on when the game's own clock is there, and fail if it is past it: two runs that begin together this way stay together |
 | `@until <who> <field> <op> <value> [ticks]` | Go on when it is so (`<` `>` `=` `!=`; a number, `true`, `false`, `null`), or fail after that long (10 s) |
 | `@mark <words>` | A note in the record at this tick |
@@ -95,6 +96,11 @@ Between two ticks nothing of the game is running. The server hands that moment o
 | `@fields <class>` | List the fields of a class, and their types |
 
 `<who>` is an entity's class (`CCitadelPlayerPawn`), what it is spawned as (`player`, `citadel_ability_lash_ultimate`), its name (`hero_lash`), its index (`#206`) or `*`. A field is a path of the game's own names, through pointers, handles and lists: `m_iHealth`, `m_CCitadelAbilityComponent.m_vecAbilities[0].m_flCooldownEnd`. `pose` is a field too: what the animation graph is playing, as text that is the same when the pose is. The server only makes one while SourceTV is on (`--set 'tv_enable 1' --set 'tv_delay 0' --set 'tv_snapshotrate 64'`).
+
+`bones` is one more: every bone against its parent, in the order of the model's skeleton, eight numbers each (place, size, turn as x y z w), every fourth tick. It is what the
+animation graph made of the whole body, fingers included, blends, aim and all; chained from the hero's own place it puts the bones the hitboxes hang on within 0.03 units of where the server has them (264 poses of
+two of Lash's actions). What a client moves by itself, cloth and the twist of a forearm, isn't in it. The engine doesn't describe where these are kept, so they are known by what they look like, and a build where nothing
+does records none.
 
 `ticks.jsonl` has one JSON object a line, each with its `tick`. A field is written when it changes, so a reader keeps the last value:
 
@@ -110,6 +116,28 @@ Between two ticks nothing of the game is running. The server hands that moment o
 **From another program, tick by tick.** `up` with a last line of `@step 1` holds the server after a tick. Read `ticks.jsonl` to its end, decide, append commands and another `@step 1` to `commands.txt`, and read on. No library is needed; from Python this goes round about 90 times a second.
 
 **A hero that acts.** On the sandbox map the four target dummies become any hero with `--set 'citadel_hero_testing_dummy_target <hero id>'` (31 is Lash), with its real model, animation graph and abilities. These commands drive them: `citadel_bot_shoot 1`, `citadel_bot_melee 1` (light; 2 is heavy), `citadel_bot_jump 1`, `citadel_bot_parry 1`, `citadel_bot_give_all_abilities`, then `citadel_bot_use_ability_rate 1` and `citadel_bot_use_ability 1` to `4`.
+
+### A run as a take
+
+With `@take` in the script, the folder of a run is a take for [`magician camera`](camera.md): the marks are its beats, and a shot is judged with everybody in the pose they were in at every moment of
+it. Nothing is recorded in the game and nothing of it is started.
+
+```
+@until hero_lash m_iHealth > 0 900
+@take
+citadel_bot_give_all_abilities
+citadel_bot_use_ability_rate 1
+@mark ultimate
+citadel_bot_use_ability 4
+@wait 4s
+```
+
+```
+magician headless run --script ult.txt --out ult --pak pak10_dir.vpk --set 'citadel_hero_testing_dummy_target 31'
+magician camera find face --take ult --beat ultimate --at 0.2 --dur 2 --actor Lash --pak pak10_dir.vpk
+```
+
+A take of the four heroes is about 0.4 MB for each second of the game.
 
 ## The seat
 

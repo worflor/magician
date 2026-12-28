@@ -3,6 +3,9 @@
 //! A SourceTV take says where a hero stands and which way they look, not how their limbs are. The pose here is a clip
 //! of the game's own (standing with the weapon up unless a shot says otherwise), so a hand or a held thing is near
 //! where it will be, not exactly there: what is worked out from it is a forecast, and the film is what happened.
+//!
+//! The game's own server does know how the limbs are. Where its record of the bones is at hand ([`Skin::held`]) the body is
+//! posed by that instead, moment by moment, every blend and cast as the game played it.
 
 use crate::stage::Read;
 use geom::bvh::{Bvh, Hit};
@@ -117,13 +120,13 @@ fn after(a: &Turn, b: &Turn) -> Turn {
     [0, 1, 2].map(|r| [0, 1, 2].map(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
 }
 
-/// Each bone's place in the model from its place against its parent.
-fn chain(parents: &[i32], local: &[(V3, Turn)]) -> Vec<(V3, Turn)> {
-    let mut out: Vec<(V3, Turn)> = Vec::with_capacity(local.len());
-    for (i, (p, r)) in local.iter().enumerate() {
+/// Each bone's place in the model from its place against its parent, whose size it takes on.
+fn chain(parents: &[i32], local: &[Placed]) -> Vec<Placed> {
+    let mut out: Vec<Placed> = Vec::with_capacity(local.len());
+    for (i, (p, r, s)) in local.iter().enumerate() {
         match parents.get(i).and_then(|&k| usize::try_from(k).ok()).and_then(|k| out.get(k)) {
-            Some((pp, pr)) => out.push((add(*pp, by(pr, *p)), after(pr, r))),
-            None => out.push((*p, *r)),
+            Some((pp, pr, ps)) => out.push((add(*pp, by(pr, geom::v3::scale(*p, *ps))), after(pr, r), ps * s)),
+            None => out.push((*p, *r, *s)),
         }
     }
     out
@@ -160,102 +163,163 @@ fn find_clip(name: &str, skeletons: &[String], clips: &[String], read: Read) -> 
     Err(format!("no clip named {name} is made for this model's skeleton"))
 }
 
+/// A model that can be posed: its skeleton, and its drawn surfaces as they were made round it.
+pub struct Skin {
+    names: Vec<String>,
+    parents: Vec<i32>,
+    /// Each bone against its parent, as the model has it.
+    made: Vec<Placed>,
+    /// The skeletons its clips are made for.
+    skeletons: Vec<String>,
+    parts: Vec<Part>,
+}
+
+/// One surface, with what each point of it hangs on.
+struct Part {
+    surface: Surface,
+    clear: bool,
+    points: Vec<V3>,
+    /// For each point, the bones that hold it and how much. Empty for one that hangs on none.
+    held: Vec<Vec<(usize, f64)>>,
+    tris: Vec<[u32; 3]>,
+}
+
+/// Where a bone is, in the body or against its parent, how it is turned and how large it is.
+type Placed = (V3, Turn, f64);
+
 /// A model posed by a clip (`clip`, `seconds` in). A clip that can't be used leaves the model as it was made, arms out,
 /// and says so.
 pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read) -> Result<Body, String> {
-    let path = if model.ends_with("_c") { model.to_string() } else { format!("{model}_c") };
-    let bytes = read(&path).ok_or_else(|| format!("{path} is missing"))?;
-    let m = mesh::model::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
-    let data = resource::kv3_block(&bytes, b"DATA").and_then(Result::ok);
-    let skeletons: Vec<String> = data
-        .as_ref()
-        .and_then(|d| d.get("m_vecNmSkeletonRefs"))
-        .map(|v| v.strings().iter().map(|s| s.to_ascii_lowercase()).collect())
-        .unwrap_or_default();
-    let sk = &m.skeleton;
-    let made: Vec<(V3, Turn)> = (0..sk.names.len())
-        .map(|i| (sk.pos.get(i).copied().unwrap_or_default().map(f64::from), turn(sk.rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]).map(f64::from))))
-        .collect();
-    let mut local = made.clone();
-    let mut take = |clip: &str| find_clip(clip, &skeletons, clips, read).and_then(|(path, b)| {
-        let p = lint::carry::clip_pose(&b, seconds).ok_or_else(|| format!("{path} can't be read"))?;
-        if p.additive {
-            return Err(format!("{path} is laid over another pose, so it is not one by itself"));
+    let s = Skin::read(model, read)?;
+    Ok(s.in_clip(clip, seconds, clips, read))
+}
+
+impl Skin {
+    pub fn read(model: &str, read: Read) -> Result<Skin, String> {
+        let path = if model.ends_with("_c") { model.to_string() } else { format!("{model}_c") };
+        let bytes = read(&path).ok_or_else(|| format!("{path} is missing"))?;
+        let m = mesh::model::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        let data = resource::kv3_block(&bytes, b"DATA").and_then(Result::ok);
+        let skeletons: Vec<String> = data
+            .as_ref()
+            .and_then(|d| d.get("m_vecNmSkeletonRefs"))
+            .map(|v| v.strings().iter().map(|s| s.to_ascii_lowercase()).collect())
+            .unwrap_or_default();
+        let sk = &m.skeleton;
+        let made: Vec<Placed> = (0..sk.names.len())
+            .map(|i| (sk.pos.get(i).copied().unwrap_or_default().map(f64::from), turn(sk.rot.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]).map(f64::from)), 1.0))
+            .collect();
+        let (list, bad) = m.surfaces(0);
+        if list.is_empty() {
+            return Err(bad.first().cloned().unwrap_or_else(|| format!("{path} draws nothing")));
         }
-        let names = read(&lint::deep::compiled(&p.skeleton))
-            .and_then(|b| resource::kv3_block(&b, b"DATA"))
-            .and_then(Result::ok)
-            .and_then(|s| s.get("m_boneIDs").map(|v| v.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()))
-            .ok_or_else(|| format!("{} can't be read", p.skeleton))?;
-        for (n, (pos, rot, _)) in names.iter().zip(&p.bones) {
-            if let Some(i) = sk.names.iter().position(|x| x.eq_ignore_ascii_case(n)) {
-                local[i] = (*pos, turn(*rot));
-            }
-        }
-        Ok(path)
-    });
-    let mut pose = take(clip);
-    if pose.is_err() && clip == STANDING {
-        pose = OR_STANDING.iter().find_map(|c| take(c).ok()).ok_or_else(|| "none of the game's standing clips is made for this model's skeleton".to_string());
-    }
-    let (rest, posed) = (chain(&sk.parents, &made), chain(&sk.parents, &local));
-    // where each bone takes the skin it holds: out of the pose the model was made in, into this one
-    let moves: Vec<(Turn, V3)> = rest
-        .iter()
-        .zip(&posed)
-        .map(|((p0, r0), (p1, r1))| {
-            let back = [0, 1, 2].map(|r| [0, 1, 2].map(|c| r0[c][r]));
-            let m = after(r1, &back);
-            (m, geom::v3::sub(*p1, by(&m, *p0)))
-        })
-        .collect();
-    let (list, bad) = m.surfaces(0);
-    if list.is_empty() {
-        return Err(bad.first().cloned().unwrap_or_else(|| format!("{path} draws nothing")));
-    }
-    let (mut tris, mut surface, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut glass, mut glass_surface) = (Vec::new(), Vec::new());
-    for s in &list {
-        let how = crate::stage::surfacing(&s.material, read(&lint::deep::compiled(&s.material)).as_deref());
-        let clear = how.pass == crate::stage::Pass::Clear;
-        let at: Vec<V3> = s
-            .positions
+        let parts = list
             .iter()
-            .enumerate()
-            .map(|(k, p)| {
-                let p = p.map(f64::from);
-                let (mut out, mut sum) = ([0.0; 3], 0.0);
-                if let (true, Some(j), Some(w)) = (s.has_skin, s.joints.get(k), s.weights.get(k)) {
-                    for (j, w) in j.iter().zip(w) {
-                        if let (Some((m, t)), true) = (moves.get(*j as usize), *w > 0.0) {
-                            let q = add(by(m, p), *t);
-                            out = add(out, geom::v3::scale(q, f64::from(*w)));
-                            sum += f64::from(*w);
-                        }
-                    }
-                }
-                if sum > 0.0 {
-                    geom::v3::scale(out, 1.0 / sum)
-                } else {
-                    p
+            .map(|s| {
+                let how = crate::stage::surfacing(&s.material, read(&lint::deep::compiled(&s.material)).as_deref());
+                let holds = |k: usize| match (s.has_skin, s.joints.get(k), s.weights.get(k)) {
+                    (true, Some(j), Some(w)) => j.iter().zip(w).filter(|(j, w)| **w > 0.0 && (**j as usize) < made.len()).map(|(j, w)| (*j as usize, f64::from(*w))).collect(),
+                    _ => Vec::new(),
+                };
+                Part {
+                    surface: Surface { mesh: s.mesh.clone(), material: s.material.clone(), two_sided: how.two_sided },
+                    clear: how.pass == crate::stage::Pass::Clear,
+                    points: s.positions.iter().map(|p| p.map(f64::from)).collect(),
+                    held: (0..s.positions.len()).map(holds).collect(),
+                    tris: s.tris.clone(),
                 }
             })
             .collect();
-        let id = surfaces.len() as u32;
-        surfaces.push(Surface { mesh: s.mesh.clone(), material: s.material.clone(), two_sided: how.two_sided });
-        for t in &s.tris {
-            let t = t.map(|k| at.get(k as usize).copied().unwrap_or([f64::NAN; 3]));
-            if t.iter().flatten().all(|x| x.is_finite()) {
-                let (to, of) = if clear { (&mut glass, &mut glass_surface) } else { (&mut tris, &mut surface) };
-                to.push(t);
-                of.push(id);
+        Ok(Skin { names: sk.names.clone(), parents: sk.parents.clone(), made, skeletons, parts })
+    }
+
+    /// The body `seconds` into a clip.
+    pub fn in_clip(&self, clip: &str, seconds: f64, clips: &[String], read: Read) -> Body {
+        let mut local = self.made.clone();
+        let mut take = |clip: &str| {
+            find_clip(clip, &self.skeletons, clips, read).and_then(|(path, b)| {
+                let p = lint::carry::clip_pose(&b, seconds).ok_or_else(|| format!("{path} can't be read"))?;
+                if p.additive {
+                    return Err(format!("{path} is laid over another pose, so it is not one by itself"));
+                }
+                let names = read(&lint::deep::compiled(&p.skeleton))
+                    .and_then(|b| resource::kv3_block(&b, b"DATA"))
+                    .and_then(Result::ok)
+                    .and_then(|s| s.get("m_boneIDs").map(|v| v.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()))
+                    .ok_or_else(|| format!("{} can't be read", p.skeleton))?;
+                for (n, (pos, rot, _)) in names.iter().zip(&p.bones) {
+                    if let Some(i) = self.names.iter().position(|x| x.eq_ignore_ascii_case(n)) {
+                        local[i] = (*pos, turn(*rot), 1.0);
+                    }
+                }
+                Ok(path)
+            })
+        };
+        let mut pose = take(clip);
+        if pose.is_err() && clip == STANDING {
+            pose = OR_STANDING.iter().find_map(|c| take(c).ok()).ok_or_else(|| "none of the game's standing clips is made for this model's skeleton".to_string());
+        }
+        self.posed(&local, pose)
+    }
+
+    /// The body as the game's server held it: each bone's place against its parent, its size and its turn (x y z, size,
+    /// x y z w), eight numbers a bone in the model's order.
+    pub fn held(&self, bones: &[f64]) -> Result<Body, String> {
+        if bones.len() != 8 * self.names.len() {
+            return Err(format!("the record has {} bones and the model {}: it is of another model (run the server with the same mods)", bones.len() / 8, self.names.len()));
+        }
+        let local: Vec<Placed> = bones.as_chunks::<8>().0.iter().map(|b| ([b[0], b[1], b[2]], turn([b[4], b[5], b[6], b[7]]), b[3])).collect();
+        Ok(self.posed(&local, Ok("the server's own bones".into())))
+    }
+
+    /// The body with its bones held so, each against its parent.
+    fn posed(&self, local: &[Placed], pose: Result<String, String>) -> Body {
+        let posed = chain(&self.parents, local);
+        // where each bone takes the skin it holds: out of the pose the model was made in, into this one
+        let moves: Vec<(Turn, V3)> = chain(&self.parents, &self.made)
+            .iter()
+            .zip(&posed)
+            .map(|((p0, r0, _), (p1, r1, size))| {
+                let back = [0, 1, 2].map(|r| [0, 1, 2].map(|c| r0[c][r]));
+                let m = after(r1, &back).map(|r| r.map(|v| v * size));
+                (m, geom::v3::sub(*p1, by(&m, *p0)))
+            })
+            .collect();
+        let (mut tris, mut surface) = (Vec::new(), Vec::new());
+        let (mut glass, mut glass_surface) = (Vec::new(), Vec::new());
+        for (id, s) in self.parts.iter().enumerate() {
+            let at: Vec<V3> = s
+                .points
+                .iter()
+                .zip(&s.held)
+                .map(|(p, held)| {
+                    let (mut out, mut sum) = ([0.0; 3], 0.0);
+                    for (j, w) in held {
+                        let (m, t) = &moves[*j];
+                        out = add(out, geom::v3::scale(add(by(m, *p), *t), *w));
+                        sum += w;
+                    }
+                    if sum > 0.0 {
+                        geom::v3::scale(out, 1.0 / sum)
+                    } else {
+                        *p
+                    }
+                })
+                .collect();
+            for t in &s.tris {
+                let t = t.map(|k| at.get(k as usize).copied().unwrap_or([f64::NAN; 3]));
+                if t.iter().flatten().all(|x| x.is_finite()) {
+                    let (to, of) = if s.clear { (&mut glass, &mut glass_surface) } else { (&mut tris, &mut surface) };
+                    to.push(t);
+                    of.push(id as u32);
+                }
             }
         }
+        surface.append(&mut glass_surface);
+        let height = if tris.is_empty() { &glass } else { &tris }.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
+        let bones = self.names.iter().cloned().zip(posed.iter().map(|p| p.0)).collect();
+        Body { mesh: Bvh::new(tris), surface, surfaces: self.parts.iter().map(|p| p.surface.clone()).collect(), bones, pose, height, glass, changed: None }
     }
-    surface.append(&mut glass_surface);
-    let height = if tris.is_empty() { &glass } else { &tris }.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
-    let bones = sk.names.iter().cloned().zip(posed.iter().map(|p| p.0)).collect();
-    Ok(Body { mesh: Bvh::new(tris), surface, surfaces, bones, pose, height, glass, changed: None })
 }
 
 /// Where a body stands and which way it faces.
@@ -351,6 +415,27 @@ mod tests {
         // what is seen through is no part of it
         assert_eq!((b.mesh.tris.len(), b.glass.len(), b.surface.len()), (24, 12, 36));
         assert!((b.height - 72.0).abs() < 1e-3 && b.surfaces[b.surface[24] as usize].named("aura") && b.tri(36).is_none());
+    }
+
+    #[test]
+    fn a_body_held_as_the_server_has_it_is_the_clips_own() {
+        let f = files();
+        let clips: Vec<String> = f.keys().filter(|k| k.ends_with(".vnmclip_c")).cloned().collect();
+        let read = |p: &str| f.get(p).cloned();
+        let skin = Skin::read("models/man.vmdl", &read).unwrap();
+        let clip = skin.in_clip(STANDING, 0.0, &clips, &read);
+        // what the clip has in it, said as the server says it: the arm raised a quarter turn
+        let raised = [0.0, -std::f64::consts::FRAC_1_SQRT_2, 0.0, std::f64::consts::FRAC_1_SQRT_2];
+        let lay = |arm: [f64; 4], size: f64| skin.names.iter().zip(&skin.made).flat_map(|(n, m)| {
+            let q = if n == "arm" { arm } else { [0.0, 0.0, 0.0, 1.0] };
+            [m.0[0], m.0[1], m.0[2], size, q[0], q[1], q[2], q[3]]
+        }).collect::<Vec<f64>>();
+        let same = |a: &Body, b: &Body| a.mesh.tris.len() == b.mesh.tris.len() && a.mesh.tris.iter().flatten().zip(b.mesh.tris.iter().flatten()).all(|(p, q)| geom::v3::dist(*p, *q) < 1e-3);
+        let b = skin.held(&lay(raised, 1.0)).unwrap();
+        assert!(same(&b, &clip) && b.pose.is_ok());
+        assert!(!same(&skin.held(&lay([0.0, 0.0, 0.0, 1.0], 1.0)).unwrap(), &clip), "another pose is another body");
+        assert!(skin.held(&lay(raised, 1.0)[8..]).err().unwrap().contains("another model"));
+        assert!(skin.held(&lay(raised, 0.0)).unwrap().mesh.tris.iter().all(|t| geom::v3::tri_area(t[0], t[1], t[2]) < 1e-9), "a bone of no size hides what hangs on it");
     }
 
     #[test]

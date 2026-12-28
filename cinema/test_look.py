@@ -102,6 +102,72 @@ class Lines(unittest.TestCase):
         self.assertEqual(L.again("face", {"face", "face_2", "face_3"}), "face_4")
 
 
+class Server(unittest.TestCase):
+    """A run of the game's own server as a take."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        node = "m_CBodyComponent.m_skeletonInstance."
+        still = [0, 0, 0, 1, 0, 0, 0, 1]
+        here = {node + "m_vecAbsOrigin": [100, 0, 8], node + "m_angAbsRotation": [0, 90, 0], "m_lifeState": 0, node + "m_modelState.m_ModelName": "models/lash.vmdl"}
+        self.rows = [{"tick": 1, "world": True, "map": "somewhere"},
+                     {"tick": 4, "time": 1.0, "new": {"7": {"name": ""}, "9": {"name": "hero_lash"}}, "set": {"7": dict(here), "9": dict(here, bones=still)}},
+                     {"tick": 5, "time": 1.02, "new": {"7": {"name": "hero_haze"}}, "set": {"7": {node + "m_vecAbsOrigin": [300, 0, 8]}}},
+                     {"tick": 5, "mark": "big one"},
+                     {"tick": 8, "time": 1.06, "set": {"9": {"bones": [5, *still[1:]]}}},
+                     {"tick": 69, "time": 2.0, "gone": [7]}]
+        self.write()
+
+    def write(self, tail=""):
+        with open(os.path.join(self.d, "ticks.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in self.rows) + tail)
+
+    def read(self):
+        import track
+        return track.ServerTracks(self.d, {"hero_lash": "Lash"})
+
+    def test_who_where_and_when(self):
+        self.write('{"tick": 70, "ti')
+        t = self.read()
+        self.assertEqual((t.names(), t.map, t.total_ticks), (["Lash#0", "hero_haze#0"], "somewhere", 69), "half a last line is no line; a hero without a name of its own keeps the game's")
+        self.assertEqual(t.beats, {"big_one": (5 / 64, 1.0)})
+        self.assertEqual((t.get("Lash").at(30), t.get("Lash").yaw[0], t.models["Lash#0"]), ([100, 0, 8], 90, "models/lash.vmdl"), "what doesn't change is written once, and holds")
+        self.assertEqual(t.get("hero_haze").span(), (4, 8), "and is over when they are gone")
+
+    def test_a_pose_is_the_nearest_one_written(self):
+        t = self.read()
+        self.assertEqual([t.bones("Lash", k)[0] for k in (1, 4, 5.5, 6.5, 8, 60)], [0, 0, 0, 5, 5, 5])
+        self.assertIsNone(t.bones("hero_haze", 4), "none was written down")
+
+    def test_it_says_what_is_missing(self):
+        import track
+        self.rows = [{"tick": 1, "world": True}, {"tick": 2, "did": "echo"}]
+        self.write()
+        with self.assertRaisesRegex(track.TrackError, "@take"):
+            self.read()
+        self.write("nonsense\n")
+        with self.assertRaisesRegex(track.TrackError, "not the record"):
+            self.read()
+
+    def test_the_question_has_the_poses_unless_a_clip_is_named(self):
+        import track
+        asked = []
+
+        def run(args, input=None, **o):
+            asked.append(json.loads(input))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": [{}]}), stderr="")
+        with patch.object(track, "heroes", return_value={"hero_lash": "Lash"}), patch.object(L.subprocess, "run", run):
+            t = L.Take(self.d, None, "auto", "Lash")
+            self.assertEqual(t.beats["big_one"][1], 1.0)
+            s = {"name": "a", "see": "all", "actor": "Lash#0", "samples": [(0.0, 8, None)]}
+            L.ask(t, [s], {"paks": []})
+            L.ask(t, [s], {"paks": [], "clip": "x"})
+        self.assertEqual((asked[0]["cast"][0]["model"], asked[0]["shots"][0]["samples"][0]["bones"][0][0]), ("models/lash.vmdl", 5))
+        self.assertIsNone(asked[0]["shots"][0]["samples"][0]["bones"][1])
+        self.assertNotIn("bones", asked[1]["shots"][0]["samples"][0])
+
+
 class Words(unittest.TestCase):
     def test_a_take_that_does_not_read_is_one_line_and_exit_2(self):
         def main(error):

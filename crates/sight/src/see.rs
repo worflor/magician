@@ -26,6 +26,7 @@ pub struct Moment<'a> {
 }
 
 /// What a shot is of: some or all of the subject's surface.
+#[derive(Clone)]
 pub struct Target {
     pub name: String,
     /// Which of the body's triangles.
@@ -36,6 +37,8 @@ pub struct Target {
     pub own: Bvh,
     /// Points spread evenly over them: (place, outward, drawn from behind too).
     pub points: Vec<(V3, V3, bool)>,
+    /// What each point is on: which of the body's triangles, and where in it. A point of air is on none.
+    on: Vec<(u32, f64, f64)>,
     /// The middle of its box.
     pub middle: V3,
     /// Its box, in the body's own space.
@@ -68,8 +71,8 @@ impl Target {
         // a point every `step` of area, at a place in its triangle that a low-discrepancy sequence picks: the same
         // points every time, and no clumps
         let step = area / POINTS as f64;
-        let (mut points, mut due, mut n) = (Vec::with_capacity(POINTS), step * 0.5, 0u32);
-        for (t, two) in tris.iter().zip(sides) {
+        let (mut points, mut on, mut due, mut n) = (Vec::with_capacity(POINTS), Vec::with_capacity(POINTS), step * 0.5, 0u32);
+        for ((t, two), i) in tris.iter().zip(sides).zip(range.clone().filter(|&i| of[i])) {
             let a = tri_area(t[0], t[1], t[2]);
             while due < a {
                 n += 1;
@@ -79,6 +82,7 @@ impl Target {
                 }
                 let p = add(t[0], add(scale(sub(t[1], t[0]), u), scale(sub(t[2], t[0]), v)));
                 points.push((p, norm(tri_normal(t[0], t[1], t[2])), two));
+                on.push((i as u32, u, v));
                 due += step;
             }
             due -= a;
@@ -86,7 +90,28 @@ impl Target {
         let own = Bvh::new(tris);
         let bounds = own.bounds();
         let glass = if range.start > 0 { range.filter(|&i| of[i]).map(|i| i as u32).collect() } else { Vec::new() };
-        Some(Target { name: name.into(), of, glass, own, points, middle: bounds.center(), bounds, area, air: false })
+        Some(Target { name: name.into(), of, glass, own, points, on, middle: bounds.center(), bounds, area, air: false })
+    }
+
+    /// The same target on the same body in another pose: the same triangles, and the same points of them wherever they
+    /// went. A piece of air stays where it is in front of the body.
+    pub fn moved(&self, body: &Body) -> Target {
+        let mut t = self.clone();
+        if self.air || self.of.len() != body.count() {
+            return t;
+        }
+        let of = |i: usize| body.tri(i).copied().unwrap_or_default();
+        let tris: Vec<[V3; 3]> = if self.glass.is_empty() { (0..self.of.len()).filter(|&i| self.of[i]).map(of).collect() } else { self.glass.iter().map(|&i| of(i as usize)).collect() };
+        for (p, &(i, u, v)) in t.points.iter_mut().zip(&self.on) {
+            let q = of(i as usize);
+            p.0 = add(q[0], add(scale(sub(q[1], q[0]), u), scale(sub(q[2], q[0]), v)));
+            p.1 = norm(tri_normal(q[0], q[1], q[2]));
+        }
+        t.area = tris.iter().map(|t| tri_area(t[0], t[1], t[2])).sum();
+        t.own = Bvh::new(tris);
+        t.bounds = t.own.bounds();
+        t.middle = t.bounds.center();
+        t
     }
 
     /// A box of air held against the body: where shots, cards or smoke will fly.
@@ -102,7 +127,7 @@ impl Target {
             })
             .collect();
         let bounds = Aabb { min: lo, max: hi };
-        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, middle: bounds.center(), bounds, area: 0.0, air: true })
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: bounds.center(), bounds, area: 0.0, air: true })
     }
 
     /// All of a body.

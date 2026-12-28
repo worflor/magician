@@ -17,6 +17,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   been shown and how much nothing can see. `cover changed` is everything a mod drew, from every side.
 - **`magician camera compare` says what differs between two films of one take:** with a mod and without, or before a change and after. A
   third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
+- **A run of the game's server is a take.** `@take` in a `headless run` script writes down every hero bone by bone, and `magician camera` takes the run's folder in place of a
+  recording. A shot of a cast is judged in the pose of every moment of the cast, where a recording has one still pose standing in, and nothing has to be recorded or launched.
 - **A pass knows which stills will miss before the game opens.** `magician camera views` takes a scenario, works out the player's own camera for every still it
   places with `setpos` and `setang`, and names the line of one that will show a wall or an empty street. `magician session` says it before it launches. The
   camera comes from the points Valve put on each hero's model.

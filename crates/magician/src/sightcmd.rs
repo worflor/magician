@@ -7,7 +7,7 @@ use crate::gamefiles::GameFiles;
 use geom::v3::{dist, dot, sub, Aabb};
 use grade::json::{self, Obj};
 use mesh::glb::{parse_json, Json};
-use sight::body::{self, Body, Mark};
+use sight::body::{self, Body, Mark, Skin};
 use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
 use sight::lens::Camera;
 use sight::plan::{self, At, Found, Review, Subject, Wish};
@@ -75,6 +75,8 @@ struct Moments {
     cameras: Option<Vec<Camera>>,
     /// For each moment, where each of the cast is (`None`: not there).
     cast: Vec<Vec<Option<Mark>>>,
+    /// For each moment, how the game's server held each one's bones, when that is known.
+    bones: Vec<Vec<Option<Vec<f64>>>>,
     /// For each moment, the player whose own camera it is seen through, when it is.
     players: Vec<Option<Player>>,
 }
@@ -129,7 +131,7 @@ fn question(text: &str) -> Result<Question, String> {
     for (i, s) in at(&j, "shots").iter().enumerate() {
         let name = word(s, "name").map_or_else(|| format!("shot {}", i + 1), str::to_string);
         let bad = |what: &str| format!("shot {name}: {what}");
-        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), players: Vec::new() };
+        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), bones: Vec::new(), players: Vec::new() };
         for k in at(s, "samples") {
             m.t.push(k.get("t").and_then(Json::num).ok_or_else(|| bad("a sample has no t"))?);
             let player = k.get("player").map(|p| player(p, at(k, "at"))).transpose().map_err(|e| bad(&e))?;
@@ -156,6 +158,7 @@ fn question(text: &str) -> Result<Question, String> {
                 return Err(bad("a sample doesn't say where the subject is"));
             }
             m.cast.push(marks);
+            m.bones.push(at(k, "bones").iter().map(|b| Some(nums(b)).filter(|b| !b.is_empty())).collect());
         }
         if m.t.is_empty() {
             return Err(bad("it has no samples"));
@@ -302,7 +305,7 @@ fn size(t: &Target) -> f64 {
 fn search(s: &Subject, at: &[At], shot: &Shot, wish: &Wish) -> Vec<Found> {
     let clean = |f: &[Found]| f.first().is_some_and(|f| f.review.wrong.is_empty() && f.review.worst >= 0.7);
     let Some(c) = shot.moments.cameras.as_ref().filter(|_| !shot.from_given) else { return plan::find(s, at, wish) };
-    let (off, tall) = plan::asked(at, c, s.target);
+    let (off, tall) = plan::asked(s, at, c);
     let heights = if shot.sized { wish.heights.clone() } else { [1.0, 1.4, 2.0, 0.75].iter().map(|k| k * tall).collect() };
     let near = Wish { from: (off, 50.0), heights, moves: false, ..wish.clone() };
     let mut found = plan::find(s, at, &near);
@@ -391,11 +394,11 @@ fn picture(dir: &Path, name: &str, s: &Subject, a: &At, c: &Camera) -> Result<St
     let eye = c.eye(s.aspect);
     let rows: Vec<usize> = (0..h).collect();
     let cells = lint::par::map(&rows, |&j| {
-        (0..w).map(|i| a.moment.shows(s.target, eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5)).collect::<Vec<_>>()
+        (0..w).map(|i| a.moment.shows(s.target_at(a), eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5)).collect::<Vec<_>>()
     });
     let p = Picture { w, h, cells: cells.into_iter().flatten().collect() };
     let file = dir.join(format!("{}.png", file_name(name)));
-    std::fs::write(&file, geom::image::encode_png(w, h, &p.clay(&a.moment, s.target, &eye))).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::write(&file, geom::image::encode_png(w, h, &p.clay(&a.moment, s.target_at(a), &eye))).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(file.display().to_string())
 }
 
@@ -405,7 +408,7 @@ fn passes(s: &Subject, at: &[At], cameras: &[Camera]) -> Vec<Pass> {
     let pairs: Vec<(&At, &Camera)> = at.iter().zip(cameras).collect();
     lint::par::map(&pairs, |(a, c)| {
         let eye = c.eye(s.aspect);
-        let p = Picture::of(&a.moment, s.target, &eye, w, h);
+        let p = Picture::of(&a.moment, s.target_at(a), &eye, w, h);
         let of = |c: &sight::see::Cell| match c {
             None => film::NOTHING,
             Some((Thing::Set(_), _)) => film::SET,
@@ -696,6 +699,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         }
     }
     // a hero in the same pose is one body, however many stand about
+    let mut skins: Vec<(String, Result<Skin, String>)> = Vec::new();
     let mut bodies: Vec<(String, Body)> = Vec::new();
     let mut which = Vec::new();
     for (c, here) in q.cast.iter().zip(&here) {
@@ -703,9 +707,16 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             which.push(None);
             continue;
         }
+        if !skins.iter().any(|s| s.0 == c.model) {
+            skins.push((c.model.clone(), Skin::read(&c.model, &read)));
+        }
         let key = format!("{}|{}|{}", c.model, c.clip, c.seconds);
         let i = bodies.iter().position(|b| b.0 == key).unwrap_or_else(|| {
-            let b = body::load(&c.model, &c.clip, c.seconds, &clips, &read).unwrap_or_else(|e| Body::stand_in(format!("{e}; a box the size of a hero stands in")));
+            let skin = skins.iter().find(|s| s.0 == c.model).map(|s| &s.1);
+            let b = match skin {
+                Some(Ok(s)) => s.in_clip(&c.clip, c.seconds, &clips, &read),
+                e => Body::stand_in(format!("{}; a box the size of a hero stands in", e.and_then(|e| e.as_ref().err()).map_or("no model", String::as_str))),
+            };
             if let Err(e) = &b.pose {
                 notes.push(format!("{}: {e}", c.name));
             }
@@ -755,17 +766,38 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     let mut out = Vec::new();
     for s in &q.shots {
         let t = target(&s.see, me).map_err(|e| format!("shot {}: {e}", s.name))?;
+        // everyone whose bones are known, in the pose of each moment, and the subject's parts wherever that takes them
+        let slots: Vec<(usize, usize)> = s.moments.bones.iter().enumerate().flat_map(|(k, b)| {
+            // somebody left out for being far off has no place in it, whatever is known of their pose
+            let there = &s.moments.cast[k];
+            b.iter().enumerate().filter(|(i, b)| b.is_some() && there.get(*i).is_some_and(Option::is_some)).map(move |(i, _)| (k, i))
+        }).collect();
+        let held: Vec<Result<Body, String>> = lint::par::map(&slots, |&(k, i)| {
+            let (Some(c), Some(bones)) = (q.cast.get(i), &s.moments.bones[k][i]) else { return Err("bones of somebody who isn't there".into()) };
+            let skin = skins.iter().find(|x| x.0 == c.model).ok_or("no model")?.1.as_ref().map_err(String::clone)?;
+            skin.held(bones).map_err(|e| format!("{}: {e}", c.name))
+        });
+        if let Some(e) = held.iter().find_map(|h| h.as_ref().err()) {
+            return Err(format!("shot {}: {e}", s.name).into());
+        }
+        let pose_of = |k: usize, i: usize| slots.iter().position(|x| *x == (k, i)).and_then(|n| held[n].as_ref().ok());
+        let own: Vec<Option<[Option<Target>; 4]>> = (0..s.moments.t.len()).map(|k| pose_of(k, 0).map(|b| [Some(t.moved(b)), Some(whole.moved(b)), face.as_ref().map(|f| f.moved(b)), eyes.as_ref().map(|e| e.moved(b))])).collect();
         let subject = Subject { target: &t, parts: Parts { body: &whole, face: face.as_ref(), eyes: eyes.as_ref() }, aspect: q.aspect };
         let ats: Vec<At> = s
             .moments
             .t
             .iter()
             .zip(&s.moments.cast)
-            .map(|(&t, marks)| At {
+            .enumerate()
+            .map(|(k, (&t, marks))| At {
                 t,
+                own: match &own[k] {
+                    Some([Some(t), Some(body), face, eyes]) => Some((t, Parts { body, face: face.as_ref(), eyes: eyes.as_ref() })),
+                    _ => None,
+                },
                 moment: Moment {
                     stage: &set,
-                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: &bodies[(*which.get(i)?)?].1, mark: (*m)? })).collect(),
+                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: pose_of(k, i).unwrap_or(&bodies[(*which.get(i)?)?].1), mark: (*m)? })).collect(),
                 },
             })
             .collect();
@@ -822,7 +854,9 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         }
         out.push(o.build());
     }
-    let poses = q.cast.iter().zip(&which).filter_map(|(c, &i)| Some(Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i?].1.pose.as_deref().ok()).build()));
+    // a member whose bones were given all along stood in no clip
+    let own = |i: usize| q.shots.iter().all(|s| s.moments.bones.iter().zip(&s.moments.cast).all(|(b, c)| c.get(i).is_none_or(Option::is_none) || b.get(i).is_some_and(Option::is_some)));
+    let poses = q.cast.iter().zip(&which).enumerate().filter_map(|(k, (c, &i))| Some(Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i?].1.pose.as_deref().ok().filter(|_| !own(k))).bool("bones", own(k)).build()));
     say!("{}", Obj::new().str("schema", SCHEMA).raw("cast", json::arr(poses)).int("set_triangles", set.seen.tris.len() as i64).strs("notes", &notes).raw("shots", json::arr(out)).build());
     Ok(ExitCode::SUCCESS)
 }
@@ -847,6 +881,13 @@ mod tests {
             let e = s(p).err().unwrap();
             assert!(e.contains(why), "{e}");
         }
+    }
+
+    #[test]
+    fn a_sample_can_say_how_the_server_held_somebody() {
+        let q = question(&asked(r#"{"samples": [{"t": 0, "at": [[0, 0, 0, 0], [9, 0, 0, 0]], "bones": [null, [1, 2, 3, 1, 0, 0, 0, 1]]}, {"t": 1, "at": [[0, 0, 0, 0]]}]}"#)).unwrap();
+        let b = &q.shots[0].moments.bones;
+        assert_eq!((b[0][0].is_none(), b[0][1].as_deref(), b[1].len()), (true, Some(&[1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0][..]), 0));
     }
 
     fn asked(shot: &str) -> String {

@@ -10,9 +10,14 @@ kit itself stays stdlib-only. Boon's `player_ticks` gives the pawn origin (the f
 hero pawn, players and bots alike, at every recorded tick; its tick numbers are the demo's own (`demo_gototick`).
 SourceTV records a frame every 64 / tv_snapshotrate ticks (3 at the default rate; `session.py` launches with 64).
 
+A run of the game's own server (`magician headless run` with a `@take` line in its script) is a take too: give its folder,
+or the ticks.jsonl in it. It needs no Boon, its `@mark`s are its beats, and it holds every hero's bones besides, so a
+camera sees them in the pose they were in.
+
 Actors are named `<Hero>` (the first pawn of that hero in the take) or `<Hero>#<n>` (n from 0, by first appearance):
 `Lash`, `Sinclair`, `Lash#1`. Hero names are Boon's display names (Sinclair is `hero_magician`).
 """
+import bisect
 import importlib.util
 import json
 import math
@@ -172,6 +177,96 @@ class Tracks:
 
     def names(self):
         return sorted(k for k in self.actors if "#" in k)
+
+
+def tracks_of(take):
+    """The actors of a take, a SourceTV recording's or a server run's."""
+    path = take_path(take)
+    return ServerTracks(path) if os.path.isdir(path) or path.endswith(".jsonl") else Tracks(path)
+
+
+class ServerTracks:
+    """A headless run that wrote down its heroes (`@take`). Same face as Tracks (names, get, actors, abilities, total_ticks,
+    map), and more: `beats` (its marks), `models`, and `bones`."""
+
+    NODE = "m_CBodyComponent.m_skeletonInstance."
+    TICKS = "ticks.jsonl"
+
+    def __init__(self, take, display=None):
+        """`display`: the game's name for a hero (`hero_lash` -> `Lash`); `magician heroes` when it isn't given."""
+        self.take = take_path(take)
+        path = os.path.join(self.take, self.TICKS) if os.path.isdir(self.take) else self.take
+        self.map, self.abilities, self.actors, self.models = None, [], {}, {}
+        now, names, samples, bones, marks, last = {}, {}, {}, {}, [], 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    if not line.endswith("\n"):
+                        break       # a run that was ended in the middle of a line
+                    j = json.loads(line)
+                    last = tick = j["tick"]
+                    self.map = j.get("map", self.map)
+                    if "mark" in j:
+                        marks.append((tick, j["mark"]))
+                    for i, e in j.get("new", {}).items():
+                        now.setdefault(i, {})
+                        names[i] = e.get("name") or names.get(i, "")
+                    for i in map(str, j.get("gone", [])):
+                        now.pop(i, None)
+                    for i, s in j.get("set", {}).items():
+                        now.setdefault(i, {}).update(s)
+                        if s.get("bones"):
+                            bones.setdefault(i, []).append((tick, s["bones"]))
+                    if "time" in j:
+                        for i, s in now.items():
+                            at, ang = s.get(self.NODE + "m_vecAbsOrigin"), s.get(self.NODE + "m_angAbsRotation") or [0, 0, 0]
+                            if at:
+                                samples.setdefault(i, []).append([tick, *at, ang[0], ang[1], 1, s.get("m_lifeState", 0) == 0])
+                            if s.get(self.NODE + "m_modelState.m_ModelName"):
+                                self.models[i] = s[self.NODE + "m_modelState.m_ModelName"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise TrackError(f"{path}: not the record of a server run ({e})") from None
+        if not samples:
+            raise TrackError(f"{path}: nobody's place was written down in it: put `@take` in the script, once the heroes are there")
+        self.total_ticks = last
+        ends = [t for t, _ in marks[1:]] + [last]
+        # a shot line has no spaces in it, so a mark of several words is a beat with underscores
+        self.beats = {"_".join(name.split()): (t / TICK_RATE, max(1, end - t) / TICK_RATE) for (t, name), end in zip(marks, ends)}
+        display = heroes() if display is None else display
+        count, self._bones = {}, {}
+        for i in sorted(samples, key=lambda i: (samples[i][0][0], int(i))):
+            hero = display.get(names.get(i, ""), names.get(i) or "hero")
+            n = count.get(hero, 0)
+            count[hero] = n + 1
+            t = Track(f"{hero}#{n}", hero, samples[i])
+            self.actors[t.name] = t
+            if n == 0:
+                self.actors[hero] = t
+            self.models[t.name] = self.models.pop(i, None)
+            self._bones[t.name] = bones.get(i, [])
+
+    get, names = Tracks.get, Tracks.names
+
+    def bones(self, name, tick):
+        """How every bone of an actor is held against its parent, eight numbers each, from the record nearest a tick. None where none
+        was written down."""
+        t = self.get(name)
+        all_ = self._bones[t.name]
+        if not all_:
+            return None
+        k = bisect.bisect_right(all_, tick, key=lambda b: b[0])
+        # one that isn't written again is unchanged, so the one before holds unless the next is nearer than half a step
+        k = k if k < len(all_) and (k == 0 or all_[k][0] - tick < 2) else k - 1
+        return all_[k][1]
+
+
+def heroes():
+    """{hero_lash: Lash, ...}: the game's names, from `magician heroes`."""
+    r = subprocess.run([gamepaths.magician(), "heroes", "--json"], capture_output=True, text=True, encoding="utf-8")
+    try:
+        return {h["key"]: h["name"] for h in json.loads(r.stdout)["heroes"]}
+    except (ValueError, KeyError, TypeError):
+        raise TrackError(f"`magician heroes` could not name the heroes: {r.stderr.strip()[-300:]}") from None
 
 
 class PlannedTracks:
@@ -345,7 +440,7 @@ def main(a):
     if a[0] == "extract":
         print(extract(a[1], force="--force" in a))
     elif a[0] == "list":
-        tr = Tracks(a[1])
+        tr = tracks_of(a[1])
         print(f"{os.path.basename(tr.take)}: {tr.total_ticks} ticks ({tr.total_ticks / TICK_RATE:.0f} s), map {tr.map}")
         for n in tr.names():
             t = tr.actors[n]
@@ -353,7 +448,7 @@ def main(a):
             print(f"  {n:<16} ticks {a0}-{a1}  first at ({t.pos[0][0]:.0f}, {t.pos[0][1]:.0f}, {t.pos[0][2]:.0f})"
                   f"  {len(t.ticks)} samples")
     elif a[0] == "at":
-        t = Tracks(a[1]).get(a[2])
+        t = tracks_of(a[1]).get(a[2])
         tick = float(a[3])
         p = t.at(tick)
         print(f"{t.name} at tick {tick:g}: ({p[0]:.1f}, {p[1]:.1f}, {p[2]:.1f}) heading {t.heading(tick):.0f} "

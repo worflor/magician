@@ -139,7 +139,8 @@ either is not there):
                                                 cinema/look.py: what a take's cameras will see before anything is
                                                 filmed (what hides it, who stands in front, where to film from
                                                 instead), a shot from what you want to see, and what a film really
-                                                showed, with the retake; `magician camera --help` for the rest
+                                                showed, with the retake; a take is a recording or a `headless run` with
+                                                `@take` in its script; `magician camera --help` for the rest
   magician bundle <bundle.json> [--zip] [--out DIR] [--target divine]
                                                 tools/bundle.py: the release, one zip of paks, readme, changelog and
                                                 previews for the store, DMM and Divine alike, its facts beside it; or
@@ -432,8 +433,8 @@ Every other command:
                                                 takes neither the game nor its seat. Once the map is up (default
                                                 new_player_basics; --set sets a cvar before it) it is given the
                                                 commands of --script, then the ones named here, and ends. A line may
-                                                also be `@wait`, `@at`, `@until`, `@watch`, `@mark`, `@step`, `@ray`,
-                                                `@scan`, `@entities` or `@fields` (docs/reference/headless.md): it is
+                                                also be `@wait`, `@at`, `@until`, `@watch`, `@take`, `@mark`, `@step`,
+                                                `@ray`, `@scan`, `@entities` or `@fields` (docs/reference/headless.md): it is
                                                 carried out between two ticks, and what is watched is recorded tick by
                                                 tick. It runs as fast as it can compute; --realtime keeps the wall
                                                 clock's pace. Its console and ticks go to --out (default

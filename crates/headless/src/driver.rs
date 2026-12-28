@@ -68,7 +68,13 @@ pub struct Driver<K, L, W> {
     early: u32,
     /// The server's physics, or why it can't be asked.
     tracer: Result<Box<dyn Tracer>, String>,
+    /// The map it plays on, when that is known.
+    map: Option<String>,
 }
+
+/// A skeleton is thousands of numbers, and a sixteenth of a second is as close as a camera looks: its bones are written
+/// every fourth tick.
+const BONES_EVERY: u64 = 4;
 
 /// How many turns of the loop may pass with no entity before it is said that they can't be found: the engine turns a
 /// few times before it loads a map, and loads it within one.
@@ -77,12 +83,18 @@ const EARLY: u32 = 2000;
 
 impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
     pub fn new(keys: K, lines: L, out: W, world: Result<World, String>) -> Self {
-        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, absent: false, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0, tracer: Err("no physics was looked for".into()) }
+        Driver { keys, lines, out, world, queue: VecDeque::new(), waiting: None, absent: false, watches: Vec::new(), last: HashMap::new(), clock: None, tick: 0, early: 0, tracer: Err("no physics was looked for".into()), map: None }
     }
 
     /// Give it the server's physics, for `@ray` and `@scan`.
     pub fn with_tracer(mut self, tracer: Result<Box<dyn Tracer>, String>) -> Self {
         self.tracer = tracer;
+        self
+    }
+
+    /// Say in the record which map this is.
+    pub fn on_map(mut self, map: Option<String>) -> Self {
+        self.map = map;
         self
     }
 
@@ -112,7 +124,8 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
         self.tick += 1;
         if self.tick == 1 {
             let why = self.world.as_ref().err().map_or(String::new(), |e| format!(",\"why\":{}", quote(e)));
-            self.write(&format!("\"schema\":\"magician.headless-ticks/1\",\"world\":{}{why}", self.world.is_ok()));
+            let map = self.map.as_ref().map_or(String::new(), |m| format!(",\"map\":{}", quote(m)));
+            self.write(&format!("\"schema\":\"magician.headless-ticks/1\",\"world\":{}{why}{map}", self.world.is_ok()));
         }
         let wants = !self.watches.is_empty() || matches!(self.waiting, Some(Waiting::Until { .. } | Waiting::Clock(..)));
         let now = match &mut self.world {
@@ -177,6 +190,9 @@ impl<K: Keys, L: Lines, W: Write> Driver<K, L, W> {
             let (Ok(world), Some((_, seen))) = (&mut self.world, self.last.get_mut(&e.index)) else { continue };
             let mut changed = Vec::new();
             for p in paths {
+                if p == "bones" && !self.tick.is_multiple_of(BONES_EVERY) {
+                    continue;
+                }
                 match world.read(mem, e, p) {
                     Ok(v) => {
                         let v = v.map_or("null".to_string(), |v| v.json());
@@ -440,6 +456,15 @@ mod tests {
         assert_eq!(r.typed.0.borrow().0, ["a", "b", "c"]);
         assert_eq!(r.record()[0], "{\"tick\":1,\"schema\":\"magician.headless-ticks/1\",\"world\":true}");
         assert_eq!(r.record().last().unwrap(), "{\"tick\":6,\"did\":\"c\"}");
+    }
+
+    #[test]
+    fn the_record_says_which_map_it_is_of() {
+        let (m, w) = world();
+        let mut r = rig(&[], Ok(w));
+        r.d = r.d.on_map(Some("dl_midtown".into()));
+        r.d.tick(&m.mem).unwrap();
+        assert!(r.record()[0].ends_with("\"world\":true,\"map\":\"dl_midtown\"}"));
     }
 
     #[test]

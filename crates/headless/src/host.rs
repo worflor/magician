@@ -52,10 +52,11 @@ pub fn run(config: &Path) -> Result<i32, String> {
         Ok(()) => {
             let ticks = std::fs::File::create(c.run.join(TICKS)).map_err(|e| e.to_string())?;
             let (commands, errors) = (Tail::new(c.run.join(COMMANDS)), c.run.join(ERROR));
+            let map = c.engine.rsplit_once("+map ").and_then(|m| m.1.split_whitespace().next()).map(String::from);
             HOOK_AT.set(Some(Hook::Waiting(Box::new(move || {
                 let world = find_world(engine, server);
                 let tracer = physics::find(server).map(|p| Box::new(p) as Box<dyn Tracer>);
-                (Driver::new(console, commands, std::io::BufWriter::new(ticks), world).with_tracer(tracer), errors)
+                (Driver::new(console, commands, std::io::BufWriter::new(ticks), world).with_tracer(tracer).on_map(map), errors)
             }))));
             say("ok")?;
             watch_for_ticks(c.run.clone());

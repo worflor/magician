@@ -82,17 +82,28 @@ pub struct Subject<'a> {
 pub struct At<'a> {
     pub t: f64,
     pub moment: Moment<'a>,
+    /// The target and the parts as they are in this moment's own pose, when the subject has one.
+    pub own: Option<(&'a Target, Parts<'a>)>,
+}
+
+impl<'a> Subject<'a> {
+    pub fn target_at<'b>(&'b self, at: &'b At<'a>) -> &'b Target {
+        at.own.as_ref().map_or(self.target, |o| o.0)
+    }
+    fn parts_at<'b>(&'b self, at: &'b At<'a>) -> &'b Parts<'a> {
+        at.own.as_ref().map_or(&self.parts, |o| &o.1)
+    }
 }
 
 pub fn look(s: &Subject, at: &At, c: &Camera) -> Look {
     let (m, eye) = (&at.moment, c.eye(s.aspect));
     let p = Picture::take(m, &eye, W, H);
-    let middle = m.cast.first().map_or(c.pos, |a| a.mark.to_world(s.target.middle));
+    let middle = m.cast.first().map_or(c.pos, |a| a.mark.to_world(s.target_at(at).middle));
     Look {
         t: at.t,
         camera: *c,
-        glance: glance(m, s.target, &eye),
-        taste: judge(m, &s.parts, &eye, &p),
+        glance: glance(m, s.target_at(at), &eye),
+        taste: judge(m, s.parts_at(at), &eye, &p),
         front: p.in_front(m, &eye),
         far: dist(c.pos, middle),
         no_place: walled(m.stage, c.pos, ROOM).or_else(|| crowded(m, c.pos, ROOM)),
@@ -247,7 +258,7 @@ const ADDS: f64 = 0.02;
 /// falls as others are taken, and for such a sum the greedy way never does worse than 63% of the best). Of those that add
 /// about as much, the better picture is taken.
 pub fn cover(s: &Subject, at: &[At], w: &Wish) -> Cover {
-    let mid: Vec<V3> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.to_world(s.target.middle))).collect();
+    let mid: Vec<V3> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.to_world(s.target_at(a).middle))).collect();
     if mid.len() != at.len() || at.is_empty() || s.target.points.is_empty() {
         return Cover::default();
     }
@@ -262,7 +273,7 @@ pub fn cover(s: &Subject, at: &[At], w: &Wish) -> Cover {
             return sum;
         }
         for &k in &few {
-            let seen = crate::see::shown(&at[k].moment, s.target, &c.eye(s.aspect));
+            let seen = crate::see::shown(&at[k].moment, s.target_at(&at[k]), &c.eye(s.aspect));
             sum.iter_mut().zip(seen).for_each(|(a, b)| *a += b / few.len() as f64);
         }
         sum
@@ -329,7 +340,7 @@ fn tried(s: &Subject, at: &[&At], c: &Camera, every: usize) -> Vec<f64> {
     if at.first().is_none_or(|a| walled(a.moment.stage, c.pos, ROOM).is_some()) {
         return vec![0.0; at.len()];
     }
-    at.iter().map(|a| if crowded(&a.moment, c.pos, ROOM).is_some() { 0.0 } else { glimpse(&a.moment, s.target, &eye, every).0 }).collect()
+    at.iter().map(|a| if crowded(&a.moment, c.pos, ROOM).is_some() { 0.0 } else { glimpse(&a.moment, s.target_at(a), &eye, every).0 }).collect()
 }
 
 /// Whether a wall stands between two places a camera goes from and to, or at either: a unit past each is looked at too, so
@@ -353,9 +364,10 @@ fn low(v: &[f64]) -> f64 {
 
 /// What a typed shot asked for: the bearing it looks from, against the way the subject faces, and how much of the world
 /// its picture holds from top to bottom at the target, as it opens.
-pub fn asked(at: &[At], cameras: &[Camera], target: &Target) -> (f64, f64) {
-    let (Some(a), Some(c)) = (at.first().and_then(|a| a.moment.cast.first()), cameras.first()) else { return (0.0, 110.0) };
-    let m = a.mark.to_world(target.middle);
+pub fn asked(s: &Subject, at: &[At], cameras: &[Camera]) -> (f64, f64) {
+    let (Some(first), Some(c)) = (at.first(), cameras.first()) else { return (0.0, 110.0) };
+    let Some(a) = first.moment.cast.first() else { return (0.0, 110.0) };
+    let m = a.mark.to_world(s.target_at(first).middle);
     let bearing = (c.pos[1] - m[1]).atan2(c.pos[0] - m[0]).to_degrees();
     ((bearing - a.mark.yaw + 540.0).rem_euclid(360.0) - 180.0, (dist(c.pos, m) * 2.0 * crate::lens::HALF_HEIGHT).clamp(38.0, 700.0))
 }
@@ -385,7 +397,7 @@ pub fn find(s: &Subject, at: &[At], w: &Wish) -> Vec<Found> {
 }
 
 fn find_at(s: &Subject, at: &[At], w: &Wish, height: f64) -> Vec<Found> {
-    let mid: Vec<V3> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.to_world(s.target.middle))).collect();
+    let mid: Vec<V3> = at.iter().filter_map(|a| a.moment.cast.first().map(|c| c.mark.to_world(s.target_at(a).middle))).collect();
     if mid.len() != at.len() || at.is_empty() {
         return Vec::new();
     }
@@ -442,7 +454,7 @@ fn still(s: &Subject, at: &[At], few: &[usize], run: Vec<Camera>, middle: V3, w:
         for &k in few {
             let m = &at[k].moment;
             let p = Picture::take(m, &eye, 80, 45);
-            let t = judge(m, &s.parts, &eye, &p);
+            let t = judge(m, s.parts_at(&at[k]), &eye, &p);
             sum.people += t.people;
             sum.face += t.face;
             sum.outline += t.outline;
@@ -512,7 +524,7 @@ fn liked(s: &Subject, at: &[At], cameras: &[Vec<Camera>], seen: &[Vec<f64>]) -> 
     let ask: Vec<(usize, usize)> = few.iter().flat_map(|&k| (0..seen[k].len()).filter(move |&j| seen[k][j] >= lines::HIDDEN).map(move |j| (k, j))).collect();
     let tastes: Vec<Taste> = lint::par::map(&ask, |&(k, j)| {
         let (m, eye) = (&at[k].moment, cameras[k][j].eye(s.aspect));
-        judge(m, &s.parts, &eye, &Picture::take(m, &eye, 80, 45))
+        judge(m, s.parts_at(&at[k]), &eye, &Picture::take(m, &eye, 80, 45))
     });
     let among = tastes.iter().map(|t| t.people).sum::<f64>() / tastes.len().max(1) as f64;
     let mut looked = vec![vec![0.0; seen[0].len()]; at.len()];
@@ -741,6 +753,7 @@ mod tests {
                 let u = f64::from(k) / 12.0;
                 let feet = add(scale(from, 1.0 - u), scale(to, u));
                 At {
+                    own: None,
                     t: u * secs,
                     moment: Moment { stage: s, cast: vec![Actor { name: "Hero", body: b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }, Actor { name: "Dummy", body: b, mark: Mark { feet, yaw: 90.0 } }] },
                 }
@@ -833,7 +846,7 @@ mod tests {
         let at: Vec<At> = (0..17)
             .map(|k| {
                 let u = f64::from(k) / 16.0;
-                At { t: u * 4.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [u * 420.0, 0.0, 0.0], yaw: 0.0 } }] } }
+                At { own: None, t: u * 4.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [u * 420.0, 0.0, 0.0], yaw: 0.0 } }] } }
             })
             .collect();
         let c = Camera::looking_at([60.0, 60.0, 60.0], [17.0, 0.0, 47.0]);
@@ -865,7 +878,7 @@ mod tests {
             .map(|k| {
                 let side = Mark { feet: [0.0; 3], yaw: f64::from(k / 4 % 2) * 180.0 };
                 let cast = vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }, Actor { name: "Screen", body: &screen, mark: side }];
-                At { t: f64::from(k) / 8.0, moment: Moment { stage: &s, cast } }
+                At { own: None, t: f64::from(k) / 8.0, moment: Moment { stage: &s, cast } }
             })
             .collect();
         let f = moving(&me, &at, &Wish { heights: vec![90.0], up: (0.0, 8.0), ..Wish::default() }, 90.0, &vec![[0.0, 0.0, 47.0]; at.len()]).expect("a move");
@@ -906,7 +919,7 @@ mod tests {
             .map(|k| {
                 let side = Mark { feet: [0.0; 3], yaw: f64::from(k / 11) * 180.0 };
                 let cast = vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }, Actor { name: "Screen", body: &screen, mark: side }];
-                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast } }
+                At { own: None, t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast } }
             })
             .collect();
         let f = moving(&me, &at, &Wish { heights: vec![110.0], up: (0.0, 8.0), ..Wish::default() }, 110.0, &vec![whole.middle; at.len()]).expect("a move");
@@ -947,7 +960,7 @@ mod tests {
     fn a_smoothed_path_is_pushed_off_a_wall_it_would_come_too_near() {
         // the way goes round the corner of a house, and rounding it off cuts the corner
         let (b, s) = (man(), Stage::of(Vec::new(), block([60.0, 60.0, -10.0], [300.0, 300.0, 300.0])));
-        let at: Vec<At> = (0..33).map(|k| At { t: f64::from(k) / 10.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }).collect();
+        let at: Vec<At> = (0..33).map(|k| At { own: None, t: f64::from(k) / 10.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }).collect();
         let round: Vec<V3> = (0..33).map(|k| if k < 16 { [46.0 + f64::from(16 - k) * 8.0, 46.0, 50.0] } else { [46.0, 46.0 + f64::from(k - 16) * 8.0, 50.0] }).collect();
         let (goes, t) = (vec![[0.0; 3]; 33], at.iter().map(|a| a.t).collect::<Vec<_>>());
         let near = |p: &[V3]| p.iter().filter_map(|p| s.walls.nearest(*p, 300.0, &|_| true)).map(|n| n.2).fold(300.0, f64::min);
@@ -965,7 +978,7 @@ mod tests {
             .map(|k| {
                 let back = k > 10;
                 let x = if back { f64::from(20 - k) * 30.0 } else { f64::from(k) * 30.0 };
-                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: if back { 180.0 } else { 0.0 } } }] } }
+                At { own: None, t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: if back { 180.0 } else { 0.0 } } }] } }
             })
             .collect();
         let mid: Vec<V3> = at.iter().map(|a| a.moment.cast[0].mark.to_world(whole.middle)).collect();
@@ -989,7 +1002,7 @@ mod tests {
         let at: Vec<At> = (0..16)
             .map(|k| {
                 let x = (f64::from(k) - 6.0).clamp(0.0, 2.0) * 150.0;
-                At { t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: 0.0 } }] } }
+                At { own: None, t: f64::from(k) / 5.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [x, 0.0, 0.0], yaw: 0.0 } }] } }
             })
             .collect();
         let f = find(&me, &at, &Wish { heights: vec![75.0], ..Wish::default() });
@@ -1001,7 +1014,7 @@ mod tests {
         let (b, s) = (man(), Stage::bare(0.0));
         let whole = Target::whole("Hero", &b).unwrap();
         let me = Subject { target: &whole, parts: Parts { body: &whole, face: None, eyes: None }, aspect: WIDE };
-        let at = [At { t: 0.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }];
+        let at = [At { own: None, t: 0.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }];
         for height in [60.0, 110.0, 400.0] {
             let f = find(&me, &at, &Wish { heights: vec![height], count: 4, ..Wish::default() });
             assert!(f.len() > 1, "{height}: a body in the open has more than one good side");
@@ -1026,7 +1039,7 @@ mod tests {
         let s = Stage::of(solid.clone(), solid);
         let (t, w) = (gem(&b), Target::whole("Hero", &b).unwrap());
         let me = Subject { target: &t, parts: Parts { body: &w, face: None, eyes: None }, aspect: WIDE };
-        let at = [At { t: 0.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }];
+        let at = [At { own: None, t: 0.0, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] } }];
         for f in find(&me, &at, &Wish { heights: vec![110.0], count: 6, ..Wish::default() }) {
             assert!(f.path[0].pos[1].abs() < 25.0 && f.path[0].pos[0] > 0.0, "{:?}", f.path[0].pos);
         }
