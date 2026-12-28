@@ -11,6 +11,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   - A move also goes for the better picture, not only for a clear one, and leaves room on the side the hero faces when they turn.
   - It never cuts through a wall between two moments, and `check` says when a shot you typed does.
   - A found move is saved with every moment it was judged at, where a long one kept thirteen.
+- **`see=changed` aims the camera at what the mod changed.** It holds the hero against the game's own, triangle by triangle, by shape and
+  by what is painted on them, so nobody has to name a part. A recompile or a renamed copy is no change.
+- The camera can be aimed at glass. A part that is seen through was left out altogether, so a glass gauntlet had nothing to see.
 - A still whose place the game never printed is unknown. It was given the next still's.
 - Two bots made before either is placed are both known to a pass.
 - The MCP server answers a message with no method. A whole number of 400 digits is a plain error everywhere, and an option after a

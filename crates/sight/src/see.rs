@@ -30,6 +30,8 @@ pub struct Target {
     pub name: String,
     /// Which of the body's triangles.
     pub of: Vec<bool>,
+    /// The body's number of each of `own`'s, when they are seen through; none when they are solid.
+    pub glass: Vec<u32>,
     /// Those triangles alone.
     pub own: Bvh,
     /// Points spread evenly over them: (place, outward, drawn from behind too).
@@ -47,10 +49,17 @@ pub struct Target {
 const POINTS: usize = 400;
 
 impl Target {
-    /// The triangles `keep` names.
+    /// The triangles `keep` names: the solid ones, or where none of those is meant, the ones seen through (a glass hand
+    /// is worth a picture, and the glow round a hero isn't part of every one).
     pub fn new(name: &str, body: &Body, keep: &dyn Fn(usize) -> bool) -> Option<Target> {
-        let of: Vec<bool> = (0..body.mesh.tris.len()).map(keep).collect();
-        let tris: Vec<[V3; 3]> = body.mesh.tris.iter().zip(&of).filter(|(_, k)| **k).map(|(t, _)| *t).collect();
+        let solid = body.mesh.tris.len();
+        Target::among(name, body, 0..solid, keep).or_else(|| Target::among(name, body, solid..body.count(), keep))
+    }
+
+    fn among(name: &str, body: &Body, range: std::ops::Range<usize>, keep: &dyn Fn(usize) -> bool) -> Option<Target> {
+        let mut of = vec![false; body.count()];
+        range.clone().for_each(|i| of[i] = keep(i));
+        let tris: Vec<[V3; 3]> = range.clone().filter(|&i| of[i]).filter_map(|i| body.tri(i).copied()).collect();
         let area: f64 = tris.iter().map(|t| tri_area(t[0], t[1], t[2])).sum();
         if tris.is_empty() || area <= 0.0 {
             return None;
@@ -76,7 +85,8 @@ impl Target {
         }
         let own = Bvh::new(tris);
         let bounds = own.bounds();
-        Some(Target { name: name.into(), of, own, points, middle: bounds.center(), bounds, area, air: false })
+        let glass = if range.start > 0 { range.filter(|&i| of[i]).map(|i| i as u32).collect() } else { Vec::new() };
+        Some(Target { name: name.into(), of, glass, own, points, middle: bounds.center(), bounds, area, air: false })
     }
 
     /// A box of air held against the body: where shots, cards or smoke will fly.
@@ -92,7 +102,7 @@ impl Target {
             })
             .collect();
         let bounds = Aabb { min: lo, max: hi };
-        Some(Target { name: name.into(), of: Vec::new(), own: Bvh::new(Vec::new()), points, middle: bounds.center(), bounds, area: 0.0, air: true })
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, middle: bounds.center(), bounds, area: 0.0, air: true })
     }
 
     /// All of a body.
@@ -126,6 +136,15 @@ impl Moment<'_> {
             }
         }
         best
+    }
+
+    /// What a picture of `target` shows along a ray: the first drawn surface, or the target itself in front of it where the
+    /// target is seen through.
+    pub fn shows(&self, target: &Target, o: V3, d: V3, far: f64) -> Option<(Thing, f64)> {
+        let first = self.first(o, d, far);
+        let me = self.cast.first().filter(|_| !target.glass.is_empty());
+        let glass = me.and_then(|me| me.mark.ray(&target.own, o, d, first.map_or(far, |f| f.1), &|_| true));
+        glass.and_then(|h| Some((Thing::Cast(0, *target.glass.get(h.tri as usize)?), h.t))).or(first)
     }
 
     /// What a thing is called.
@@ -314,10 +333,19 @@ pub struct Picture {
 
 impl Picture {
     pub fn take(m: &Moment, eye: &Eye, w: usize, h: usize) -> Picture {
+        Picture::with(eye, w, h, &|d| m.first(eye.pos, d, 1e5))
+    }
+
+    /// The same, with a target that is seen through in it.
+    pub fn of(m: &Moment, target: &Target, eye: &Eye, w: usize, h: usize) -> Picture {
+        Picture::with(eye, w, h, &|d| m.shows(target, eye.pos, d, 1e5))
+    }
+
+    fn with(eye: &Eye, w: usize, h: usize, look: &dyn Fn(V3) -> Cell) -> Picture {
         let mut cells = Vec::with_capacity(w * h);
         for j in 0..h {
             for i in 0..w {
-                cells.push(m.first(eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5));
+                cells.push(look(eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0)));
             }
         }
         Picture { w, h, cells }
@@ -378,7 +406,7 @@ impl Picture {
                         }
                         Thing::Cast(a, k) => {
                             let a = &m.cast[*a];
-                            let q = &a.body.mesh.tris[*k as usize];
+                            let q = a.body.tri(*k as usize).copied().unwrap_or_default();
                             norm(sub(a.mark.to_world(tri_normal(q[0], q[1], q[2])), a.mark.feet))
                         }
                     };
@@ -460,6 +488,30 @@ mod tests {
         assert_eq!(g.hidden_by[0].0, "Hero");
         // the quick look agrees with the close one
         assert!(glimpse(&m, &t, &front, 3).0 > 0.99 && glimpse(&m, &t, &back, 3).0 < 0.01);
+    }
+
+    #[test]
+    fn a_glass_hand_is_aimed_at_and_hides_nothing() {
+        let (mut b, s) = (man(), Stage::bare(0.0));
+        // the thing held out is glass now, and there is a glow round the whole man
+        b.glass = b.mesh.tris[12..].to_vec();
+        b.glass.extend(block([-30.0, -30.0, 0.0], [30.0, 30.0, 90.0]));
+        b.mesh = Bvh::new(b.mesh.tris[..12].to_vec());
+        b.surface.extend([2; 12]);
+        b.surfaces.push(Surface { mesh: "aura".into(), material: "glow".into(), two_sided: false });
+        assert_eq!(Target::whole("Hero", &b).unwrap().bounds.max[2], 72.0, "a glow is no part of a hero");
+        let t = held(&b);
+        assert_eq!((t.bounds.min[0], t.bounds.max[0], t.of.iter().filter(|o| **o).count()), (14.0, 20.0, 12));
+        let m = Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [0.0; 3], yaw: 0.0 } }] };
+        let front = Camera::looking_at([120.0, 0.0, 60.0], [17.0, 0.0, 48.0]).eye(WIDE);
+        let back = Camera::looking_at([-120.0, 0.0, 60.0], [17.0, 0.0, 48.0]).eye(WIDE);
+        assert!(glance(&m, &t, &front).seen > 0.99 && glimpse(&m, &t, &front, 3).0 > 0.99);
+        assert!(glance(&m, &t, &back).seen < 0.01, "the man himself is in the way");
+        // a picture shows it from the front, and the man through it for everybody else
+        let ahead = norm(sub([17.0, 0.0, 48.0], front.pos));
+        assert!(matches!(m.shows(&t, front.pos, ahead, 1e5), Some((Thing::Cast(0, i), _)) if t.of[i as usize]));
+        assert!(matches!(m.first(front.pos, ahead, 1e5), Some((Thing::Cast(0, i), _)) if i < 12));
+        assert!(matches!(m.shows(&t, back.pos, norm(sub([17.0, 0.0, 48.0], back.pos)), 1e5), Some((Thing::Cast(0, i), _)) if i < 12));
     }
 
     #[test]

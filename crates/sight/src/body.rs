@@ -27,6 +27,11 @@ pub struct Body {
     pub pose: Result<String, String>,
     /// Top of the body in this pose.
     pub height: f64,
+    /// What is seen through: glass, sheer cloth, a glow. It hides nothing, so no line of sight meets it, and its triangles are
+    /// numbered after the mesh's.
+    pub glass: Vec<[V3; 3]>,
+    /// Which triangles a mod drew otherwise than the game (`change::changed`), when that was asked.
+    pub changed: Option<Vec<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,10 +51,19 @@ impl Surface {
 }
 
 impl Body {
+    /// How many triangles it has, the ones seen through included.
+    pub fn count(&self) -> usize {
+        self.mesh.tris.len() + self.glass.len()
+    }
+
+    pub fn tri(&self, i: usize) -> Option<&[V3; 3]> {
+        self.mesh.tris.get(i).or_else(|| self.glass.get(i.checked_sub(self.mesh.tris.len())?))
+    }
+
     /// A body of given triangles (tests, and stand-ins).
     pub fn of(tris: Vec<[V3; 3]>, surface: Vec<u32>, surfaces: Vec<Surface>) -> Body {
         let height = tris.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
-        Body { mesh: Bvh::new(tris), surface, surfaces, bones: HashMap::new(), pose: Err("made up".into()), height }
+        Body { mesh: Bvh::new(tris), surface, surfaces, bones: HashMap::new(), pose: Err("made up".into()), height, glass: Vec::new(), changed: None }
     }
 
     /// Where its eyes are, or where they would be: the first surface met coming at its head from the front, a third of
@@ -67,7 +81,7 @@ impl Body {
 
     /// The middle of a triangle.
     pub fn middle(&self, tri: usize) -> V3 {
-        self.mesh.tris.get(tri).map_or([0.0; 3], |t| [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0))
+        self.tri(tri).map_or([0.0; 3], |t| [0, 1, 2].map(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0))
     }
 
     /// A stand-in the size of a hero, for a model that can't be read: a box round a person.
@@ -200,12 +214,10 @@ pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read)
         return Err(bad.first().cloned().unwrap_or_else(|| format!("{path} draws nothing")));
     }
     let (mut tris, mut surface, mut surfaces) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut glass, mut glass_surface) = (Vec::new(), Vec::new());
     for s in &list {
-        // what is seen through hides nothing, and is not what a picture is of
         let how = crate::stage::surfacing(&s.material, read(&lint::deep::compiled(&s.material)).as_deref());
-        if how.pass == crate::stage::Pass::Clear {
-            continue;
-        }
+        let clear = how.pass == crate::stage::Pass::Clear;
         let at: Vec<V3> = s
             .positions
             .iter()
@@ -234,14 +246,16 @@ pub fn load(model: &str, clip: &str, seconds: f64, clips: &[String], read: Read)
         for t in &s.tris {
             let t = t.map(|k| at.get(k as usize).copied().unwrap_or([f64::NAN; 3]));
             if t.iter().flatten().all(|x| x.is_finite()) {
-                tris.push(t);
-                surface.push(id);
+                let (to, of) = if clear { (&mut glass, &mut glass_surface) } else { (&mut tris, &mut surface) };
+                to.push(t);
+                of.push(id);
             }
         }
     }
-    let height = tris.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
+    surface.append(&mut glass_surface);
+    let height = if tris.is_empty() { &glass } else { &tris }.iter().flatten().map(|p| p[2]).fold(0.0, f64::max);
     let bones = sk.names.iter().cloned().zip(posed.iter().map(|p| p.0)).collect();
-    Ok(Body { mesh: Bvh::new(tris), surface, surfaces, bones, pose, height })
+    Ok(Body { mesh: Bvh::new(tris), surface, surfaces, bones, pose, height, glass, changed: None })
 }
 
 /// Where a body stands and which way it faces.
@@ -335,7 +349,8 @@ mod tests {
         assert!((b.height - 72.0).abs() < 1e-3);
         assert!(geom::v3::dist(b.bones["arm"], [0.0, 14.0, 60.0]) < 1e-3);
         // what is seen through is no part of it
-        assert_eq!(b.surfaces.len(), 2);
+        assert_eq!((b.mesh.tris.len(), b.glass.len(), b.surface.len()), (24, 12, 36));
+        assert!((b.height - 72.0).abs() < 1e-3 && b.surfaces[b.surface[24] as usize].named("aura") && b.tri(36).is_none());
     }
 
     #[test]

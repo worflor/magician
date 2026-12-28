@@ -70,6 +70,15 @@ impl Resource {
     pub fn blocks_tagged<'a>(&'a self, tag: &'a [u8; 4]) -> impl Iterator<Item = &'a Block> + 'a {
         self.blocks.iter().filter(move |b| &b.tag == tag)
     }
+    /// The blocks that say what the file holds, with their bytes: all but the compiler's own record (its inputs, their CRCs,
+    /// its version), which differs between any two compiles of one source.
+    pub fn contents<'a>(&'a self, data: &'a [u8]) -> impl Iterator<Item = (&'a Block, &'a [u8])> + 'a {
+        self.blocks.iter().filter(|b| ![b"RED2", b"REDI"].contains(&&b.tag)).map(move |b| (b, block_bytes(data, b)))
+    }
+    /// What follows the last block (a texture's pixels, a sound's samples).
+    pub fn after<'a>(&self, data: &'a [u8]) -> &'a [u8] {
+        self.blocks.iter().map(|b| b.offset + b.size).max().and_then(|end| data.get(end..)).unwrap_or(&[])
+    }
 }
 
 /// The bytes of a block of `data` (the file the resource was parsed from).

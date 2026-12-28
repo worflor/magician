@@ -28,7 +28,8 @@ target really showed, moment by moment, instead of taking the forecast's word. F
 for each (views.json in its folder), and this says which don't show what they are of, and what the whole pass leaves
 out. `magician session` runs it by itself at the end of one. It needs no take, and it is advice: the exit code is 0.
 
-What to see (`--see`, or `see=` on a shot line with commas for spaces): `all`, `upper`, `face`; a word of a mesh's or
+What to see (`--see`, or `see=` on a shot line with commas for spaces): `all`, `upper`, `face`; `changed`, what the mod
+drew otherwise than the game (with --mod or --pak); a word of a mesh's or
 material's name (`hat|crown` for either); `bone hand_R 8`, what is within 8 units of a bone; `ahead 30 160`, the air in
 front of the hero that shots and bolts fly through; or a region the mod names in its mod.toml:
 

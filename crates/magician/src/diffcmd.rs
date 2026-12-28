@@ -19,28 +19,18 @@ pub(crate) enum Change {
     Changed(String),
 }
 
-/// The compiler's own record of a compile (its inputs, their CRCs, the compiler's version): differs between any two
-/// compiles of one source.
-const COMPILE_RECORD: [&[u8; 4]; 2] = [b"RED2", b"REDI"];
-
 /// Whether two compiled files hold the same thing, and if not, what differs.
 pub(crate) fn compare_resource(a: &[u8], b: &[u8]) -> Change {
     let (Ok(ra), Ok(rb)) = (resource::parse(a), resource::parse(b)) else {
         return Change::Changed("different bytes (not compiled resources, so nothing finer to compare)".into());
     };
     let mut differ: Vec<String> = Vec::new();
-    let tags = |r: &resource::Resource| r.blocks.iter().filter(|x| !COMPILE_RECORD.contains(&&x.tag)).map(|x| x.tag_str().to_string()).collect::<Vec<_>>();
-    if tags(&ra) != tags(&rb) {
-        return Change::Changed(format!("different blocks ({} against {})", tags(&ra).join(" "), tags(&rb).join(" ")));
+    let tags = |r: &resource::Resource, d: &[u8]| r.contents(d).map(|(x, _)| x.tag_str()).collect::<Vec<_>>();
+    if tags(&ra, a) != tags(&rb, b) {
+        return Change::Changed(format!("different blocks ({} against {})", tags(&ra, a).join(" "), tags(&rb, b).join(" ")));
     }
-    for (x, y) in ra.blocks.iter().filter(|x| !COMPILE_RECORD.contains(&&x.tag)).zip(rb.blocks.iter().filter(|y| !COMPILE_RECORD.contains(&&y.tag))) {
-        if resource::block_bytes(a, x) != resource::block_bytes(b, y) {
-            differ.push(x.tag_str().to_string());
-        }
-    }
-    // What follows the last block (a texture's pixels, a sound's samples).
-    let tail = |d: &[u8], r: &resource::Resource| r.blocks.iter().map(|x| x.offset + x.size).max().and_then(|end| d.get(end..)).unwrap_or(&[]).to_vec();
-    if tail(a, &ra) != tail(b, &rb) {
+    differ.extend(ra.contents(a).zip(rb.contents(b)).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0.tag_str()));
+    if ra.after(a) != rb.after(b) {
         differ.push("the data after the blocks".into());
     }
     if differ.is_empty() {

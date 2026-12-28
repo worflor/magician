@@ -201,7 +201,7 @@ fn question(text: &str) -> Result<Question, String> {
     })
 }
 
-/// What a shot is of. `all`, `upper` (hip to crown), `face`; `a word`, or several with `|`: the surfaces whose mesh or material name holds one;
+/// What a shot is of. `all`, `upper` (hip to crown), `face`; `changed`: what the mod drew otherwise than the game; `a word`, or several with `|`: the surfaces whose mesh or material name holds one;
 /// `bone NAME [R]`: what is within R units of a bone; `ahead A B [WIDE]`: the air in front of the subject from A to B
 /// units out, WIDE across, where what it throws or fires goes.
 fn target(see: &str, b: &Body) -> Result<Target, String> {
@@ -216,6 +216,10 @@ fn target(see: &str, b: &Body) -> Result<Target, String> {
         Some("face") => {
             let f = b.face().ok_or("the subject's head can't be found: name what to see")?;
             Target::new("the face", b, &|i| dist(b.middle(i), f) <= 5.0).ok_or_else(|| "nothing is drawn where the subject's face should be".into())
+        }
+        Some("changed") => {
+            let of = b.changed.as_ref().ok_or("changed is what a mod drew otherwise: name one with --mod or --pak")?;
+            Target::new("what the mod changed", b, &|i| of.get(i).copied().unwrap_or(false)).ok_or_else(|| "the mod changes nothing drawn on the subject".into())
         }
         Some("ahead") => {
             let (a, z, wide) = (n(1, 30.0)?, n(2, 160.0)?, n(3, 24.0)?);
@@ -346,7 +350,7 @@ fn picture(dir: &Path, name: &str, s: &Subject, a: &At, c: &Camera) -> Result<St
     let eye = c.eye(s.aspect);
     let rows: Vec<usize> = (0..h).collect();
     let cells = lint::par::map(&rows, |&j| {
-        (0..w).map(|i| a.moment.first(eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5)).collect::<Vec<_>>()
+        (0..w).map(|i| a.moment.shows(s.target, eye.pos, eye.through((i as f64 + 0.5) / w as f64 * 2.0 - 1.0, 1.0 - (j as f64 + 0.5) / h as f64 * 2.0), 1e5)).collect::<Vec<_>>()
     });
     let p = Picture { w, h, cells: cells.into_iter().flatten().collect() };
     let file = dir.join(format!("{}.png", file_name(name)));
@@ -360,7 +364,7 @@ fn passes(s: &Subject, at: &[At], cameras: &[Camera]) -> Vec<Pass> {
     let pairs: Vec<(&At, &Camera)> = at.iter().zip(cameras).collect();
     lint::par::map(&pairs, |(a, c)| {
         let eye = c.eye(s.aspect);
-        let p = Picture::take(&a.moment, &eye, w, h);
+        let p = Picture::of(&a.moment, s.target, &eye, w, h);
         let of = |c: &sight::see::Cell| match c {
             None => film::NOTHING,
             Some((Thing::Set(_), _)) => film::SET,
@@ -557,7 +561,7 @@ fn masks((fw, fh): (usize, usize), (x0, y0, w, h): Cut, target: &Target, aspect:
         let of = |i: usize| {
             let (x, y) = ((x0 + i % w) as f64 + 0.5, (y0 + i / w) as f64 + 0.5);
             let d = eye.through(x / fw as f64 * 2.0 - 1.0, 1.0 - y / fh as f64 * 2.0);
-            matches!(a.moment.first(eye.pos, d, 1e5), Some((Thing::Cast(0, t), _)) if target.of.get(t as usize).copied().unwrap_or(false))
+            matches!(a.moment.shows(target, eye.pos, d, 1e5), Some((Thing::Cast(0, t), _)) if target.of.get(t as usize).copied().unwrap_or(false))
         };
         (a.t, (0..w * h).map(of).collect::<Vec<_>>())
     })
@@ -587,14 +591,12 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     for p in &q.paks {
         mods.push(vpk::Vpk::open(p).map_err(|e| format!("{}: {e}", p.display()))?);
     }
-    let read = |path: &str| -> Option<Vec<u8>> {
-        for p in mods.iter().chain(map_pak.as_ref()) {
-            if let Some(e) = p.find(path) {
-                return p.read(e).ok();
-            }
-        }
-        lint::Game::read(&files, path)
+    let own = |path: &str| mods.iter().find_map(|p| p.find(path).map(|e| p.read(e).ok()));
+    let valves = |path: &str| match map_pak.as_ref().and_then(|p| p.find(path).map(|e| p.read(e).ok())) {
+        Some(b) => b,
+        None => lint::Game::read(&files, path),
     };
+    let read = |path: &str| -> Option<Vec<u8>> { own(path).unwrap_or_else(|| valves(path)) };
     let mut clips: Vec<String> = Vec::new();
     for p in mods.iter().chain(files.paks.iter().map(|p| &**p)) {
         clips.extend(p.entries.iter().map(|e| e.path.clone()).filter(|p| p.ends_with(".vnmclip_c")));
@@ -637,6 +639,16 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             bodies.len() - 1
         });
         which.push(Some(i));
+    }
+    if !mods.is_empty() && q.shots.iter().any(|s| s.see == "changed" || s.film.iter().flat_map(|f| &f.dark).any(|d| d.1 == "changed")) {
+        let c = &q.cast[0];
+        // the game's own body in the mod's pose: a mod that only moves the hero has changed nothing on them
+        let posed = |p: &str| if p.ends_with(".vnmclip_c") || p.ends_with(".vnmskel_c") { read(p) } else { valves(p) };
+        let me = &mut bodies[which[0].unwrap_or(0)].1;
+        me.changed = Some(match body::load(&c.model, &c.clip, c.seconds, &clips, &posed) {
+            Ok(b) => sight::change::changed(me, &read, &b, &valves),
+            Err(_) => vec![true; me.count()],
+        });
     }
     let me = &bodies[which[0].unwrap_or(0)].1;
     let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;

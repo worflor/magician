@@ -21,7 +21,7 @@ shot shows what it is of, 1 when one doesn't, 2 for usage. Six shots of a take t
 reading the map and looking for other places. Only the map within 1400 units of a shot is read, and whoever is farther than
 that from the line of sight is left out, so three places on the full `dl_midtown` with twelve heroes take 14 seconds.
 
-**What to see** is `all`, `upper` (hip to crown), `face`, a word of a mesh's or material's name (`hat|crown` for
+**What to see** is `all`, `upper` (hip to crown), `face`, `changed` (what the mod drew otherwise than the game), a word of a mesh's or material's name (`hat|crown` for
 either), `bone hand_R 8` (what is within 8 units of a bone), `ahead 30 160` (the air in front of the hero, where shots
 and thrown things fly), or a region the mod names:
 
@@ -30,6 +30,11 @@ and thrown things fly), or a region the mod names:
 hat    = "hat|crown"
 mirror = { see = "mirror_glass", keep = "dark" }     # nothing may light it: `seen` watches it in every film
 ```
+
+`changed` holds the mod's hero against the game's own in the same pose. A triangle is changed when it lies more than 0.4 units off
+the game's surface, or on a part of it whose material looks otherwise: another shader or parameter, or a texture that holds
+other pixels. A recompile, or a copy under another name, is no change. A part that is seen through, like a glass hand, is
+aimed at when nothing solid is meant, and it never hides what is behind it.
 
 On a shot line it is `see=`, with commas for spaces. `size=` and `from=` say how a found shot should be.
 
