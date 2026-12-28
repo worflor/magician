@@ -232,6 +232,11 @@ pub struct Judgement {
     pub rerun: Vec<&'static str>,
 }
 
+/// The first twelve characters of a fingerprint, for people. It can come from a file, so it can be anything.
+pub fn start(fingerprint: &str) -> &str {
+    fingerprint.char_indices().nth(12).map_or(fingerprint, |(at, _)| &fingerprint[..at])
+}
+
 pub fn judgement(local: &Release, latest: &Release) -> Judgement {
     let mut differences = Vec::new();
     let (mut grade_moved, mut lint_moved) = (false, false);
@@ -247,7 +252,7 @@ pub fn judgement(local: &Release, latest: &Release) -> Judgement {
         said += 1;
         if a != b {
             grade_moved = true;
-            differences.push(format!("the built-in policy differs (fingerprint {}, this build: {})", &b[..b.len().min(12)], &a[..a.len().min(12)]));
+            differences.push(format!("the built-in policy differs (fingerprint {}, this build: {})", start(b), start(a)));
         }
     }
     if let (Some(a), Some(b)) = (&local.lint_rules, &latest.lint_rules) {
@@ -643,6 +648,7 @@ mod tests {
 
     #[test]
     fn judgement_names_what_differs_and_what_to_run_again() {
+        assert_eq!((start("0123456789a😀xyz"), start("0123456789abcdef"), start("é")), ("0123456789a😀", "0123456789ab", "é"));
         let a = Release::this_build();
         let same = judgement(&a, &a);
         assert_eq!((same.changed, same.differences.len(), same.rerun.len()), (Some(false), 0, 0));

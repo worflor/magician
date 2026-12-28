@@ -249,8 +249,8 @@ pub fn plate(r: &Reel, frames: (usize, usize)) -> Vec<u8> {
         for c in y * r.w * 3..(y + 1) * r.w * 3 {
             v.clear();
             v.extend(pick.iter().filter_map(|f| f.get(c)));
-            v.sort_unstable();
-            row.push(v.get(v.len() / 2).copied().unwrap_or(0));
+            let mid = v.len() / 2;
+            row.push(if v.is_empty() { 0 } else { *v.select_nth_unstable(mid).1 });
         }
         row
     });
@@ -270,7 +270,7 @@ fn edges(p: &Pass, w: usize, h: usize) -> Vec<bool> {
     };
     let mut out = vec![false; w * h];
     for y in rim..h.saturating_sub(rim) {
-        for x in rim..w - rim {
+        for x in rim..w.saturating_sub(rim) {
             let i = y * w + x;
             out[i] = !cast[i] && (bends(i, 1) || bends(i, w));
         }
@@ -301,12 +301,13 @@ pub fn placed(r: &Reel, c: &Clock, passes: &[Pass], still: bool) -> Placed {
         let n = s.len().max(1) as f64;
         let mean = s.iter().sum::<f64>() / n;
         let sd = (s.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt().max(1e-6);
+        // an edge is a cell wide and may fall either side of a line between cells
+        let near = |i: usize| s[i].max(s[i.saturating_sub(1)]).max(s[i.saturating_sub(w)]);
+        let stands: Vec<f64> = (0..s.len()).map(|i| (near(i) - mean) / sd).collect();
         let mut at = vec![0.0; side * side];
         for (k, v) in at.iter_mut().enumerate() {
             let (dx, dy) = ((k % side) as i32 - reach, (k / side) as i32 - reach);
-            let to = |i: usize| (i as i32 + dy * w as i32 + dx) as usize;
-            // an edge is a cell wide and may fall either side of a line between cells
-            *v = e.iter().map(|&i| (s[to(i)].max(s[to(i) - 1]).max(s[to(i) - w]) - mean) / sd).sum::<f64>();
+            *v = e.iter().map(|&i| stands[(i as i32 + dy * w as i32 + dx) as usize]).sum::<f64>();
         }
         (at, e.len())
     });
@@ -1124,6 +1125,17 @@ mod tests {
         }
         let street = held(&was, &clock, &sign, &clock, &passes, None).unwrap();
         assert!(street.iter().all(|m| m.on == 0.0 && m.off > 0.015 && m.place[0] > 0.75), "{street:?}");
+    }
+
+    #[test]
+    fn a_film_too_narrow_to_be_placed_is_no_panic() {
+        for (w, h) in [(10, 30), (30, 10), (1, 1)] {
+            let r = Reel { w, h, fps: 10.0, from: 0.0, data: vec![0; w * h * 3] };
+            let p = Pass { t: 0.0, is: vec![0; w * h], far: vec![100.0; w * h] };
+            for still in [false, true] {
+                assert_eq!(placed(&r, &Clock { zero: 0.0, speed: 1.0 }, std::slice::from_ref(&p), still), Placed::CantTell);
+            }
+        }
     }
 
     #[test]
