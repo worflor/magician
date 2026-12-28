@@ -25,6 +25,9 @@ shot shows what it is of, 1 when one doesn't, 2 for usage. Six shots of a take t
 reading the map and looking for other places. Only the map within 1400 units of a shot is read, and whoever is farther than
 that from the line of sight is left out, so three places on the full `dl_midtown` with twelve heroes take 14 seconds.
 
+**Who it is of** is `--actor NAME`, or `actor=` on a shot line. With neither, it is the first hero who is in the take from
+the shot's start to its end, and the command says who.
+
 **What to see** is `all`, `upper` (hip to crown), `face`, `changed` (what the mod drew otherwise than the game), a word of a mesh's or material's name (`hat|crown` for
 either), `bone hand_R 8` (what is within 8 units of a bone), `ahead 30 160` (the air in front of the hero, where shots
 and thrown things fly), or a region the mod names:

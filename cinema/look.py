@@ -217,12 +217,31 @@ class Take:
         if not names:
             raise LookError(f"{path} has no actors")
         self.names = names
+        self.chosen, self.said = bool(actor), set()
         self.actor = self.named(actor) if actor else names[0]
 
     def named(self, name):
         """The numbered name of an actor (`Haze` is `Haze#0`)."""
         a = self.tr.get(name)
         return next((n for n in self.names if self.tr.get(n) is a), self.names[0])
+
+    def somebody(self, first, last):
+        """Who a shot is of when it doesn't say: --actor, else the first who is in the take from its start to its end."""
+        if self.chosen or len(self.names) == 1:
+            return self.actor
+        who = next((n for n in self.names if self.place(n, first) and self.place(n, last)), self.actor)
+        if who not in self.said:
+            self.said.add(who)
+            print(f"note: no --actor, so this is of {who}", file=sys.stderr)
+        return who
+
+    def there(self, name, tick):
+        """Refused, saying who is there instead, when somebody isn't in the take at a tick."""
+        if self.place(name, tick):
+            return
+        first, last = self.tr.get(name).span()
+        others = ", ".join(n for n in self.names if self.place(n, tick)) or "nobody"
+        raise LookError(f"{name} isn't in the take at tick {int(tick)} (it has them from {int(first)} to {int(last)}). There then: {others}")
 
     def place(self, name, tick):
         """[x, y, z, the way it looks] at a tick, or None before it is seen."""
@@ -249,6 +268,9 @@ def ask(take, shots, o):
     for who in dict.fromkeys(s["actor"] for s in shots):
         cast = [who] + [n for n in take.names if n != who]
         mine = [s for s in shots if s["actor"] == who]
+        if isinstance(take, Take):
+            for tick in (tick for s in mine for _, tick, _ in s["samples"]):
+                take.there(who, tick)
         clip, _, at = (o.get("clip") or "").partition("@")
         models = getattr(take.tr, "models", {})
         # a clip somebody names is the pose they want
@@ -298,7 +320,7 @@ def listed(path, take, o, find):
 
 
 def shot(name, k, flags, t0, tick, dur, take, o, find, typed):
-    who = take.named(k["actor"]) if "actor" in k else take.actor
+    who = take.named(k["actor"]) if "actor" in k else take.somebody(tick, tick + dur * R.TICKS)
     cam = R.camera(k, take.tr, t0, tick, who) if typed else None
     hints = {**wish({**({"size": o["size"]} if o.get("size") else {}), **({"from": o["from"]} if o.get("from") else {}), **k})}
     words = k.get("see") or o.get("see") or "all"
@@ -317,13 +339,13 @@ def shots_of(path, take, o, find=False):
     return (scened if is_scene(path) else listed)(path, take, o, find)
 
 
-def subject(s, sh, take, o):
-    """Who a scene's shot is of: the actor its camera goes by, else --actor or the take's first."""
+def subject(s, sh, take, o, first, last):
+    """Who a scene's shot is of: the actor its camera goes by, else --actor or the first there for all of it."""
     import scene
     for name in [] if o.get("actor") else scene.Camera.actors_of(sh.cam):
         a = s.actor(name, sh)
         return next(n for n in take.names if take.tr.get(n) is a)
-    return take.actor
+    return take.somebody(first, last)
 
 
 def scened(path, take, o, find):
@@ -344,7 +366,8 @@ def scened(path, take, o, find):
         frames = s.frames(sh)
         pick = [frames[round(i * (len(frames) - 1) / (max(2, min(61, len(frames))) - 1))] for i in range(max(2, min(61, len(frames))))]
         t = [(f.k - frames[0].k) / s.fps for f in pick]
-        words, who = str(sh.d.get("see") or o.get("see") or "all"), subject(s, sh, take, o)
+        ticks = [f.ft if f.ft is not None else f.tick for f in pick]
+        words, who = str(sh.d.get("see") or o.get("see") or "all"), subject(s, sh, take, o, ticks[0], ticks[-1])
         d = dict(name=sh.name, see=target_of(words, o["regions"]), actor=who, find=find, count=whole(o, "count", 1, 1),
                  samples=[(a, f.ft if f.ft is not None else f.tick, [*f.pos, f.pitch, f.yaw, f.zoom]) for a, f in zip(t, pick)])
         out.append({"ask": d, "line": None, "tick": frames[0].tick, "dur": t[-1], "who": who, "said": words, "scene": s})

@@ -56,6 +56,7 @@ def take(tracks=None):
     t = L.Take.__new__(L.Take)
     t.path, t.tr, t.w0, t.beats = "somewhere/t.dem", tracks or Tracks(), 0.0, {"dash": (10.0, 4.0)}
     t.names, t.actor = t.tr.names(), t.tr.names()[0]
+    t.chosen, t.said = False, set()
     return t
 
 
@@ -166,6 +167,26 @@ class Server(unittest.TestCase):
         self.assertEqual((asked[0]["cast"][0]["model"], asked[0]["shots"][0]["samples"][0]["bones"][0][0]), ("models/lash.vmdl", 5))
         self.assertIsNone(asked[0]["shots"][0]["samples"][0]["bones"][1])
         self.assertNotIn("bones", asked[1]["shots"][0]["samples"][0])
+
+
+class Late(Actor):
+    """Somebody who joins at tick 3200."""
+
+    def span(self):
+        return 3200, 6400
+
+
+class Somebody(unittest.TestCase):
+    def test_a_shot_that_names_nobody_is_of_somebody_who_is_there(self):
+        t = take(Tracks(**{"Bebop#0": Late(), "Lash#0": Actor()}))
+        noted = io.StringIO()
+        with contextlib.redirect_stderr(noted):
+            self.assertEqual((t.somebody(640, 1280), t.somebody(640, 1280), t.somebody(4000, 4600)), ("Lash#0", "Lash#0", "Bebop#0"))
+        self.assertEqual(noted.getvalue().count("this is of Lash#0"), 1)
+        t.chosen = True
+        self.assertEqual(t.somebody(640, 1280), "Bebop#0")
+        with self.assertRaisesRegex(L.LookError, r"Bebop#0 isn't in the take at tick 640 \(it has them from 3200 to 6400\). There then: Lash#0"):
+            t.there("Bebop#0", 640)
 
 
 class Words(unittest.TestCase):

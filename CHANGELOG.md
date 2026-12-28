@@ -5,6 +5,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
+- **A shot that names no hero is of one who is there.** On a match recording it took the first hero by name, who might not have
+  joined yet, and failed. Now it takes the first who is there for the whole shot and says which; a hero who is named and
+  absent is refused with who is there instead.
 - **Your secret's mark survives a crop or a turn.** With `MAGICIAN_MARK_SECRET` set, the second mark is now Mark v2, laid
   over the public one: `verify --forensic` finds it in a cropped or turned copy, where the public mark is lost. Anyone who
   knows your name can still check the public mark, and the new one eases off flat paint, where a pattern would show.
