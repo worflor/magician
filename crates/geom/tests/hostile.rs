@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // a test that cannot unwrap has failed
 
 use geom::clip::{clip, Plane};
-use geom::{image, mass::mass, shape};
+use geom::{font, image, mass::mass, raster, shape, v3};
 
 type Mesh = (Vec<[f64; 3]>, Vec<[u32; 3]>);
 
@@ -134,4 +134,55 @@ fn a_loop_or_a_shell_with_a_coordinate_that_is_not_a_number_is_not_trusted() {
     let (mut p, t) = cube(1.0);
     p[0] = [f64::NAN; 3];
     assert!(mass(&p, &t).is_none());
+}
+
+#[test]
+fn a_stored_block_whose_length_check_is_wrong_is_refused() {
+    let block = |nlen: [u8; 2]| [&[0x01, 0x04, 0x00][..], &nlen, b"abcd"].concat();
+    assert_eq!(image::inflate(&block([0xFB, 0xFF])).unwrap(), b"abcd");
+    for bad in [[0, 0], [0xFB, 0x00], [0x04, 0x00]] {
+        assert!(image::inflate(&block(bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn drawing_far_outside_an_image_draws_nothing_and_ends() {
+    const RED: image::Rgba = [255, 0, 0, 255];
+    let blank = image::Image::new(8, 8, [0; 4]);
+    let mut im = blank.clone();
+    assert_eq!((im.get(8, 0), im.get(0, 8), im.get(10, 10)), ([0; 4], [0; 4], [0; 4]));
+    for far in [i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX] {
+        im.rect(far, 0, 10, 1, RED);
+        im.rect(0, far, 1, 10, RED);
+        im.outline(far, far, 10, 10, RED);
+        im.text(far, far, "far", 1, RED);
+        im.blit(&blank, far, far);
+        im.line(far, far, far, 0, RED);
+    }
+    im.text(0, 100, "big", usize::MAX, RED);
+    assert_eq!(im.px, blank.px);
+    // a huge rectangle and a line from one end of the numbers to the other still cross the image
+    im.rect(i64::MIN, 2, i64::MAX, 1, RED);
+    assert_eq!(im.px, blank.px, "it ends before it gets here");
+    im.rect(-5, 2, i64::MAX, 1, RED);
+    im.line(i64::MIN, 5, i64::MAX, 5, RED);
+    assert!((0..8).all(|x| im.get(x, 2) == RED && im.get(x, 5) == RED && im.get(x, 4) == [0; 4]));
+}
+
+#[test]
+fn sizes_no_picture_has_are_answered_without_overflow() {
+    let none = image::Image::new(usize::MAX / 2, 4, [0; 4]);
+    assert_eq!((none.w, none.h, none.px.len()), (0, 0, 0));
+    assert_eq!(image::encode_png(2, 2, &[9; 4]), image::encode_png(2, 2, &[9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(!image::encode_png(usize::MAX, 2, &[]).is_empty());
+    assert_eq!(font::text_width("hello", usize::MAX), usize::MAX);
+    assert_eq!(raster::ascii(&[], 4, 4, 4), "....\n....\n");
+    let mut bounds = v3::Aabb::empty();
+    bounds.grow([0.0; 3]);
+    bounds.grow([1.0; 3]);
+    let fitted = raster::Frame::fit(raster::NAMED[0], &bounds, 0.5, usize::MAX);
+    assert!(fitted.w <= 3 * raster::MAX_SIDE && fitted.h <= 3 * raster::MAX_SIDE);
+    let huge = raster::Frame { w: 1 << 62, h: 4, ..raster::Frame::fit(raster::NAMED[0], &bounds, 0.5, 0) };
+    let r = raster::rasterize(huge, &[], &|_| false);
+    assert_eq!(r.any.len(), r.frame.w * r.frame.h);
 }

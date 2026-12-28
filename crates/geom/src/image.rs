@@ -7,6 +7,16 @@ use crate::font;
 
 pub type Rgba = [u8; 4];
 
+/// The most pixels an image holds (1 GiB of them), far past the largest sheet drawn here.
+const MAX_PIXELS: usize = 1 << 28;
+/// How far outside the image a line's end may lie before the line is cut back to here.
+const FAR: i64 = 1 << 16;
+
+/// `w` by `h`, or nothing by nothing when that is more than an image holds.
+fn size(w: usize, h: usize) -> (usize, usize) {
+    if w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS) { (w, h) } else { (0, 0) }
+}
+
 #[derive(Debug, Clone)]
 pub struct Image {
     pub w: usize,
@@ -15,14 +25,20 @@ pub struct Image {
 }
 
 impl Image {
+    /// An image of one colour; an empty one when `w` by `h` is past `MAX_PIXELS`.
     pub fn new(w: usize, h: usize, bg: Rgba) -> Image {
+        let (w, h) = size(w, h);
         let mut px = Vec::with_capacity(w * h * 4);
         for _ in 0..w * h {
             px.extend_from_slice(&bg);
         }
         Image { w, h, px }
     }
+    /// The pixel at (x, y); transparent outside the image.
     pub fn get(&self, x: usize, y: usize) -> Rgba {
+        if x >= self.w || y >= self.h {
+            return [0; 4];
+        }
         let i = (y * self.w + x) * 4;
         [self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]
     }
@@ -42,19 +58,43 @@ impl Image {
         }
     }
     pub fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, c: Rgba) {
-        for yy in y..y + h {
-            for xx in x..x + w {
+        // only what is on the image: a rectangle can be any size
+        let span = |from: i64, len: i64, side: usize| from.max(0)..from.saturating_add(len).min(side as i64);
+        for yy in span(y, h, self.h) {
+            for xx in span(x, w, self.w) {
                 self.set(xx, yy, c);
             }
         }
     }
     pub fn outline(&mut self, x: i64, y: i64, w: i64, h: i64, c: Rgba) {
         self.rect(x, y, w, 1, c);
-        self.rect(x, y + h - 1, w, 1, c);
+        self.rect(x, y.saturating_add(h).saturating_sub(1), w, 1, c);
         self.rect(x, y, 1, h, c);
-        self.rect(x + w - 1, y, 1, h, c);
+        self.rect(x.saturating_add(w).saturating_sub(1), y, 1, h, c);
+    }
+    /// The part of a line within `FAR` of the image: its ends as given when they are, so nothing drawn changes.
+    fn near(&self, a: (i64, i64), b: (i64, i64)) -> Option<[(i64, i64); 2]> {
+        let (right, bottom) = (self.w as i64 + FAR, self.h as i64 + FAR);
+        let inside = |p: (i64, i64)| (-FAR..=right).contains(&p.0) && (-FAR..=bottom).contains(&p.1);
+        if inside(a) && inside(b) {
+            return Some([a, b]);
+        }
+        let (from, step) = ([a.0 as f64, a.1 as f64], [b.0 as f64 - a.0 as f64, b.1 as f64 - a.1 as f64]);
+        let (mut t0, mut t1) = (0f64, 1f64);
+        for (axis, high) in [right, bottom].into_iter().enumerate() {
+            let (lo, hi) = (-FAR as f64 - from[axis], high as f64 - from[axis]);
+            if step[axis] != 0.0 {
+                let (near, far) = (lo / step[axis], hi / step[axis]);
+                (t0, t1) = (t0.max(near.min(far)), t1.min(near.max(far)));
+            } else if lo > 0.0 || hi < 0.0 {
+                return None;
+            }
+        }
+        let at = |t: f64| (((from[0] + step[0] * t).round() as i64).clamp(-FAR, right), ((from[1] + step[1] * t).round() as i64).clamp(-FAR, bottom));
+        (t0 <= t1).then(|| [at(t0), at(t1)])
     }
     pub fn line(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, c: Rgba) {
+        let Some([(x0, y0), (x1, y1)]) = self.near((x0, y0), (x1, y1)) else { return };
         let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
         let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
         let (mut x, mut y, mut err) = (x0, y0, dx + dy);
@@ -76,23 +116,24 @@ impl Image {
     }
     pub fn text(&mut self, x: i64, y: i64, s: &str, scale: usize, c: Rgba) {
         let mut cx = x;
+        let scaled = |n: usize| i64::try_from(n.saturating_mul(scale)).unwrap_or(i64::MAX);
         for ch in s.chars() {
             let rows = font::rows(ch);
             for (r, bits) in rows.iter().enumerate() {
                 for col in 0..font::GLYPH_W {
                     if bits & (1 << (font::GLYPH_W - 1 - col)) != 0 {
-                        self.rect(cx + (col * scale) as i64, y + (r * scale) as i64, scale as i64, scale as i64, c);
+                        self.rect(cx.saturating_add(scaled(col)), y.saturating_add(scaled(r)), scaled(1), scaled(1), c);
                     }
                 }
             }
-            cx += ((font::GLYPH_W + font::GLYPH_GAP) * scale) as i64;
+            cx = cx.saturating_add(scaled(font::GLYPH_W + font::GLYPH_GAP));
         }
     }
     /// Copy `src` with its top-left at (x, y).
     pub fn blit(&mut self, src: &Image, x: i64, y: i64) {
         for yy in 0..src.h {
             for xx in 0..src.w {
-                self.set(x + xx as i64, y + yy as i64, src.get(xx, yy));
+                self.set(x.saturating_add(xx as i64), y.saturating_add(yy as i64), src.get(xx, yy));
             }
         }
     }
@@ -261,15 +302,17 @@ pub fn zlib(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// PNG, 8-bit RGBA, every scanline with the Sub filter (cheap and good on flat masks).
+/// PNG, 8-bit RGBA, every scanline with the Sub filter (cheap and good on flat masks). Pixels `rgba` is too short for
+/// are transparent.
 pub fn encode_png(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
+    let (w, h) = size(w, h);
     let mut raw = Vec::with_capacity(h * (w * 4 + 1));
     for y in 0..h {
         raw.push(1);
-        let row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let at = |x: usize| rgba.get(y * w * 4 + x).copied().unwrap_or(0);
         for x in 0..w * 4 {
-            let left = if x >= 4 { row[x - 4] } else { 0 };
-            raw.push(row[x].wrapping_sub(left));
+            let left = if x >= 4 { at(x - 4) } else { 0 };
+            raw.push(at(x).wrapping_sub(left));
         }
     }
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
@@ -353,7 +396,11 @@ pub fn inflate(src: &[u8]) -> Result<Vec<u8>, String> {
                     r.p += 1;
                 }
                 let head = r.b.get(r.p..r.p + 4).ok_or("inflate ran out")?;
-                let len = u16::from_le_bytes([head[0], head[1]]) as usize;
+                let len = u16::from_le_bytes([head[0], head[1]]);
+                if u16::from_le_bytes([head[2], head[3]]) != !len {
+                    return Err("a stored block's length does not match its check".into());
+                }
+                let len = usize::from(len);
                 r.p += 4;
                 out.extend_from_slice(r.b.get(r.p..r.p + len).ok_or("inflate ran out")?);
                 r.p += len;

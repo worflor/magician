@@ -65,7 +65,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// A frame for `view` fitting `bounds`, with `unit` world units per pixel and a margin.
+    /// A frame for `view` fitting `bounds`, with `unit` world units per pixel and a margin of up to `MAX_SIDE` pixels.
     pub fn fit(view: View, bounds: &Aabb, unit: f64, margin: usize) -> Frame {
         let (r, u) = (view.right(), view.up);
         let corners: Vec<V3> = (0..8).map(|i| [if i & 1 == 0 { bounds.min[0] } else { bounds.max[0] }, if i & 2 == 0 { bounds.min[1] } else { bounds.max[1] }, if i & 4 == 0 { bounds.min[2] } else { bounds.max[2] }]).collect();
@@ -79,6 +79,7 @@ impl Frame {
         // A frame never exceeds MAX_SIDE pixels a side: a part flung far from the rest (a precision
         // bug, a stray vertex) coarsens the views instead of allocating gigabytes.
         let unit = unit.max(2.0 * sx.max(sy) / MAX_SIDE as f64);
+        let margin = margin.min(MAX_SIDE);
         let w = ((2.0 * sx / unit).ceil() as usize + 2 * margin).max(1);
         let h = ((2.0 * sy / unit).ceil() as usize + 2 * margin).max(1);
         Frame { view, center: c, unit, w, h }
@@ -107,6 +108,8 @@ impl Frame {
 pub const NONE: u32 = u32::MAX;
 /// Largest frame side in pixels.
 pub const MAX_SIDE: usize = 2048;
+/// Largest side rasterized: a fitted frame with the widest margin.
+const LARGEST_SIDE: usize = 3 * MAX_SIDE;
 
 /// Per-pixel nearest surfaces.
 #[derive(Debug, Clone)]
@@ -134,8 +137,9 @@ impl Raster {
 
 /// Rasterize triangles into a frame. `two_sided(tri)` marks triangles whose material draws back
 /// faces. Pixel centres inside or on an edge are covered (a shared edge covers its pixel twice;
-/// depth decides).
-pub fn rasterize(frame: Frame, tris: &[[V3; 3]], two_sided: &dyn Fn(u32) -> bool) -> Raster {
+/// depth decides). A side past three times `MAX_SIDE` is cut to that.
+pub fn rasterize(mut frame: Frame, tris: &[[V3; 3]], two_sided: &dyn Fn(u32) -> bool) -> Raster {
+    (frame.w, frame.h) = (frame.w.min(LARGEST_SIDE), frame.h.min(LARGEST_SIDE));
     let n = frame.w * frame.h;
     let mut r = Raster { frame, any: vec![NONE; n], any_depth: vec![f32::INFINITY; n], any_front: vec![false; n], drawn: vec![NONE; n], drawn_depth: vec![f32::INFINITY; n] };
     for (ti, t) in tris.iter().enumerate() {
@@ -209,7 +213,8 @@ pub fn ascii(mask: &[bool], w: usize, h: usize, cols: usize) -> String {
             for y in y0..y1 {
                 for x in x0..x1 {
                     t += 1;
-                    c += mask[y * w + x] as usize;
+                    // a mask that stops short covers nothing there
+                    c += usize::from(mask.get(y * w + x) == Some(&true));
                 }
             }
             s.push(if t == 0 || c == 0 { '.' } else if c * 2 >= t { '#' } else { '+' });
