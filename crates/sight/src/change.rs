@@ -122,6 +122,7 @@ impl DiffReport {
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct MaterialSlotsHash {
+    parsed: bool,
     all: u64,
     albedo: u64,
     normal_rough: u64,
@@ -200,6 +201,7 @@ fn material_slots_hash(material: &str, read: Read) -> MaterialSlotsHash {
         }
     }
     MaterialSlotsHash {
+        parsed: true,
         all,
         albedo: h_alb.finish(),
         normal_rough: h_nr.finish(),
@@ -233,16 +235,20 @@ pub fn diff_report(ours: &Body, read: Read, valve: &Body, valves: Read) -> DiffR
         let alike = |t: u32| valve.surface.get(t as usize).and_then(|s| theirs.get(*s as usize)).is_some_and(|vs| vs.all == ms.all);
         let on_same = |p: V3| game.nearest(p, SAME, &alike);
         let on_any = |p: V3| game.nearest(p, SAME, &|_| true);
-        if on_same(ours.middle(i)).is_some() && ours.tri(i).is_some_and(|t| t.iter().all(|p| on_same(*p).is_some())) {
+        let mid_same = on_same(ours.middle(i));
+        if mid_same.is_some() && ours.tri(i).is_some_and(|t| t.iter().all(|p| on_same(*p).is_some())) {
             return ChangeMask(ChangeMask::NONE);
         }
-        let Some((near_tri, _, _)) = on_same(ours.middle(i)).or_else(|| on_any(ours.middle(i))) else {
+        let Some((near_tri, _, _)) = mid_same.or_else(|| on_any(ours.middle(i))) else {
             return ChangeMask(ChangeMask::GEOMETRY);
         };
         let all_verts_on = ours.tri(i).is_some_and(|t| t.iter().all(|p| on_any(*p).is_some()));
         let mut bits = if all_verts_on { ChangeMask::NONE } else { ChangeMask::GEOMETRY };
         let vs = valve.surface.get(near_tri as usize).and_then(|s| theirs.get(*s as usize)).copied().unwrap_or_default();
         if ms.all != vs.all {
+            if !ms.parsed || !vs.parsed {
+                bits |= ChangeMask::MATERIAL_PARAMS;
+            } else {
             if ms.albedo != vs.albedo {
                 bits |= ChangeMask::TEXTURE_ALBEDO;
             }
@@ -260,6 +266,7 @@ pub fn diff_report(ours: &Body, read: Read, valve: &Body, valves: Read) -> DiffR
             }
             if ms.scalar_params != vs.scalar_params || (bits & !ChangeMask::GEOMETRY) == 0 {
                 bits |= ChangeMask::MATERIAL_PARAMS;
+            }
             }
         }
         ChangeMask(bits)

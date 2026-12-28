@@ -393,21 +393,31 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                         mesh.bones.push(MeshBone { name: text(b, "m_boneName"), inv_bind: inv });
                     }
                 }
-                if m.hitboxes.is_empty() {
-                    for set in md.get("m_hitboxsets").map(Value::as_array).unwrap_or(&[]) {
-                        let set_name = text(set, "key");
-                        let Some(v) = set.get("value") else { continue };
-                        for h in v.get("m_HitBoxes").map(Value::as_array).unwrap_or(&[]) {
-                            m.hitboxes.push(Hitbox {
-                                set: set_name.clone(),
-                                name: text(h, "m_name"),
-                                bone: text(h, "m_sBoneName"),
-                                min: vec3(h.get("m_vMinBounds")),
-                                max: vec3(h.get("m_vMaxBounds")),
-                                radius: num(h.get("m_flShapeRadius")).unwrap_or(0.0) as f32,
-                                shape: int(h, "m_nShapeType"),
-                                group: int(h, "m_nGroupId"),
-                            });
+                for set in md.get("m_hitboxsets").map(Value::as_array).unwrap_or(&[]) {
+                    let set_name = text(set, "key");
+                    let Some(v) = set.get("value") else { continue };
+                    for h in v.get("m_HitBoxes").map(Value::as_array).unwrap_or(&[]) {
+                        let hb = Hitbox {
+                            set: set_name.clone(),
+                            name: text(h, "m_name"),
+                            bone: text(h, "m_sBoneName"),
+                            min: vec3(h.get("m_vMinBounds")),
+                            max: vec3(h.get("m_vMaxBounds")),
+                            radius: num(h.get("m_flShapeRadius")).unwrap_or(0.0) as f32,
+                            shape: int(h, "m_nShapeType"),
+                            group: int(h, "m_nGroupId"),
+                        };
+                        if !m.hitboxes.iter().any(|e| {
+                            e.set == hb.set
+                                && e.name == hb.name
+                                && e.bone == hb.bone
+                                && e.min == hb.min
+                                && e.max == hb.max
+                                && e.radius == hb.radius
+                                && e.shape == hb.shape
+                                && e.group == hb.group
+                        }) {
+                            m.hitboxes.push(hb);
                         }
                     }
                 }

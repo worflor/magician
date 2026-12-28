@@ -159,7 +159,14 @@ fn push_unique(v: &mut Vec<&'static str>, tag: &'static str) {
 
 /// Analyze one changed file using Magician's domain parsers (cloth physics, PBR profiles, SVG crosshair
 /// contrast/symmetry, and diff descriptions) to emit deterministic impacts, reshoot risks, and sight hints.
-pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8]>, b_bytes: Option<&[u8]>) -> SemanticEntry {
+pub(crate) fn analyze_semantic(
+    path: &str,
+    change: &Change,
+    a_bytes: Option<&[u8]>,
+    b_bytes: Option<&[u8]>,
+    find_a: &dyn Fn(&str) -> Option<Vec<u8>>,
+    find_b: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> SemanticEntry {
     let domain = sight::brief::classify_mod_path(path);
     let mut entry = SemanticEntry {
         path: path.to_string(),
@@ -183,9 +190,12 @@ pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8
         }
         Change::OnlySecond => {
             entry.impacts.push("added_file");
+            if !matches!(domain, sight::brief::AssetDomain::MaterialOrTexture | sight::brief::AssetDomain::HudOrCrosshair) {
+                entry.art_only = false;
+            }
         }
         Change::Changed(_, d) => {
-            if d.list.iter().any(|c| !c.art) {
+            if d.list.is_empty() || d.list.iter().any(|c| !c.art) {
                 entry.art_only = false;
             }
             for row in &d.list {
@@ -201,7 +211,11 @@ pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8
                     push_unique(&mut entry.impacts, "uv_mapping");
                 }
                 if p.starts_with("bone ") {
-                    push_unique(&mut entry.impacts, "bone_rotation");
+                    if p.contains("rotated ") && !p.contains("rotated 0.0 deg") {
+                        push_unique(&mut entry.impacts, "bone_rotation");
+                    } else {
+                        push_unique(&mut entry.impacts, "bone_transform");
+                    }
                     entry.risks.push(format!("{}: verify IK, attachments, and hitboxes", row.path));
                 }
                 if p.starts_with("hitbox ") {
@@ -251,7 +265,26 @@ pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8
         let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches("_c");
         entry.sight_hint = Some(stem.to_string());
         if let Some(bytes) = b_bytes {
+            let prev_probs: std::collections::BTreeSet<String> = a_bytes
+                .map(|ab| lint::pbrcombo::problems(ab).into_iter().collect())
+                .unwrap_or_default();
+            for prob in lint::pbrcombo::problems(bytes) {
+                if !prev_probs.contains(&prob) {
+                    push_unique(&mut entry.impacts, "pbr_compile_error");
+                    entry.risks.push(format!("pbr.vfx combo conflict: {prob}"));
+                }
+            }
             if let Ok(mb) = resource::material::from_compiled(bytes) {
+                let prev_sw: std::collections::BTreeSet<(String, char)> = a_bytes
+                    .and_then(|ab| resource::material::from_compiled(ab).ok())
+                    .map(|ma| lint::matparams::split_windows(&ma).into_iter().map(|(k, c, _, _, _)| (k, c)).collect())
+                    .unwrap_or_default();
+                for (param, ch, _, lo, hi) in lint::matparams::split_windows(&mb) {
+                    if !prev_sw.contains(&(param.clone(), ch)) {
+                        push_unique(&mut entry.impacts, "pbr_compile_error");
+                        entry.risks.push(format!("material split window on {param} ({ch}: {lo:.2}..{hi:.2})"));
+                    }
+                }
                 let pb = mb.pbr_profile();
                 let pa = a_bytes
                     .and_then(|ab| resource::material::from_compiled(ab).ok())
@@ -274,21 +307,21 @@ pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8
         if let Some(bytes) = b_bytes {
             if let Some(svg_b) = sight::hud::CrosshairSvg::parse(bytes) {
                 let rep_b = svg_b.evaluate(64, 64, sight::hud::CrosshairState::Idle);
-                if rep_b.min_plate_contrast < 3.0 {
+                if rep_b.min_plate_contrast < 2.0 {
                     push_unique(&mut entry.impacts, "hud_contrast");
                     entry.risks.push(format!(
-                        "crosshair contrast drops to {:.2}:1 on {} (< 3.0 WCAG): add dark outline or halo",
+                        "crosshair contrast drops to {:.2}:1 on {} (< 2.0 WCAG severe visibility loss)",
                         rep_b.min_plate_contrast, rep_b.worst_plate
                     ));
                 }
-                if !rep_b.center_symmetric {
+                if rep_b.center_offset_px.0.abs() > 2.0 || rep_b.center_offset_px.1.abs() > 2.0 {
                     push_unique(&mut entry.impacts, "hud_symmetry");
                     entry.risks.push(format!(
                         "crosshair centroid off-center by ({:.2}, {:.2}) px on 64x64 grid",
                         rep_b.center_offset_px.0, rep_b.center_offset_px.1
                     ));
                 }
-                if rep_b.head_obscuration_12px > 0.45 {
+                if rep_b.head_obscuration_12px > 0.65 {
                     push_unique(&mut entry.impacts, "hud_obscuration");
                     entry.risks.push(format!(
                         "crosshair covers {:.0}% of 12px head circle at center",
@@ -299,7 +332,49 @@ pub(crate) fn analyze_semantic(path: &str, change: &Change, a_bytes: Option<&[u8
         }
     } else if ext == "vpcf_c" {
         push_unique(&mut entry.impacts, "vfx_phase");
-        entry.sight_hint = Some("vfx_timeline".into());
+        let measure_tl = |bytes: &[u8], reader: &dyn Fn(&str) -> Option<Vec<u8>>| -> Option<lint::cue::VfxTimeline> {
+            let root = resource::kv3_block(bytes, b"DATA")?.ok()?;
+            let sys = |p: &str| reader(p).and_then(|d| resource::kv3_block(&d, b"DATA")?.ok());
+            let measured = lint::cue::Measured::default();
+            let files = lint::cue::Files { system: &sys, bytes: reader, pictures: &measured, shine: lint::cue::brightest };
+            let cue = lint::cue::measure(path, &root, &files);
+            Some(lint::cue::VfxTimeline::from_cue(&cue))
+        };
+        let tl_b = b_bytes.and_then(|bb| measure_tl(bb, find_b));
+        let tl_a = a_bytes.and_then(|ab| measure_tl(ab, find_a));
+        if let Some(tb) = &tl_b {
+            let (ws, wp, we) = tb.sample_window(None);
+            entry.sight_hint = Some(format!("vfx_window[{ws:.2},{wp:.2},{we:.2}]"));
+            if let Some(ta) = &tl_a {
+                let phases_a: std::collections::BTreeSet<_> = ta.phases.iter().map(|p| p.phase).collect();
+                let phases_b: std::collections::BTreeSet<_> = tb.phases.iter().map(|p| p.phase).collect();
+                for added in phases_b.difference(&phases_a) {
+                    entry.risks.push(format!("VFX added phase '{}' (capture window {ws:.2}..{we:.2}s)", added.as_str()));
+                }
+                for removed in phases_a.difference(&phases_b) {
+                    entry.risks.push(format!("VFX removed phase '{}'", removed.as_str()));
+                }
+                if tb.max_bloom >= 1.5 && tb.max_bloom > ta.max_bloom * 1.5 + 0.1 {
+                    push_unique(&mut entry.impacts, "vfx_bloom");
+                    entry.risks.push(format!("VFX peak bloom jumped {:.2} -> {:.2}: check glare/readability at t={:.2}s", ta.max_bloom, tb.max_bloom, tb.peak_time));
+                }
+                if tb.max_overdraw >= 4.0 && tb.max_overdraw > ta.max_overdraw * 1.8 + 0.5 {
+                    push_unique(&mut entry.impacts, "vfx_overdraw");
+                    entry.risks.push(format!("VFX peak overdraw jumped {:.1} -> {:.1}", ta.max_overdraw, tb.max_overdraw));
+                }
+                if (tb.peak_time - ta.peak_time).abs() > 0.15 {
+                    entry.risks.push(format!("VFX peak timing shifted {:.2}s -> {:.2}s: update capture beat", ta.peak_time, tb.peak_time));
+                }
+                let tw_a = ta.phases.iter().any(|p| p.through_walls);
+                let tw_b = tb.phases.iter().any(|p| p.through_walls);
+                if !tw_a && tw_b {
+                    push_unique(&mut entry.impacts, "vfx_through_walls");
+                    entry.risks.push("VFX gained a through-walls / depth-disabled layer".into());
+                }
+            }
+        } else {
+            entry.sight_hint = Some("vfx_timeline".into());
+        }
     }
 
     entry.risks.sort();
@@ -460,7 +535,9 @@ pub fn cmd_diff(args: &[String]) -> R {
             .map(|(path, c)| {
                 let ab = a.find(path).and_then(|e| a.read(e).ok());
                 let bb = b.find(path).and_then(|e| b.read(e).ok());
-                analyze_semantic(path, c, ab.as_deref(), bb.as_deref())
+                let find_a = |p: &str| a.find(p).and_then(|e| a.read(e).ok()).or_else(|| game.as_ref().and_then(|g| lint::Game::read(g, p)));
+                let find_b = |p: &str| b.find(p).and_then(|e| b.read(e).ok()).or_else(|| game.as_ref().and_then(|g| lint::Game::read(g, p)));
+                analyze_semantic(path, c, ab.as_deref(), bb.as_deref(), &find_a, &find_b)
             })
             .collect()
     } else {
@@ -558,17 +635,31 @@ mod semantic_diff_tests {
 
     #[test]
     fn magician_semantic_diff_flags_recompiled_no_reshoot_and_crosshair_contrast_risk() {
-        let re = analyze_semantic("models/heroes/x.vmdl_c", &Change::Recompiled, None, None);
+        let none_fn = |_: &str| None;
+        let re = analyze_semantic("models/heroes/x.vmdl_c", &Change::Recompiled, None, None, &none_fn, &none_fn);
         assert_eq!(re.impacts, vec!["recompile_only"]);
         assert!(re.risks.is_empty());
 
         let low_contrast_svg = br##"<svg viewBox="0 0 64 64"><circle cx="44" cy="32" r="4" fill="#d8e0e8"/></svg>"##;
         let ch = Change::Changed("DATA differs".into(), Changes::default());
-        let hud = analyze_semantic("panorama/images/hud/reticle.vsvg_c", &ch, None, Some(low_contrast_svg));
+        let hud = analyze_semantic("panorama/images/hud/reticle.vsvg_c", &ch, None, Some(low_contrast_svg), &none_fn, &none_fn);
         assert_eq!(hud.domain, "hud");
         assert!(hud.impacts.contains(&"hud_contrast"));
         assert!(hud.impacts.contains(&"hud_symmetry"));
         assert!(hud.risks.iter().any(|r| r.contains("WCAG")));
         assert_eq!(hud.sight_hint.as_deref(), Some("hud_matrix"));
+
+        // PBR compile conflict: F_SHEEN + F_DETAIL on pbr.vfx
+        use resource::kv3::Value;
+        let ip = |k: &str, v: i64| Value::Object(vec![("m_name".into(), Value::Str(k.into())), ("m_nValue".into(), Value::Int(v))]);
+        let bad_mat = Value::Object(vec![
+            ("m_materialName".into(), Value::Str("materials/x/a.vmat".into())),
+            ("m_shaderName".into(), Value::Str("pbr.vfx".into())),
+            ("m_intParams".into(), Value::Array(vec![ip("F_SHEEN", 1), ip("F_DETAIL", 1)])),
+        ]);
+        let bad_vmat = resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&bad_mat))]);
+        let mat_sem = analyze_semantic("materials/x/a.vmat_c", &ch, None, Some(&bad_vmat), &none_fn, &none_fn);
+        assert!(mat_sem.impacts.contains(&"pbr_compile_error"), "impacts={:?}", mat_sem.impacts);
+        assert!(mat_sem.risks.iter().any(|r| r.contains("pbr.vfx combo conflict")), "risks={:?}", mat_sem.risks);
     }
 }

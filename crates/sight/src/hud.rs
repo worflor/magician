@@ -624,7 +624,7 @@ fn draw_rect(buf: &mut [u8], w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: 
             for x in ix0..=ix1 {
                 let px = x as f32 + 0.5;
                 let py = y as f32 + 0.5;
-                if px >= x0 && px <= x1 && py >= y0 && py <= y1 {
+                if (x0..=x1).contains(&px) && (y0..=y1).contains(&py) {
                     blend_px(buf, w, h, x, y, col, 1.0);
                 }
             }
@@ -870,6 +870,8 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
     let mut cy = 0.0_f32;
     let mut sx = 0.0_f32;
     let mut sy = 0.0_f32;
+    let mut last_ctrl: Option<(f32, f32)> = None;
+    let mut last_cmd = b'M';
     let bytes = d.as_bytes();
     let mut i = 0;
     let mut cmd = b'M';
@@ -965,6 +967,8 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
                         let py = u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
                         cur_pts.push((px, py));
                     }
+                    last_ctrl = Some((x2, y2));
+                    last_cmd = cmd;
                     cx = x3;
                     cy = y3;
                     idx += 6;
@@ -983,6 +987,8 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
                         let u = 1.0 - t;
                         cur_pts.push((u * u * x0 + 2.0 * u * t * x1 + t * t * x2, u * u * y0 + 2.0 * u * t * y1 + t * t * y2));
                     }
+                    last_ctrl = Some((x1, y1));
+                    last_cmd = cmd;
                     cx = x2;
                     cy = y2;
                     idx += 4;
@@ -990,17 +996,26 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
             }
             b'S' | b's' => {
                 while idx + 3 < nums.len() && cur_pts.len() < 1024 {
+                    let (x1, y1) = if matches!(last_cmd, b'C' | b'c' | b'S' | b's') {
+                        last_ctrl.map_or((cx, cy), |(px, py)| (2.0 * cx - px, 2.0 * cy - py))
+                    } else {
+                        (cx, cy)
+                    };
                     let (x2, y2, x3, y3) = if cmd == b's' {
                         (cx + nums[idx], cy + nums[idx + 1], cx + nums[idx + 2], cy + nums[idx + 3])
                     } else {
                         (nums[idx], nums[idx + 1], nums[idx + 2], nums[idx + 3])
                     };
                     let (x0, y0) = (cx, cy);
-                    for s in 1..=6 {
-                        let t = s as f32 / 6.0;
+                    for s in 1..=8 {
+                        let t = s as f32 / 8.0;
                         let u = 1.0 - t;
-                        cur_pts.push((u * u * x0 + 2.0 * u * t * x2 + t * t * x3, u * u * y0 + 2.0 * u * t * y2 + t * t * y3));
+                        let px = u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x3;
+                        let py = u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y3;
+                        cur_pts.push((px, py));
                     }
+                    last_ctrl = Some((x2, y2));
+                    last_cmd = cmd;
                     cx = x3;
                     cy = y3;
                     idx += 4;
@@ -1008,20 +1023,37 @@ fn parse_path_subpaths(d: &str) -> Vec<(Vec<(f32, f32)>, bool)> {
             }
             b'T' | b't' => {
                 while idx + 1 < nums.len() && cur_pts.len() < 1024 {
-                    let (nx, ny) = if cmd == b't' { (cx + nums[idx], cy + nums[idx + 1]) } else { (nums[idx], nums[idx + 1]) };
-                    cx = nx;
-                    cy = ny;
-                    cur_pts.push((cx, cy));
+                    let (x1, y1) = if matches!(last_cmd, b'Q' | b'q' | b'T' | b't') {
+                        last_ctrl.map_or((cx, cy), |(px, py)| (2.0 * cx - px, 2.0 * cy - py))
+                    } else {
+                        (cx, cy)
+                    };
+                    let (x2, y2) = if cmd == b't' { (cx + nums[idx], cy + nums[idx + 1]) } else { (nums[idx], nums[idx + 1]) };
+                    let (x0, y0) = (cx, cy);
+                    for s in 1..=6 {
+                        let t = s as f32 / 6.0;
+                        let u = 1.0 - t;
+                        cur_pts.push((u * u * x0 + 2.0 * u * t * x1 + t * t * x2, u * u * y0 + 2.0 * u * t * y1 + t * t * y2));
+                    }
+                    last_ctrl = Some((x1, y1));
+                    last_cmd = cmd;
+                    cx = x2;
+                    cy = y2;
                     idx += 2;
                 }
             }
             b'A' | b'a' => {
-                // Advance endpoint so subsequent relative commands stay anchored even when Panorama skips arc curves
-                while idx + 6 < nums.len() && cur_pts.len() < 1024 {
+                // Panorama skips arc curves: break the subpath instead of drawing a fake chord, while advancing (cx, cy)
+                while idx + 6 < nums.len() {
+                    if !cur_pts.is_empty() && subpaths.len() < 128 {
+                        subpaths.push((std::mem::take(&mut cur_pts), false));
+                    }
                     let (nx, ny) = if cmd == b'a' { (cx + nums[idx + 5], cy + nums[idx + 6]) } else { (nums[idx + 5], nums[idx + 6]) };
                     cx = nx;
                     cy = ny;
                     cur_pts.push((cx, cy));
+                    last_ctrl = None;
+                    last_cmd = cmd;
                     idx += 7;
                 }
             }

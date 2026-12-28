@@ -110,7 +110,7 @@ pub fn parse_log(text: &str) -> Log {
             *l.svg_unsupported.entry("arc".to_string()).or_default() += 1;
         } else if line.contains("Don't yet support quadratic bezier rendering") {
             *l.svg_unsupported.entry("quadratic".to_string()).or_default() += 1;
-        } else if line.contains("FATAL ERROR:") && (line.contains("Unable to find child ")) {
+        } else if line.contains("FATAL ERROR:") && line.contains("Unable to find child ") {
             if let Some(id) = single_quoted_after(line, "Unable to find child ").or_else(|| quoted_after(line, "Unable to find child ")) {
                 if !id.is_empty() {
                     l.layout_missing_child.insert(id.to_string());

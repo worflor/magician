@@ -34,16 +34,14 @@ pub fn classify_mod_path(path: &str) -> AssetDomain {
     } else if low.ends_with(".vsnd_c") || low.ends_with(".vsndevts_c") || low.starts_with("sounds/") || low.starts_with("soundevents/") {
         AssetDomain::Audio
     } else if low.ends_with(".vmdl_c") || low.ends_with(".vmdl") {
-        if low.contains("models/heroes") && !low.contains("weapon") && !low.contains("viewmodel") {
-            AssetDomain::HeroModel
-        } else if low.contains("weapon") || low.contains("viewmodel") || low.contains("/guns/") || low.contains("/gun_") {
+        if low.contains("weapon") || low.contains("viewmodel") || low.contains("/guns/") || low.contains("/gun_") {
             AssetDomain::WeaponModel
         } else if low.contains("models/heroes") {
             AssetDomain::HeroModel
         } else {
             AssetDomain::PropOrNpcModel
         }
-    } else if low.ends_with(".vmat_c") || low.ends_with(".vmat") || low.ends_with(".vtex_c") {
+    } else if low.ends_with(".vmat_c") || low.ends_with(".vmat") || low.ends_with(".vtex_c") || low.ends_with(".vtex") {
         AssetDomain::MaterialOrTexture
     } else {
         AssetDomain::Other

@@ -252,7 +252,7 @@ pub fn verdicts(c: &Cloth) -> Vec<Verdict> {
             cycles: median(osc.iter().map(|o| o.cycles.min(999.0)).collect()),
             cycles_max: osc.iter().map(|o| o.cycles.min(999.0)).fold(0.0, f64::max),
             has_radius: free.iter().any(|n| n.radius > 0.0),
-            shapes_on_layer: c.shapes > 0 && free.iter().any(|n| n.mask & c.shape_mask & 0xF != 0),
+            shapes_on_layer: c.shapes > 0 && free.iter().any(|n| n.mask & c.shape_mask != 0),
             v_needed: median(free.iter().map(|n| v_for_zeta(n.f, n.g, n.arc, HEAVY_ZETA).max(n.v)).collect()),
             v_now: median(free.iter().map(|n| n.v).collect()),
             d_needed: middle(free.iter().filter_map(|n| mesh::cloth::damping_for(n.f, v_for_zeta(n.f, n.g, n.arc, HEAVY_ZETA).max(n.v)))),

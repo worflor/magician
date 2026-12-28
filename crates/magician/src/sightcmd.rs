@@ -740,7 +740,21 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         let posed = |p: &str| if p.ends_with(".vnmclip_c") || p.ends_with(".vnmskel_c") { read(p) } else { valves(p) };
         let me = &mut bodies[which[0].unwrap_or(0)].1;
         me.changed = Some(match body::load(&c.model, &c.clip, c.seconds, &clips, &posed) {
-            Ok(b) => sight::change::changed(me, &read, &b, &valves),
+            Ok(b) => {
+                let rep = sight::change::diff_report(me, &read, &b, &valves);
+                let mut parts = Vec::new();
+                if rep.geometry_tris > 0 { parts.push(format!("{} geo", rep.geometry_tris)); }
+                if rep.albedo_tris > 0 { parts.push(format!("{} albedo", rep.albedo_tris)); }
+                if rep.normal_rough_tris > 0 { parts.push(format!("{} normal/rough", rep.normal_rough_tris)); }
+                if rep.metal_tris > 0 { parts.push(format!("{} metal", rep.metal_tris)); }
+                if rep.emissive_tris > 0 { parts.push(format!("{} emissive", rep.emissive_tris)); }
+                if rep.shader_tris > 0 { parts.push(format!("{} shader", rep.shader_tris)); }
+                if rep.material_tris > 0 { parts.push(format!("{} params", rep.material_tris)); }
+                if !parts.is_empty() {
+                    notes.push(format!("{}: semantic-diff ({})", c.name, parts.join(", ")));
+                }
+                rep.masks.iter().map(|m| m.is_changed()).collect()
+            }
             Err(_) => vec![true; me.count()],
         });
     }

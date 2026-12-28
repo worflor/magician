@@ -140,15 +140,35 @@ fn model(a: &[u8], b: &[u8]) -> Vec<Change> {
     for n in ba.keys().chain(bb.keys()).collect::<std::collections::BTreeSet<_>>() {
         match (ba.get(n), bb.get(n)) {
             (Some((pa, qa)), Some((pb, qb))) => {
-                let dpos = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
-                let dot_q = (qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]).abs().clamp(0.0, 1.0);
-                let drot_deg = 2.0 * dot_q.acos().to_degrees();
-                if dpos > 0.01 || drot_deg > 0.5 {
+                let finite_a = pa.iter().all(|v| v.is_finite()) && qa.iter().all(|v| v.is_finite());
+                let finite_b = pb.iter().all(|v| v.is_finite()) && qb.iter().all(|v| v.is_finite());
+                if !finite_a || !finite_b {
                     out.push(row(
-                        format!("bone {n} (moved {dpos:.2} u, rotated {drot_deg:.1} deg)"),
-                        Some(format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2])),
-                        Some(format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2])),
+                        format!("bone {n} (non-finite transform)"),
+                        Some(if finite_a { format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2]) } else { "non-finite".into() }),
+                        Some(if finite_b { format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2]) } else { "non-finite".into() }),
                     ));
+                } else {
+                    let dpos = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
+                    let na = (qa[0] * qa[0] + qa[1] * qa[1] + qa[2] * qa[2] + qa[3] * qa[3]).sqrt();
+                    let nb = (qb[0] * qb[0] + qb[1] * qb[1] + qb[2] * qb[2] + qb[3] * qb[3]).sqrt();
+                    let drot_deg = if na > 1e-6 && nb > 1e-6 {
+                        let dot_q = ((qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]) / (na * nb))
+                            .abs()
+                            .clamp(0.0, 1.0);
+                        2.0 * dot_q.acos().to_degrees()
+                    } else if (na > 1e-6) != (nb > 1e-6) {
+                        180.0
+                    } else {
+                        0.0
+                    };
+                    if dpos > 0.01 || drot_deg > 0.5 {
+                        out.push(row(
+                            format!("bone {n} (moved {dpos:.2} u, rotated {drot_deg:.1} deg)"),
+                            Some(format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2])),
+                            Some(format!("at {:.2} {:.2} {:.2}", pb[0], pb[1], pb[2])),
+                        ));
+                    }
                 }
             }
             (Some((pa, _)), None) => out.push(row(format!("bone {n}"), Some(format!("at {:.2} {:.2} {:.2}", pa[0], pa[1], pa[2])), None)),
@@ -159,7 +179,7 @@ fn model(a: &[u8], b: &[u8]) -> Vec<Change> {
     let boxes = |m: &mesh::model::Model| {
         let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for h in &m.hitboxes {
-            map.entry(format!("{} {}", h.set, h.name)).or_default().push(hitbox(h));
+            map.entry(format!("{}/{}", h.set, h.name)).or_default().push(hitbox(h));
         }
         for v in map.values_mut() {
             v.sort();
