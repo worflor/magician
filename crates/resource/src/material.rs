@@ -272,6 +272,7 @@ impl Material {
         let has_normal_roughness = non_default_tex("g_tNormalRoughness") || non_default_tex("TextureNormal1");
         let has_metalness = non_default_tex("g_tMetalness")
             || non_default_tex("TextureMetalness1")
+            || self.inputs.iter().any(|k| k.to_ascii_lowercase().contains("metalness"))
             || (!is_translucent && self.floats.iter().any(|(k, v)| k.to_ascii_lowercase().contains("metalness") && v.is_finite() && *v > 0.15));
         let mut explicit_si: Option<f32> = None;
         for (k, v) in &self.floats {

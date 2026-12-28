@@ -140,7 +140,7 @@ impl Target {
         {
             return None;
         }
-        let half_h = (thickness * 0.5).max(0.5);
+        let height = thickness.max(1.0);
         let n_pts = POINTS / 2;
         let mut points = Vec::with_capacity(n_pts);
         for n in 1..=n_pts {
@@ -149,14 +149,14 @@ impl Target {
             let u3 = (0.5 + n as f64 * 0.549_700_477_901_970_4).fract();
             let r = radius * u1.sqrt();
             let theta = std::f64::consts::TAU * u2;
-            let z = center[2] + (u3 * 2.0 - 1.0) * half_h;
+            let z = center[2] + u3 * height;
             points.push(([center[0] + r * theta.cos(), center[1] + r * theta.sin(), z], [0.0, 0.0, 1.0], true));
         }
         let bounds = Aabb {
-            min: [center[0] - radius, center[1] - radius, center[2] - half_h],
-            max: [center[0] + radius, center[1] + radius, center[2] + half_h],
+            min: [center[0] - radius, center[1] - radius, center[2]],
+            max: [center[0] + radius, center[1] + radius, center[2] + height],
         };
-        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: center, bounds, area: std::f64::consts::PI * radius * radius, air: true })
+        Some(Target { name: name.into(), of: Vec::new(), glass: Vec::new(), own: Bvh::new(Vec::new()), points, on: Vec::new(), middle: bounds.center(), bounds, area: std::f64::consts::PI * radius * radius, air: true })
     }
 
     /// Oriented capsule volume along segment `[a, b]` (beams, ropes, cables, projectile trails).

@@ -128,7 +128,8 @@ pub fn parse_log(text: &str) -> Log {
             if !ty.is_empty() {
                 l.layout_unknown_type.insert(ty.to_string());
             }
-        } else if let Some(i) = line.find("Unable to load layout file") {
+        }
+        if let Some(i) = line.find("Unable to load layout file") {
             let rest = line[i + "Unable to load layout file".len()..].trim().trim_start_matches(':').trim();
             let p = rest
                 .strip_prefix('\'')
@@ -321,7 +322,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
         "M124" | "M183" | "M129" | "M140" | "M130" => (Outcome::Frame, "the silhouette: measured in frames against vanilla (a still of the hero beside a vanilla still from the same place)".into()),
         "M137" | "M136" | "M135" | "M147" | "M138" | "M139" => (Outcome::Frame, "how the surface reads in the game's light (a still in the world)".into()),
         "M074" => {
-            let low = path.trim_end_matches("_c").replace(".vsvg", ".svg").to_ascii_lowercase();
+            let low = { let base = path.strip_suffix("_c").unwrap_or(&path); base.strip_suffix(".vsvg").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.svg").to_ascii_lowercase()) };
             let stem = low.rsplit('/').next().unwrap_or("");
             if !stem.is_empty() {
                 if let Some(hit) = ev.log.svg_errors.iter().find(|p| {
@@ -347,7 +348,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
             (Outcome::NotReached, "nothing in the pass loaded this SVG or logged an unsupported path command".into())
         }
         "M042" => {
-            let low = path.trim_end_matches("_c").replace(".vxml", ".xml").to_ascii_lowercase();
+            let low = { let base = path.strip_suffix("_c").unwrap_or(&path); base.strip_suffix(".vxml").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.xml").to_ascii_lowercase()) };
             let stem = low.rsplit('/').next().unwrap_or("");
             let msg_has_tok = |tok: &str| {
                 !tok.is_empty()
@@ -426,14 +427,14 @@ pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
         .iter()
         .filter(|f| f.code == "M074")
         .filter_map(|f| f.path.as_deref())
-        .map(|p| p.trim_end_matches("_c").replace(".vsvg", ".svg").to_ascii_lowercase())
+        .map(|p| { let base = p.strip_suffix("_c").unwrap_or(p); base.strip_suffix(".vsvg").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.svg").to_ascii_lowercase()) })
         .collect();
     let m042_msgs: Vec<&str> = findings.iter().filter(|f| f.code == "M042").map(|f| f.message.as_str()).collect();
     let m042_paths: Vec<String> = findings
         .iter()
         .filter(|f| f.code == "M042")
         .filter_map(|f| f.path.as_deref())
-        .map(|p| p.trim_end_matches("_c").replace(".vxml", ".xml").to_ascii_lowercase())
+        .map(|p| { let base = p.strip_suffix("_c").unwrap_or(p); base.strip_suffix(".vxml").map_or_else(|| base.to_ascii_lowercase(), |s| format!("{s}.xml").to_ascii_lowercase()) })
         .collect();
     let m042_mentions = |tok: &str| {
         m042_msgs.iter().any(|m| {

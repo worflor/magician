@@ -738,7 +738,8 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         let c = &q.cast[0];
         // the game's own body in the mod's pose: a mod that only moves the hero has changed nothing on them
         let posed = |p: &str| if p.ends_with(".vnmclip_c") || p.ends_with(".vnmskel_c") { read(p) } else { valves(p) };
-        let me = &mut bodies[which[0].unwrap_or(0)].1;
+        if let Some(me_idx) = which.first().and_then(|&w| w) {
+        let me = &mut bodies[me_idx].1;
         me.changed = Some(match body::load(&c.model, &c.clip, c.seconds, &clips, &posed) {
             Ok(b) => {
                 let rep = sight::change::diff_report(me, &read, &b, &valves);
@@ -757,6 +758,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             }
             Err(_) => vec![true; me.count()],
         });
+        }
     }
     let me = &bodies[which[0].unwrap_or(0)].1;
     let eye = me.face().map_or(64.0, |f| f[2].clamp(30.0, 100.0));

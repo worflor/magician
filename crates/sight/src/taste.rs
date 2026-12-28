@@ -142,9 +142,12 @@ pub fn judge_subject(
     kind: crate::body::SubjectKind,
     pbr: Option<resource::material::PbrProfile>,
 ) -> Taste {
-    let mut out = judge(m, s, eye, p);
-    let Some(me) = m.cast.first() else { return out };
+    let Some(me) = m.cast.first() else { return Taste::default() };
     let middle = me.mark.to_world(s.body.middle);
+    if !eye.pos.iter().all(|x| x.is_finite()) || !middle.iter().all(|x| x.is_finite()) {
+        return Taste::default();
+    }
+    let mut out = judge(m, s, eye, p);
     let v = sub(eye.pos, middle);
     let from_top = (v[2] / len(v).max(1e-9)).clamp(-1.0, 1.0).acos();
     let up = 90.0 - from_top.to_degrees();
@@ -169,7 +172,7 @@ pub fn judge_subject(
         if prof.wants_grazing_angle() {
             // Reward oblique elevation around ~32 deg where specular/normal/sheen highlights separate from base albedo
             let grazing = (1.0 - ((up - 32.0).abs() / 35.0)).clamp(0.0, 1.0);
-            out.people += 0.08 * grazing;
+            if out.people.is_finite() { out.people += 0.65 * grazing; }
         }
     }
     out

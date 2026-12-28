@@ -10,6 +10,10 @@ fn row(name: impl Into<String>, a: Option<String>, b: Option<String>) -> Change 
     Change { path: name.into(), ours: a, valve: b, art: false }
 }
 
+fn art_row(name: impl Into<String>, a: Option<String>, b: Option<String>) -> Change {
+    Change { path: name.into(), ours: a, valve: b, art: true }
+}
+
 /// Every named thing that is on one side only, or other on the two.
 fn named<T, S: Fn(&T) -> String>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, what: &str, say: S, out: &mut Vec<Change>) {
     let names: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
@@ -52,7 +56,7 @@ fn texture(a: &[u8], b: &[u8]) -> Vec<Change> {
     if let (Some(ra), Some(rb)) = (resource::texture::reflectivity(a), resource::texture::reflectivity(b)) {
         let (la, lb) = (resource::texture::mean_luma(ra), resource::texture::mean_luma(rb));
         if (la - lb).abs() > 0.01 {
-            out.push(row("reflectivity luma", Some(format!("{la:.3}")), Some(format!("{lb:.3}"))));
+            out.push(art_row("reflectivity luma", Some(format!("{la:.3}")), Some(format!("{lb:.3}"))));
         }
     }
     let (Some((w, h, p)), Some((v, k, q))) = (mark::addon::decode_mip(a, 0), mark::addon::decode_mip(b, 0)) else { return out };
@@ -71,7 +75,7 @@ fn texture(a: &[u8], b: &[u8]) -> Vec<Change> {
         }
         if most > 0 {
             let mean = |x: &[u8]| format!("mean level {:.1}", x.iter().skip(c).step_by(4).map(|v| f64::from(*v)).sum::<f64>() / pixels as f64);
-            out.push(row(format!("{name}, off by {:.1} on average and {most} at most over {:.0}% of the picture", sum as f64 / pixels as f64, 100.0 * n as f64 / pixels as f64), Some(mean(&p)), Some(mean(&q))));
+            out.push(art_row(format!("{name}, off by {:.1} on average and {most} at most over {:.0}% of the picture", sum as f64 / pixels as f64, 100.0 * n as f64 / pixels as f64), Some(mean(&p)), Some(mean(&q))));
         }
     }
     out

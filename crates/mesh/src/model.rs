@@ -411,9 +411,9 @@ pub fn parse(data: &[u8]) -> Result<Model, String> {
                             e.set == hb.set
                                 && e.name == hb.name
                                 && e.bone == hb.bone
-                                && e.min == hb.min
-                                && e.max == hb.max
-                                && e.radius == hb.radius
+                                && e.min.map(f32::to_bits) == hb.min.map(f32::to_bits)
+                                && e.max.map(f32::to_bits) == hb.max.map(f32::to_bits)
+                                && e.radius.to_bits() == hb.radius.to_bits()
                                 && e.shape == hb.shape
                                 && e.group == hb.group
                         }) {

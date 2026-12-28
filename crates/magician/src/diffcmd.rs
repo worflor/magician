@@ -245,7 +245,23 @@ pub(crate) fn analyze_semantic(
 
     let ext = path.rsplit('.').next().unwrap_or("");
     if ext == "vmdl_c" {
-        entry.sight_hint = Some("changed".into());
+        let mut meshes: Vec<String> = Vec::new();
+        if let Change::Changed(_, d) = change {
+            for row in &d.list {
+                if let Some(rest) = row.path.strip_prefix("mesh ") {
+                    let name = rest.split(',').next().unwrap_or("").trim();
+                    if !name.is_empty() && !meshes.iter().any(|m| m == name) {
+                        meshes.push(name.to_string());
+                    }
+                } else if let Some(rest) = row.path.strip_prefix("materials of ") {
+                    let name = rest.trim();
+                    if !name.is_empty() && !meshes.iter().any(|m| m == name) {
+                        meshes.push(name.to_string());
+                    }
+                }
+            }
+        }
+        entry.sight_hint = Some(if meshes.is_empty() { "changed".into() } else { meshes.join("|") });
         if let Some(bytes) = b_bytes {
             if let Ok(Some(fe)) = mesh::cloth::read(bytes) {
                 let geom_issues = lint::cloth::rest_and_leash(&fe);
@@ -291,7 +307,9 @@ pub(crate) fn analyze_semantic(
                     .map(|ma| ma.pbr_profile());
                 if pb.wants_grazing_angle() {
                     push_unique(&mut entry.impacts, "pbr_specular");
-                    entry.risks.push("metallic/sheen/glossy PBR surface: use oblique grazing angle (~30 deg) instead of flat front-on".into());
+                    if !pa.is_some_and(|p| p.wants_grazing_angle()) {
+                        entry.risks.push("newly metallic/sheen/glossy PBR surface: use oblique grazing angle (~30 deg) instead of flat front-on".into());
+                    }
                 }
                 if pb.wants_dark_check() {
                     push_unique(&mut entry.impacts, "pbr_emissive");
@@ -370,6 +388,19 @@ pub(crate) fn analyze_semantic(
                 if !tw_a && tw_b {
                     push_unique(&mut entry.impacts, "vfx_through_walls");
                     entry.risks.push("VFX gained a through-walls / depth-disabled layer".into());
+                }
+            } else {
+                if tb.max_bloom >= 2.5 {
+                    push_unique(&mut entry.impacts, "vfx_bloom");
+                    entry.risks.push(format!("new VFX has high peak bloom ({:.2}): check glare/readability at t={:.2}s", tb.max_bloom, tb.peak_time));
+                }
+                if tb.max_overdraw >= 6.0 {
+                    push_unique(&mut entry.impacts, "vfx_overdraw");
+                    entry.risks.push(format!("new VFX has high peak overdraw ({:.1})", tb.max_overdraw));
+                }
+                if tb.phases.iter().any(|p| p.through_walls) {
+                    push_unique(&mut entry.impacts, "vfx_through_walls");
+                    entry.risks.push("new VFX contains a through-walls / depth-disabled layer".into());
                 }
             }
         } else {
