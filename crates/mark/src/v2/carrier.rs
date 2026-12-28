@@ -535,12 +535,15 @@ impl PooledCells {
             .zip(self.valid.iter())
             .filter_map(|(&var, &v)| if v { Some(var) } else { None })
             .collect();
+        // Neyman-Pearson heteroscedastic inverse-variance floor anchored at 20th-percentile
+        // cell variance (with 8-bit sRGB quantization floor 2e-5) and 100:1 dynamic range,
+        // preventing high-contrast edges/fur stripes from drowning out quiet watermarked cells.
         let var_scale = if vars.is_empty() {
             1e-3
         } else {
-            let mid = vars.len() / 2;
-            let (_, med_var, _) = vars.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-            (*med_var * 2.0).max(1e-5)
+            let q10 = vars.len() / 10;
+            let (_, p10_var, _) = vars.select_nth_unstable_by(q10, |a, b| a.total_cmp(b));
+            (*p10_var * 2.0).max(1e-5)
         };
 
         let sc = self.mode.supercell();
@@ -566,7 +569,7 @@ impl PooledCells {
                         continue;
                     }
                     let gx = self.cx0.saturating_add(cx);
-                    let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
+                    let w_cell = 1.0 / (1.0 + self.variance[idx] / var_scale);
                     let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
                     if (gx + gy).is_multiple_of(2) {
                         let bit_idx = bit_grid[srow + (gx - scx0)] as usize;
@@ -598,7 +601,7 @@ impl PooledCells {
                     }
                     let gx = self.cx0.saturating_add(cx);
                     let scx = gx / sc;
-                    let w_cell = 1.0 / (1.0 + (self.variance[idx] / var_scale).min(9.0));
+                    let w_cell = 1.0 / (1.0 + self.variance[idx] / var_scale);
                     let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
                     let sidx = srow + (scx - scx0);
                     sc_sum[sidx] += r;
