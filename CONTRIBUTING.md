@@ -300,6 +300,15 @@ Big PRs are also fun to name. Neuron has had “Neuron on Ozempic,” “Spawnin
 
 None of this is a naming requirement.
 
+### 9.2 Issue labels
+
+- `straightforward`: well-defined, bounded work with low ambiguity and readily verifiable results.
+- `extra attention`: requires additional judgment, iteration, research, or careful evaluation.
+- `high consequence`: incorrect implementation could have significant downstream consequences; stronger evidence warranted.
+- `autonomously-derived`: originated in an autonomous session, not a direct request or interactive work. This records provenance, not merit or attribution.
+
+The first three are optional and mutually exclusive. Choose the highest applicable level. Agents may filter work by these labels; unclassified work is not automatically straightforward. No label grants authorization or guarantees integration.
+
 ## 10. Words mean things
 
 Magician welcomes autonomous research, independent reasoning, reproducible experimentation, and collaborative engineering.

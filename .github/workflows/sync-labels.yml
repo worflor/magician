@@ -1,0 +1,29 @@
+name: sync-labels
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/sync-labels.yml]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: sync-labels
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync execution and provenance labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create 'straightforward' --color C6E9C0 --description 'Well-defined, bounded work with low ambiguity and readily verifiable results.' --force
+          gh label create 'extra attention' --color F9D0C4 --description 'Requires additional judgment, iteration, research, or careful evaluation.' --force
+          gh label create 'high consequence' --color E99695 --description 'Incorrect implementation could have significant consequences; stronger evidence warranted.' --force
+          gh label create 'autonomously-derived' --color D3DDE0 --description 'Created during an autonomous session (not owner-directed or interactive).' --force
