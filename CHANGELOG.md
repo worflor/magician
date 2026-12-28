@@ -120,6 +120,12 @@ as ranked-safe.** Re-run `lint --deep` on mods that ship animation clips or soun
 - `@log build 1.2.3` waits for all of it. The version was read as the seconds to wait.
 - A step that isn't whole, a time that isn't finite, a bar of no beats, a negative `--retakes` and a film with no frame rate are named.
 - A numbered pak is found when a folder above it has `_dir.vpk` in its name.
+- **A capture, an encode or a splice that fails leaves the film that was there.** Each is written beside its own file and takes its place
+  once it is whole. A capture whose ffmpeg had died waited on it for good.
+- The Python tools name an option that is missing its value, and a number they can't use. A lock, a pak or a picture named without
+  a folder is kept where you are.
+- `crashdump.py` takes a folder and reads its newest dump, and names every kind of access. `heropage.py` loads on Linux.
+- `orbit.py` names a heading just short of a full turn `000`, so it no longer has two names for one side.
 
 **Installing**
 
