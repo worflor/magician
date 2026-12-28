@@ -298,5 +298,14 @@ class X11(unittest.TestCase):
         self.assertEqual([d for k, d in self.events if k == 4], [1, 3, 4, 5, 5], self.events)
 
 
+class NoWindll(unittest.TestCase):
+    def test_the_hero_page_script_imports_where_there_is_no_windll(self):
+        code = ("import ctypes, ctypes.wintypes, sys; sys.path.insert(0, sys.argv[1]); import console, capture\n"
+                "if hasattr(ctypes, 'windll'): del ctypes.windll\n"
+                "import heropage")
+        r = subprocess.run([sys.executable, "-I", "-c", code, HERE], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

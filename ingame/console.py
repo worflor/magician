@@ -47,6 +47,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import clihelp  # noqa: E402
 import gameos  # noqa: E402
 import gamepaths  # noqa: E402
 import names  # noqa: E402
@@ -1023,15 +1024,15 @@ if __name__ == "__main__":
         sys.exit(0)
     key = None   # console_key(): MAGICIAN_CONSOLE_KEY, else the player's own bind, else grave
     if "--key" in a:
-        i = a.index("--key"); key = a[i + 1]; del a[i:i + 2]
+        i = a.index("--key"); key = clihelp.value(a, "--key"); del a[i:i + 2]
     watch, watch_file = None, None
     if "--watch" in a:
-        i = a.index("--watch"); watch_file = a[i + 1]; del a[i:i + 2]
+        i = a.index("--watch"); watch_file = clihelp.value(a, "--watch"); del a[i:i + 2]
     # shots and the probe's failure evidence go to --out, else <reference>\work\console (never the caller's folder:
     # a failed probe once left harness_fail_*.png in the repository root)
     out = gamepaths.work("console")
     if "--out" in a:
-        i = a.index("--out"); out = a[i + 1]; del a[i:i + 2]
+        i = a.index("--out"); out = clihelp.value(a, "--out"); del a[i:i + 2]
     os.makedirs(out, exist_ok=True)
     if not a:
         sys.exit(__doc__)
@@ -1040,9 +1041,9 @@ if __name__ == "__main__":
     # The lock stays with the holder across runs until stop_game.py (or --release-lock on the last run).
     holder, wait_lock, release_lock = None, 0.0, "--release-lock" in a
     if "--holder" in a:
-        i = a.index("--holder"); holder = a[i + 1]; del a[i:i + 2]
+        i = a.index("--holder"); holder = clihelp.value(a, "--holder"); del a[i:i + 2]
     if "--wait-lock" in a:
-        i = a.index("--wait-lock"); wait_lock = float(a[i + 1]); del a[i:i + 2]
+        i = a.index("--wait-lock"); wait_lock = clihelp.number(a, "--wait-lock", 0.0, lowest=0); del a[i:i + 2]
     if release_lock:
         a.remove("--release-lock")
     PROBE = "--no-probe" not in a   # the probe before a run's first command (off: a harness self-test)

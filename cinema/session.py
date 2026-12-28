@@ -27,6 +27,7 @@ TOOLKIT = os.path.dirname(HERE)
 INGAME = os.path.join(TOOLKIT, "ingame")
 sys.path.insert(0, INGAME)
 sys.path.insert(0, HERE)
+import clihelp  # noqa: E402
 import console  # noqa: E402
 import gamelock  # noqa: E402
 import gameos  # noqa: E402
@@ -408,7 +409,7 @@ def serve(s, inbox, idle):
 
 def main(a):
     def opt(name, default=None):
-        return a[a.index(name) + 1] if name in a else default
+        return clihelp.value(a, name, default)
 
     if "--out" not in a or ("--script" not in a and "--serve" not in a):
         sys.exit(__doc__)
@@ -417,7 +418,7 @@ def main(a):
                  install="--keep-pak" not in a, extra=opt("--extra", ""),
                  size=tuple(int(v) for v in opt("--size", "1920x1080").split("x"))) as s:
         if "--serve" in a:
-            serve(s, opt("--serve"), float(opt("--idle", 600)))
+            serve(s, opt("--serve"), clihelp.number(a, "--idle", 600.0, lowest=0))
         else:
             s.run(*open(opt("--script"), encoding="utf-8-sig").read().splitlines())
         print(f"take: {s.take()}")

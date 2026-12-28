@@ -20,7 +20,13 @@ def main(a):
         if name not in a:
             return default
         i = a.index(name)
-        v = [cast(x) for x in a[i + 1:i + 1 + n]]
+        words = a[i + 1:i + 1 + n]
+        if len(words) < n or any(w.startswith("--") for w in words):
+            sys.exit(f"{name} needs {'a value' if n == 1 else f'{n} values'}")
+        try:
+            v = [cast(x) for x in words]
+        except ValueError:
+            sys.exit(f"{name} wants a number, got {' '.join(words)!r}")
         return v if n > 1 else v[0]
 
     mx, my, mz = opt("--me", [0, 0, 20], 3)

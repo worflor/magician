@@ -186,7 +186,7 @@ def _patiently(do, secs=5.0):
 
 def _write(path, lock):
     """Written beside the lock and moved into place, so nobody ever reads half of one."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)   # the lock may be a bare file name
     tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -215,7 +215,7 @@ def _turn(path, secs=60.0):
     ends, however it ends.
     2026-12-25: a launch refreshes its lock every few seconds, and used to empty the file to do it. A waiter that read
     it in that instant saw no lock, took the seat mid-launch, and the game came up as nobody's."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd = os.open(path + ".turn", os.O_RDWR | os.O_CREAT)
     try:
         end = time.time() + secs

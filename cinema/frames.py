@@ -7,12 +7,12 @@ Times are seconds of the recording (a replay.py shot opens with the console and 
 take is about 1.0 s + 1.5 s / demo_timescale in). --crop is in source pixels (x, y of the corner, then width and
 height), applied before scaling. ingame/mod_session.py sheets runs `sheet` on every shot a session filmed.
 """
+import os
 import subprocess
 import sys
 
-
-def opt(a, name, default):
-    return a[a.index(name) + 1] if name in a else default
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ingame"))
+import clihelp  # noqa: E402
 
 
 def duration(path):
@@ -49,13 +49,13 @@ def still(src, out, at, crop=None):
 def main(a):
     if len(a) < 3 or a[0] not in ("sheet", "still") or (a[0] == "still" and len(a) < 4):
         sys.exit(__doc__)
-    crop = opt(a, "--crop", None)
+    crop = clihelp.value(a, "--crop")
     if a[0] == "still":
         still(a[1], a[2], a[3], crop)
         return 0
-    t1 = opt(a, "--to", None)
-    sheet(a[1], a[2], float(opt(a, "--from", 0)), float(t1) if t1 is not None else None, int(opt(a, "--n", 12)),
-          int(opt(a, "--cols", 4)), int(opt(a, "--w", 640)), crop)
+    sheet(a[1], a[2], clihelp.number(a, "--from", 0.0), clihelp.number(a, "--to", None),
+          clihelp.number(a, "--n", 12, int, lowest=1), clihelp.number(a, "--cols", 4, int, lowest=1),
+          clihelp.number(a, "--w", 640, int, lowest=1), crop)
     return 0
 
 

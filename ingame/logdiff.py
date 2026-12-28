@@ -29,6 +29,7 @@ import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves the script folder off the path
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
 
 LOG = os.path.join(gamepaths.try_game(), "citadel", "console.log")
@@ -140,7 +141,7 @@ def main(a):
         print(__doc__)
         return 0
     def opt(n, d=None):
-        return a[a.index(n) + 1] if n in a else d
+        return clihelp.value(a, n, d)
 
     mod = opt("--mod", LOG)
     build, scene = opt("--build"), opt("--scene")

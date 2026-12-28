@@ -317,6 +317,7 @@ class Track:
     def heading(self, tick, window=16, still_speed=40.0):
         """Direction of travel in degrees (yaw), from the velocity over +-window ticks; standing still (under
         still_speed units/s), the pawn's camera yaw."""
+        window = window if window > 0 else 1   # the velocity needs some time either side to be measured over
         a, b = self.at(tick - window), self.at(tick + window)
         dx, dy = b[0] - a[0], b[1] - a[1]
         speed = math.hypot(dx, dy) / (2 * window / TICK_RATE)
@@ -326,6 +327,7 @@ class Track:
         return math.degrees(math.atan2(dy, dx)) % 360
 
     def speed(self, tick, window=8):
+        window = window if window > 0 else 1
         a, b = self.at(tick - window), self.at(tick + window)
         return math.dist(a, b) / (2 * window / TICK_RATE)
 

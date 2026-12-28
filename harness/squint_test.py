@@ -18,13 +18,19 @@ src, out = args[0], args[1]
 def opt(name, default):
     return float(args[args.index(name) + 1]) if name in args else default
 height, blur, zoom = int(opt("--height", 150)), opt("--blur", 0.8), int(opt("--zoom", 4))
+if height < 1 or zoom < 1:
+    sys.exit(f"squint_test: --height and --zoom are at least 1, got {height} and {zoom}")
 
 im = Image.open(src).convert("RGB")
 a = np.asarray(im).astype(np.int16)
 bg = a[4, 4]
 mask = (np.abs(a - bg).sum(axis=2) > 24)
 ys, xs = np.where(mask)
+if not len(ys):
+    sys.exit(f"squint_test: nothing in {src} differs from its corner: there is no figure to test")
 y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+if y1 == y0 or x1 == x0:
+    sys.exit(f"squint_test: what differs from the corner in {src} is one pixel thin: there is no figure to test")
 pad = int((y1 - y0) * 0.06)
 box = (max(0, x0 - pad), max(0, y0 - pad), min(im.width, x1 + pad), min(im.height, y1 + pad))
 fig = im.crop(box)

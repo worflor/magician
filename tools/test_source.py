@@ -170,6 +170,11 @@ class Source(unittest.TestCase):
             self.assertIsNone(source.iso_date(bad), repr(bad))
         self.assertIn("is not YYYY-MM-DD", self.run_source(self.source(self.bundle(date="2026-02-30"))).stderr)
 
+    def test_a_long_date_is_written_only_for_a_real_day(self):
+        self.assertEqual(source.long_date("2026-11-04T10:00:00Z"), "4 November 2026")
+        for bad in ("2026-00-15", "2026-13-15", "2026-02-30", "soon", ""):
+            self.assertEqual(source.long_date(bad), bad)
+
     def test_a_plain_zip_with_anything_divine_or_dmm_would_refuse_is_refused(self):
         for rel in ("mod.config.json", "SHA256SUMS.txt", "install-scene.cmd", "tools/magician.exe", "previews/x.zip"):
             z = self.bundle(plain=True, extra_members={rel: b"x"})

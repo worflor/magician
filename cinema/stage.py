@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingame"))
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402  (locations as magician.exe resolves them)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -121,7 +122,7 @@ def main(a):
                     return
             raise StageError(f"no point_camera named {a[2]} in {name}")
         groups = landmarks(name)
-        only = a[a.index("--class") + 1] if "--class" in a else None
+        only = clihelp.value(a, "--class")
         near = None
         if "--near" in a:
             i = a.index("--near")

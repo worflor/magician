@@ -1,6 +1,6 @@
 """Read a Deadlock minidump with no debugger: exception, faulting module+offset, and a heuristic stack scan.
 
-    python -I crashdump.py <file.mdmp>            # newest dump if given a folder
+    python -I crashdump.py <file.mdmp|folder>     # the newest dump in it, if given a folder
     python -I crashdump.py --latest               # newest dump under the game's bin and citadel folders
 
 Prints the exception code and address resolved to module+offset, the parameters (for an access violation:
@@ -111,7 +111,8 @@ def report(path):
     tid, code, addr, params, rsp = ex
     print(f"thread {tid}: {CODES.get(code, hex(code))} at {d.where(addr) or hex(addr)}")
     if code == 0xC0000005 and len(params) >= 2:
-        print(f"  {['read', 'write', '?', '?', '?', '?', '?', '?', 'execute'][params[0]]} of 0x{params[1]:x}")
+        access = {0: "read", 1: "write", 8: "execute"}.get(params[0], f"access {params[0]}")
+        print(f"  {access} of 0x{params[1]:x}")
     if rsp is None:
         return
     stack = d.read(rsp, 0x4000) or b""
@@ -132,15 +133,31 @@ def report(path):
             print(f"  {s!r}")
 
 
-if __name__ == "__main__":
-    a = sys.argv[1:]
+def newest(folders):
+    """The newest *.mdmp in any of `folders`, or None."""
+    dumps = [d for f in folders for d in glob.glob(os.path.join(glob.escape(f), "*.mdmp"))]
+    return max(dumps, key=os.path.getmtime) if dumps else None
+
+
+def main(a):
     if a[:1] and a[0] in ("--help", "-h", "help"):
         print(__doc__)
-        sys.exit(0)
+        return
     if not a or a[0] == "--latest":
-        dumps = glob.glob(os.path.join(GAME, "bin", "win64", "*.mdmp")) + glob.glob(os.path.join(GAME, "citadel", "*.mdmp"))
-        if not dumps:
+        path = newest([os.path.join(GAME, "bin", "win64"), os.path.join(GAME, "citadel")])
+        if not path:
             sys.exit("no dumps found")
-        report(max(dumps, key=os.path.getmtime))
+    elif os.path.isdir(a[0]):
+        path = newest([a[0]])
+        if not path:
+            sys.exit(f"crashdump: no *.mdmp in {a[0]}")
     else:
-        report(a[0])
+        path = a[0]
+    try:
+        report(path)
+    except (OSError, ValueError, struct.error) as e:
+        sys.exit(f"crashdump: {path}: {e}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

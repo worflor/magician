@@ -3,12 +3,16 @@
     python -I test_capture.py
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import capture  # noqa: E402
+import clihelp  # noqa: E402
 
 
 class FrameTimes(unittest.TestCase):
@@ -122,6 +126,34 @@ class Sheets(unittest.TestCase):
             self.assertTrue(capture.frame_has_detail(varied))
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class CommandLines(unittest.TestCase):
+    def test_a_sheet_scale_that_leaves_nothing_is_said_not_divided_by(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        capture.write_png(os.path.join(d, "f000.png"), 8, 4, frame(8, 4, 1))
+        with self.assertRaisesRegex(SystemExit, "leaves nothing of a 8x4 frame"):
+            capture.sheet(d, os.path.join(d, "out_sheet.png"), 1, 100)
+
+    def test_an_option_is_read_or_refused_in_words(self):
+        self.assertEqual(clihelp.number(["--n", "3"], "--n", 1, int, lowest=1), 3)
+        self.assertEqual(clihelp.value([], "--out", "x"), "x")
+        for args, said in ((["--n"], "needs a value"), (["--n", "--full"], "needs a value"),
+                           (["--n", "x"], "wants a whole number"), (["--n", "0"], "is at least 1")):
+            with self.assertRaisesRegex(SystemExit, said):
+                clihelp.number(args, "--n", 1, int, lowest=1)
+        with self.assertRaisesRegex(SystemExit, "wants a number"):
+            clihelp.number(["--s", "nan"], "--s", 1.0, above=0)
+
+    def test_every_tool_names_an_option_given_nothing(self):
+        for script, args in (("capture.py", ["sheet", "d", "o.png", "--cols"]), ("capture.py", ["sheet", "d", "o.png", "--cols", "0"]),
+                             ("logdiff.py", ["--mod"]), ("orbit.py", ["--steps"]), ("orbit.py", ["--target", "1", "2"]),
+                             ("turntable.py", ["--me", "1"])):
+            r = subprocess.run([sys.executable, "-I", os.path.join(HERE, script), *args], capture_output=True, text=True,
+                               timeout=60)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertNotIn("Traceback", r.stderr, args)
 
 
 if __name__ == "__main__":

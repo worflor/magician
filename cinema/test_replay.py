@@ -2,10 +2,14 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import replay as R
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 MARKS = "1000.000\thome\t0.00\n1010.500\tdash\t3.00\n1020.000\tdash\t4.00\n"
 SHOTS = """
@@ -80,6 +84,36 @@ class Frames(unittest.TestCase):
         self.assertEqual(F.crop_filter("100:50:640:360"), "crop=640:360:100:50,")
         self.assertEqual(F.crop_filter(None), "")
         self.assertEqual(F.sheet_filter(0, 6, 12, 4, 640), "fps=2.00000,scale=640:-1,tile=4x3")
+
+
+class CommandLines(unittest.TestCase):
+    """A command line that is wrong is answered in words, before anything is touched."""
+
+    def refused(self, script, *args):
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, script), *args], capture_output=True, text=True,
+                           timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stderr)
+        return r.stderr
+
+    def test_a_number_that_is_divided_by_is_above_nought(self):
+        self.assertIn("--seconds is more than 0", self.refused("record.py", "x.mkv", "--seconds", "0"))
+        self.assertIn("--fps is at least 1", self.refused("shoot.py", "encode", "nowhere", "--fps", "0"))
+        self.assertIn("--cols is at least 1", self.refused("frames.py", "sheet", "x.mkv", "x.png", "--cols", "0"))
+        for line in ("a scale=0", "a fps=0", "a scale=fast"):
+            with self.assertRaisesRegex(ValueError, "above 0"):
+                R.read_shots(line)
+
+    def test_an_option_without_its_word_is_named(self):
+        self.assertIn("--looks needs a value", self.refused("grade.py", "stills", "x.mkv", "f.png", "--looks"))
+        self.assertIn("--crop needs a value", self.refused("frames.py", "sheet", "x.mkv", "x.png", "--crop"))
+
+    def test_an_encode_with_no_frames_says_so(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.assertIn("no frames to encode", self.refused("shoot.py", "encode", d))
+        os.makedirs(os.path.join(d, "frames"))
+        self.assertIn("no frames to encode", self.refused("shoot.py", "encode", d))
 
 
 if __name__ == "__main__":

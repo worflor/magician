@@ -17,7 +17,13 @@ def main(a):
         if name not in a:
             return default
         i = a.index(name)
-        v = [cast(x) for x in a[i + 1:i + 1 + n]]
+        words = a[i + 1:i + 1 + n]
+        if len(words) < n or any(w.startswith("--") for w in words):
+            sys.exit(f"{name} needs {'a value' if n == 1 else f'{n} values'}")
+        try:
+            v = [cast(x) for x in words]
+        except ValueError:
+            sys.exit(f"{name} wants a number, got {' '.join(words)!r}")
         return v if n > 1 else v[0]
 
     tx, ty, tz = opt("--target", [0, 0, 0], 3)
@@ -47,7 +53,7 @@ def main(a):
             yaw = (start + 360.0 * k / steps) % 360
             print(f"setang {pitch:.1f} {yaw:.1f} 0")
             print(f"@wait {settle}")
-            print(f"@shot {tag}_{int(round(yaw)):03d}")
+            print(f"@shot {tag}_{int(round(yaw)) % 360:03d}")   # 359.7 is 000, not 360
         print("citadel_camera_overrides_enabled 0")
         print("citadel_hud_visible 1")
         return
@@ -58,7 +64,7 @@ def main(a):
         yaw = (deg + 180) % 360
         print(f"setpos {px:.1f} {py:.1f} {tz + height:.1f};setang {pitch:.1f} {yaw:.1f} 0")
         print(f"@wait {settle}")
-        print(f"@shot {tag}_{int(round(deg)):03d}")
+        print(f"@shot {tag}_{int(round(deg)) % 360:03d}")
     print("citadel_hud_visible 1")
 
 

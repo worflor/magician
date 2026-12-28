@@ -5,6 +5,7 @@ scene's or a newer build's, says when the one it found is from an older build, a
 """
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,46 @@ class Norm(unittest.TestCase):
     def test_a_spawn_group_numbered_differently_on_another_load_is_the_same_line(self):
         w = "[SpawnGroup] WARNING: Received SpawnGroup_LoadCompleted for an unknown spawngrouphandle({}) from client 'x'"
         self.assertEqual(L.norm(w.format(3)), L.norm(w.format(12)))
+
+def minidump(path, access):
+    """A dump holding one access violation and nothing else."""
+    head = struct.pack("<4sIII", b"MDMP", 0, 1, 16)
+    directory = struct.pack("<III", 6, 168, 28)
+    record = struct.pack("<IIIIQQII", 7, 0, 0xC0000005, 0, 0, 0x1000, 2, 0) + struct.pack("<15Q", access, 0x20, *[0] * 13)
+    with open(path, "wb") as f:
+        f.write(head + directory + record + struct.pack("<II", 0, 0))
+
+
+class Crashdump(unittest.TestCase):
+    """crashdump.py, which reads what a game that died left behind."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def run_it(self, *args):
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "crashdump.py"), *args], capture_output=True,
+                           text=True, timeout=60)
+        self.assertNotIn("Traceback", r.stderr)
+        return r
+
+    def test_an_access_the_table_does_not_know_is_still_reported(self):
+        for access, said in ((0, "read of 0x20"), (8, "execute of 0x20"), (9, "access 9 of 0x20")):
+            minidump(os.path.join(self.d, "a.mdmp"), access)
+            self.assertIn(said, self.run_it(os.path.join(self.d, "a.mdmp")).stdout)
+
+    def test_a_folder_gives_its_newest_dump(self):
+        self.assertIn("no *.mdmp in", self.run_it(self.d).stderr)
+        for name, when in (("old", 1000), ("new", 2000)):
+            minidump(os.path.join(self.d, name + ".mdmp"), 1)
+            os.utime(os.path.join(self.d, name + ".mdmp"), (when, when))
+        self.assertIn("new.mdmp", self.run_it(self.d).stdout.splitlines()[0])
+
+    def test_a_file_that_is_no_dump_is_said_to_be_none(self):
+        with open(os.path.join(self.d, "not.mdmp"), "wb") as f:
+            f.write(b"hello")
+        self.assertIn("not a minidump", self.run_it(os.path.join(self.d, "not.mdmp")).stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
