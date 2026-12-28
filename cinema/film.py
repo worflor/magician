@@ -5,13 +5,18 @@
     python -I film.py animatic <scene.toml> [--size 640x360]  # dry run: the timing and framing as a video, no game
     python -I film.py photomatic <scene.toml> [--size 1280x720]  # the animatic from a stills pass: real frames, held
     python -I film.py build  <scene.toml> [...]           # write the alias chains into the pak and build pak90
-    python -I film.py render <scene.toml> [--shots a,b] [--stills N] [--route keys|console]
+    python -I film.py render <scene.toml> [--shots a,b] [--stills N] [--route keys|console] [--mod DIR | --pak FILE] [--no-check]
     python -I film.py encode <scene.toml> [--keep-frames] # shots -> master.mkv (FFV1, lossless) + preview.mp4 (x264); frames removed
     python -I film.py lossy  <scene.toml>                 # preview.mp4 and phone.mp4 again from master.mkv
     python -I film.py make   <scene.toml> [...]           # check, build, render, encode: one command, shot file to video
 
 Output: <reference>\\work\\cinema\\films\\<scene>\\ (CINEMA_WORK moves it) (shots\\<shot>\\f00000.png, master.mkv,
 preview.mp4, render.log). `--stills N` renders N frames spread over each shot instead of every frame (framing check).
+
+Before a render, `magician camera check` says which shots won't show what they are of; after it, `magician camera seen` holds
+each film against that (seen.txt): a film that stands still, a camera that wasn't there, somebody in front. --mod or --pak
+says who the hero is dressed as (else the mod of the folder you are in). `make` keeps the frames when a film isn't good, so
+one shot can be rendered again by itself; --no-check leaves both out.
 
 How a frame is made (lockstep, the default; proven 2026-11-21, build 6864): the demo is paused; each frame is one
 alias of a chain baked into the cinema pak (`cfg/cinema/<scene>_<shot>.cfg`): `demo_step_tick N` (advance N whole
@@ -894,6 +899,22 @@ def render(scene, only=None, stills=0, session=None, route="keys"):
     log.close()
 
 
+def look(verb, path, dest, dressed):
+    """`magician camera` on a scene's shots: whether all is good, None when it can't be told. Said, never refused."""
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "look.py"), verb, path, *([dest, "--pictures", os.path.join(dest, "flaws")] if verb == "seen" else ["--no-find"]),
+                            *dressed], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"camera {verb}: {e}")
+        return None
+    said = r.stdout.rstrip()
+    print(said if r.returncode < 2 else f"camera {verb}: {r.stderr.strip()}", flush=True)
+    if verb == "seen" and r.returncode < 2:
+        with open(os.path.join(dest, "seen.txt"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(said + "\n")
+    return None if r.returncode > 1 else r.returncode == 0
+
+
 # ---- encoding -----------------------------------------------------------------------------------------------
 
 def shot_input(scene, shot, dest):
@@ -1523,7 +1544,8 @@ def main(a):
     def opt(name, default=None):
         return clihelp.value(a, name, default)
 
-    paths = [p for p in a[1:] if p.endswith((".toml", ".json")) and not p.startswith("--")]
+    dressed = [w for k in ("--mod", "--pak") for i, x in enumerate(a[:-1]) if x == k for w in (k, a[i + 1])]
+    paths = [p for i, p in enumerate(a[1:]) if p.endswith((".toml", ".json")) and not p.startswith("--") and a[i] not in ("--mod", "--pak")]
     try:
         scenes = [scn.load(p) for p in paths]
         for sc in scenes:
@@ -1563,6 +1585,9 @@ def main(a):
         print(build(scenes, stills))
     if a[0] in ("render", "make"):
         ensure_built(scenes, stills)
+        watched = not stills and "--no-check" not in a
+        for sc in scenes if watched else []:
+            look("check", sc.path, out_dir(sc), dressed)
         route = opt("--route", "console" if stills else "keys")
         if len(scenes) == 1:
             render(scenes[0], only, stills, route=route)
@@ -1571,9 +1596,12 @@ def main(a):
             with Session(os.path.join(WORK, "films", "session"), map=None, sourcetv=False, size=scenes[0].window) as s:
                 for sc in scenes:
                     render(sc, only, stills, session=s, route=route)
+        bad = {sc.name for sc in scenes if watched and look("seen", sc.path, out_dir(sc), dressed) is False}
+        if bad and a[0] == "make" and "--keep-frames" not in a:
+            print(f"the frames of {', '.join(sorted(bad))} are kept: render what isn't good again (render ... --shots), then encode")
     if a[0] in ("encode", "make") and not stills:
         for sc in scenes:
-            encode(sc, keep_frames="--keep-frames" in a)   # D: is tight; the master is lossless
+            encode(sc, keep_frames="--keep-frames" in a or a[0] == "make" and sc.name in bad)   # D: is tight; the master is lossless
 
 
 if __name__ == "__main__":

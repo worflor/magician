@@ -169,7 +169,7 @@ fn question(text: &str) -> Result<Question, String> {
                     size: (n("width")? as usize, n("height")? as usize),
                     fps: n("fps")?,
                     matte_fps: f.get("matte_fps").and_then(Json::num).filter(|v| *v > 0.0).map_or_else(|| n("fps"), Ok)?,
-                    clock: Clock { zero: n("zero")?, speed: n("speed")? },
+                    clock: Clock { zero: f.get("zero").and_then(Json::num).filter(|v| *v >= 0.0).ok_or_else(|| bad("its film has no zero"))?, speed: n("speed")? },
                     warm: f.get("warm").and_then(Json::num),
                     dark: at(f, "dark").iter().filter_map(|d| Some((word(d, "name")?.to_string(), word(d, "see")?.to_string()))).collect(),
                 })
@@ -490,7 +490,10 @@ fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], c
         Placed::Elsewhere => Obj::new().str("camera", "elsewhere"),
         Placed::CantTell => Obj::new().str("camera", "can't tell"),
     };
-    o = o.raw("began", began.map_or_else(|| "null".to_string(), |b| json::num(r(b, 3))));
+    // (a film that starts with the shot has no such moment to look for)
+    if f.warm.is_some() {
+        o = o.raw("began", began.map_or_else(|| "null".to_string(), |b| json::num(r(b, 3))));
+    }
     let stuck = film::stuck(&main, &clock, dur);
     o = o.raw("stuck", json::arr(stuck.iter().map(|(a, b)| json::arr([json::num(r(*a, 2)), json::num(r(*b, 2))]))));
     // a moving picture has no usual self to hold a frame against, and in a film that stands still nobody is where they were due

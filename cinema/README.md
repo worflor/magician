@@ -121,8 +121,8 @@ magician camera compare shots.txt film/ other/film/ --again film2/ --take take.d
 `check` says which shots won't show what they are of, before the game is started: what hides it, who stands in front and
 for how long, and a line to film instead. `find` takes what you want to see and gives the shot, and `cover` the few that show it from every side. `seen` holds each film
 against what was worked out, says what is wrong in it and proposes the retake. `compare` holds two films of one take against each other and says where
-they differ; film one side twice (`--again`) and it can tell a change from the game's own sparks. `magician session film` runs the first and the last by
-itself. A shot line can say what it is of (`see=hat|crown`), how close (`size=close`) and from which side
+they differ; film one side twice (`--again`) and it can tell a change from the game's own sparks. `magician session film` and `film.py render` run `check` and `seen` by
+themselves. All of them take a scene file as well as a shots.txt, and a scene brings its own take and its own films (`magician camera seen scene.toml`). A shot can say what it is of (`see=hat|crown`), how close (`size=close`) and from which side
 (`from=left`), and `off=N` turns the camera N degrees off its subject, for a hero who isn't in the middle.
 What it knows, what it only forecasts and where each line was set: [camera.md](../docs/reference/camera.md).
 

@@ -17,6 +17,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   been shown and how much nothing can see. `cover changed` is everything a mod drew, from every side.
 - **`magician camera compare` says what differs between two films of one take:** with a mod and without, or before a change and after. A
   third film (`--again`) tells a change from the sparks and smoke the game draws anew each time.
+- **`magician camera` reads a scene's films too.** `seen scene.toml` and `compare` hold what `film.py` rendered against the forecast, and
+  `film.py render` and `make` run `check` before and `seen` after by themselves. `make` keeps the frames of a film that isn't good. A shot in a scene
+  can say what it is of (`see = "hat"`), is judged by the actor its camera goes by, and one of another take is said and no longer skipped in silence.
 - **A camera that goes along with a hero rides softer.** Its path is the calmest one that stays as near to them, so a run or a dash shakes it less,
   and it is kept off walls and people while it is smoothed, where before it was only sent back.
 - **`patchday` says what an update taught the game.** It reads the class tables in the game's own libraries, with nothing running, keeps

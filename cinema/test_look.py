@@ -265,6 +265,41 @@ class Asked(unittest.TestCase):
         self.asked.clear()
         return self.go("seen", [self.shots, d], {n: dict({"film": film()}, **a) for n, a in dict({f: {} for f in films}, **answers).items()}, **o)
 
+    def test_a_scenes_shots_are_of_who_their_cameras_go_by_and_its_films_are_found(self):
+        path = os.path.join(self.d, "s.json")
+        orbit = {"type": "orbit", "radius": 90, "height": 40, "from": 0, "to": 40}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"scene": {"name": "s", "take": "main.dem", "fps": 32}, "takes": {"b": "other.dem"}, "actors": {"him": "Lash#0"}, "shot": [
+                {"name": "his", "tick": 640, "length": 1.0, "camera": dict(orbit, actor="him"), "see": "hat"},
+                {"name": "zoomed", "tick": 640, "length": 1.0, "zoom": 2.0, "camera": dict(orbit, actor="Haze")},
+                {"name": "place", "tick": 640, "length": 1.0, "camera": {"type": "fixed", "pos": [100, 0, 60], "ang": [0, 180]}},
+                {"name": "title", "length": 1.0, "card": {"title": "x"}},
+                {"name": "far", "take": "b", "tick": 640, "length": 1.0, "camera": {"type": "fixed", "pos": [0, 0, 0], "ang": [0, 0]}}]}, f)
+        films = os.path.join(self.d, "films")
+        for n in ("his", "zoomed"):
+            os.makedirs(os.path.join(films, "shots", n))
+            open(os.path.join(films, "shots", n, "shot.mkv"), "w").close()
+        import scene
+        noted = io.StringIO()
+        smooth = lambda s, tick, n: list(s.at(tick)[:3])   # noqa: E731
+        with patch.object(scene.Scene, "take_path", lambda s, key="main": os.path.join("somewhere", "t.dem" if key == "main" else "u.dem")), \
+                patch.object(scene.Scene, "tracks_for", lambda s, key: s._tracks.get(key) or Tracks()), patch.object(Actor, "smooth", smooth, create=True), contextlib.redirect_stderr(noted):
+            rc, said = self.go("check", [path], {}, take="x")
+            asked = {s["name"]: s for q in self.asked for s in q["shots"]}
+            who = {s["name"]: q["cast"][0]["name"] for q in self.asked for s in q["shots"]}
+            self.assertEqual((rc, who), (0, {"his": "Lash#0", "zoomed": "Haze#0", "place": "Haze#0"}))
+            self.assertEqual((asked["his"]["see"], asked["zoomed"]["see"], asked["zoomed"]["samples"][0]["cam"][5]), ("hat", "all", 2.0))
+            self.assertIn("far: of another take, so look at it with --take other.dem", noted.getvalue())
+            self.asked.clear()
+            rc, said = self.go("seen", [path, films], {"his": {"film": film(stuck=[[0.2, 0.8]])}, "zoomed": {"film": film()}}, take="x")
+        got = {s["name"]: s for q in self.asked for s in q["shots"]}
+        self.assertEqual((rc, sorted(got)), (1, ["his", "zoomed"]))
+        f = got["zoomed"]["film"]
+        self.assertEqual((f["zero"], f["speed"], "warm" in f, os.path.basename(os.path.dirname(f["file"]))), (0.0, 1.0, False, "zoomed"))
+        self.assertEqual(got["zoomed"]["samples"][0]["cam"][5], 1.0, "the zoom is a crop the encode makes")
+        self.assertIn("render it again as it is (film.py render ... --shots his)", said)
+        self.assertIn("not filmed: place", said)
+
     def test_two_films_are_the_same_or_say_where_they_part(self):
         def at(t, on, off, chance=0.0, own=(0, 0), size=0.02):
             return {"t": t, "size": size, "look_at": [4.0 + t, 4.5 + t], "on": on, "off": off, "chance": chance, "own": own, "place": [0.4, 0.4, 0.5, 0.6]}

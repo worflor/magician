@@ -3,6 +3,7 @@
     magician camera check <shots.txt | scene.toml> --take <take.dem> [--marks marks.tsv] [--w0 auto|T] [--fix OUT.txt]
     magician camera find  "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--dur S] [--marks ...]
     magician camera cover "<what to see>" --take <take.dem> (--beat B [--at S] | --tick N) [--marks ...] [--count N]
+    magician camera seen  <scene.toml> [<film folder>] [--mod DIR | --pak FILE]
     magician camera seen  <shots.txt> <film folder> --take <take.dem> [--marks ...] [--matte FOLDER] [--retakes N]
                           [--fix OUT.txt] [--pictures DIR]
     magician camera compare <shots.txt> <film folder> <other film folder> --take <take.dem> [--again <film folder>]
@@ -285,20 +286,51 @@ def shot(name, k, flags, t0, tick, dur, take, o, find, typed):
     return {"ask": d, "line": (name, k, flags), "t0": t0, "tick": tick, "dur": dur, "who": who, "said": words}
 
 
+def is_scene(path):
+    """A scene file (scene.py), where a shots.txt could stand."""
+    return path.endswith((".toml", ".json"))
+
+
+def shots_of(path, take, o, find=False):
+    """The shots of a shots.txt or of a scene."""
+    return (scened if is_scene(path) else listed)(path, take, o, find)
+
+
+def subject(s, sh, take, o):
+    """Who a scene's shot is of: the actor its camera goes by, else --actor or the take's first."""
+    import scene
+    for name in [] if o.get("actor") else scene.Camera.actors_of(sh.cam):
+        a = s.actor(name, sh)
+        return next(n for n in take.names if take.tr.get(n) is a)
+    return take.actor
+
+
 def scened(path, take, o, find):
-    """A scene's shots from this take: every camera is known frame by frame, moves and zooms included."""
+    """A scene's shots from this take, the layers among them: every camera is known frame by frame, moves and zooms included.
+    A shot can say what it is of (`see = "hat"`), as a line of a shots.txt does."""
     import scene
     s = scene.load(path)
-    out = []
-    for sh in s.shots:
-        if o.get("name") and sh.name != o["name"] or sh.tracks is not s.tracks:
+    out, other = [], {}
+    here = os.path.abspath(take.path)
+    ours = {k for k in s.takes if not s.planned(k) and os.path.abspath(s.take_path(k)) == here}
+    s._tracks.update({k: take.tr for k in ours})
+    for sh in s.all_shots():
+        if o.get("name") and sh.name != o["name"] or sh.card is not None:
+            continue
+        if sh.take_key not in ours:
+            other.setdefault(s.takes[sh.take_key], []).append(sh.name)
             continue
         frames = s.frames(sh)
         pick = [frames[round(i * (len(frames) - 1) / (max(2, min(61, len(frames))) - 1))] for i in range(max(2, min(61, len(frames))))]
         t = [(f.k - frames[0].k) / s.fps for f in pick]
-        d = dict(name=sh.name, see=target_of(o.get("see") or "all", o["regions"]), actor=take.actor, find=find, count=whole(o, "count", 1, 1),
+        words, who = str(sh.d.get("see") or o.get("see") or "all"), subject(s, sh, take, o)
+        d = dict(name=sh.name, see=target_of(words, o["regions"]), actor=who, find=find, count=whole(o, "count", 1, 1),
                  samples=[(a, f.ft if f.ft is not None else f.tick, [*f.pos, f.pitch, f.yaw, f.zoom]) for a, f in zip(t, pick)])
-        out.append({"ask": d, "line": None, "tick": frames[0].tick, "dur": t[-1], "who": take.actor, "said": d["see"]})
+        out.append({"ask": d, "line": None, "tick": frames[0].tick, "dur": t[-1], "who": who, "said": words, "scene": s})
+    for t, names in other.items():
+        print(f"note: {', '.join(names)}: of another take, so look at {'it' if len(names) == 1 else 'them'} with --take {t}", file=sys.stderr)
+    if not out:
+        raise LookError(f"{path} has no shots of {os.path.basename(take.path)} to look at")
     return out
 
 
@@ -423,15 +455,20 @@ def fixed(text, better):
     return "\n".join(out) + "\n"
 
 
+def its_take(path, o):
+    """The options with the take a scene names, where none was given."""
+    if not is_scene(path) or o.get("take"):
+        return o
+    import scene
+    return dict(o, take=scene.load(path).take_path())
+
+
 def check(a, o):
     if len(a) != 1:
         raise LookError("check <shots.txt | scene.toml>")
-    scene_file = a[0].endswith((".toml", ".json"))
-    if scene_file and not o.get("take"):
-        import scene
-        o = dict(o, take=scene.load(a[0]).take_path())
-    take = opened(o)
-    shots = (scened if scene_file else listed)(a[0], take, o, False)
+    scene_file = is_scene(a[0])
+    take = opened(its_take(a[0], o))
+    shots = shots_of(a[0], take, o)
     answers = ask(take, [s["ask"] for s in shots], o)
     # only what is wrong is looked for: a search is most of the time
     bad = [i for i, x in enumerate(answers) if x["typed"]["wrong"]]
@@ -515,18 +552,31 @@ def probe(path):
     return w, h, a / b
 
 
-def footage(name, k, folder, matte, dark):
+def film_of(s, folder):
+    """Where the film of a shot is in a folder, or None: a shots.txt's is <name>.mkv, and a scene's what film.py rendered."""
+    name = s["ask"]["name"]
+    ways = [("shots", name, "shot.mkv"), (name, "shot.mkv")] if s.get("scene") else [(name + ".mkv",)]
+    return next((p for w in ways if os.path.isfile(p := os.path.join(folder, *w))), None)
+
+
+def footage(s, folder, matte, dark):
     """The film of a shot as `magician sight` wants it, or None when the folder has none."""
-    path = os.path.join(folder, name + ".mkv")
-    if not os.path.isfile(path):
+    path = film_of(s, folder)
+    if not path:
         return None
     w, h, fps = probe(path)
-    zero, warm, speed = R.film_clock(float(k.get("scale", 0.5)))
-    out = {"file": os.path.abspath(path), "width": w, "height": h, "fps": fps, "zero": zero, "warm": warm, "speed": speed}
+    out = {"file": os.path.abspath(path), "width": w, "height": h, "fps": fps}
+    if s.get("scene"):
+        # a render is the shot and nothing else, and its zoom is a crop the encode makes later
+        out.update(zero=0.0, speed=1.0)
+        s["ask"]["samples"] = [(t, tick, [*cam[:5], 1.0]) for t, tick, cam in s["ask"]["samples"]]
+    else:
+        zero, warm, speed = R.film_clock(float(s["line"][1].get("scale", 0.5)))
+        out.update(zero=zero, warm=warm, speed=speed)
     if dark:
         out["dark"] = dark
-    painted = os.path.join(matte, name + ".mkv") if matte else None
-    if painted and os.path.isfile(painted):
+    painted = film_of(s, matte) if matte else None
+    if painted:
         out.update(matte=os.path.abspath(painted), matte_fps=probe(painted)[2])
     return out
 
@@ -609,25 +659,29 @@ def stills(shots, answers, folder):
 
 
 def seen(a, o):
-    if len(a) != 2:
-        raise LookError("seen <shots.txt> <film folder>")
+    if len(a) != 2 and not (len(a) == 1 and is_scene(a[0])):
+        raise LookError("seen <shots.txt> <film folder>, or seen <scene.toml> [<film folder>]")
+    if len(a) == 1:
+        import film
+        import scene
+        a = [a[0], film.out_dir(scene.load(a[0]))]
     folder = a[1]
     if not os.path.isdir(folder):
         raise LookError(f"{folder} is not a folder of films")
     budget = whole(o, "retakes", RETAKES, 0)
-    take = opened(o)
+    take = opened(its_take(a[0], o))
     shots, unfilmed = [], []
     # a region that must stay dark is watched in every film, whatever that shot is of
     dark = [{"name": n, "see": r["see"]} for n, r in o["regions"].items() if r["keep"] == "dark"]
-    for s in listed(a[0], take, o, False):
-        f = footage(s["ask"]["name"], s["line"][1], folder, o.get("matte"), dark)
+    for s in shots_of(a[0], take, o):
+        f = footage(s, folder, o.get("matte"), dark)
         if f:
             s["ask"]["film"] = f
             shots.append(s)
         else:
             unfilmed.append(s["ask"]["name"])
     if not shots:
-        raise LookError(f"{folder} has no film of any of these shots ({', '.join(unfilmed)}.mkv)")
+        raise LookError(f"{folder} has no film of any of these shots ({', '.join(unfilmed)})")
     answers = ask(take, [s["ask"] for s in shots], o)
     said = [judged(x) for x in answers]
     # the shots that show least come first in the budget
@@ -663,12 +717,14 @@ def seen(a, o):
         if i in go:
             name = again(s["ask"]["name"], taken)
             taken.add(name)
-            if as_it_is(x):
+            if as_it_is(x) and s.get("scene"):
+                print(f"    render it again as it is (film.py render ... --shots {s['ask']['name']})")
+            elif as_it_is(x):
                 print("    film it again as it is")
                 lines[name] = " ".join([name, *open_line(s)])
             elif x.get("found"):
                 print("    retake: " + instead(x, x["found"][0]))
-                t = dict(s, line=(name, *s["line"][1:]), ask=dict(s["ask"], name=name))
+                t = dict(s, line=s["line"] and (name, *s["line"][1:]), ask=dict(s["ask"], name=name))
                 lines[name] = given(t, x["found"][0], take, o, "    ")
             else:
                 print("    no place round it does better")
@@ -753,21 +809,21 @@ def side_by_side(name, film, x, folder):
 
 def compare(a, o):
     if len(a) != 3:
-        raise LookError("compare <shots.txt> <film folder> <other film folder>")
+        raise LookError("compare <shots.txt | scene.toml> <film folder> <other film folder>")
     for folder in filter(None, (*a[1:], o.get("again"))):
         if not os.path.isdir(folder):
             raise LookError(f"{folder} is not a folder of films")
-    take = opened(o)
+    take = opened(its_take(a[0], o))
     shots, left = [], []
-    for s in listed(a[0], take, o, False):
-        one, other, twin = (footage(s["ask"]["name"], s["line"][1], folder, None, []) if folder else None for folder in (*a[1:], o.get("again")))
+    for s in shots_of(a[0], take, o):
+        one, other, twin = (footage(s, folder, None, []) if folder else None for folder in (*a[1:], o.get("again")))
         if one and other:
             s["ask"]["film"] = dict(one, against=other["file"], against_fps=other["fps"], **(dict(twin=twin["file"], twin_fps=twin["fps"]) if twin else {}))
             shots.append(s)
         else:
             left.append(s["ask"]["name"])
     if not shots:
-        raise LookError(f"no shot has a film in both folders ({', '.join(left)}.mkv)")
+        raise LookError(f"no shot has a film in both folders ({', '.join(left)})")
     answers = ask(take, [s["ask"] for s in shots], dict(o, pictures=None))
     said = [apart(x["film"]["against"]) for x in answers]
     if o.get("json"):

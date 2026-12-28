@@ -131,6 +131,12 @@ It needs no take and no Boon.
 
 `seen` lays the forecast on the film, at 320 by 180.
 
+**A scene's films.** `check`, `seen` and `compare` take a scene file of the [film kit](../../cinema/README.md) where a shots.txt could
+stand. The scene names its take, and each shot is of the actor its camera goes by, or of what it says itself (`see = "hat"`).
+`seen scene.toml` finds what `film.py` rendered, and `film.py` runs it after every render. The render has the whole picture, since
+its zoom is a crop the encode makes later, so it is judged without the zoom. The first render it was tried on, eight shots of
+slow motion by the realtime route, stood still in seven of them, up to 3 seconds in all.
+
 **When.** A recorder takes its time to start and a console its time to be typed into: over 27 films the take began to
 run 0.55 to 0.8 seconds into the film, and on a busy machine it had sometimes begun before the film did. So each
 film's clock is read off its own picture: it opens on the paused take, where nothing moves but the grain, and the
