@@ -1,4 +1,4 @@
-# Magician's 113 rules
+# Magician's 114 rules
 
 What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them.
 
@@ -582,3 +582,10 @@ A replaced particle that nothing in the game names: no hero, ability or item dat
 Breaks the mod.
 
 A particle effect whose data names the generic format. A compiled effect names the particle format and its version (all 18,369 of Valve's do on 6942, in seven versions), and the game drops one that says generic: nothing is drawn and nothing is logged. Seen on 6942: a weapon whose light, badge and shots are particles went dark, its values unchanged. It is what is left of an effect that a tool took apart and wrote again. Compile it, or keep the sixteen bytes after the data's first four as they were.
+
+## Everything else
+
+### normal-map-upside-down (M184)
+Warning.
+
+A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped.

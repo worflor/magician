@@ -34,6 +34,9 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   (`sound_ear_db`, 10). None of 71 popular sound mods or the released skins is newly over it.
 - **A live camera: `magician camera live`.** [Cue-T](crates/cuet/README.md) places the camera as a take plays, from what has
   happened so far, against the map and the other heroes. `sight` takes a shot marked `"live"`.
+- **A hero's normal map made upside down is said (M184).** A map baked with green down, as DirectX reads it, lights the hero's relief from the
+  wrong side: stitching looks sunk, grooves look raised. It's told from the map alone, with no mesh or reference. None of Valve's hero maps reads
+  that way.
 - **Cloth the body no longer stops is said (M160).** Where Valve's model has a group that collides with the body and yours doesn't, lint says so,
   whether or not the group flutters.
 - **`magician build --json`.** One document with what the build did: which compiler and why, what compiled, the compiler's own lines when it didn't, what

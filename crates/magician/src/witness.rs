@@ -263,7 +263,7 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
             (Outcome::Frame, "geometry: seen, not logged (the stock `angles` and `witness` scenarios: the gameplay camera at every pitch, the head close)".into())
         }
         "M124" | "M183" | "M129" | "M140" | "M130" => (Outcome::Frame, "the silhouette: measured in frames against vanilla (a still of the hero beside a vanilla still from the same place)".into()),
-        "M137" | "M136" | "M135" | "M147" | "M138" | "M139" => (Outcome::Frame, "how the surface reads in the game's light (a still in the world)".into()),
+        "M137" | "M136" | "M135" | "M147" | "M138" | "M139" | "M184" => (Outcome::Frame, "how the surface reads in the game's light (a still in the world)".into()),
         _ => (Outcome::FileFact, "the files settle it; the game's log has nothing to add".into()),
     }
 }

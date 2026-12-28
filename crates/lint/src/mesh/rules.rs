@@ -132,6 +132,12 @@ pub const SOUND_REACH_RATIO: f64 = 1.1;
 /// M182, the same weighed as an ear does (A-weighting): 10 dB is heard as twice as loud. A voice line that is another
 /// take than Valve's moves 7 dB this way on a level meter that reads the same; a released skin's do.
 pub const SOUND_EAR_DB: f64 = 10.0;
+/// M184: how far a normal map's two cross slopes must agree for it to be called upside down (`pixels::green_lean`), and
+/// how much of the map must have something to say: a share of it, and a number of texels. Of Valve's 114 hero normal
+/// maps with anything to say, none is over 0.45.
+pub const NORMAL_UPSIDE_DOWN: f64 = 0.5;
+pub const NORMAL_SHARE: f64 = 0.02;
+pub const NORMAL_TEXELS: usize = 2000;
 /// SKIN-FLAWS A1: share of our area outside Valve's range that warns; absolute black and white.
 pub const ALBEDO_OUTSIDE: f64 = 0.10;
 pub const ALBEDO_BLACK: f64 = 0.003;

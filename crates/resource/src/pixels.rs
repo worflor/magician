@@ -27,6 +27,45 @@ pub fn mip_bytes(t: &TexInfo, mip: u32) -> Option<usize> {
     })
 }
 
+/// Which way up a tangent-space normal map was made, from the map alone: its red and green as `pbr.vfx` stores them
+/// (hemi-octahedral). Across any real surface the slope along u changes down the map as the slope along v changes across
+/// it, since both are the same second derivative of its height. So the two agree all over a map that was taken from a
+/// shape, with one sign for green up and the other for green down, and noise cancels out.
+///
+/// The answer runs from -1, green up as Source 2 reads it, to 1, green down; with it, how many texels had something to
+/// say. None when too little of the map has a slope in both directions (flat, or ridged one way only).
+pub fn green_lean(w: usize, h: usize, px: &[u8]) -> Option<(f64, usize)> {
+    if px.len() < w.saturating_mul(h).saturating_mul(4) {
+        return None;
+    }
+    let slope = |i: usize, j: usize| -> Option<(f64, f64)> {
+        let c = &px[4 * (j * w + i)..];
+        let (ex, ey) = (f64::from(c[0]) / 255.0 * 2.0 - 1.0, f64::from(c[1]) / 255.0 * 2.0 - 1.0);
+        let (x, y) = ((ex + ey) / 2.0, (ex - ey) / 2.0);
+        let z = 1.0 - x.abs() - y.abs();
+        (z > 0.35).then_some((x / z, y / z))
+    };
+    let (mut uu, mut vv, mut uv, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+    for j in 2..h.saturating_sub(2) {
+        for i in 2..w.saturating_sub(2) {
+            let (Some(left), Some(right), Some(up), Some(down)) = (slope(i - 2, j), slope(i + 2, j), slope(i, j - 2), slope(i, j + 2)) else { continue };
+            // a jump is a seam between two islands of the map, not a surface
+            if [left.0 - right.0, left.1 - right.1, up.0 - down.0, up.1 - down.1].iter().any(|d| d.abs() > 0.8) {
+                continue;
+            }
+            let (along_u, along_v) = ((down.0 - up.0) / 4.0, (right.1 - left.1) / 4.0);
+            if along_u.abs() + along_v.abs() < 0.01 {
+                continue;
+            }
+            uu += along_u * along_u;
+            vv += along_v * along_v;
+            uv += along_u * along_v;
+            n += 1;
+        }
+    }
+    (uu > 0.0 && vv > 0.0).then(|| (uv / (uu * vv).sqrt(), n))
+}
+
 /// Decode mip `mip` of a compiled texture to RGBA8 (row-major, top row first): (width, height, pixels).
 pub fn decode(data: &[u8], mip: u32) -> Option<(usize, usize, Vec<u8>)> {
     let t = info(data)?;

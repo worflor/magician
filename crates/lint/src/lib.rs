@@ -314,6 +314,8 @@ pub const RULES: &[Rule] = &[
         in_game: "One of Valve's sounds is heard much louder than Valve's, or carries further: footsteps, a reload or an ability come through a fight and from around corners where every other player hears them faintly or not at all. How loud it is heard is measured as a whole: the event's level, the levels of its parts and what is in its sounds, whichever of them was raised (`[fair_play] sound_louder_db`), and a sound where Valve's plays silence counts. An ear is not a level meter, and hears a pitch near 3 kHz far better than one near 150 Hz, so the samples are also weighed as an ear does: a swap that keeps the level and is heard twice as loud counts too (`sound_ear_db`). How far it carries is its distances against Valve's (`sound_reach_ratio`). A little louder, or longer, is M064." },
     Rule { code: "M183", name: "silhouette-fair-play-angle", severity: Severity::Warn,
         in_game: "Our in-game silhouette is smaller than Valve's seen at an angle, above, below or from the other side, though not in the five straight views (M124): a target is harder to see from there." },
+    Rule { code: "M184", name: "normal-map-upside-down", severity: Severity::Warn,
+        in_game: "A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -338,6 +340,13 @@ pub fn seen(code: &str) -> &'static str {
         11..=13 | 31 | 60 | 100 | 144 | 177..=179 => "the pak",
         _ => "on the hero",
     }
+}
+
+/// Which way up the normal map in a compiled texture was made (`pixels::green_lean`), where enough of it says.
+fn normal_lean(data: &[u8]) -> Option<f64> {
+    let (w, h, px) = resource::pixels::decode(data, 0)?;
+    let (lean, texels) = resource::pixels::green_lean(w, h, &px)?;
+    (texels >= mesh::rules::NORMAL_TEXELS && texels as f64 >= (w * h) as f64 * mesh::rules::NORMAL_SHARE).then_some(lean)
 }
 
 fn finding(code: &'static str, path: Option<&str>, message: String) -> Finding {
@@ -1507,6 +1516,8 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
     // the effects of Valve's paths that play one of the mod's own
     let played_by = |p: &str| -> Vec<String> { input.files.iter().map(|f| f.path.as_str()).filter(|q| q.ends_with(".vpcf_c") && replaces(q)).filter(|q| throughwalls::tree(q, &ours_kv).iter().any(|(x, _)| x == p)).map(str::to_string).collect() };
 
+    // a normal map several materials share is told about once
+    let mut leaned: HashSet<String> = HashSet::new();
     for f in &input.files {
         let p = f.path.as_str();
         let ext = ext_of(p).to_ascii_lowercase();
@@ -1739,6 +1750,16 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 }
             }
             "vmat_c" => {
+                // M184: a hero's normal map made the other way up (the scenery's lie every way on the meshes it is drawn on)
+                let drawn = p.starts_with("models/heroes").then(|| resource::material::from_compiled(&f.data).ok()).flatten().filter(|m| m.shader.eq_ignore_ascii_case("pbr.vfx"));
+                for (_, map) in drawn.iter().flat_map(|m| &m.textures).filter(|(slot, _)| slot.starts_with("g_tNormalRoughness")) {
+                    let q = format!("{}_c", map.to_ascii_lowercase());
+                    let Some(ours) = by_path.get(q.as_str()).filter(|_| leaned.insert(q.clone())) else { continue };
+                    // Valve's own at this path made the same way is Valve's to answer for
+                    if normal_lean(&ours.data).is_some_and(|l| l > mesh::rules::NORMAL_UPSIDE_DOWN) && !game_read(&q).and_then(|d| normal_lean(&d)).is_some_and(|l| l > 0.0) {
+                        out.push(finding("M184", Some(&q), format!("its green channel is upside down (green down, where Deadlock's hero shader reads green up), so its relief is lit from the wrong side: flip the green of the normal map {} is built from", p.rsplit('/').next().unwrap_or(p))));
+                    }
+                }
                 for m in pbrcombo::problems(&f.data) {
                     out.push(finding("M143", Some(p), m));
                 }

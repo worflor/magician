@@ -1849,3 +1849,50 @@ fn a_vertex_as_far_out_as_a_number_goes_is_measured() {
         }
     }
 }
+
+/// A 64 x 64 normal map of rows of domes as `pbr.vfx` stores it, green up (1.0) or down (-1.0); `height` 0 is flat.
+fn domes(green: f64, height: f64) -> Vec<u8> {
+    let step = std::f64::consts::TAU / 16.0;
+    let px = (0..64 * 64)
+        .map(|i| {
+            let (u, v) = ((i % 64) as f64 * step, (i / 64) as f64 * step);
+            // the height's slope along u and down the image
+            let (du, down) = (height * step * u.cos() * v.sin(), height * step * u.sin() * v.cos());
+            let n = [-du, green * down, 1.0];
+            let l1 = n[0].abs() + n[1].abs() + n[2];
+            let (x, y) = (n[0] / l1, n[1] / l1);
+            let byte = |a: f64| ((a * 0.5 + 0.5) * 255.0).round() as u8;
+            [byte(x + y), byte(x - y), 128, 255]
+        })
+        .collect();
+    vtex(64, 64, px)
+}
+
+#[test]
+fn m184_a_heros_normal_map_made_with_green_down() {
+    let map = "models/heroes_wip/lash/materials/lash_body_normal.vtex";
+    let compiled = format!("{map}_c");
+    let drawn = |shader: &str| res_kv(&[], &[(b"DATA", kv(&format!("{{ m_shaderName = \"{shader}\" m_textureParams = [ {{ m_name = \"g_tNormalRoughness\" m_pValue = \"{map}\" }} ] }}")))]);
+    let at = |mat: &str, shader: &str, px: Vec<u8>| vec![file(mat, drawn(shader)), file(&compiled, px)];
+    let ours = "models/heroes_wip/lash/materials/lash_body.vmat_c";
+    let found = |files: Vec<ModFile>| run(files, Some(&game()), None).into_iter().filter(|f| f.code == "M184").collect::<Vec<_>>();
+
+    let f = found(at(ours, "pbr.vfx", domes(-1.0, 0.8)));
+    assert!(f.len() == 1 && f[0].severity == Severity::Warn && f[0].path.as_deref() == Some(compiled.as_str()), "{f:#?}");
+    assert!(f[0].message.contains("green down") && f[0].message.ends_with("lash_body.vmat_c is built from"), "{f:#?}");
+
+    assert!(found(at(ours, "pbr.vfx", domes(1.0, 0.8))).is_empty(), "green up is the game's own way");
+    assert!(found(at(ours, "pbr.vfx", domes(-1.0, 0.0))).is_empty(), "a flat map says nothing");
+    assert!(found(at("materials/test/wall.vmat_c", "pbr.vfx", domes(-1.0, 0.8))).is_empty(), "not a hero's: the scenery's lie both ways");
+    assert!(found(at(ours, "environment_blend.vfx", domes(-1.0, 0.8))).is_empty(), "not the hero shader");
+
+    // Valve's own made that way at this path is Valve's choice
+    let mut g = game();
+    with_game(&mut g, &[compiled.as_str()]);
+    let against = |valve: f64| {
+        let fake = Fake { files: [(compiled.clone(), domes(valve, 0.8))].into_iter().collect(), ..Default::default() };
+        run_game(at(ours, "pbr.vfx", domes(-1.0, 0.8)), &g, &fake).iter().any(|f| f.code == "M184")
+    };
+    assert!(!against(-1.0) && against(1.0));
+}
+
