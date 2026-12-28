@@ -112,6 +112,9 @@ pub struct Difference {
     pub boxed: usize,
     pub moved: usize,
     pub furthest: f64,
+    /// How much higher the hit area sits than the game's, seen from the four sides: the average height of the rays that
+    /// hit, mod's less the game's.
+    pub rise: f64,
     /// Boxes, of those the rays met, that only one of the heroes has.
     pub missing: BTreeSet<String>,
     pub extra: BTreeSet<String>,
@@ -175,6 +178,16 @@ pub fn compare(own: &Shot, with: &Shot) -> Difference {
             note(name);
         }
     }
+    let height = |s: &Shot| {
+        let zs: Vec<f64> = s
+            .hits
+            .keys()
+            .filter(|k| both(k) && !skimmed(k) && matches!(k.0.as_str(), "+x" | "-x" | "+y" | "-y"))
+            .filter_map(|(view, place)| scan::VIEWS.iter().find(|v| v.name == view.as_str()).map(|v| f64::from(scan::ray([0.0; 3], v, *place as usize, s.step as f32).0[2])))
+            .collect();
+        (!zs.is_empty()).then(|| zs.iter().sum::<f64>() / zs.len() as f64)
+    };
+    d.rise = height(with).zip(height(own)).map_or(0.0, |(w, o)| w - o);
     let boxes = |s: &Shot| s.hits.values().map(|h| h.0.clone()).collect::<BTreeSet<String>>();
     let (a, b) = (boxes(own), boxes(with));
     // a box by the model's own name, and by what it is as well where two that differ share one
@@ -263,6 +276,9 @@ pub fn say(m: &Moment) -> String {
     if d.shifted > SAME {
         parts.push(format!("standing {:.1} units away", d.shifted));
     }
+    if d.rise.abs() >= 0.5 {
+        parts.push(format!("the hit area {:.1} units {}", d.rise.abs(), if d.rise > 0.0 { "higher" } else { "lower" }));
+    }
     for (set, what) in [(&d.missing, "no"), (&d.extra, "an extra")] {
         for n in set {
             parts.push(format!("{what} {n}"));
@@ -283,6 +299,16 @@ mod tests {
     fn shot(cue: &str, pose: &str, hits: &str) -> Shot {
         let j = parse_json(&format!("{{\"scan\":\"h\",\"origin\":[1,2,3],\"step\":2,\"names\":[\"head\",\"foot\"],\"boxes\":[\"skull group 1\",\"toe group 7\"],\"views\":{{\"+x\":\"{hits}\",\"+z\":\"5:1:19400\"}}}}")).unwrap();
         Shot { cue: cue.into(), pose: pose.into(), ..read(&j).unwrap() }
+    }
+
+    #[test]
+    fn a_hit_area_that_moved_up_says_so() {
+        let z = |place| f64::from(scan::ray([0.0; 3], &scan::VIEWS[0], place, 2.0).0[2]);
+        let (low, high) = (1, (2..100_000).find(|&p| z(p) > z(1) + 4.0).unwrap());
+        let (a, b) = (shot("shoot", "p", &format!("{low}:0:10000")), shot("shoot", "p", &format!("{high}:0:10000")));
+        let d = compare(&a, &b);
+        assert!((d.rise - (z(high) - z(low))).abs() < 1e-6 && compare(&b, &a).rise < 0.0 && compare(&a, &a).rise == 0.0, "{}", d.rise);
+        assert!(say(&moments(&[a], &[b])[0]).contains("higher"));
     }
 
     #[test]

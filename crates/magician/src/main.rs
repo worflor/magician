@@ -2118,16 +2118,56 @@ fn cmd_witness(args: &[String]) -> R {
         let parts: Vec<String> = counts.iter().map(|(o, n)| format!("{n} {}", o.word())).collect();
         say!("  {} {code}  {}", if sev == Severity::Error { "error" } else { "warn " }, parts.join(", "));
     }
-    let ledger = reference_root().join(&build).join("witness.tsv");
+    let ledger = keep_witnessed(&build, &witness::ledger_rows(&build, &pass, &judged))?;
+    say!("-> {}", ledger.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Add to a build's `witness.tsv` the rows it doesn't have yet. Returns where it is.
+fn keep_witnessed(build: &str, rows: &str) -> Result<PathBuf, Stop> {
+    let ledger = reference_root().join(build).join("witness.tsv");
     if let Some(d) = ledger.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     let mut text = std::fs::read_to_string(&ledger).unwrap_or_default();
-    text.push_str(&witness::ledger_rows(&build, &pass, &judged));
+    let had: std::collections::HashSet<String> = text.lines().map(str::to_string).collect();
+    for row in rows.lines().filter(|r| !had.contains(*r)) {
+        text.push_str(row);
+        text.push('\n');
+    }
     let tmp = ledger.with_extension("tsv.partial");
     std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &ledger)).map_err(|e| format!("{}: {e}", ledger.display()))?;
-    say!("-> {}", ledger.display());
-    Ok(ExitCode::SUCCESS)
+    Ok(ledger)
+}
+
+/// What a headless server's console bears out of lint's findings on these paks, kept in `witness.tsv` as a pass called
+/// `headless:<build>`. Only what the server said counts: it plays no sound and draws nothing, so its silence says
+/// nothing. `own` is the game's own run. Returns the rule of each finding borne out.
+fn witness_server(paks: &[PathBuf], args: &[String], console: &str, own: &str) -> Result<Vec<&'static str>, Stop> {
+    let was = QUIET.swap(true, Ordering::Relaxed);
+    let runs: Result<Vec<LintOut>, Stop> = paks.iter().map(|p| lint_run(p, args)).collect();
+    QUIET.store(was, Ordering::Relaxed);
+    let runs = runs?;
+    let mut models = Vec::new();
+    for p in paks {
+        models.extend(open(p)?.entries.into_iter().map(|e| e.path).filter(|p| p.ends_with(".vmdl_c")));
+    }
+    let build = runs.first().map(|r| r.build.clone()).unwrap_or_default();
+    let (log, vanilla, events) = (witness::parse_log(console), witness::parse_log(own), Default::default());
+    let ev = witness::Evidence { log: &log, vanilla: Some(&vanilla), ours: &events, valve: &events, models: &models };
+    let borne: Vec<(lint::Finding, witness::Outcome, String)> = runs
+        .iter()
+        .flat_map(|r| r.r.kept.iter().chain(r.r.allowed.iter().map(|(f, _)| f)))
+        .filter(|f| f.severity > Severity::Info)
+        .filter_map(|f| {
+            let (o, why) = witness::judge(f, &ev);
+            (o == witness::Outcome::Confirmed).then(|| (f.clone(), o, why))
+        })
+        .collect();
+    if !borne.is_empty() {
+        keep_witnessed(&build, &witness::ledger_rows(&build, &format!("headless:{build}"), &borne))?;
+    }
+    Ok(borne.iter().map(|(f, _, _)| f.code).collect())
 }
 
 fn cmd_lint(args: &[String]) -> R {

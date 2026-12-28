@@ -505,7 +505,18 @@ mod here {
         let mut new = hc::new_complaints(&had, &text(&b, CONSOLE), &ships);
         let mut beside = hc::compare(&ra, &rb);
         let mut shots = hit::moments(&ra.shots, &rb.shots);
-        let strange = !new.is_empty() || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1) || shots.iter().any(|m| m.found.any());
+        // a complaint about a file the game doesn't have is the mod's whatever the game does on a second play
+        let index: Vec<vpk::Vpk> = ["citadel", "core"].iter().filter_map(|d| vpk::Vpk::open(game.join(d).join("pak01_dir.vpk")).ok()).collect();
+        let stock = |f: &str| index.iter().any(|v| v.find(&format!("{f}_c")).is_some());
+        let mut theirs = ships.clone();
+        for p in &paks {
+            let v = vpk::Vpk::open(p).map_err(|e| Stop::Broken(format!("{}: {e}", p.display())))?;
+            for data in v.entries.iter().filter_map(|e| v.read(e).ok()) {
+                let refs = resource::parse(&data).map(|r| r.ext_refs).unwrap_or_default();
+                theirs.extend(hc::ships(refs.iter().map(|r| r.compiled_path()).collect::<Vec<_>>().iter().map(String::as_str)));
+            }
+        }
+        let strange = new.iter().any(|l| !hc::only_the_mods(l, &theirs, &stock)) || beside.iter().any(|c| c.changed > 0 || c.poses.0 != c.poses.1) || shots.iter().any(|m| m.found.any());
         // A mod with animations of its own moves its boxes with them, under the same clip numbers as the game's. What
         // its model does by itself is seen with those clips left out: the game's own play on the mod's hero.
         let bare = if b.trouble.is_none() && shots.iter().any(|m| m.found.any()) { without_clips(&paks, &game, &out.join("no-clips"))? } else { None };
@@ -596,6 +607,22 @@ mod here {
                 Some(f) => say!("  {:<34} CHANGED in {} places ({poses}), first {f}", c.cue, c.changed),
             }
         }
+        // what the server said of the mod's files is also evidence for or against what lint says of them
+        let witnessed = if new.is_empty() { Vec::new() } else {
+            match crate::witness_server(&paks, args, &text(&b, CONSOLE), &had) {
+                Ok(codes) => codes,
+                Err(e) => {
+                    say!("  witness    not recorded: {}", e.text());
+                    Vec::new()
+                }
+            }
+        };
+        if !witnessed.is_empty() {
+            let mut codes = witnessed.clone();
+            codes.sort_unstable();
+            codes.dedup();
+            say!("  witness    the server bears out {} of lint's findings ({}), kept in witness.tsv", witnessed.len(), codes.join(", "));
+        }
         let posed = shots.iter().filter(|m| !m.games_own && m.found.any() && !m.chance).count();
         let bounds = shots.iter().map(|m| m.found.bounds).fold(0.0, f64::max);
         match &unscanned {
@@ -648,9 +675,9 @@ mod here {
             use crate::jsonout::{arr, Obj};
             let q = |s: &str| headless::world::quote(s);
             let cues = beside.iter().map(|c| Obj::new().str("cue", &c.cue).str("did", &c.did).int("changed", c.changed as i64).opt_str("first", c.first.as_deref()).int("poses_same", c.poses.0 as i64).int("poses", c.poses.1 as i64).bool("chance", c.chance).build());
-            let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("bounds", format!("{:.3}", m.found.bounds)).int("rim", m.found.rim as i64).build());
+            let hits = shots.iter().map(|m| Obj::new().str("cue", &m.cue).int("after", m.after).bool("games_own", m.games_own).bool("chance", m.chance).int("rays", m.found.rays as i64).int("lost", m.found.lost as i64).int("gained", m.found.gained as i64).int("other_box", m.found.boxed as i64).int("moved", m.found.moved as i64).raw("furthest", format!("{:.3}", m.found.furthest)).raw("rise", format!("{:.3}", m.found.rise)).raw("bounds", format!("{:.3}", m.found.bounds)).int("rim", m.found.rim as i64).build());
             let d = Obj::new().str("schema", "magician.headless-check/1").bool("ok", ok).str("mod", &name).str("hero", &hero.key).str("build", &own.build).bool("loads", b.trouble.is_none()).opt_str("trouble", b.trouble.as_deref()).str("model", &list(&rb.models)).str("graph", &list(&rb.graphs)).bool("model_same", model.is_none()).bool("graph_same", graph.is_none());
-            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).raw("hitboxes_gone", arr(gone.iter().map(|b| q(b)))).raw("hitboxes_added", arr(added.iter().map(|b| q(b)))).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
+            outln!("{}", d.raw("complaints", arr(new.iter().map(|l| q(l)))).raw("cues", arr(cues)).raw("hitboxes", arr(hits)).raw("hitboxes_gone", arr(gone.iter().map(|b| q(b)))).raw("hitboxes_added", arr(added.iter().map(|b| q(b)))).opt_str("unscanned", unscanned.as_deref()).str("not_seen", hc::UNSEEN).raw("witnessed", arr(witnessed.iter().map(|c| q(c)))).bool("stock_kept", had_kept).str("run", &out.to_string_lossy()).build());
         }
         // nothing broken was seen, but not everything was looked at: that is for the game itself to show
         Ok(ExitCode::from(if ok { crate::cli::CLEAN } else if broken { crate::cli::BROKEN } else { crate::cli::REPROVE }))
@@ -659,7 +686,28 @@ mod here {
     /// The files of a run that a later check reads.
     pub(super) const RECORD: [&str; 3] = [CONSOLE, headless::TICKS, headless::HOOK];
 
-    /// What a scene of the game's own depends on: the build, its files, what is played, and this program, which plays it.
+    /// The sources that play a scene and read it back: a change to one can change what a kept scene says. A rebuild that
+    /// leaves them alone keeps every kept scene.
+    pub(super) const PLAYS: [&str; 16] = [
+        include_str!("../../headless/src/driver.rs"),
+        include_str!("../../headless/src/host.rs"),
+        include_str!("../../headless/src/launch.rs"),
+        include_str!("../../headless/src/lib.rs"),
+        include_str!("../../headless/src/mem.rs"),
+        include_str!("../../headless/src/rtti.rs"),
+        include_str!("../../headless/src/scan.rs"),
+        include_str!("../../headless/src/schema.rs"),
+        include_str!("../../headless/src/script.rs"),
+        include_str!("../../headless/src/seat.rs"),
+        include_str!("../../headless/src/trace.rs"),
+        include_str!("../../headless/src/unix.rs"),
+        include_str!("../../headless/src/win.rs"),
+        include_str!("../../headless/src/world.rs"),
+        include_str!("headlesscheck.rs"),
+        include_str!("headlesshit.rs"),
+    ];
+
+    /// What a scene of the game's own depends on: the build, its files, what is played, and what plays it.
     fn stock_key(p: &Plan) -> String {
         let stamp = |f: PathBuf| {
             let m = std::fs::metadata(&f).ok();
@@ -669,8 +717,13 @@ mod here {
         let mut h = grade::sha256::Sha256::new();
         h.update(format!("{} {} {}\n", p.build, p.map, p.realtime).as_bytes());
         let files = [p.game.join("citadel/pak01_dir.vpk"), p.game.join("citadel/gameinfo.gi"), p.game.join("citadel/bin/win64/server.dll"), p.game.join("bin/win64/engine2.dll")];
-        for f in files.into_iter().chain(std::env::current_exe().ok()).chain(os::host().ok()) {
+        // under Wine the server is a program of its own, so its file counts too
+        for f in files.into_iter().chain(os::host().ok().filter(|_| cfg!(not(windows)))) {
             h.update(stamp(f).as_bytes());
+        }
+        h.update(env!("CARGO_PKG_VERSION").as_bytes());
+        for source in PLAYS {
+            h.update(source.as_bytes());
         }
         for l in p.extra.iter().chain(&p.commands) {
             h.update(l.as_bytes());
@@ -795,6 +848,15 @@ mod tests {
         assert!(!here::take_stock(&kept, &to), "half of one is none");
         assert_eq!(std::fs::read_dir(d.join("stock")).unwrap().count(), 1, "nothing half made is left");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn every_source_of_the_headless_crate_keys_the_kept_scenes() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../headless/src");
+        for f in std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            assert!(here::PLAYS.contains(&text.as_str()), "{} doesn't key the kept scenes: add it to PLAYS", f.display());
+        }
     }
 
     #[test]

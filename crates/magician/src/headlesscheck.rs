@@ -423,6 +423,13 @@ pub fn new_complaints(own: &str, with: &str, ships: &BTreeSet<String>) -> Vec<St
     new.into_values().collect()
 }
 
+/// Whether a complaint can only be the mod's doing: it names a file the game doesn't have, one the mod ships or its
+/// files name, so the game's own run couldn't have said it by chance. `theirs` is those files; `stock` says whether the
+/// game has a file, by its source's name.
+pub fn only_the_mods(line: &str, theirs: &BTreeSet<String>, stock: &dyn Fn(&str) -> bool) -> bool {
+    named(line).iter().any(|f| theirs.contains(f) && !stock(f))
+}
+
 /// A mod's files as `new_complaints` wants them: a line names a file by its source's name.
 pub fn ships<'a>(paths: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
     paths.into_iter().map(|p| p.to_ascii_lowercase()).map(|p| p.strip_suffix("_c").map_or(p.clone(), str::to_string)).collect()
@@ -528,6 +535,11 @@ mod tests {
         let with = "12/26 05:47:59 Failed loading resource \"a/lash_01.vnmclip_c\" (ERROR_FILEOPEN: File not found)\nWarning: 14 things at 0x7fff9999\n12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)";
         assert_eq!(new_complaints(own, with, &none), ["12/26 05:47:59 Failed loading resource \"a/lash_02.vnmclip_c\" (ERROR_FILEOPEN: File not found)"]);
         assert!(new_complaints(with, with, &none).is_empty());
+        let mine = ships(["a/lash_02.vnmclip_c", "a/lash.vmdl_c"]);
+        let stock = |f: &str| f == "a/lash.vmdl";
+        assert!(only_the_mods("Failed loading resource \"a/lash_02.vnmclip_c\"", &mine, &stock));
+        assert!(!only_the_mods("Failed loading resource \"a/lash.vmdl_c\"", &mine, &stock), "the game has a file there too");
+        assert!(!only_the_mods("Hero has no such attachment", &mine, &stock), "names nothing");
         assert!(new_complaints("", "AuthStatus (invalid):  Failed  (No response from server)", &none).is_empty(), "the network is cut off, with a mod or without");
     }
 

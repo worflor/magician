@@ -36,7 +36,7 @@ Exit codes: 0 it did as asked, 1 the server died, had to be ended or its script 
 
 `magician headless check <mod folder | pak>... [--hero NAME]` plays one scene twice at once, with the mod and without, and says what is different. From inside a mod's folder it needs nothing after the verb. The hero is the `mod.toml`'s, else the one the pak's files point at, whether or not that hero can be picked in the game yet.
 
-The game plays its own scene the same every time, so it is kept (`<headless>/stock`, about 3 MB a hero) and the next check of that hero plays only the mod's. It is played anew when the game's files, the script or Magician itself have changed, and with `--fresh`.
+The game plays its own scene the same every time, so it is kept (`<headless>/stock`, about 3 MB a hero) and the next check of that hero plays only the mod's. It is played anew when the game's files, the script, Magician's version or the code that plays a scene have changed, and with `--fresh`.
 
 The scene is the sandbox map with its four targets made that hero. They are told to shoot until they have reloaded, swing light and heavy, jump, and use each of the four abilities. The check reports:
 
@@ -49,7 +49,9 @@ The scene is the sandbox map with its four targets made that hero. They are told
 
 Exit 0 when nothing but poses and the mod's own animation differ, 1 when something else does. `--json` gives `magician.headless-check/1`. The answer is also kept for the exact bytes it was of (`<reference>/<build>/headless.tsv`), and `magician check` repeats it.
 
-**Why it can be exact.** The first of the four heroes stands still, and does the same on every tick of every run: twelve runs of twelve on build 6965, eight without a mod and four with one. One of the others walks about and bumps into the rest, and those differ from run to run with no mod at all, so they aren't judged. If something does differ, the game's own scene is played once more first, and what the game doesn't repeat isn't put on the mod.
+Where a complaint bears out one of `lint`'s findings on the mod, such as a file it names that the server failed to load, that is kept in `<reference>/<build>/witness.tsv` as `magician witness` keeps a pass, under `headless:<build>`. A server plays no sound and draws nothing, so its silence counts for nothing.
+
+**Why it can be exact.** The first of the four heroes stands still, and does the same on every tick of every run: twelve runs of twelve on build 6965, eight without a mod and four with one. One of the others walks about and bumps into the rest, and those differ from run to run with no mod at all, so they aren't judged. If something does differ, the game's own scene is played once more first, and what the game doesn't repeat isn't put on the mod. A complaint naming a file the game doesn't have, one the mod ships or its files name, needs no second play.
 
 **What it catches.** The four released skins it was first run on (two for Lash, one each for Venator and Viscous) are clean; Venator's light melee shows 216 of 290 poses the same, because the skin has its own punch. Two copies of a skin broken on purpose are not: with its model's bytes spoiled the hero has no animation graph, no pose and five missing attachments, and with one clip spoiled the engine names that clip. With the hitbox comparison, the same four skins and a pak that changes nothing are still clean, a copy with the head box half as big again is `MOVED` at 17 moments of 17 (up to 10.6 units), and so is a copy with the right hand's box taken out.
 

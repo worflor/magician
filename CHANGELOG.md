@@ -37,6 +37,13 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **A hero's normal map made upside down is said (M184).** A map baked with green down, as DirectX reads it, lights the hero's relief from the
   wrong side: stitching looks sunk, grooves look raised. It's told from the map alone, with no mesh or reference. None of Valve's hero maps reads
   that way.
+- **`headless check` keeps the game's own scenes across rebuilds.** They were keyed on the program's file, so any rebuild of Magician
+  threw away every kept hero. They're now keyed on what plays a scene, so only a change to that does.
+- **What a headless server says is evidence too.** When `headless check` hears a complaint about a mod's file that bears out one of
+  lint's findings, it is kept in `witness.tsv` as `magician witness` keeps a pass, and `magician rules` counts it.
+- **A broken mod is told sooner, and a moved hit area says which way.** When every complaint is about a file the game doesn't have, `headless
+  check` no longer plays the game's own scene a second time to rule out chance. A moment whose shots changed now says whether the hit area
+  sits higher or lower than the game's.
 - **Cloth the body no longer stops is said (M160).** Where Valve's model has a group that collides with the body and yours doesn't, lint says so,
   whether or not the group flutters.
 - **`magician build --json`.** One document with what the build did: which compiler and why, what compiled, the compiler's own lines when it didn't, what
