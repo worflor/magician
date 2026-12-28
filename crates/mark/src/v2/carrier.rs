@@ -125,7 +125,7 @@ impl CarrierMode {
             CarrierMode::RaisedCosine4
         } else if w.min(h) >= 1024 && opaque_px >= 524_288 {
             CarrierMode::RaisedCosine16Super2
-        } else if w.min(h) >= 512 && opaque_px >= 131_072 {
+        } else if w.min(h) >= 768 && opaque_px >= 393_216 {
             CarrierMode::RaisedCosine16
         } else {
             CarrierMode::RaisedCosine8
@@ -541,13 +541,14 @@ impl PooledCells {
         let var_scale = if vars.is_empty() {
             1e-3
         } else {
-            let q10 = vars.len() / 10;
-            let (_, p10_var, _) = vars.select_nth_unstable_by(q10, |a, b| a.total_cmp(b));
-            (*p10_var * 2.0).max(1e-5)
+            let q25 = vars.len() / 4;
+            let (_, p25_var, _) = vars.select_nth_unstable_by(q25, |a, b| a.total_cmp(b));
+            (*p25_var * 2.0).max(1e-5)
         };
 
-        // Precompute Student-t / Huber M-estimated weighted residuals (1 / (1 + v/s)^1.5)
-        // with a post-weight 2.0× median Huber clamp to neutralize single-cell fur/edge spikes.
+        // Precompute Neyman-Pearson inverse-variance / Huber M-estimated residuals (1 / (1 + v/s))
+        // with a post-weight 2.0× median Huber clamp to neutralize single-cell fur/edge spikes
+        // without starving moderately textured cells on 512×512 organic/masonry assets.
         let n_cells = self.nx * self.ny;
         let mut w_res = vec![0.0f64; n_cells];
         let mut abs_wr: Vec<f64> = Vec::with_capacity(self.valid_count);
@@ -556,7 +557,7 @@ impl PooledCells {
                 continue;
             }
             let d = 1.0 + self.variance[idx] / var_scale;
-            let w_cell = 1.0 / (d * d.sqrt());
+            let w_cell = 1.0 / d;
             let r = self.residuals[idx].clamp(-clip, clip) * w_cell;
             w_res[idx] = r;
             abs_wr.push(r.abs());
@@ -857,6 +858,11 @@ pub fn embed_spatial_carrier_from_oklab(
 ) -> Result<Vec<u8>, String> {
     let w = ok.w;
     let h = ok.h;
+    if let Some(gm) = guard_mask {
+        if gm.len() != w.saturating_mul(h) {
+            return Err(format!("guard_mask length {} != expected {}", gm.len(), w.saturating_mul(h)));
+        }
+    }
     let p = mode.period();
     let stride = mode.stride();
     let sc = mode.supercell();

@@ -99,23 +99,28 @@ fn apply_d4_scalar(w: usize, h: usize, src: &[f64], d4: u8) -> (usize, usize, Ve
 }
 
 pub(crate) fn downsample_box(src: &[f64], w: usize, h: usize, ds: usize) -> (usize, usize, Vec<f64>) {
-    if ds <= 1 {
+    if ds <= 1 || w == 0 || h == 0 {
         return (w, h, src.to_vec());
     }
     let dw = (w / ds).max(1);
     let dh = (h / ds).max(1);
     let mut out = vec![0.0f64; dw * dh];
-    let inv = 1.0 / ((ds * ds) as f64);
     for y in 0..dh {
+        let y0 = y * ds;
+        let y1 = (y0 + ds).min(h);
         for x in 0..dw {
+            let x0 = x * ds;
+            let x1 = (x0 + ds).min(w);
             let mut s = 0.0;
-            for dy in 0..ds {
-                let row = (y * ds + dy) * w;
-                for dx in 0..ds {
-                    s += src[row + x * ds + dx];
+            let mut cnt = 0usize;
+            for sy in y0..y1 {
+                let row = sy * w;
+                for sx in x0..x1 {
+                    s += src[row + sx];
+                    cnt += 1;
                 }
             }
-            out[y * dw + x] = s * inv;
+            out[y * dw + x] = if cnt > 0 { s / cnt as f64 } else { 0.0 };
         }
     }
     (dw, dh, out)

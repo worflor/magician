@@ -162,7 +162,7 @@ fn ou_smooth_2d(
     let mut row_p = vec![0.0f64; gn * gn];
     for r in 0..gn {
         let base = r * gn;
-        let (m, p) = ou_smooth_1d(&vals[base..base + gn], &precs[base..base + gn], ell, prior_p);
+        let (m, p) = ou_smooth_1d(&vals[base..base + gn], &precs[base..base + gn], ell, 0.0);
         row_m[base..base + gn].copy_from_slice(&m);
         row_p[base..base + gn].copy_from_slice(&p);
     }
@@ -461,6 +461,41 @@ pub fn unwarp_elastic_bilinear(img: &Image, flow: &ElasticFlowEstimate) -> Image
         return img.clone();
     }
 
+    // Enforce positive-Jacobian monotonicity across adjacent grid nodes so displacement
+    // interpolation never folds or inverts coordinates on small (e.g. 256x256) textures.
+    let mut safe_dx = flow.dx.clone();
+    let mut safe_dy = flow.dy.clone();
+    for _ in 0..3 {
+        for r in 0..gn {
+            for c in 0..(gn - 1) {
+                let step_x = (flow.centers_x[c + 1] - flow.centers_x[c]).abs().max(1.0);
+                let lim = 0.70 * step_x;
+                let a = r * gn + c;
+                let b = a + 1;
+                let diff = safe_dx[b] - safe_dx[a];
+                if diff < -lim {
+                    let mid = 0.5 * (safe_dx[a] + safe_dx[b]);
+                    safe_dx[a] = mid + 0.5 * lim;
+                    safe_dx[b] = mid - 0.5 * lim;
+                }
+            }
+        }
+        for c in 0..gn {
+            for r in 0..(gn - 1) {
+                let step_y = (flow.centers_y[r + 1] - flow.centers_y[r]).abs().max(1.0);
+                let lim = 0.70 * step_y;
+                let a = r * gn + c;
+                let b = (r + 1) * gn + c;
+                let diff = safe_dy[b] - safe_dy[a];
+                if diff < -lim {
+                    let mid = 0.5 * (safe_dy[a] + safe_dy[b]);
+                    safe_dy[a] = mid + 0.5 * lim;
+                    safe_dy[b] = mid - 0.5 * lim;
+                }
+            }
+        }
+    }
+
     let (w, h) = (img.w, img.h);
     let iw = w as f64;
     let ih = h as f64;
@@ -508,12 +543,12 @@ pub fn unwarp_elastic_bilinear(img: &Image, flow: &ElasticFlowEstimate) -> Image
             let i01 = y1 * gn + x0;
             let i11 = y1 * gn + x1;
 
-            let dx0 = flow.dx[i00] + (flow.dx[i10] - flow.dx[i00]) * tx;
-            let dx1 = flow.dx[i01] + (flow.dx[i11] - flow.dx[i01]) * tx;
+            let dx0 = safe_dx[i00] + (safe_dx[i10] - safe_dx[i00]) * tx;
+            let dx1 = safe_dx[i01] + (safe_dx[i11] - safe_dx[i01]) * tx;
             let dx = (dx0 + (dx1 - dx0) * ty).clamp(-48.0, 48.0);
 
-            let dy0 = flow.dy[i00] + (flow.dy[i10] - flow.dy[i00]) * tx;
-            let dy1 = flow.dy[i01] + (flow.dy[i11] - flow.dy[i01]) * tx;
+            let dy0 = safe_dy[i00] + (safe_dy[i10] - safe_dy[i00]) * tx;
+            let dy1 = safe_dy[i01] + (safe_dy[i11] - safe_dy[i01]) * tx;
             let dy = (dy0 + (dy1 - dy0) * ty).clamp(-48.0, 48.0);
 
             let sx = x as f64 + dx;

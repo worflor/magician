@@ -140,9 +140,9 @@ pub fn normal_holonomy_chirality_encoded(
     Ok((mean, sign))
 }
 
-/// Resolution-agnostic Dual-Quaternion Cross-Spectrum (`DQFT`) albedo-normal signature supporting
-/// mismatched dimensions (e.g. `2048²` albedo paired with `1024²` `g_tNormalRoughness`) and
-/// Source 2 hemi-octahedral normal decoding.
+/// Resolution-agnostic Complex Cross-Power Spectrum Magnitude between albedo luminance and
+/// tangent-plane normal `(nx, ny)` (with box-averaged anti-aliased downsampling for mismatched
+/// dimensions such as `2048²` albedo paired with `1024²` `g_tNormalRoughness`).
 pub fn dqft_albedo_normal_signature_encoded(
     aw: usize,
     ah: usize,
@@ -161,18 +161,40 @@ pub fn dqft_albedo_normal_signature_encoded(
     let mut f_l = vec![C64::new(0.0, 0.0); sz * sz];
     let mut f_n = vec![C64::new(0.0, 0.0); sz * sz];
     for y in 0..sz {
-        let ay = ((y as f64 + 0.5) * (ah as f64) / (sz as f64)).floor().min((ah - 1) as f64) as usize;
-        let ny_i = ((y as f64 + 0.5) * (nh as f64) / (sz as f64)).floor().min((nh - 1) as f64) as usize;
+        let ay0 = (y * ah) / sz;
+        let ay1 = (((y + 1) * ah) / sz).max(ay0 + 1).min(ah);
+        let ny0 = (y * nh) / sz;
+        let ny1 = (((y + 1) * nh) / sz).max(ny0 + 1).min(nh);
         for x in 0..sz {
-            let ax = ((x as f64 + 0.5) * (aw as f64) / (sz as f64)).floor().min((aw - 1) as f64) as usize;
-            let nx_i = ((x as f64 + 0.5) * (nw as f64) / (sz as f64)).floor().min((nw - 1) as f64) as usize;
-            let ai = (ay * aw + ax) * 4;
-            let luma = 0.2126 * (albedo_rgba[ai] as f64)
-                + 0.7152 * (albedo_rgba[ai + 1] as f64)
-                + 0.0722 * (albedo_rgba[ai + 2] as f64);
-            let n = decode_normal_pixel(normal_rgba, ny_i * nw + nx_i, enc);
-            f_l[y * sz + x] = C64::new(luma / 255.0, 0.0);
-            f_n[y * sz + x] = C64::new(n[0], n[1]);
+            let ax0 = (x * aw) / sz;
+            let ax1 = (((x + 1) * aw) / sz).max(ax0 + 1).min(aw);
+            let nx0 = (x * nw) / sz;
+            let nx1 = (((x + 1) * nw) / sz).max(nx0 + 1).min(nw);
+
+            let mut lsum = 0.0f64;
+            let mut lcnt = 0usize;
+            for sy in ay0..ay1 {
+                for sx in ax0..ax1 {
+                    let ai = (sy * aw + sx) * 4;
+                    lsum += 0.2126 * (albedo_rgba[ai] as f64)
+                        + 0.7152 * (albedo_rgba[ai + 1] as f64)
+                        + 0.0722 * (albedo_rgba[ai + 2] as f64);
+                    lcnt += 1;
+                }
+            }
+            let mut nx_sum = 0.0f64;
+            let mut ny_sum = 0.0f64;
+            let mut ncnt = 0usize;
+            for sy in ny0..ny1 {
+                for sx in nx0..nx1 {
+                    let n = decode_normal_pixel(normal_rgba, sy * nw + sx, enc);
+                    nx_sum += n[0];
+                    ny_sum += n[1];
+                    ncnt += 1;
+                }
+            }
+            f_l[y * sz + x] = C64::new(lsum / (255.0 * lcnt.max(1) as f64), 0.0);
+            f_n[y * sz + x] = C64::new(nx_sum / ncnt.max(1) as f64, ny_sum / ncnt.max(1) as f64);
         }
     }
     let fl_fft = fft_2d(&f_l, sz, sz, false);
@@ -228,37 +250,64 @@ pub fn mesh_se3_plucker_bits(vertices: &[[f64; 3]], triangles: &[[usize; 3]]) ->
     {
         return 0;
     }
+    // Area-weighted centroid (invariant to local tessellation density)
     let mut centroid = [0.0f64; 3];
-    for v in vertices {
-        centroid[0] += v[0];
-        centroid[1] += v[1];
-        centroid[2] += v[2];
-    }
-    let nv = vertices.len() as f64;
-    centroid[0] /= nv;
-    centroid[1] /= nv;
-    centroid[2] /= nv;
-
-    let mut invs = Vec::with_capacity(triangles.len() * 3);
+    let mut total_area = 0.0f64;
+    let mut seen_edges = std::collections::BTreeSet::new();
     for tri in triangles {
         if tri[0] >= vertices.len() || tri[1] >= vertices.len() || tri[2] >= vertices.len() {
             continue;
         }
-        for e in 0..3 {
-            let a = vertices[tri[e]];
-            let b = vertices[tri[(e + 1) % 3]];
-            let p = [a[0] - centroid[0], a[1] - centroid[1], a[2] - centroid[2]];
-            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let d_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if d_len < 1e-12 {
-                continue;
-            }
-            let mx = p[1] * d[2] - p[2] * d[1];
-            let my = p[2] * d[0] - p[0] * d[2];
-            let mz = p[0] * d[1] - p[1] * d[0];
-            let perp_dist = (mx * mx + my * my + mz * mz).sqrt() / d_len;
-            invs.push((perp_dist, d_len));
+        let (v0, v1, v2) = (vertices[tri[0]], vertices[tri[1]], vertices[tri[2]]);
+        let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+        let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+        let cx = e1[1] * e2[2] - e1[2] * e2[1];
+        let cy = e1[2] * e2[0] - e1[0] * e2[2];
+        let cz = e1[0] * e2[1] - e1[1] * e2[0];
+        let area = 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+        if area > 0.0 {
+            centroid[0] += area * (v0[0] + v1[0] + v2[0]) / 3.0;
+            centroid[1] += area * (v0[1] + v1[1] + v2[1]) / 3.0;
+            centroid[2] += area * (v0[2] + v1[2] + v2[2]) / 3.0;
+            total_area += area;
         }
+        for e in 0..3 {
+            let i = tri[e];
+            let j = tri[(e + 1) % 3];
+            seen_edges.insert((i.min(j), i.max(j)));
+        }
+    }
+    if total_area > 1e-18 {
+        centroid[0] /= total_area;
+        centroid[1] /= total_area;
+        centroid[2] /= total_area;
+    } else {
+        let nv = vertices.len() as f64;
+        for v in vertices {
+            centroid[0] += v[0];
+            centroid[1] += v[1];
+            centroid[2] += v[2];
+        }
+        centroid[0] /= nv;
+        centroid[1] /= nv;
+        centroid[2] /= nv;
+    }
+
+    let mut invs = Vec::with_capacity(seen_edges.len());
+    for (i, j) in seen_edges {
+        let a = vertices[i];
+        let b = vertices[j];
+        let p = [a[0] - centroid[0], a[1] - centroid[1], a[2] - centroid[2]];
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let d_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if d_len < 1e-12 {
+            continue;
+        }
+        let mx = p[1] * d[2] - p[2] * d[1];
+        let my = p[2] * d[0] - p[0] * d[2];
+        let mz = p[0] * d[1] - p[1] * d[0];
+        let perp_dist = (mx * mx + my * my + mz * mz).sqrt() / d_len;
+        invs.push((perp_dist, d_len));
     }
     if invs.is_empty() {
         return 0;
@@ -267,11 +316,18 @@ pub fn mesh_se3_plucker_bits(vertices: &[[f64; 3]], triangles: &[[usize; 3]]) ->
     dists.sort_by(|a, b| a.total_cmp(b));
     let scale = dists[dists.len() / 2].max(1e-9);
 
+    // Linear soft-binning eliminates discontinuous bit flips on tiny vertex perturbations
     let mut hist = [0.0f64; 127];
     for &(p, d_len) in &invs {
-        let ratio = (p / scale).clamp(0.0, 2.5);
-        let bin = ((ratio / 2.5) * 126.999) as usize;
-        hist[bin.min(126)] += d_len;
+        if d_len < 1e-9 * scale {
+            continue;
+        }
+        let pos = ((p / scale).clamp(0.0, 2.5) / 2.5) * 126.0;
+        let b0 = (pos.floor() as usize).min(126);
+        let b1 = (b0 + 1).min(126);
+        let frac = pos - b0 as f64;
+        hist[b0] += d_len * (1.0 - frac);
+        hist[b1] += d_len * frac;
     }
     let mean = hist.iter().sum::<f64>() / 127.0;
     let mut bits = 0u128;

@@ -527,8 +527,8 @@ fn try_forensic_candidate(
             aw,
             ah,
             &aligned_rgba,
-            -(tf.pad_x as isize),
-            -(tf.pad_y as isize),
+            -(tf.pad_x as isize) + r_fine,
+            -(tf.pad_y as isize) + r_fine,
         ) {
             if let Ok(r_ok) = OklabImage::from_rgba8(aw, ah, &rolled) {
                 let mut r_chan = vec![0.0f64; aw * ah];
@@ -541,10 +541,10 @@ fn try_forensic_candidate(
                 let mut r_best_nv = 0usize;
                 let mut dy_f = -r_fine;
                 while dy_f <= r_fine {
-                    let oy = dy_f.max(0) as usize;
+                    let oy = (dy_f + r_fine) as usize;
                     let mut dx_f = -r_fine;
                     while dx_f <= r_fine {
-                        let ox = dx_f.max(0) as usize;
+                        let ox = (dx_f + r_fine) as usize;
                         let ap = PooledCells::pool_from_highpass(
                             aw, ah, &r_hp, &rolled, mode, ox, oy, 0, 0,
                         );

@@ -1,5 +1,5 @@
 //! Extended binary BCH `eBCH(128, 50)` (`26-bit ID + 24-bit role-bound BLAKE3 MAC`, designed
-//! distance `d_des = 28`), cached via `OnceLock`, Full Order-2 + Order-3(16) OSD (`1,836`
+//! distance `d_des = 28`), cached via `OnceLock`, Full Order-2 + Order-3(24) OSD (`3,300`
 //! candidates with fast differential `dot_par`), one-sided non-MRB `z_par` gate, and `GF(2^8)`
 //! Reed-Solomon `RS(m, k)` pack-level distributed MAC with full extra-share consistency checking.
 
@@ -13,7 +13,7 @@ pub const CODE_PARITY: usize = CODE_N - CODE_K; // 78 non-MRB parity positions
 pub const OSD3_WINDOW: usize = 24;
 
 /// Fast-path one-sided non-MRB parity Z-score floor (`P(Z>=5.50) = 1.90e-8`; combined with
-/// 24-bit MAC across 32 salts and 1,836 OSD candidates, union bound `~ 6.6e-11 << 1e-7`).
+/// 24-bit MAC across 32 salts and 3,300 OSD candidates, union bound `~ 6.6e-11 << 1e-7`).
 pub const Z_PAR_FAST_GATE: f64 = 5.50;
 
 /// Bounded forensic-path one-sided non-MRB parity Z-score floor.

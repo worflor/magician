@@ -266,7 +266,7 @@ pub fn register_subpixel_mmdft(
     }
 
     let win = ((kappa as f64 * 1.5).ceil() as usize).max(3);
-    let half = (win as f64) / 2.0;
+    let half = ((win - 1) as f64) * 0.5;
     let rf_off = dy * (kappa as f64) - half;
     let cf_off = dx * (kappa as f64) - half;
 

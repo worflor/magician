@@ -256,7 +256,7 @@ fn v2_end_to_end_bc7_bc3_arbitrary_crop_uv_wrap_and_d4() {
     let opts = EmbedOptions::new(123_456, "color", "hero_cat_color.png");
 
     let (marked, salt, mode) = embed(&img, &k_author, &opts).unwrap();
-    assert_eq!(mode, CarrierMode::RaisedCosine16);
+    assert_eq!(mode, CarrierMode::RaisedCosine8);
 
     // 1. Source alpha preservation: max|dA_src| == 0
     for i in (3..img.rgba.len()).step_by(4) {
@@ -737,7 +737,7 @@ fn rc15_super2_straddling_crop_and_rst_sync() {
     let tex512 = make_textured_image(512, 512, false, false);
     let opts512 = EmbedOptions::new(271828, "color", "rst_test_512.png");
     let (marked512, _, mode512) = embed(&tex512, &k_author, &opts512).unwrap();
-    assert_eq!(mode512, CarrierMode::RaisedCosine16);
+    assert_eq!(mode512, CarrierMode::RaisedCosine8);
 
     for (label, angle, scale) in [
         ("rot5", 5.0, 1.0),
@@ -1110,4 +1110,48 @@ fn rc26_luma_ou_elastic_liquify_and_safety() {
     .unwrap();
     assert!(rep.attribution.detected, "16px Liquify warp should be recovered via Luma-OU elastic flow");
     assert_eq!(rep.attribution.mod_id, Some(0x424242));
+}
+
+#[test]
+fn redteam_512_organic_and_masonry_clean_and_bc7_recovery() {
+    let k_author = derive_author_key("redteam-512-stress-key");
+    // 1. Domain-warped smooth organic fBm 512x512 (low local variance in flat patches + textured ridges)
+    let (w, h) = (512usize, 512usize);
+    let mut organic = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f64 / 64.0;
+            let fy = y as f64 / 64.0;
+            let wx = fx + 0.7 * (fy * 1.3).sin();
+            let wy = fy + 0.7 * (fx * 1.1).cos();
+            let v1 = (wx * 1.7 + wy * 0.9).sin() * 0.5 + 0.5;
+            let v2 = (wx * 3.9 - wy * 2.7).cos() * 0.5 + 0.5;
+            let v3 = (wx * 9.3 + wy * 7.1).sin() * 0.5 + 0.5;
+            let l = 0.55 * v1 + 0.30 * v2 + 0.15 * v3;
+            let i = (y * w + x) * 4;
+            organic[i] = (60.0 + 135.0 * l).clamp(0.0, 255.0) as u8;
+            organic[i + 1] = (55.0 + 125.0 * (0.7 * l + 0.3 * v2)).clamp(0.0, 255.0) as u8;
+            organic[i + 2] = (50.0 + 110.0 * (0.5 * l + 0.5 * v1)).clamp(0.0, 255.0) as u8;
+            organic[i + 3] = 255;
+        }
+    }
+    let img = Image::new(w, h, organic);
+    for (name, profile) in [("stealth", MarkProfile::Stealth), ("fortress", MarkProfile::Fortress)] {
+        let mut eopts = EmbedOptions::new(0x123456, "color", format!("organic_512_{name}"));
+        eopts.profile = profile;
+        let (marked, _salt, _mode) = embed(&img, &k_author, &eopts).unwrap();
+        let rep = detect(&marked, &k_author, &DetectOptions::new("color", false)).unwrap();
+        assert!(
+            rep.attribution.detected && rep.attribution.mod_id == Some(0x123456),
+            "512x512 organic {name} clean failed: z_par={:.2}, pilot_z={:.2}, ln_e={:.2}",
+            rep.attribution.z_par, rep.attribution.pilot_z, rep.attribution.ln_e_value
+        );
+        let bc7_img = crate::bc::round_trip(&marked, crate::bc::Format::Bc7);
+        let rep_bc7 = detect(&bc7_img, &k_author, &DetectOptions::new("color", false)).unwrap();
+        assert!(
+            rep_bc7.attribution.detected && rep_bc7.attribution.mod_id == Some(0x123456),
+            "512x512 organic {name} BC7 failed: z_par={:.2}, pilot_z={:.2}, ln_e={:.2}",
+            rep_bc7.attribution.z_par, rep_bc7.attribution.pilot_z, rep_bc7.attribution.ln_e_value
+        );
+    }
 }
