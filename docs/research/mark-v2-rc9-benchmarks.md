@@ -164,3 +164,25 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 | `loops_gun_color` (`1024²`, `Super2`, `42.93 dB`) | `4%` perspective keystone | **HIT** | `7.02` | `6.74` | `+11.40` |
 | `loops_cereal_color` (`512²`, `P=16`, `42.20 dB`) | `2%` perspective keystone | **HIT** | `12.20` | `8.11` | `+21.07` |
 | `loops_cereal_color` (`512²`, `P=16`, `42.20 dB`) | `4%` perspective keystone | **HIT** | `12.31` | `8.06` | `+20.68` |
+
+## RC20–RC25 Red-Team Convergence Ledger (`3cd1f4c`)
+
+### Convergence Gate (2 Consecutive Clean Rounds)
+
+| Round | Target | Severity Counts | Attacks | `H_0` FPs | Idempotency | Fuzz / Safety |
+| --- | --- | --- | --- | --- | --- | --- |
+| RT10 | RC20 (`76d93bb`) | `0C / 2H / 0M / 1L` | `28/30` (`gun_1024` pincushion & 4% keystone failed) | `0/8` | `3/3` (`0 px`) | `138/138`, `0` panics |
+| RT11 | RC21 (`5684258`) | `0C / 0H / 0M / 3L` | `30/30` (`gun_1024`, `cereal_512`, `cereal_1024`) | `0/8` | `3/3` (`0 px`) | `90/90`, `0` panics |
+| RT12 | RC21 (`5684258`) | `0C / 1H / 0M / 2L` | `20/24` (`loops_cat_color` `2048²` high-contrast failed) | — | `3/4` | `15/15`, `0` panics |
+| RT13 | RC22 (`0a6aa1a`) | `0C / 0H / 1M / 2L` | `34/35` (`cat_2048` `512²` UV-island crops failed) | `0/8` | `4/4` (`0 px`) | `96/96`, `0` panics |
+| RT14 | RC23 (`92444bd`) | `0C / 1H / 1M / 1L` | `33/36` (`cat_2048` flip+rot & 2 crops failed) | `0/8` | `4/4` (`0 px`) | `165/165`, `0` panics |
+| RT15 | RC24 (`9f1274c`) | `0C / 0H / 1M / 3L` | `35/36` (`cat_2048` `crop(1536,1024)` missed OSD) | `0/8` | `4/4` (`0 px`) | `150/150`, `0` panics |
+| **RT16 (Clean #1)** | **RC25 (`3cd1f4c`)** | **`0C / 0H / 0M / 2L`** | **`36/36` PASS** (`gun_1024`, `cereal_512`, `cereal_1024`, `cat_2048` + both `512²` crops) | **`0/8`** | **`4/4` (`0 px`)** | **`96/96`, `0` panics** |
+| **RT17 (Clean #2)** | **RC25 (`3cd1f4c`)** | **`0C / 0H / 0M / 0L`** | **`27/27` PASS** (`pannacotta`, `milk_spill`, `enamel_fx`, `loops_kit_color`) | — | **`4/4` (`0 px`)** | **`13/13`, `0` panics** |
+
+### Final RC25 Verified Subsystems (Rounds 16 & 17)
+- **Unit & fuzz tests:** `43/43` unit tests + `3/3` fuzz tests (`8,000` cases) + full 13-crate `cargo clippy --workspace --all-targets -- -D warnings` PASS.
+- **Safety & constraints:** `#![forbid(unsafe_code)]` active in `crates/mark/src/lib.rs:18`, zero third-party dependencies in `crates/mark/Cargo.toml`, `overflow-checks = true` in workspace `[profile.release]`.
+- **Cryptographic isolation & pack MAC:** Wrong-key (`ln_e = 0.000`) and role-confusion (`ln_e = 0.000`) cleanly rejected in forensic mode; `RS(8, 4)` (`70/70` 4-share subsets) and `RS(12, 8)` (exact recovery with 4 erasures) pass all tamper/duplicate/slot-0/mismatch rejections.
+- **Binding & stats:** `DQFT` cosine drops from `0.90021` (authentic pair) to `0.78127` (swapped normal); `SE(3)` Plücker mesh binding gives `0` bit error under rigid 3D rotation + translation vs `29` on tampered mesh; `stats.rs` yields `0` panics and `0` `NaN`s on empty, `NaN`, `+inf`, `-inf`, mixed `+inf`/`-inf`, and negative penalties.
+- **DoS forensic latency:** `15×17` = `7.28 ms`, `64×64` = `61.25 ms` (well below `500 ms`).
