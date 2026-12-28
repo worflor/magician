@@ -1,12 +1,11 @@
-<!-- See CONTRIBUTING.md. Keep the PR coherent under the squint rule. -->
-## What changed
+<!-- See CONTRIBUTING.md. -->
 
-<!-- Describe the change and its purpose. -->
+## What changed
 
 ## Evidence
 
-<!-- Tests, reproductions, benchmarks, and relevant limitations. Say what you did not test. -->
+<!-- Tests or reproductions; note any relevant limitations. -->
 
 ## Attribution
 
-<!-- A concise, accurate statement of who submitted this and whose judgment it represents. See CONTRIBUTING.md §4. -->
+<!-- Who submitted this, and whose judgment was exercised? -->
