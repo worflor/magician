@@ -29,6 +29,10 @@ pub struct GeoTransform {
     pub angle_deg: f64,
     /// Recovered permanent scale factor (`1.0` for pure `D4`/crop locks).
     pub scale: f64,
+    /// Optional positive padding offset `(pad_x, pad_y)` when an unwarped canvas expanded around
+    /// canonical `(0, 0)` (e.g., in-place downscale with opaque/reflected borders).
+    pub pad_x: usize,
+    pub pad_y: usize,
 }
 
 pub fn apply_d4_rgba(w: usize, h: usize, rgba: &[u8], d4: u8) -> Result<(usize, usize, Vec<u8>), String> {
@@ -447,6 +451,8 @@ impl ForensicD4Cache {
                 sync_z: 0.0,
                 angle_deg: 0.0,
                 scale: 1.0,
+                pad_x: 0,
+                pad_y: 0,
             };
         }
         let mut best_tf = GeoTransform {
@@ -456,6 +462,8 @@ impl ForensicD4Cache {
             sync_z: 0.0,
             angle_deg: 0.0,
             scale: 1.0,
+            pad_x: 0,
+            pad_y: 0,
         };
         let mut pilot_cache: Vec<(usize, usize, Vec<C64>)> = Vec::with_capacity(2);
 
@@ -533,6 +541,8 @@ impl ForensicD4Cache {
                     sync_z: peak_z,
                     angle_deg: 0.0,
                     scale: 1.0,
+                    pad_x: px.saturating_mul(self.ds),
+                    pad_y: py.saturating_mul(self.ds),
                 };
             }
         }
@@ -660,6 +670,8 @@ impl LinearCanvasCache {
                 sync_z: 0.0,
                 angle_deg: 0.0,
                 scale: 1.0,
+                pad_x: 0,
+                pad_y: 0,
             };
         }
 
@@ -676,6 +688,8 @@ impl LinearCanvasCache {
             sync_z: 0.0,
             angle_deg: 0.0,
             scale: 1.0,
+            pad_x: 0,
+            pad_y: 0,
         };
         let mut buf = vec![C64::default(); n * n];
 
@@ -749,6 +763,8 @@ impl LinearCanvasCache {
                     sync_z: peak_z,
                     angle_deg: 0.0,
                     scale: 1.0,
+                    pad_x: 0,
+                    pad_y: 0,
                 };
             }
         }

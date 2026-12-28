@@ -97,3 +97,10 @@ Mark v2 RC15.1 eliminates all three major post-RC14 architectural bottlenecks in
   - `carrier.rs` aggregates `Super2` sub-cells per supercell before LLR normalization (eliminating `1.6×` $H_0$ `pilot_z` autocorrelation inflation and single-supercell MRB rank blowup), tightens the Huber outlier clamp to `2.2× median` (boosting NLM `h=5/10` by `+0.8–1.0σ` and `T=16/32` by `+0.6–0.8σ`), and allocates `Super2` Kaczmarz `target_bit_llr = 1.65`, `7` passes, `pilot_ratio = 0.70`.
   - `ecc.rs` upgrades `OSD-3(16)` → `OSD-3(24)` (`3,300` candidates, `< 0.6 ms`).
   - `rst.rs` adds `3.0× median` spatial pre-clipping before `256×256` patch FFTs and per-radius-ring normalization (`+4.25σ` RST SNR boost on high-contrast metallic textures), enabling `RST_POWER_FRACTION = 0.13` while keeping `8/8` RST hits on both `loops_gun_color` (`1024²`) and `loops_cereal_color` (`512²`).
+
+
+## RC16 Red-Team Round 6 Upgrades (General `GL(2, R)` Affine Sync & Padded In-Place Re-Bake Recovery)
+
+- **Padded-Origin Recovery (`sync.rs` + `mod.rs`):** `GeoTransform` now records `(pad_x, pad_y)` alongside `(sx, sy)`. When an in-place downscale with opaque/reflected borders (`rot 7° + scale 0.92× + BC7`, `rot 5° + scale 0.96× + gamma 1.15 + BC7`, in-place `scale 0.95×`) expands the unwarped canvas around canonical `(0, 0)`, `try_forensic_candidate` tests the padded-origin hypothesis `(ox = pad_x, oy = pad_y, cx0 = 0, cy0 = 0)` directly on the hoisted `hp` (`< 10 ms`, zero extra FFTs).
+- **4-DOF General Affine (`GL(2, R)`) Refinement (`rst.rs::refine_affine_2x2` + `unwarp_affine_bilinear`):** Starting from the isotropic Log-Polar `(angle, scale, flip_x)` lock, runs 4-stage coordinate ascent (`~25 µs` per candidate) on `M = A^{-T}` directly on the hoisted `256×256` CFAR-whitened spectrum — unifying continuous rotation, isotropic/anisotropic scale, combined `rot + anisotropic scale`, and horizontal/vertical shear (`2%–4%+`) in a single bilinear pass.
+- **Proper `(cw, ch)` Hann Windowing & 1D Strip Tiling (`rst.rs`):** Eliminates the hard `1.0 → 0.0` truncation cliff on images narrower than `256 px`.

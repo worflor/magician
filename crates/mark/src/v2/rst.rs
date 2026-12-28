@@ -252,14 +252,20 @@ pub fn compute_rst_spectrum(
         }
     }
 
-    let mut hann = vec![0.0f64; n];
-    for i in 0..n {
-        hann[i] = 0.5 * (1.0 - (2.0 * PI * (i as f64 + 0.5) / (n as f64)).cos());
+    let cw = n.min(w);
+    let ch = n.min(h);
+    let mut hann_x = vec![0.0f64; cw];
+    for i in 0..cw {
+        hann_x[i] = 0.5 * (1.0 - (2.0 * PI * (i as f64 + 0.5) / (cw as f64)).cos());
+    }
+    let mut hann_y = vec![0.0f64; ch];
+    for i in 0..ch {
+        hann_y[i] = 0.5 * (1.0 - (2.0 * PI * (i as f64 + 0.5) / (ch as f64)).cos());
     }
 
     let mut origins: Vec<(usize, usize)> = Vec::new();
-    if w <= n || h <= n || max_patches <= 1 {
-        origins.push((w.saturating_sub(n) / 2, h.saturating_sub(n) / 2));
+    if (w <= n && h <= n) || max_patches <= 1 {
+        origins.push((0, 0));
     } else {
         let max_side = ((max_patches as f64).sqrt().floor() as usize).clamp(1, 4);
         let side_x = if w >= n * 2 {
@@ -279,25 +285,26 @@ pub fn compute_rst_spectrum(
         for gy in 0..side_y {
             for gx in 0..side_x {
                 let ox = if side_x > 1 {
-                    gx * (w - n) / (side_x - 1)
+                    gx * w.saturating_sub(cw) / (side_x - 1)
                 } else {
-                    (w - n) / 2
+                    w.saturating_sub(cw) / 2
                 };
                 let oy = if side_y > 1 {
-                    gy * (h - n) / (side_y - 1)
+                    gy * h.saturating_sub(ch) / (side_y - 1)
                 } else {
-                    (h - n) / 2
+                    h.saturating_sub(ch) / 2
                 };
                 let mut valid = 0usize;
-                for dy in (0..n).step_by(8) {
+                let mut sample_total = 0usize;
+                for dy in (0..ch).step_by(8) {
                     let row = (oy + dy) * w + ox;
-                    for dx in (0..n).step_by(8) {
+                    for dx in (0..cw).step_by(8) {
+                        sample_total += 1;
                         if rgba[(row + dx) * 4 + 3] >= 16 {
                             valid += 1;
                         }
                     }
                 }
-                let sample_total = (n / 8) * (n / 8);
                 if valid * 10 >= sample_total * 7 {
                     origins.push((ox, oy));
                 }
@@ -312,8 +319,6 @@ pub fn compute_rst_spectrum(
     let mut buf = vec![C64::default(); n * n];
     let mut scratch = vec![C64::default(); n];
     let pw_cnt = origins.len() as f64;
-    let cw = n.min(w);
-    let ch = n.min(h);
 
     for &(ox, oy) in &origins {
         let mut sum = 0.0f64;
@@ -330,12 +335,12 @@ pub fn compute_rst_spectrum(
         let mean = if cnt > 0.0 { sum / cnt } else { 0.0 };
 
         for y in 0..n {
-            let wy = hann[y];
+            let wy = if y < ch { hann_y[y] } else { 0.0 };
             for x in 0..n {
                 let val = if y < ch && x < cw {
                     let idx = (oy + y) * w + (ox + x);
                     if rgba[idx * 4 + 3] >= 16 {
-                        (hp[idx] - mean) * wy * hann[x]
+                        (hp[idx] - mean) * wy * hann_x[x]
                     } else {
                         0.0
                     }
@@ -877,6 +882,148 @@ pub fn unwarp_aniso_bilinear(img: &Image, scale_x: f64, scale_y: f64) -> Image {
             let x0 = sx.floor() as usize;
             let x1 = (x0 + 1).min(img.w - 1);
             let wx = sx - x0 as f64;
+            let dst = (y * ow + x) * 4;
+            for c in 0..4 {
+                let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;
+                let p10 = img.rgba[(y0 * img.w + x1) * 4 + c] as f64;
+                let p01 = img.rgba[(y1 * img.w + x0) * 4 + c] as f64;
+                let p11 = img.rgba[(y1 * img.w + x1) * 4 + c] as f64;
+                let v0 = p00 + (p10 - p00) * wx;
+                let v1 = p01 + (p11 - p01) * wx;
+                out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    trim_transparent_border(ow, oh, out)
+}
+
+/// 4-DOF General Affine (`GL(2, R)`) frequency-domain matrix `M = A^{-T}` (`[m00, m01, m10, m11]`)
+/// unifying continuous rotation, isotropic/anisotropic scale, and horizontal/vertical shear.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AffineEstimate {
+    pub m: [f64; 4],
+    pub flip_x: bool,
+    pub score_base: f64,
+    pub score_refined: f64,
+}
+
+#[inline]
+fn score_affine_at(whitened: &[f64], pilot: &RstPilot, m: [f64; 4], flip_x: bool) -> f64 {
+    let nf = RST_FFT_SIZE as f64;
+    let center = nf * 0.5;
+    let mut sum = 0.0f64;
+    for t in &pilot.tones {
+        let u = m[0] * t.ux + m[1] * t.vy;
+        let v = m[2] * t.ux + m[3] * t.vy;
+        let fx = if flip_x {
+            center - u * nf
+        } else {
+            center + u * nf
+        };
+        let fy = center + v * nf;
+        sum += sample_whitened(whitened, fx, fy);
+    }
+    sum
+}
+
+/// 4-DOF coordinate-ascent refinement of `M = A^{-T}` starting from an isotropic `(angle_deg, scale)`
+/// estimate directly on the hoisted `256 × 256` CFAR-whitened spectrum (`~25 µs` per candidate).
+/// Recovers combined `rot + anisotropic scale`, horizontal/vertical shear (`2%..6%+`), and exact
+/// sub-pixel affine parameters.
+pub fn refine_affine_2x2(
+    spec: &RstSpectrum,
+    pilot: &RstPilot,
+    est: RstEstimate,
+) -> AffineEstimate {
+    let s = est.scale.clamp(0.5, 2.0);
+    let inv_s = 1.0 / s;
+    let rad = est.angle_deg * PI / 180.0;
+    let c = rad.cos();
+    let sn = rad.sin();
+    // Forward A = s * [[c, -sn], [sn, c]] -> M = A^{-T} = (1/s) * [[c, -sn], [sn, c]]
+    let mut m = [inv_s * c, -inv_s * sn, inv_s * sn, inv_s * c];
+    let score_base = score_affine_at(&spec.whitened, pilot, m, est.flip_x);
+    let mut best_score = score_base;
+
+    for &step in &[0.04f64, 0.015, 0.005, 0.0015] {
+        for _iter in 0..3 {
+            let mut any_improved = false;
+            for k in 0..4 {
+                let orig = m[k];
+                let mut best_k = orig;
+                for &dir in &[-1.0f64, 1.0f64] {
+                    m[k] = orig + dir * step;
+                    let det = m[0] * m[3] - m[1] * m[2];
+                    if !(0.35..=2.5).contains(&det) {
+                        continue;
+                    }
+                    let sc = score_affine_at(&spec.whitened, pilot, m, est.flip_x);
+                    if sc > best_score + 1e-9 {
+                        best_score = sc;
+                        best_k = m[k];
+                        any_improved = true;
+                    }
+                }
+                m[k] = best_k;
+            }
+            if !any_improved {
+                break;
+            }
+        }
+    }
+
+    AffineEstimate {
+        m,
+        flip_x: est.flip_x,
+        score_base,
+        score_refined: best_score,
+    }
+}
+
+/// Bilinear inverse 4-DOF affine unwarp (`x' = A * x = M^{-T} * x`) back to canonical lattice.
+pub fn unwarp_affine_bilinear(img: &Image, aff: AffineEstimate) -> Image {
+    let [m00, m01, m10, m11] = aff.m;
+    let det = m00 * m11 - m01 * m10;
+    if !det.is_finite() || det.abs() < 0.2 {
+        return img.clone();
+    }
+    // A = M^{-T} = (1/det) * [[m11, -m10], [-m01, m00]]
+    let a00 = m11 / det;
+    let a01 = -m10 / det;
+    let a10 = -m01 / det;
+    let a11 = m00 / det;
+
+    let iw = img.w as f64;
+    let ih = img.h as f64;
+    let sx_est = (a00 * a00 + a10 * a10).sqrt().clamp(0.5, 2.0);
+    let sy_est = (a01 * a01 + a11 * a11).sqrt().clamp(0.5, 2.0);
+    let max_dim = (img.w.max(img.h).saturating_mul(2)).min(2048);
+    let ow = ((iw / sx_est).round() as usize).clamp(16, max_dim);
+    let oh = ((ih / sy_est).round() as usize).clamp(16, max_dim);
+    let cx_in = (iw - 1.0) * 0.5;
+    let cy_in = (ih - 1.0) * 0.5;
+    let cx_out = (ow as f64 - 1.0) * 0.5;
+    let cy_out = (oh as f64 - 1.0) * 0.5;
+
+    let mut out = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        let dy = (y as f64) - cy_out;
+        for x in 0..ow {
+            let dx = (x as f64) - cx_out;
+            let mut sx = a00 * dx + a01 * dy + cx_in;
+            let sy = a10 * dx + a11 * dy + cy_in;
+            if aff.flip_x {
+                sx = (iw - 1.0) - sx;
+            }
+            if sx < 0.0 || sy < 0.0 || sx > iw - 1.0 || sy > ih - 1.0 {
+                continue;
+            }
+            let x0 = sx.floor() as usize;
+            let y0 = sy.floor() as usize;
+            let x1 = (x0 + 1).min(img.w - 1);
+            let y1 = (y0 + 1).min(img.h - 1);
+            let wx = sx - x0 as f64;
+            let wy = sy - y0 as f64;
             let dst = (y * ow + x) * 4;
             for c in 0..4 {
                 let p00 = img.rgba[(y0 * img.w + x0) * 4 + c] as f64;

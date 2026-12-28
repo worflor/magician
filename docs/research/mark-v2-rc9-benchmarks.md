@@ -139,3 +139,18 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 | `loops_cereal` (`512²`, `P=16`, `42.20 dB`) | `flip_x + rot 11°` & `aniso 1.0×0.96` | **2/2 HIT** | `8.54` / `8.55` | `11.05°` / `0.981×` | `+24.47` / `+24.97` |
 | `loops_cereal` / `lace` (`512²`, `P=16`) | `25%` occlusion, `2-copy` collusion (A & B), `rot5 + Q=50/60/75`, `15/15` color grading | **ALL HIT** | `6.57–8.83` | — | `+12.5..+27.5` |
 | `H_0` Unmarked (`23` real + synthetic controls) | Forensic `detect()` | **0/23 FP** | `0.00` | — | `<= 0.00` |
+
+
+## RC16 Verified Red-Team Round 6 Benchmarks (`41/41` Unit Tests + `3/3` Fuzz + `clippy -D warnings`)
+
+| Category | Attack (`MarkProfile::Stealth`, Real Deadlock Assets) | Result | `z_par` | `ln_e` |
+| :--- | :--- | :---: | ---: | ---: |
+| **In-Place Re-Bake** | `rot 7° + scale 0.92× + BC7` (`loops_gun 1024²` / `loops_cereal 512²`) | **2/2 HIT** | `7.19` / `8.53` | `+14.57` / `+24.38` |
+| **Full Theft Pipeline** | `rot 5° + scale 0.96× + gamma 1.15 + BC7` (`gun` / `cereal`) | **2/2 HIT** | `7.99` / `8.56` | `+20.59` / `+24.60` |
+| **Combined `GL(2, R)`** | `rot 5° + aniso scale_y = 0.96` (`gun` / `cereal`) | **2/2 HIT** | `7.93` / `8.60` | `+20.11` / `+24.91` |
+| **Horizontal Shear** | `2%` & `4%` shear (`gun 1024²` / `cereal 512²`) | **4/4 HIT** | `5.85–8.12` | `+9.02..+23.76` |
+| **In-Place `0.95×`** | `sash_bow` (`1024×2048`), `lace_doily` (`512²`), `enamel_fx` (`256²`) | **3/3 HIT** | `8.06–8.82` | `+21.08..+26.72` |
+| **Heavy Filters** | `Gauss σ=1.0/1.5`, `Median 3×3`, `Bilateral`, `Unsharp 1.5`, `JPEG Q=30`, `6-bit quant` | **14/14 HIT** | `7.68–8.62` | `+22.59..+29.53` |
+| **White-Box Wiener** | Keyless `3×3` & `5×5` local-variance Wiener down to `31.81 dB` (`gun Super2`) | **100% HIT** | `8.30–8.32` | `+27.39..+27.61` |
+| **Alpha & Non-Square** | `8/8` real assets under `rot90`, `flip_x`, `1 px` alpha erosion, premultiply round-trip | **ALL HIT** | `7.50–8.83` | `+21.30..+31.20` |
+| **Crypto / DoS / RS** | Role confusion (6 roles), cross-author, `RS(12,4)` boundary, `NaN/Inf/0/1e9` unwarp fuzzing, 1-in-1000 dilution (`ln_e=+18.09`) | **ALL PASS** | — | — |

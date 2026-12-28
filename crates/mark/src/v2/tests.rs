@@ -840,3 +840,71 @@ fn rc15_3_handedness_flip_rot_and_anisotropic_scale() {
     assert_eq!(rep_aniso.attribution.mod_id, Some(654321));
     assert!(rep_aniso.attribution.ln_e_value > 5.0);
 }
+
+#[test]
+fn rc16_general_affine_rot_aniso_shear_and_inplace_rebake() {
+    let k_author = derive_author_key("rc16-general-affine-key-0123456789abcdef0123");
+    let tex = make_textured_image(512, 512, false, false);
+    let opts = EmbedOptions::new(999123, "color", "rc16_affine_test.png");
+    let (marked, _, _) = embed(&tex, &k_author, &opts).unwrap();
+
+    // Helper: arbitrary 2x2 forward affine A = [[a00, a01], [a10, a11]] with reflected borders
+    // (simulating in-place Photoshop/Blender UV re-bake on a fixed WxH canvas).
+    let warp_inplace = |src: &Image, a00: f64, a01: f64, a10: f64, a11: f64| -> Image {
+        let det = a00 * a11 - a01 * a10;
+        let i00 = a11 / det;
+        let i01 = -a01 / det;
+        let i10 = -a10 / det;
+        let i11 = a00 / det;
+        let w = src.w;
+        let h = src.h;
+        let cx = (w as f64 - 1.0) * 0.5;
+        let cy = (h as f64 - 1.0) * 0.5;
+        let mut out = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let dy = (y as f64) - cy;
+            for x in 0..w {
+                let dx = (x as f64) - cx;
+                let sx = (i00 * dx + i01 * dy + cx).clamp(0.0, (w - 1) as f64);
+                let sy = (i10 * dx + i11 * dy + cy).clamp(0.0, (h - 1) as f64);
+                let x0 = sx.floor() as usize;
+                let y0 = sy.floor() as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let y1 = (y0 + 1).min(h - 1);
+                let wx = sx - x0 as f64;
+                let wy = sy - y0 as f64;
+                let dst = (y * w + x) * 4;
+                for c in 0..4 {
+                    let p00 = src.rgba[(y0 * w + x0) * 4 + c] as f64;
+                    let p10 = src.rgba[(y0 * w + x1) * 4 + c] as f64;
+                    let p01 = src.rgba[(y1 * w + x0) * 4 + c] as f64;
+                    let p11 = src.rgba[(y1 * w + x1) * 4 + c] as f64;
+                    let v0 = p00 + (p10 - p00) * wx;
+                    let v1 = p01 + (p11 - p01) * wx;
+                    out[dst + c] = (v0 + (v1 - v0) * wy).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        Image::new(w, h, out)
+    };
+
+    // 1. In-place opaque-border rot 7° + scale 0.92× (expands canvas on unwarp -> padded origin!)
+    let r7 = 7.0 * std::f64::consts::PI / 180.0;
+    let rebake = warp_inplace(&marked, 0.92 * r7.cos(), -0.92 * r7.sin(), 0.92 * r7.sin(), 0.92 * r7.cos());
+    let rep_rb = detect(&rebake, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(rep_rb.attribution.detected, "in-place rot7+scale0.92 failed: {:?}", rep_rb.attribution);
+    assert_eq!(rep_rb.attribution.mod_id, Some(999123));
+
+    // 2. Combined rot 5° + anisotropic scale_y = 0.96
+    let r5 = 5.0 * std::f64::consts::PI / 180.0;
+    let rot_aniso = warp_inplace(&marked, r5.cos(), -r5.sin(), 0.96 * r5.sin(), 0.96 * r5.cos());
+    let rep_ra = detect(&rot_aniso, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(rep_ra.attribution.detected, "rot5+aniso_y0.96 failed: {:?}", rep_ra.attribution);
+    assert_eq!(rep_ra.attribution.mod_id, Some(999123));
+
+    // 3. 4% horizontal shear
+    let shear4 = warp_inplace(&marked, 1.0, 0.04, 0.0, 1.0);
+    let rep_sh = detect(&shear4, &k_author, &DetectOptions { forensic: true, ..Default::default() }).unwrap();
+    assert!(rep_sh.attribution.detected, "4% shear failed: {:?}", rep_sh.attribution);
+    assert_eq!(rep_sh.attribution.mod_id, Some(999123));
+}

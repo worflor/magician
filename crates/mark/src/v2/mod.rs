@@ -1,4 +1,4 @@
-//! Mark v2 (RC15.3) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC16) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -48,8 +48,8 @@ use crate::v2::binding::{
 use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
-    compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed, unwarp_aniso_bilinear,
-    unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
+    compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed, refine_affine_2x2,
+    unwarp_affine_bilinear, unwarp_aniso_bilinear, unwarp_rst_bilinear, RstPilot, RST_NUM_TONES,
 };
 use crate::v2::sync::{apply_d4_rgba, ForensicD4Cache, LinearCanvasCache};
 
@@ -355,6 +355,8 @@ fn try_forensic_candidate(
             sync_z: tf.sync_z,
             angle_deg: tf.angle_deg,
             scale: tf.scale,
+            pad_x: 0,
+            pad_y: 0,
         };
         let ln_e = z_to_log_evalue(dec.z_par, penalty_forensic);
         return Ok(Some(AttributionResult {
@@ -368,6 +370,102 @@ fn try_forensic_candidate(
             n_valid_llr: best_nvalid,
             geometric_lock: Some(tf_refined),
         }));
+    }
+
+    // Padded-origin fallback: when an unwarped in-place downscale expanded the canvas around
+    // canonical (0, 0) with opaque/reflected borders, the circular FFT peak sits at (+pad_x, +pad_y)
+    // where canonical lattice cell (0, 0) begins at pixel (ox = pad_x, oy = pad_y).
+    if (tf.pad_x > 0 || tf.pad_y > 0) && tf.pad_x < aw / 2 && tf.pad_y < ah / 2 {
+        let mut p_best_pz = f64::NEG_INFINITY;
+        let mut p_best_ox = tf.pad_x;
+        let mut p_best_oy = tf.pad_y;
+        let mut p_best_llrs = [0.0f64; 128];
+        let mut p_best_nv = 0usize;
+        let mut c_ox = tf.pad_x;
+        let mut c_oy = tf.pad_y;
+
+        let mut dy_f = -r_fine;
+        while dy_f <= r_fine {
+            let oy = (tf.pad_y as isize + dy_f).max(0) as usize;
+            let mut dx_f = -r_fine;
+            while dx_f <= r_fine {
+                let ox = (tf.pad_x as isize + dx_f).max(0) as usize;
+                let ap =
+                    PooledCells::pool_from_highpass(aw, ah, &hp, &aligned_rgba, mode, ox, oy, 0, 0);
+                let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+                if pz > p_best_pz {
+                    p_best_pz = pz;
+                    c_ox = ox;
+                    c_oy = oy;
+                    p_best_ox = ox;
+                    p_best_oy = oy;
+                    p_best_llrs = l;
+                    p_best_nv = nv;
+                }
+                dx_f += step_c;
+            }
+            dy_f += step_c;
+        }
+        if step_c == 2 {
+            for dy2 in -1isize..=1 {
+                let oy = (c_oy as isize + dy2).max(0) as usize;
+                for dx2 in -1isize..=1 {
+                    if dx2 == 0 && dy2 == 0 {
+                        continue;
+                    }
+                    let ox = (c_ox as isize + dx2).max(0) as usize;
+                    let ap = PooledCells::pool_from_highpass(
+                        aw,
+                        ah,
+                        &hp,
+                        &aligned_rgba,
+                        mode,
+                        ox,
+                        oy,
+                        0,
+                        0,
+                    );
+                    let (l, pz, nv) = ap.extract_llrs_and_pilot(&k_tex);
+                    if pz > p_best_pz {
+                        p_best_pz = pz;
+                        p_best_ox = ox;
+                        p_best_oy = oy;
+                        p_best_llrs = l;
+                        p_best_nv = nv;
+                    }
+                }
+            }
+        }
+
+        let z_gate_pad = if tf.sync_z >= 8.0 || p_best_pz >= pz_thresh {
+            Z_PAR_FAST_GATE
+        } else {
+            Z_PAR_FORENSIC_GATE
+        };
+        if let Some(dec) = ebch.decode_osd(&p_best_llrs, k_author, role, salt, z_gate_pad) {
+            let tf_refined = GeoTransform {
+                d4: tf.d4,
+                sx: 0,
+                sy: 0,
+                sync_z: tf.sync_z,
+                angle_deg: tf.angle_deg,
+                scale: tf.scale,
+                pad_x: p_best_ox,
+                pad_y: p_best_oy,
+            };
+            let ln_e = z_to_log_evalue(dec.z_par, penalty_forensic);
+            return Ok(Some(AttributionResult {
+                detected: true,
+                mod_id: Some(dec.mod_id),
+                salt_index: Some(salt),
+                carrier_mode: mode,
+                pilot_z: p_best_pz,
+                z_par: dec.z_par,
+                ln_e_value: ln_e,
+                n_valid_llr: p_best_nv,
+                geometric_lock: Some(tf_refined),
+            }));
+        }
     }
     Ok(None)
 }
@@ -564,6 +662,52 @@ pub fn detect(
                                             salt,
                                             tf,
                                             u_lin.ds,
+                                            ebch,
+                                            penalty_rst,
+                                        )? {
+                                            return Ok(MarkReport {
+                                                attribution: attr,
+                                                binding_integrity,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4-DOF General Affine refinement (`~25 µs`): recovers combined rot+aniso
+                        // and horizontal/vertical shear when isotropic unwarp missed!
+                        let pilot = RstPilot::from_key(&k_tex, RST_NUM_TONES);
+                        let aff = refine_affine_2x2(&rst_spec, &pilot, est);
+                        if aff.score_refined > aff.score_base * 1.08 + 0.4 {
+                            let aff_unw = unwarp_affine_bilinear(img, aff);
+                            let a_ok = OklabImage::from_rgba8(aff_unw.w, aff_unw.h, &aff_unw.rgba)?;
+                            let a_primary = opts.carrier_override.unwrap_or_else(|| {
+                                CarrierMode::select_adaptive(aff_unw.w, aff_unw.h, &aff_unw.rgba)
+                            });
+                            let mut a_modes = vec![a_primary];
+                            if opts.carrier_override.is_none() {
+                                if let Some(&fb) = a_primary.fallback_modes().first() {
+                                    a_modes.push(fb);
+                                }
+                            }
+                            a_modes.retain(|&m| aff_unw.w >= m.period() && aff_unw.h >= m.period());
+                            for &mode in &a_modes {
+                                let a_cache =
+                                    ForensicD4Cache::build_from_oklab(&a_ok, &aff_unw.rgba, mode);
+                                if !a_cache.is_flat {
+                                    let mut tf = a_cache.match_salt_at(&k_tex, 0, 0);
+                                    tf.angle_deg = est.angle_deg;
+                                    tf.scale = est.scale;
+                                    if tf.sync_z >= 5.2 {
+                                        if let Some(attr) = try_forensic_candidate(
+                                            &aff_unw,
+                                            k_author,
+                                            &opts.role,
+                                            mode,
+                                            salt,
+                                            tf,
+                                            a_cache.ds,
                                             ebch,
                                             penalty_rst,
                                         )? {

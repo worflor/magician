@@ -17,7 +17,7 @@
 //!   - `RaisedCosine4` (`P = 4, stride = 2`) for tiny/sparse assets (`min(W, H) < 128` or
 //!     `opaque_px < 24_576`).
 //!   - `RaisedCosine8` (`P = 8, stride = 4`) otherwise (keeps `128×512` ribbons Wiener/JPEG-resilient).
-//! - **Integrated Keyed RST Pilot (`min(W, H) >= 256`):** Allocates `13%` of MSE power to `16`
+//! - **Integrated Keyed RST Pilot (`min(W, H) >= 128`):** Allocates `13%` of MSE power to `16`
 //!   keyed Fourier tones in `[0.12, 0.30]` cyc/px combined in continuous Oklab before a single
 //!   keyed Bernoulli rounding pass (`>= 42.1 dB` Stealth PSNR).
 //! - **Pilot-synced iterative Kaczmarz (`5` continuous `f64` passes)** + **conditional `4×4` BC7 alpha guard**.
@@ -817,7 +817,7 @@ fn calibrate_oklab_alpha(
 }
 
 /// Embed a 128-bit `eBCH(128, 50)` codeword + aperiodic sample-split sync pilot + keyed Log-Polar
-/// RST pilot (`min(W, H) >= 256`) into `rgba` using a precomputed [`OklabImage`] and 5-iteration
+/// RST pilot (`min(W, H) >= 128`) into `rgba` using a precomputed [`OklabImage`] and 5-iteration
 /// pilot-synced Kaczmarz projection in a single continuous Oklab pass.
 pub fn embed_spatial_carrier_from_oklab(
     ok: &OklabImage,
@@ -850,7 +850,7 @@ pub fn embed_spatial_carrier_from_oklab(
     let bit_grid = lat.build_bit_grid(0, 0, snx, sny);
 
     let target_rms = profile.target_rms_u8();
-    let eta = if w.min(h) >= 256 {
+    let eta = if w.min(h) >= 128 {
         RST_POWER_FRACTION
     } else {
         0.0
