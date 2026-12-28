@@ -1,4 +1,4 @@
-//! Mark v2 (RC18) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
+//! Mark v2 (RC20) — Open-source (Kerckhoffs-hardened), pure-Rust, zero-dependency invisible
 //! texture provenance & authorship watermarking system.
 //!
 //! Decouples [`AttributionResult`] (who signed the texture, decoded `mod_id`, `z_par`, calibrated
@@ -1026,16 +1026,17 @@ pub fn detect(
                                     break;
                                 }
                                 let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
-                                // Probe estimated k1 and 2*k1 (compensates for quadrant-averaged radial Jacobian damping)
-                                let k1_probes = if rad.score_radial >= rad_med * 2.0 {
-                                    [rad.k1, (rad.k1 * 2.0).clamp(-0.14, 0.14)]
+                                // Probe estimated k1, 2*k1, and 3.5*k1 (compensates for quadrant-averaged radial Jacobian damping)
+                                let k1_probes: Vec<f64> = if rad.score_radial >= rad_med * 2.0 {
+                                    vec![
+                                        rad.k1,
+                                        (rad.k1 * 2.0).clamp(-0.14, 0.14),
+                                        (rad.k1 * 3.5).clamp(-0.14, 0.14),
+                                    ]
                                 } else {
-                                    [rad.k1, rad.k1]
+                                    vec![rad.k1]
                                 };
-                                for (pi, &k1_try) in k1_probes.iter().enumerate() {
-                                    if pi == 1 && (k1_try - k1_probes[0]).abs() < 1e-6 {
-                                        continue;
-                                    }
+                                for &k1_try in &k1_probes {
                                     let r_unw = unwarp_radial_bilinear(img, k1_try);
                                     let r_ok =
                                         OklabImage::from_rgba8(r_unw.w, r_unw.h, &r_unw.rgba)?;

@@ -62,10 +62,15 @@ pub fn combine_salt_bucket_log_e(entries: &[(u8, f64)]) -> f64 {
     for &(salt, log_e) in entries {
         buckets.entry(salt).or_default().push(log_e);
     }
-    buckets
-        .values()
-        .map(|vals| combine_arbitrary_dependence_log_e(vals))
-        .sum()
+    let mut total = 0.0f64;
+    for vals in buckets.values() {
+        let b = combine_arbitrary_dependence_log_e(vals);
+        if b.is_nan() || b == f64::NEG_INFINITY {
+            return f64::NEG_INFINITY;
+        }
+        total += b;
+    }
+    total
 }
 
 /// Formal e-BH procedure (Wang & Ramdas, 2022) for collusion attribution across `K` candidates

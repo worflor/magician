@@ -1450,6 +1450,10 @@ pub fn unwarp_projective_bilinear(img: &Image, proj: ProjectiveEstimate) -> Imag
         return img.clone();
     }
     let [a00, a01, a10, a11] = proj.a;
+    let det = a00 * a11 - a01 * a10;
+    if !det.is_finite() || det.abs() < 0.2 {
+        return img.clone();
+    }
     let iw = img.w as f64;
     let ih = img.h as f64;
     let sx_est = (a00 * a00 + a10 * a10).sqrt().clamp(0.5, 2.0);
