@@ -407,7 +407,7 @@ fn signing_is_idempotent_through_the_container() {
     std::fs::write(mat.join("cloth_color.png"), crate::png::write(256, 256, &img.rgba, 2, &[])).unwrap();
     std::fs::write(mat.join("cloth_rough.png"), crate::png::write(256, 256, &img.rgba, 2, &[])).unwrap();
     std::fs::write(mat.join("cloth.vmat"), "\"Layer0\"\n{\n\t\"TextureColor1\"\t\"materials/t/cloth_color.png\"\n\t\"TextureRoughness1\"\t\"materials/t/cloth_rough.png\"\n}\n").unwrap();
-    let o = crate::addon::SignOptions { key: key(), secret: None, mod_name: "maid_lash".into(), day: 1000, dry_run: false, force: false, target_rms: scheme::TARGET_RMS };
+    let o = crate::addon::SignOptions { key: key(), secret: None, mod_name: "maid_lash".into(), day: 1000, dry_run: false, force: false, target_rms: scheme::TARGET_RMS, v2_author_key: None, v2_profile: crate::v2::MarkProfile::Stealth };
     // a small card of busy paint compiled as DXT1 cannot carry a mark provable on its own: skipped, not written
     let busy = synth(Kind::Painted, 192, 192, 82);
     std::fs::write(mat.join("card.png"), crate::png::write(192, 192, &busy.rgba, 2, &[])).unwrap();
@@ -592,4 +592,89 @@ fn a_manifest_names_the_key_it_was_signed_with() {
     assert_eq!(crate::addon::manifest_key_of(t), Some(("Jane Example".to_string(), "example_skin".to_string())));
     assert_eq!(crate::addon::manifest_key_of("# path\tstatus\n"), None);
     assert_eq!(crate::addon::manifest_key_of("# key  (public identity) | mod x (0000)\n"), None, "an empty key is no key");
+}
+
+#[test]
+fn mark_v2_addon_sign_verify_and_vfx_guards() {
+    let dir = std::env::temp_dir().join(format!("magician-mark-v2-integ-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mats = dir.join("materials");
+    let vfx = mats.join("vfx");
+    std::fs::create_dir_all(&vfx).unwrap();
+
+    // Create a textured 256x256 PNG (hero albedo), a normal map, an additive VFX texture, and a VFX ramp LUT
+    let hero = synth(Kind::Cloth, 256, 256, 77);
+    let hero_png = crate::png::write(hero.w, hero.h, &hero.rgba, 6, &[]);
+    std::fs::write(mats.join("hero_color.png"), &hero_png).unwrap();
+    std::fs::write(mats.join("hero_normal.png"), &hero_png).unwrap();
+    std::fs::write(vfx.join("spark_color.png"), &hero_png).unwrap();
+    std::fs::write(vfx.join("fire_ramp.png"), &hero_png).unwrap();
+
+    // KV3 hero material referencing color + normal
+    let hero_vmat = "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->\n{\n\tshader = \"hero.vfx\"\n\tTextureColor = \"materials/hero_color.png\"\n\tTextureNormal = \"materials/hero_normal.png\"\n}\n";
+    std::fs::write(mats.join("hero.vmat"), hero_vmat).unwrap();
+
+    // KV3 additive VFX material (must be skipped!)
+    let vfx_vmat = "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->\n{\n\tshader = \"citadel_vfx_unlit.vfx\"\n\tF_ADDITIVE_BLEND = 1\n\tTextureColor = \"materials/vfx/spark_color.png\"\n}\n";
+    std::fs::write(vfx.join("spark.vmat"), vfx_vmat).unwrap();
+
+    // KV1 material referencing a VFX ramp/LUT (must be skipped!)
+    let ramp_vmat = "Layer0\n{\n\tshader \"citadel_vfx.vfx\"\n\tTextureColor \"materials/vfx/fire_ramp.png\"\n}\n";
+    std::fs::write(vfx.join("ramp.vmat"), ramp_vmat).unwrap();
+
+    // Discover checks: hero_color has normal attached; spark_color and fire_ramp are skipped
+    let found = crate::addon::discover(&dir).unwrap();
+    let hero_src = found.iter().find(|s| s.path == "materials/hero_color.png").expect("hero_color discovered");
+    assert!(hero_src.skip.is_none(), "hero_color should not be skipped: {:?}", hero_src.skip);
+    assert!(hero_src.normals.iter().any(|n| n == "materials/hero_normal.png"), "normal captured: {:?}", hero_src.normals);
+    let spark_src = found.iter().find(|s| s.path == "materials/vfx/spark_color.png").expect("spark_color discovered");
+    assert!(spark_src.skip.as_deref().unwrap_or("").contains("additive"), "additive VFX should be skipped: {:?}", spark_src.skip);
+    let ramp_src = found.iter().find(|s| s.path == "materials/vfx/fire_ramp.png").expect("fire_ramp discovered");
+    assert!(ramp_src.skip.as_deref().unwrap_or("").contains("LUT"), "VFX ramp should be skipped: {:?}", ramp_src.skip);
+
+    // Sign with Mark v2
+    let k_author = crate::v2::derive_author_key("integration-secret-key");
+    let opts = crate::addon::SignOptions {
+        key: key(),
+        secret: None,
+        mod_name: "test_v2_mod".into(),
+        day: 1000,
+        dry_run: false,
+        force: false,
+        target_rms: scheme::TARGET_RMS,
+        v2_author_key: Some(k_author),
+        v2_profile: crate::v2::MarkProfile::Stealth,
+    };
+    let entries = crate::addon::sign_addon(&dir, &opts, |_| {}).unwrap();
+    let he = entries.iter().find(|e| e.path == "materials/hero_color.png").unwrap();
+    assert_eq!(he.status, crate::addon::Status::Signed);
+    assert_eq!(he.engine, "v2");
+    assert!(he.v2_ln_e > 15.0, "expected strong v2 lnE, got {}", he.v2_ln_e);
+
+    // Second sign must be idempotent (Already)
+    let entries2 = crate::addon::sign_addon(&dir, &opts, |_| {}).unwrap();
+    let he2 = entries2.iter().find(|e| e.path == "materials/hero_color.png").unwrap();
+    assert_eq!(he2.status, crate::addon::Status::Already);
+
+    // Pack signed hero_color.png pixels into a synthetic RGBA8888 .vtex_c and verify via verify_vtex_with_v2
+    let (sw, sh, srgba, _) = crate::png::read(&std::fs::read(mats.join("hero_color.png")).unwrap()).unwrap();
+    let mut vtex = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(sw as u16, sh as u16, 4))]);
+    vtex.extend_from_slice(&srgba);
+    let vr = crate::addon::verify_vtex_with_v2("materials/hero_color.vtex_c", &vtex, key(), None, Some(&k_author), false).unwrap();
+    assert!(vr.signed(), "v2 verify should detect mark");
+    let attr = vr.v2.expect("v2 attribution present");
+    assert!(attr.detected);
+    assert_eq!(attr.mod_id, Some(crate::v2::mod_id_26("test_v2_mod")));
+    assert!(attr.ln_e_value > 15.0);
+
+    // NormalEncoding::HemiOctahedralRg resolution-agnostic binding sanity
+    let small_norm = synth(Kind::Cloth, 128, 128, 19);
+    let sig = crate::v2::dqft_albedo_normal_signature_encoded(
+        sw, sh, &srgba,
+        small_norm.w, small_norm.h, &small_norm.rgba,
+        crate::v2::NormalEncoding::HemiOctahedralRg,
+    ).unwrap();
+    assert!(sig.iter().all(|v| v.is_finite()));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

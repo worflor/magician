@@ -4,6 +4,11 @@
 use mark::addon::{self, Status, TexResult};
 use crate::modctx::{self, ModCtx};
 use mark::scheme::{self, Key};
+use mark::v2::{
+    self, combine_salt_bucket_log_e, derive_author_key,
+    mesh_binding_hamming_errors, mesh_se3_plucker_bits, mod_id_26, payload_mac24, CarrierMode,
+    Ebch128_50, MarkProfile,
+};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +18,10 @@ type R = Result<ExitCode, String>;
 /// Why there is no key, and what to do. There is no built-in key: a mark signed under someone else's name would
 /// claim their work.
 pub const NO_KEY: &str = "no maker's mark key: give --key NAME, or name the author in the mod's mod.toml (`key = \"...\"` under [mark], or `author = \"...\"` under [mod])";
+
+/// Maximum Hamming errors out of 127 BCH bits tolerated for an SE(3) Plücker mesh binding match
+/// (eBCH(128, 50) corrects up to 13 errors cleanly).
+const MESH_BINDING_MAX_HAMMING: u8 = 6;
 
 /// A key named in a mod.toml: `[mark] key`, else `[mod] author`, with which of them it was.
 pub fn key_in_toml(text: &str) -> Option<(String, &'static str)> {
@@ -60,13 +69,47 @@ fn flags(args: &[String], name: &str) -> Vec<String> {
     args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
 }
 
-/// The private secondary key, if the environment holds one. Never printed, never stored.
+/// The private secondary key (v1), if the environment holds one. Never printed, never stored.
 fn secret_key() -> Option<Key> {
     std::env::var(mark::SECRET_ENV).ok().filter(|s| !s.is_empty()).map(|s| Key::new(&s))
 }
 
+/// The private Mark v2 256-bit author key derived from `MAGICIAN_MARK_SECRET`, if set. Never printed, never stored.
+fn v2_author_key() -> Option<[u8; v2::KEY_LEN]> {
+    std::env::var(mark::SECRET_ENV).ok().filter(|s| !s.is_empty()).map(|s| derive_author_key(&s))
+}
+
+fn parse_profile(raw: Option<String>) -> Result<MarkProfile, String> {
+    match raw.as_deref() {
+        None | Some("stealth") => Ok(MarkProfile::Stealth),
+        Some("fortress") => Ok(MarkProfile::Fortress),
+        Some(other) => Err(format!("--profile {other}: want stealth or fortress")),
+    }
+}
+
+fn profile_name(p: MarkProfile) -> &'static str {
+    match p {
+        MarkProfile::Stealth => "stealth",
+        MarkProfile::Fortress => "fortress",
+    }
+}
+
+fn carrier_mode_name(m: CarrierMode) -> &'static str {
+    match m {
+        CarrierMode::RaisedCosine4 => "rc4",
+        CarrierMode::RaisedCosine8 => "rc8",
+        CarrierMode::RaisedCosine16 => "rc16",
+        CarrierMode::RaisedCosine16Super2 => "rc16s2",
+        CarrierMode::RaisedCosine24 => "rc24",
+    }
+}
+
 fn mod_name_of(id: u16, known: &[String]) -> String {
     known.iter().find(|n| scheme::mod_id(n) == id).cloned().unwrap_or_else(|| "unknown mod".into())
+}
+
+fn mod_name_of_v2(id26: u32, known: &[String]) -> String {
+    known.iter().find(|n| mod_id_26(n) == id26).cloned().unwrap_or_else(|| "unknown mod".into())
 }
 
 /// "p < 10^-123" for a log10 bound.
@@ -76,6 +119,88 @@ pub fn p_text(log10_p: f64) -> String {
     } else {
         format!("p < 1e{}", log10_p.ceil() as i64)
     }
+}
+
+/// Extract LOD-0 mesh geometry from a compiled `.vmdl_c` for SE(3) Plücker binding.
+fn extract_vmdl_geometry(bytes: &[u8]) -> Option<(Vec<[f64; 3]>, Vec<[usize; 3]>)> {
+    let model = mesh::parse(bytes).ok()?;
+    let (surfaces, _) = model.surfaces(0);
+    let mut verts: Vec<[f64; 3]> = Vec::new();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for s in &surfaces {
+        let base = verts.len();
+        verts.extend(s.positions.iter().map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]));
+        tris.extend(s.tris.iter().map(|t| [base + t[0] as usize, base + t[1] as usize, base + t[2] as usize]));
+    }
+    if verts.is_empty() || tris.is_empty() {
+        return None;
+    }
+    Some((verts, tris))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MeshBindingRecord {
+    path: String,
+    helper_mask: u128,
+    mod_id_26: u32,
+}
+
+/// Parse `# mesh\t<relpath>\t<helper_mask_hex>\t<mod_id_26_hex>` lines from a `magician.signed` manifest.
+fn parse_mesh_bindings(manifest_text: &str) -> Vec<MeshBindingRecord> {
+    let mut out = Vec::new();
+    for line in manifest_text.lines() {
+        let Some(rest) = line.strip_prefix("# mesh\t") else { continue };
+        let parts: Vec<&str> = rest.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let Ok(helper_mask) = u128::from_str_radix(parts[1].trim(), 16) else { continue };
+        let Ok(mod_id_val) = u32::from_str_radix(parts[2].trim(), 16) else { continue };
+        out.push(MeshBindingRecord {
+            path: parts[0].trim().to_string(),
+            helper_mask,
+            mod_id_26: mod_id_val,
+        });
+    }
+    out
+}
+
+/// Recursively locate `.vmdl_c` files under `dir` and compute SE(3) Plücker binding lines for `magician.signed`.
+fn collect_vmdl_bindings(root: &Path, k_author: &[u8; v2::KEY_LEN], mod_name: &str) -> Vec<MeshBindingRecord> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("vmdl_c")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, &mut files);
+    files.sort();
+    let mid = mod_id_26(mod_name);
+    let Ok(mac24) = payload_mac24(k_author, mid, "mesh", 0) else { return Vec::new(); };
+    let msg50 = ((mid as u64) << 24) | (mac24 as u64);
+    let cw = Ebch128_50::global().encode_bits(msg50) & ((1u128 << 127) - 1);
+    let mut records = Vec::new();
+    for f in files {
+        let Ok(bytes) = std::fs::read(&f) else { continue };
+        let Some((verts, tris)) = extract_vmdl_geometry(&bytes) else { continue };
+        let obs = mesh_se3_plucker_bits(&verts, &tris);
+        if obs == 0 {
+            continue;
+        }
+        let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        records.push(MeshBindingRecord {
+            path: rel,
+            helper_mask: cw ^ obs,
+            mod_id_26: mid,
+        });
+    }
+    records
 }
 
 /// An addon given by CSDK name or by path; the mod name is the addon folder's name (a repo `addon` folder
@@ -97,7 +222,7 @@ fn resolve_addon(arg: &str, args: &[String]) -> Result<(PathBuf, String), String
 }
 
 pub fn cmd_sign(args: &[String]) -> R {
-    let usage = "sign <addon|dir> [--mod NAME] [--date YYYY-MM-DD] [--key NAME] [--dry-run] [--force]";
+    let usage = "sign <addon|dir> [--mod NAME] [--date YYYY-MM-DD] [--key NAME] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force]";
     let p = crate::positional(args);
     let (root, name) = resolve_addon(p.first().ok_or(usage)?, args)?;
     let ctx = mod_near(Some(&root))?;
@@ -108,7 +233,10 @@ pub fn cmd_sign(args: &[String]) -> R {
         Some(d) => scheme::parse_date(&d).ok_or(format!("--date {d}: want YYYY-MM-DD from 2024-01-01"))?,
         None => scheme::today(),
     };
+    let profile = parse_profile(flag(args, "--profile"))?;
+    let legacy_v1 = args.iter().any(|a| a == "--legacy-v1");
     let secret = secret_key();
+    let v2_key = if legacy_v1 { None } else { v2_author_key() };
     let o = addon::SignOptions {
         key: Key::new(&key_name),
         secret,
@@ -117,6 +245,15 @@ pub fn cmd_sign(args: &[String]) -> R {
         dry_run: args.iter().any(|a| a == "--dry-run"),
         force: args.iter().any(|a| a == "--force"),
         target_rms: scheme::TARGET_RMS,
+        v2_author_key: v2_key,
+        v2_profile: profile,
+    };
+    let engine_desc = if v2_key.is_some() {
+        format!(", Mark v2 ({}, mod26 {:07x}) from {}", profile_name(profile), mod_id_26(&o.mod_name), mark::SECRET_ENV)
+    } else if secret.is_some() {
+        format!(", Mark v1 + secondary key from {}", mark::SECRET_ENV)
+    } else {
+        String::new()
     };
     outln!(
         "sign {}: key {key_name}, mod {} ({:04x}), date {}{}{}",
@@ -124,7 +261,7 @@ pub fn cmd_sign(args: &[String]) -> R {
         o.mod_name,
         scheme::mod_id(&o.mod_name),
         scheme::date_text(o.day),
-        if secret.is_some() { format!(", secondary key from {}", mark::SECRET_ENV) } else { String::new() },
+        engine_desc,
         if o.dry_run { " (dry run: nothing written)" } else { "" }
     );
     outln!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  source", "status", "size", "cells", "z", "z_bc1", "z_bc7", "PSNR", "dE", "dEmip");
@@ -135,6 +272,12 @@ pub fn cmd_sign(args: &[String]) -> R {
         } else if e.status == Status::Already {
             outln!("{:<8} {:>9} {:>6} {:>6.1} {:>6} {:>6} {:>6} {:>6} {:>6}  {} ({})", "already", format!("{}x{}", e.size.0, e.size.1), e.cells, e.z, "-", "-", "-", "-", "-", e.path, e.note);
         } else {
+            let mut meta = e.note.clone();
+            if e.engine == "v2" {
+                let mode_str = e.v2_mode.map(carrier_mode_name).unwrap_or("standard");
+                let tag = format!("v2 {mode_str}, lnE {:.1}", e.v2_ln_e);
+                meta = if meta.is_empty() { tag } else { format!("{tag}; {meta}") };
+            }
             outln!(
                 "{:<8} {:>9} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.3} {:>6.3}  {}{}",
                 "signed",
@@ -147,7 +290,7 @@ pub fn cmd_sign(args: &[String]) -> R {
                 e.de_mean,
                 e.de_mips,
                 e.path,
-                if e.note.is_empty() { String::new() } else { format!(" ({})", e.note) }
+                if meta.is_empty() { String::new() } else { format!(" ({meta})") }
             );
         }
     })?;
@@ -166,6 +309,17 @@ pub fn cmd_sign(args: &[String]) -> R {
     );
     if !o.dry_run {
         let m = addon::write_manifest(&root, &entries, &o, &key_name)?;
+        if let Some(ref k_author) = v2_key {
+            let bindings = collect_vmdl_bindings(&root, k_author, &o.mod_name);
+            if !bindings.is_empty() {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new().append(true).open(&m).map_err(|e| format!("{}: {e}", m.display()))?;
+                for b in &bindings {
+                    writeln!(f, "# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26).map_err(|e| format!("{}: {e}", m.display()))?;
+                }
+                outln!("mesh bindings -> {} SE(3) Plücker record(s) appended to {}", bindings.len(), m.display());
+            }
+        }
         outln!("manifest -> {}", m.display());
     }
     Ok(ExitCode::SUCCESS)
@@ -174,24 +328,46 @@ pub fn cmd_sign(args: &[String]) -> R {
 struct Verified {
     results: Vec<TexResult>,
     pool: scheme::Pool,
+    v2_entries: Vec<(u8, f64)>,
+    v2_buckets: std::collections::BTreeSet<u8>,
+    v2_detected: usize,
+    v2_checked: usize,
+}
+
+impl Verified {
+    /// Dependence-aware pooled log e-value across all v2 textures:
+    /// independent across distinct salt buckets, conservative within each salt bucket.
+    fn v2_pooled_log_e(&self) -> f64 {
+        if self.v2_entries.is_empty() {
+            return 0.0;
+        }
+        combine_salt_bucket_log_e(&self.v2_entries)
+    }
 }
 
 /// Decode and detect over many compiled textures on every core; the pool takes each texture's
-/// canonical-grid weights as they arrive, so memory stays flat over a whole game pack.
-fn verify_many(items: impl Iterator<Item = (String, Vec<u8>)>, key: Key, secret: Option<Key>, keep: impl Fn(&str) -> bool + Sync) -> Verified {
+/// canonical-grid weights (and v2 salt-bucket log e-values) as they arrive, so memory stays flat over a whole game pack.
+fn verify_many(
+    items: impl Iterator<Item = (String, Vec<u8>)>,
+    key: Key,
+    secret: Option<Key>,
+    v2_key: Option<[u8; v2::KEY_LEN]>,
+    forensic: bool,
+    keep: impl Fn(&str) -> bool + Sync,
+) -> Verified {
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
     let (tx, rx) = std::sync::mpsc::sync_channel::<(String, Vec<u8>)>(workers * 2);
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
     let (rtx, rrx) = std::sync::mpsc::channel::<TexResult>();
     let keep = &keep;
-    let (mut results, pool) = std::thread::scope(|s| {
+    let (mut results, pool, v2_entries, v2_buckets, v2_detected, v2_checked) = std::thread::scope(|s| {
         for _ in 0..workers {
             let rx = rx.clone();
             let rtx = rtx.clone();
             s.spawn(move || loop {
                 let job = rx.lock().unwrap().recv();
                 let Ok((path, data)) = job else { break };
-                if let Some(r) = addon::verify_vtex(&path, &data, key, secret) {
+                if let Some(r) = addon::verify_vtex_with_v2(&path, &data, key, secret, v2_key.as_ref(), forensic) {
                     let _ = rtx.send(r);
                 }
             });
@@ -200,7 +376,23 @@ fn verify_many(items: impl Iterator<Item = (String, Vec<u8>)>, key: Key, secret:
         let collector = s.spawn(move || {
             let mut results = Vec::new();
             let mut pool = scheme::Pool::default();
+            let mut v2_entries: Vec<(u8, f64)> = Vec::new();
+            let mut v2_buckets: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+            let mut v2_detected = 0usize;
+            let mut v2_checked = 0usize;
             for mut r in rrx {
+                if let Some(ref a) = r.v2 {
+                    v2_checked += 1;
+                    if a.detected {
+                        v2_detected += 1;
+                    }
+                    if keep(&r.path) && a.ln_e_value.is_finite() {
+                        if let Some(bucket) = a.salt_index {
+                            v2_buckets.insert(bucket);
+                            v2_entries.push((bucket, a.ln_e_value));
+                        }
+                    }
+                }
                 if let Some(w) = r.found.as_mut().and_then(|f| f.canonical.take()) {
                     if keep(&r.path) {
                         pool.add(&w);
@@ -208,7 +400,7 @@ fn verify_many(items: impl Iterator<Item = (String, Vec<u8>)>, key: Key, secret:
                 }
                 results.push(r);
             }
-            (results, pool)
+            (results, pool, v2_entries, v2_buckets, v2_detected, v2_checked)
         });
         // the reader stays on this thread (the VPK's file handles are not shareable) and in archive order
         for it in items {
@@ -220,7 +412,7 @@ fn verify_many(items: impl Iterator<Item = (String, Vec<u8>)>, key: Key, secret:
         collector.join().expect("collector")
     });
     results.sort_by(|a, b| a.path.cmp(&b.path));
-    Verified { results, pool }
+    Verified { results, pool, v2_entries, v2_buckets, v2_detected, v2_checked }
 }
 
 fn payload_text(d: &scheme::Decoded, extra: &[String]) -> String {
@@ -244,6 +436,16 @@ fn payload_json(d: &scheme::Decoded, extra: &[String]) -> String {
         .str("signed", &scheme::date_text(d.day.value))
         .num("signed_z", d.day.z)
         .num("wrong_decode_log10_p", d.log10_p())
+        .build()
+}
+
+fn v2_payload_json(a: &v2::AttributionResult, extra: &[String]) -> String {
+    let mid = a.mod_id.unwrap_or(0);
+    crate::jsonout::Obj::new()
+        .str("mod", &mod_name_of_v2(mid, extra))
+        .str("mod_id", &format!("{mid:07x}"))
+        .num("mod_z", a.z_par)
+        .num("ln_e_value", a.ln_e_value)
         .build()
 }
 
@@ -293,8 +495,29 @@ fn strip_hash(p: &str) -> String {
     }
 }
 
+/// Locate a `magician.signed` manifest beside the VPK or in the mod's addon directory for SE(3) mesh bindings.
+fn find_mesh_bindings_for_vpk(vpath: &Path, ctx: Option<&ModCtx>) -> Vec<MeshBindingRecord> {
+    let mut candidates = Vec::new();
+    if let Some(parent) = vpath.parent() {
+        candidates.push(parent.join(addon::MANIFEST));
+    }
+    if let Some(c) = ctx {
+        candidates.push(c.dir.join(addon::MANIFEST));
+        candidates.push(c.dir.join("addon").join(addon::MANIFEST));
+    }
+    for cand in candidates {
+        if let Ok(text) = std::fs::read_to_string(&cand) {
+            let recs = parse_mesh_bindings(&text);
+            if !recs.is_empty() {
+                return recs;
+            }
+        }
+    }
+    Vec::new()
+}
+
 pub fn cmd_verify(args: &[String]) -> R {
-    let usage = "verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]...";
+    let usage = "verify <vpk> [--key NAME] [--prefix P] [--sample N] [--summary] [--against <unsigned.vpk>] [--mod NAME]... [--forensic]";
     let p = crate::positional(args);
     let vpath = PathBuf::from(p.first().ok_or(usage)?.as_str());
     let v = vpk::Vpk::open(&vpath).map_err(|e| format!("{}: {e}", vpath.display()))?;
@@ -303,6 +526,8 @@ pub fn cmd_verify(args: &[String]) -> R {
     errln!("magician:   mark key {key_name} ({from})");
     let key = Key::new(&key_name);
     let secret = secret_key();
+    let v2_key = v2_author_key();
+    let forensic = args.iter().any(|a| a == "--forensic");
     let prefix = flag(args, "--prefix").unwrap_or_default();
     let sample: usize = flag(args, "--sample").and_then(|s| s.parse().ok()).unwrap_or(0);
     let summary = args.iter().any(|a| a == "--summary");
@@ -320,14 +545,20 @@ pub fn cmd_verify(args: &[String]) -> R {
     say!(
         "verify {}: key {key_name}{}, {} of {total} texture(s){}",
         vpath.display(),
-        if secret.is_some() { format!(" + secondary key from {}", mark::SECRET_ENV) } else { String::new() },
+        if v2_key.is_some() {
+            format!(" + Mark v2{} from {}", if forensic { " (forensic)" } else { "" }, mark::SECRET_ENV)
+        } else if secret.is_some() {
+            format!(" + secondary key from {}", mark::SECRET_ENV)
+        } else {
+            String::new()
+        },
         todo.len(),
         if prefix.is_empty() { String::new() } else { format!(" under {prefix}") }
     );
     let started = std::time::Instant::now();
     let vref = &v;
     let items = todo.into_iter().filter_map(move |e| vref.read(e).ok().map(|d| (e.path.clone(), d)));
-    let res = verify_many(items, key, secret, |_| true);
+    let res = verify_many(items, key, secret, v2_key, forensic, |_| true);
     let other = match flag(args, "--against") {
         Some(a) => Some(vpk::Vpk::open(&a).map_err(|e| format!("{a}: {e}"))?),
         None => None,
@@ -341,6 +572,58 @@ pub fn cmd_verify(args: &[String]) -> R {
     let mut rows = Vec::new();
     for r in &res.results {
         let row = || crate::jsonout::Obj::new().str("path", &r.path).int("width", r.w as i64).int("height", r.h as i64).str("format", r.format);
+        // Mark v2 authenticated hit takes precedence
+        if let Some(ref a) = r.v2 {
+            if a.detected {
+                decoded += 1;
+                signed += 1;
+                zs.push(a.z_par);
+                if !summary {
+                    let log10_p = -(a.ln_e_value / std::f64::consts::LN_10);
+                    if json {
+                        let mut o = row()
+                            .bool("decoded", true)
+                            .bool("marked", true)
+                            .str("engine", "v2")
+                            .num("z", a.z_par)
+                            .num("z_par", a.z_par)
+                            .num("ln_e_value", a.ln_e_value)
+                            .num("log10_p", log10_p)
+                            .str("carrier_mode", carrier_mode_name(a.carrier_mode))
+                            .raw("payload", v2_payload_json(a, &extra));
+                        if let Some(si) = a.salt_index {
+                            o = o.int("salt_index", si as i64);
+                        }
+                        if let Some(mid) = a.mod_id {
+                            o = o.str("mod_id_26", &format!("{mid:07x}"));
+                        }
+                        rows.push(o.build());
+                    }
+                    let pay = a.mod_id.map(|id| format!("{} [v2]", mod_name_of_v2(id, &extra))).unwrap_or_else(|| "[v2]".into());
+                    let p_str = if log10_p <= -3.0 { format!("1e{}", log10_p.ceil() as i64) } else { format!("{:.3}", 10f64.powf(log10_p)) };
+                    say!(
+                        "{:>7.1} {:>9} {:<9} {:>5} {:>7} {:<15}  {} (v2 {}, lnE {:.1})",
+                        a.z_par,
+                        format!("{}x{}", r.w, r.h),
+                        r.format,
+                        carrier_mode_name(a.carrier_mode),
+                        p_str,
+                        pay,
+                        r.path,
+                        carrier_mode_name(a.carrier_mode),
+                        a.ln_e_value
+                    );
+                    if let (Some(o), Some(e)) = (&other, other.as_ref().and_then(|o| o.find(&r.path)).or_else(|| other_by_stem.get(&strip_hash(&r.path)).copied())) {
+                        if let (Ok(ab), Ok(bb)) = (v.read(v.find(&r.path).unwrap()), o.read(e)) {
+                            if let Some(t) = against(&ab, &bb) {
+                                say!("{:>48}  {t}", "");
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
         let Some(f) = &r.found else {
             if !summary {
                 if json {
@@ -358,7 +641,7 @@ pub fn cmd_verify(args: &[String]) -> R {
         if !summary {
             if json {
                 let payload = f.payload.as_ref().map_or("null".into(), |d| payload_json(d, &extra));
-                let mut o = row().bool("decoded", true).bool("marked", r.signed()).num("z", f.z).num("log10_p", f.log10_p).raw("payload", payload);
+                let mut o = row().bool("decoded", true).bool("marked", r.signed()).str("engine", "v1").num("z", f.z).num("log10_p", f.log10_p).raw("payload", payload);
                 if let Some(z) = f.secret_z {
                     o = o.num("secondary_z", z);
                 }
@@ -407,15 +690,74 @@ pub fn cmd_verify(args: &[String]) -> R {
         let (zs2, lp2) = res.pool.presence(s);
         say!("combined, secondary key: z {zs2:.1}, {}", p_text(lp2));
     }
+    let v2_pooled_le = res.v2_pooled_log_e();
+    if v2_key.is_some() && res.v2_checked > 0 {
+        let v2_lp = -(v2_pooled_le / std::f64::consts::LN_10);
+        say!(
+            "combined Mark v2 over {} texture(s) ({} authenticated, {} salt bucket(s)): ln(E) {v2_pooled_le:.2}, {}",
+            res.v2_checked,
+            res.v2_detected,
+            res.v2_buckets.len(),
+            p_text(v2_lp)
+        );
+    }
     let pooled_payload = if zp >= scheme::DECODE_Z { res.pool.payload(key) } else { None };
     if let Some(d) = &pooled_payload {
         say!("payload (pooled): {}", payload_text(d, &extra));
     }
+
+    // SE(3) Plücker mesh binding verification when a manifest with `# mesh` records is present
+    let mut mesh_binding_rows: Vec<String> = Vec::new();
+    if let Some(ref k_author) = v2_key {
+        let mesh_recs = find_mesh_bindings_for_vpk(&vpath, ctx.as_ref());
+        for rec in &mesh_recs {
+            let vpk_entry = v.find(&rec.path).or_else(|| {
+                v.entries.iter().find(|e| e.path.eq_ignore_ascii_case(&rec.path))
+            });
+            let Some(entry) = vpk_entry else { continue };
+            let Ok(bytes) = v.read(entry) else { continue };
+            let Some((verts, tris)) = extract_vmdl_geometry(&bytes) else { continue };
+            let Ok(mac24) = payload_mac24(k_author, rec.mod_id_26, "mesh", 0) else { continue };
+            let msg50 = ((rec.mod_id_26 as u64) << 24) | (mac24 as u64);
+            let errs = mesh_binding_hamming_errors(msg50, rec.helper_mask, &verts, &tris);
+            let ok = errs <= MESH_BINDING_MAX_HAMMING;
+            say!(
+                "mesh binding {}: {} ({errs}/127 Hamming errors, mod {} {:07x})",
+                entry.path,
+                if ok { "verified SE(3)" } else { "MISMATCH" },
+                mod_name_of_v2(rec.mod_id_26, &extra),
+                rec.mod_id_26
+            );
+            if json {
+                mesh_binding_rows.push(
+                    crate::jsonout::Obj::new()
+                        .str("path", &entry.path)
+                        .bool("verified", ok)
+                        .int("hamming_errors", errs as i64)
+                        .str("mod_id_26", &format!("{:07x}", rec.mod_id_26))
+                        .build(),
+                );
+            }
+        }
+    }
+
     if json {
         use crate::jsonout::{arr, Obj};
         let pooled = Obj::new().int("textures", res.pool.textures as i64).num("z", zp).num("log10_p", lp).raw("payload", pooled_payload.map_or("null".into(), |d| payload_json(&d, &extra))).build();
         let mut doc = Obj::new().str("schema", "magician.verify/1").str("vpk", &vpath.display().to_string()).str("prefix", &prefix).str("key", &key_name);
         doc = doc.int("textures", total as i64).int("checked", res.results.len() as i64).int("decoded", decoded as i64).int("marked", signed as i64).raw("pooled", pooled);
+        if v2_key.is_some() {
+            let v2_pooled = Obj::new()
+                .int("checked", res.v2_checked as i64)
+                .int("authenticated", res.v2_detected as i64)
+                .int("salt_buckets", res.v2_buckets.len() as i64)
+                .num("pooled_log_e", v2_pooled_le)
+                .build();
+            doc = doc.raw("v2_pooled", v2_pooled);
+        }
+        if !mesh_binding_rows.is_empty() {
+            doc = doc.raw("mesh_bindings", arr(mesh_binding_rows));
+        }
         if !summary {
             doc = doc.raw("results", arr(rows));
         }
@@ -480,16 +822,22 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
     let mut names = known_mods(ctx.as_ref(), &[]);
     names.extend(signed_with.map(|(_, m)| m));
     let key = Key::new(&key_name);
+    let v2_key = v2_author_key();
     let colour: Vec<(String, Vec<u8>)> = files.iter().filter(|(p, _)| p.ends_with(".vtex_c") && addon::source_for_output(p, &sources).is_some()).cloned().collect();
     let src_of: BTreeMap<String, String> = colour.iter().map(|(p, _)| (p.clone(), addon::source_for_output(p, &sources).unwrap())).collect();
     // pool the textures whose source the manifest calls signed: chosen by the manifest, not by correlation
     let signed_src = |p: &str| src_of.get(p).and_then(|s| status.get(s)).is_some_and(|st| st == "signed" || st == "already");
-    let res = verify_many(colour.into_iter(), key, secret_key(), |p| signed_src(p));
+    let res = verify_many(colour.into_iter(), key, secret_key(), v2_key, false, |p| signed_src(p));
     let m = res.results.len();
     let n = res.results.iter().filter(|r| r.signed()).count();
     let (zp, lp) = res.pool.presence(key);
+    let v2_note = if v2_key.is_some() && res.v2_checked > 0 {
+        format!(", Mark v2 {}/{} (lnE {:.1})", res.v2_detected, res.v2_checked, res.v2_pooled_log_e())
+    } else {
+        String::new()
+    };
     lines.push(format!(
-        "signed: {n}/{m} colour textures, combined {} (z {zp:.1} over {} signed texture(s)){}",
+        "signed: {n}/{m} colour textures, combined {} (z {zp:.1} over {} signed texture(s)){v2_note}{}",
         p_text(lp),
         res.pool.textures,
         if manifests == 0 { "; no magician.signed manifest: run `magician sign <addon>` after the generators" } else { "" }
@@ -522,7 +870,9 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
         } else {
             st
         };
-        let z = r.found.as_ref().map_or(String::new(), |f| format!(" z {:.1}", f.z));
+        let z = r.v2.as_ref().map(|a| format!(" v2 z_par {:.1}", a.z_par))
+            .or_else(|| r.found.as_ref().map(|f| format!(" z {:.1}", f.z)))
+            .unwrap_or_default();
         why.entry(reason).or_default().push(format!("{}{z}", r.path.rsplit('/').next().unwrap_or(&r.path)));
     }
     for (reason, list) in why {
@@ -559,5 +909,22 @@ mod tests {
         assert_eq!(mod_name_of(scheme::mod_id("example_voice"), &names), "example_voice");
         assert_eq!(mod_name_of(scheme::mod_id("other"), &names), "other");
         assert_eq!(mod_name_of(scheme::mod_id("nobody"), &names), "unknown mod");
+        assert_eq!(mod_name_of_v2(mod_id_26("example_skin"), &names), "example_skin");
+        assert_eq!(mod_name_of_v2(mod_id_26("nobody"), &names), "unknown mod");
+    }
+
+    #[test]
+    fn profile_and_mesh_binding_manifest_parsing() {
+        assert_eq!(parse_profile(None).unwrap(), MarkProfile::Stealth);
+        assert_eq!(parse_profile(Some("stealth".into())).unwrap(), MarkProfile::Stealth);
+        assert_eq!(parse_profile(Some("fortress".into())).unwrap(), MarkProfile::Fortress);
+        assert!(parse_profile(Some("invalid".into())).is_err());
+
+        let text = "# magician sign\n# mesh\tmodels/heroes/lash.vmdl_c\t0000000000000000000000000000cafe\t0123456\n";
+        let recs = parse_mesh_bindings(text);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].path, "models/heroes/lash.vmdl_c");
+        assert_eq!(recs[0].helper_mask, 0xcafe);
+        assert_eq!(recs[0].mod_id_26, 0x0123456);
     }
 }
