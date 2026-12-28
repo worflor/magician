@@ -79,6 +79,8 @@ on mods that replace sounds or ship normal maps of their own.
   them per build (`classes.tsv`), and names every class and field that came or went: particle operators, ability data, animation nodes.
   - It also says when a field the headless checks read is gone, before a server is started.
   - A ray whose answer contradicts itself is an error, where a layout that moved could have read as a hitbox.
+- `sign` calls a mod by the slug in its `mod.toml`, including from inside the mod's folder, and reads a `mod.toml` given to
+  `--mod` where it used to sign the path in as the name.
 - The camera can be aimed at glass. A part that is seen through was left out altogether, so a glass gauntlet had nothing to see.
 - A still whose place the game never printed is unknown. It was given the next still's.
 - Two bots made before either is placed are both known to a pass.
