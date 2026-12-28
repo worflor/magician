@@ -130,19 +130,8 @@ fn list_dirs(p: &Path) -> Vec<(String, PathBuf)> {
 
 /// The `features` value of the gameinfo's ModelDoc block, split on `;`.
 pub fn modeldoc_features(gi: &str) -> Vec<String> {
-    let Some(at) = gi.find("ModelDoc") else { return Vec::new() };
-    let rest = &gi[at..];
-    let end = rest.find('}').unwrap_or(rest.len());
-    for line in rest[..end].lines() {
-        let t = line.trim();
-        if t.trim_start_matches('"').to_ascii_lowercase().starts_with("features") {
-            let parts: Vec<&str> = t.split('"').filter(|s| !s.trim().is_empty()).collect();
-            if let Some(v) = parts.last() {
-                return v.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "features").collect();
-            }
-        }
-    }
-    Vec::new()
+    let Some(v) = crate::gameinfo::value_at(gi.as_bytes(), "ModelDoc", "features").and_then(|r| gi.get(r)) else { return Vec::new() };
+    v.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
 /// `ClientVersion` from a steam.inf's text.

@@ -51,7 +51,7 @@ struct Manifest {
 /// installed it; `None` when one is missing or replaced (the game then holds bytes no proof could speak for).
 fn installed_files(ledger: &[install::Installed], rows: &[(String, String, Option<String>)], owners: &[String], sha: &BTreeMap<String, String>) -> Option<Vec<proofs::FileId>> {
     let mut v = Vec::new();
-    for (r, (_, crc, disk)) in ledger.iter().zip(rows).filter(|(r, _)| owners.contains(&r.owner)) {
+    for (r, (_, crc, disk)) in ledger.iter().zip(rows).filter(|(r, _)| install::is_owned(owners, &r.owner)) {
         if disk.as_deref() != Some(crc.as_str()) {
             return None;
         }
@@ -351,7 +351,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
             .entry(r.owner.clone())
             .or_insert_with(|| match &forced {
                 Some(f) => (f.clone(), None),
-                None => match manifests.iter().find(|m| m.owners.contains(&r.owner)) {
+                None => match manifests.iter().find(|m| install::is_owned(&m.owners, &r.owner)) {
                     Some(m) => match patchday::era_for(&m.binding.bound, &builds, &installed) {
                         (e, None) if e == installed => match proven_before(&m.binding.bound, &installed).filter(|b| builds.contains(b)) {
                             Some(b) => {
@@ -589,7 +589,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     say!("\nverdict");
     let installed_mods = manifests.len() - idle.len();
     // Installed owners no mod.toml here claims: their paks are drift-checked, but whether they are proven was not asked.
-    let unclaimed: Vec<String> = by_owner.keys().filter(|o| !stranger(o) && !manifests.iter().any(|m| m.owners.contains(o))).cloned().collect();
+    let unclaimed: Vec<String> = by_owner.keys().filter(|o| !stranger(o) && !manifests.iter().any(|m| install::is_owned(&m.owners, o))).cloned().collect();
     let mut who: Vec<String> = reprove.into_iter().chain(unproven).collect();
     who.sort();
     who.dedup();
@@ -748,7 +748,7 @@ pub fn cmd_prove(args: &[String]) -> R {
         say!("  {:<20} {:<32} crc {}  sha256 {}", f.owner, f.file, f.crc, f.sha256);
     }
     if named.is_empty() {
-        for o in ctx.owners().iter().filter(|o| !files.iter().any(|f| &f.owner == *o)) {
+        for o in ctx.owners().iter().filter(|o| !files.iter().any(|f| install::same_mod(&f.owner, o))) {
             say!("  note: nothing is installed for {o}, so this proof says nothing about its files");
         }
     }

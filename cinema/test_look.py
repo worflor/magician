@@ -290,6 +290,67 @@ class Asked(unittest.TestCase):
         self.assertEqual((f["zero"], f["warm"], f["speed"], f["fps"]), (R.OPENS + 1.5 / 0.5, 1.5 / 0.5, 0.5, 60.0))
 
 
+class Together(unittest.TestCase):
+    """What a pass misses that no one shot of it says."""
+
+    def said(self, *shots, see="hat"):
+        """`shots`: (bearing, pitch, answer)."""
+        tk, asked, answers = take(), [], []
+        for i, (b, pitch, a) in enumerate(shots):
+            way = math.radians(30.0 + b)     # the actor looks along 30 degrees
+            cam = [100 * math.cos(way), 50 + 100 * math.sin(way), 60, pitch, 0]
+            asked.append({"ask": {"samples": [(0.0, 0, cam), (1.0, 64, cam)]}, "who": "Haze#0", "said": see})
+            answers.append({"name": str(i), "typed": a})
+        return L.together(asked, answers, tk)
+
+    def hidden(self, *by, framed=1.0):
+        return review(0.1, ["hidden"], hidden_for=1.0, looks=[{"seen": 0.1, "framed": framed, "hidden_by": [{"who": w, "share": s} for w, s in by]}])
+
+    def test_a_pass_that_mostly_misses_it_says_what_was_in_the_way(self):
+        bot, out = self.hidden(("Bebop#0", 0.8), ("wall", 0.2)), self.hidden(framed=0.1)
+        self.assertEqual(self.said((0, 0, bot), (120, 0, bot), (240, 0, out), (60, 0, review())),
+                         ["hat: 3 of its 4 shots don't show it (behind Bebop#0: 2; it is out of the picture: 1)"])
+        self.assertEqual(self.said((0, 0, bot), (120, 0, review()), (240, 0, review())), [], "one bad shot is that shot's to say")
+        self.assertEqual(self.said((0, 0, bot), (120, 0, bot)), [], "two are no pass")
+        self.assertIn("that side of it doesn't show: 2", self.said((0, 0, self.hidden()), (120, 0, self.hidden()), (240, 0, review()))[0])
+
+    def test_a_matte_overrules_the_forecast(self):
+        a = dict(typed=self.hidden(("Bebop#0", 0.8)), film={"hidden_for": 0.0})
+        self.assertIsNone(L.hides(a))
+
+    def test_a_pass_of_one_side_says_which(self):
+        ok = review()
+        self.assertEqual(self.said((170, 0, ok), (-170, 0, ok), (180, 0, ok)),
+                         ["hat: all 3 shots are from behind, inside 20 degrees: if it has other sides, nothing here shows them"])
+        self.assertIn("from the left, inside 1 degrees", self.said(*[(90, 0, ok)] * 3)[0])
+        self.assertEqual(self.said((0, 0, ok), (120, 0, ok), (240, 0, ok)), [])
+        self.assertEqual(self.said(*[(0, 0, ok)] * 3, see="face"), [], "a face is only ever seen from in front")
+
+    def test_a_pass_from_high_up_says_so(self):
+        ok = review()
+        self.assertEqual(self.said((0, 70, ok), (120, 65, ok), (240, 5, ok)), ["hat: 2 of its 3 shots look at it from more than 50 degrees above or below"])
+
+    def test_the_narrowest_arc(self):
+        self.assertEqual(L.arc([350, 10]), (0.0, 20))
+        self.assertEqual(L.arc([90]), (90.0, 0))
+        self.assertEqual(L.arc([90, 90, 90]), (90.0, 0))
+        self.assertEqual(L.arc([0, 90, 180, 270])[1], 270)
+
+    def test_it_is_advice(self):
+        """A pass with a note and no bad shot is a good pass: `check` says it and still exits 0."""
+        v = Asked("test_check_looks_for_another_place_only_for_what_is_wrong")
+        v.setUp()
+        try:
+            with open(v.shots, "w", encoding="utf-8") as f:
+                f.write("".join(f"{n} beat=dash dur=1 bear=h+90 dist=100\n" for n in ("a", "b", "c")))
+            rc, said = v.go("check", [v.shots], {})
+            self.assertEqual((rc, "note: all: all 3 shots are from the left" in said, "3 shots, all good" in said), (0, True, True), said)
+            rc, said = v.go("check", [v.shots], {}, json=True)
+            self.assertEqual((rc, len(json.loads(said)["together"])), (0, 1))
+        finally:
+            v.doCleanups()
+
+
 class Off(unittest.TestCase):
     def test_off_turns_the_camera_and_leaves_it_where_it_is(self):
         tr = Tracks()

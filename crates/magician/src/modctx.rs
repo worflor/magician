@@ -164,7 +164,7 @@ impl ModCtx {
         let owners = self.owners();
         Ok(ledger
             .iter()
-            .filter(|r| owners.contains(&r.owner) && install::is_pak_name(&r.name))
+            .filter(|r| install::is_owned(&owners, &r.owner) && install::is_pak_name(&r.name))
             .map(|r| Found { path: ip.addons().join(&r.name), source: format!("installed, the ledger's {} pak", r.owner) })
             .filter(|f| f.path.is_file())
             .collect())
@@ -245,7 +245,7 @@ impl ModCtx {
         let mut out: Vec<String> = install::read_installed(&install::Paths { citadel: g.join("citadel") }.ledger())?
             .into_iter()
             .map(|r| r.owner)
-            .filter(|o| !owners.contains(o) && o.to_ascii_lowercase().split(['-', '_']).any(|w| words.iter().any(|x| x == w)))
+            .filter(|o| !install::is_owned(&owners, o) && o.to_ascii_lowercase().split(['-', '_']).any(|w| words.iter().any(|x| x == w)))
             .collect();
         out.sort();
         out.dedup();
@@ -259,7 +259,7 @@ impl ModCtx {
         let name = pak.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         if let Some(g) = game {
             let ledger = install::read_installed(&install::Paths { citadel: g.join("citadel") }.ledger())?;
-            if let Some(r) = ledger.iter().find(|r| r.name == name && owners.contains(&r.owner)) {
+            if let Some(r) = ledger.iter().find(|r| r.name == name && install::is_owned(&owners, &r.owner)) {
                 return Ok(r.owner.clone());
             }
         }

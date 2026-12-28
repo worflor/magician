@@ -81,6 +81,9 @@ fn gameinfo_check(citadel: &Path, build: Option<&str>) -> Check {
     if !d.added.is_empty() {
         said.push(format!("SearchPaths adds {} beside Magician's addons mount (another manager's, or a pasted block)", d.added.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")));
     }
+    if d.reordered {
+        said.push(format!("SearchPaths lists the stock file's paths in another order{older}: the first that holds a file wins, so the game may load another one than it should"));
+    }
     if !d.restricted.is_empty() {
         said.push(format!("{} differ from the stock file{older}: a party with such a change is refused matchmaking ('has unsupported changes', a community report, UNVERIFIED here)", d.restricted.join(", ")));
     }
@@ -136,7 +139,7 @@ pub fn checks(args: &[String]) -> Vec<Check> {
         let gi = g.path.join("citadel").join("gameinfo.gi");
         match std::fs::read_to_string(&gi).map_err(|e| e.to_string()).and_then(|t| install::add_addons_search_path(&t)) {
             Ok(None) => out.push(c("mounted", State::Ok, "gameinfo.gi loads citadel/addons", None)),
-            Ok(Some(_)) => out.push(c("mounted", State::Todo, "gameinfo.gi does not load citadel/addons (a game update resets it)", Some("the next `magician install` adds it, with a backup".into()))),
+            Ok(Some(_)) => out.push(c("mounted", State::Todo, "gameinfo.gi does not load citadel/addons above the game's own files (a game update resets it)", Some("the next `magician install` adds it, with a backup".into()))),
             Err(e) => out.push(c("mounted", State::Fail, format!("{}: {e}", gi.display()), Some("verify the game's files in Steam".into()))),
         }
         out.push(gameinfo_check(&g.path.join("citadel"), build.as_deref()));

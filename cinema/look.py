@@ -53,7 +53,12 @@ import replay as R  # noqa: E402
 FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 50), "back": (180, 50), "right": (-90, 50)}
 SIZES = {"full": 1.0, "medium": 0.7, "close": 0.45}
 STEP = 0.2          # seconds between the moments of a shot that are looked at
-HIDDEN_FOR = 0.15   # hidden for more of a shot than this, it doesn't show it (sight's plan::lines)
+HIDDEN = 0.5        # less of it than this in sight is a moment it is hidden (sight's plan::lines)
+HIDDEN_FOR = 0.15   # hidden for more of a shot than this, it doesn't show it (the same)
+TOGETHER = 3        # shots of one thing before a pass of them is spoken of as one
+ONE_SIDE = 90       # degrees that hold every camera of a pass that shows one side
+STEEP = 50          # degrees above or below that show a hero's hat or chin and little else
+SIDES = {"in front": 0, "the left": 90, "behind": 180, "the right": -90}
 RETAKES = 3         # how many a pass proposes when nobody says
 
 
@@ -284,6 +289,59 @@ def line_for(s, best, take):
 
 # ---- the verbs -----------------------------------------------------------------------------------------------------
 
+def hides(a):
+    """What keeps a shot from showing what it is of, in a word or two, or None for one that shows it: the most of it
+    over the moments it is hidden."""
+    v = a["typed"]
+    shown = a.get("film", {}).get("hidden_for", v["hidden_for"])
+    if shown <= HIDDEN_FOR:
+        return None
+    hid = [x for x in v["looks"] if x["seen"] < HIDDEN]
+    why = {"it is out of the picture": sum(1 - x["framed"] for x in hid)}
+    for x in hid:
+        for b in x["hidden_by"]:
+            why[f"behind {b['who']}"] = why.get(f"behind {b['who']}", 0) + b["share"]
+    most = max(why, key=why.get)
+    return most if why[most] > 0.1 * len(hid) else "that side of it doesn't show"
+
+
+def arc(bearings):
+    """(middle, width) of the narrowest arc that holds every bearing, in degrees."""
+    b = sorted(x % 360 for x in bearings)
+    gap, start = max(((b[(i + 1) % len(b)] - x) % 360 or (360 if len(b) == 1 else 0), (i + 1) % len(b)) for i, x in enumerate(b))
+    wide = 360 - gap if gap else 0
+    return turn(b[start] + wide / 2), wide
+
+
+def together(shots, answers, take):
+    """What no one shot says: what most of the shots of one thing miss, and the sides none of them is from. Advice about
+    a pass, never a fault of it: a pass of one side can be what was wanted."""
+    of, out = {}, []
+    for s, a in zip(shots, answers):
+        of.setdefault((s["who"], s["said"]), []).append((s, a))
+    for (who, said), group in of.items():
+        n = len(group)
+        if n < TOGETHER:
+            continue
+        name = f"{said} of {who}" if len({w for w, _ in of}) > 1 else said
+        why = [w for w in (hides(a) for _, a in group) if w]
+        if len(why) * 2 >= n:
+            count = sorted(((why.count(w), w) for w in set(why)), key=lambda x: (-x[0], x[1]))
+            out.append(f"{name}: {len(why)} of its {n} shots don't show it (" + "; ".join(f"{w}: {c}" for c, w in count[:3]) + ")")
+        # where each camera starts and ends
+        cams = [(s, x) for s, _ in group for x in (s["ask"]["samples"][0], s["ask"]["samples"][-1]) if x[2]]
+        steep = [s for s, _ in group if (c := [abs(x[2][3]) for x in s["ask"]["samples"] if x[2]]) and min(c) > STEEP]
+        if len(steep) * 2 >= n:
+            out.append(f"{name}: {len(steep)} of its {n} shots look at it from more than {STEEP} degrees above or below")
+        # a face has one side, and the air in front of a hero none
+        if cams and said != "face" and not said.startswith("ahead"):
+            middle, wide = arc([bearing(s, take, x) for s, x in cams])
+            if wide <= ONE_SIDE:
+                side = min(SIDES, key=lambda x: abs(turn(middle - SIDES[x])))
+                out.append(f"{name}: all {n} shots are from {side}, inside {max(wide, 1):.0f} degrees: if it has other sides, nothing here shows them")
+    return out
+
+
 def report(shots, answers, take, o):
     """Print what was found, shot by shot; the replacement lines by shot name, and how many shots are wrong."""
     better, wrong = {}, 0
@@ -356,7 +414,7 @@ def check(a, o):
         for i, x in zip(bad, ask(take, [dict(shots[i]["ask"], find=True) for i in bad], o)):
             answers[i] = x
     if o.get("json"):
-        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers}))
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "together": together(shots, answers, take)}))
         return 1 if bad else 0
     better, wrong = report(shots, answers, take, o)
     if o.get("fix") and not scene_file:
@@ -365,6 +423,8 @@ def check(a, o):
         with open(o["fix"], "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         print(f"written: {o['fix']}")
+    for w in together(shots, answers, take):
+        print("note: " + w)
     print(f"{len(shots)} shot{'s' * (len(shots) != 1)}, {wrong} that won't show what {'it is' if wrong == 1 else 'they are'} of" if wrong else f"{len(shots)} shot{'s' * (len(shots) != 1)}, all good")
     return 1 if wrong else 0
 
@@ -537,7 +597,7 @@ def seen(a, o):
         for i, x in zip(again_asked, ask(take, tries, dict(o, pictures=None))):
             answers[i]["found"] = x["found"]
     if o.get("json"):
-        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "not_filmed": unfilmed}))
+        print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "not_filmed": unfilmed, "together": together(shots, answers, take)}))
         return 1 if any(r or m for r, m, _ in said) else 0
     taken = {s["ask"]["name"] for s in shots} | {os.path.splitext(n)[0] for n in os.listdir(folder)}
     for i, (s, x) in enumerate(zip(shots, answers)):
@@ -568,6 +628,8 @@ def seen(a, o):
             print("    filming it again won't change that: it is the mod's")
     for w in kept_dark(answers):
         print(w)
+    for w in together(shots, answers, take):
+        print("note: " + w)
     if o.get("pictures"):
         stills(shots, answers, o["pictures"])
     if unfilmed:
@@ -588,12 +650,12 @@ def open_line(s):
     return [f"{a}={b}" for a, b in k.items()] + sorted(flags)
 
 
-def bearing(s, take):
-    """The side a shot is taken from, degrees left of the way the actor faces."""
-    cam = s["ask"]["samples"][0][2]
+def bearing(s, take, sample=None):
+    """The side a shot is taken from, degrees left of the way the actor faces: at its start, or at a sample of it."""
+    _, tick, cam = sample or s["ask"]["samples"][0]
     a = take.tr.get(s["who"])
-    x, y = a.at(s["tick"])[:2]
-    return turn(math.degrees(math.atan2(cam[1] - y, cam[0] - x)) - a.heading(s["tick"]))
+    x, y = a.at(tick)[:2]
+    return turn(math.degrees(math.atan2(cam[1] - y, cam[0] - x)) - a.heading(tick))
 
 
 def matte(a, o):

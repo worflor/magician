@@ -15,6 +15,7 @@ pub mod changes;
 pub mod cloth;
 pub mod corpus;
 pub mod cue;
+pub mod curve;
 pub mod deep;
 pub mod distfield;
 pub mod effectfiles;
@@ -81,7 +82,9 @@ pub struct Rule {
 /// 10: M081 reads a colour by gradient, M082 the lights that state an intensity; M063 and M174 answer for every
 /// difference from Valve's, and a sound is judged by its samples (6965).
 /// 11: M181 holds a replaced clip's climb to the stock clip's.
-pub const JUDGEMENT: u32 = 13;
+/// 14: a curve in an effect is read with its slopes, so what it reaches between its points counts (M063, M174); a model
+/// whose physics can't be read is said (M144) and not taken for one with none (M160).
+pub const JUDGEMENT: u32 = 14;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -2031,7 +2034,10 @@ fn model_findings(input: &Input, f: &ModFile, by_path: &HashMap<&str, &ModFile>,
             out.push(("M100", m));
         }
         // M160: Valve's cloth or ragdoll parts that ours dropped
-        out.extend(physdrop::judge(&f.data, valve).into_iter().map(|m| ("M160", m)));
+        match physdrop::judge(&f.data, valve) {
+            Ok(lost) => out.extend(lost.into_iter().map(|m| ("M160", m))),
+            Err(why) => out.push(("M144", format!("{why}, so its cloth and ragdoll were not compared with Valve's (M160)"))),
+        }
     }
     let ours_read = |q: &str| {
         if let Ok(mut d) = deps.lock() {

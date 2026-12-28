@@ -3009,6 +3009,7 @@ fn cmd_expr(args: &[String]) -> R {
                 for n in &a.notes {
                     flags.push(match n {
                         expr::Note::DivideByZero => { bad += 1; "DIVIDE-BY-ZERO possible".to_string() }
+                        expr::Note::NotANumber => { bad += 1; "NOT-A-NUMBER possible: the root or the power of a value that can be below zero (max(0, x) keeps it out)".to_string() }
                         expr::Note::UnknownAttr(x) => format!("unknown input ${x} (assumed unbounded; give --attr {x}=lo:hi)"),
                         expr::Note::Random => "random() per frame".to_string(),
                         expr::Note::UsesTime => "time()".to_string(),

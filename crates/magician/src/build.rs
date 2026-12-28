@@ -466,23 +466,11 @@ pub fn distance_fields_left_out(root: &Path, rels: &[String], valve: &dyn Fn(&st
         .collect()
 }
 
-/// The byte range of the ModelDoc block's `"features"` value in a gameinfo, if it has one.
-fn modeldoc_features(gi: &[u8]) -> Option<std::ops::Range<usize>> {
-    let find = |hay: &[u8], needle: &[u8], from: usize| hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from);
-    let md = find(gi, b"ModelDoc", 0)?;
-    let open = find(gi, b"{", md)?;
-    let close = find(gi, b"}", open)?;
-    let key = find(gi, b"\"features\"", open).filter(|&k| k < close)?;
-    let start = find(gi, b"\"", key + "\"features\"".len())? + 1;
-    let end = find(gi, b"\"", start)?;
-    (end < close).then_some(start..end)
-}
-
 /// The gameinfo with `distancefield` added to its ModelDoc features: `None` when it already has it, an error when
 /// it has no ModelDoc features line to add it to.
 pub fn with_distancefield(gi: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let r = modeldoc_features(gi).ok_or("the CSDK's gameinfo.gi has no ModelDoc \"features\" line")?;
-    if gi[r.clone()].split(|&b| b == b';').any(|f| f == b"distancefield") {
+    let r = crate::gameinfo::value_at(gi, "ModelDoc", "features").ok_or("the CSDK's gameinfo.gi has no ModelDoc \"features\" line")?;
+    if gi[r.clone()].split(|&b| b == b';').any(|f| f.trim_ascii() == b"distancefield") {
         return Ok(None);
     }
     let mut out = gi[..r.end].to_vec();

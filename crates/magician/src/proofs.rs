@@ -443,7 +443,7 @@ pub fn differences(ledger: &Ledger, build: &str, files: &[FileId]) -> Vec<String
         out.push(format!("{}: companion archive from proof {} is absent", f.file, best.id));
     }
     for f in files.iter().filter(|f| !best.holds(&f.sha256)) {
-        match best.files.iter().find(|x| x.owner == f.owner) {
+        match best.files.iter().find(|x| crate::install::same_mod(&x.owner, &f.owner)) {
             Some(x) => out.push(format!("{} ({}): crc {} is not the bytes proven on {build} (crc {}, {})", f.file, f.owner, f.crc, x.crc, x.file)),
             None => out.push(format!("{} ({}): crc {}: no file of {} was in the proof of {build}", f.file, f.owner, f.crc, f.owner)),
         }
@@ -461,7 +461,7 @@ pub fn installed(game: &Path, owners: &[String]) -> Result<Vec<FileId>, String> 
     let mut ledger = crate::install::read_installed(&ip.ledger())?;
     crate::install::reconcile(&mut ledger, &ip.addons());
     let mut out = Vec::new();
-    for r in ledger.iter().filter(|r| owners.contains(&r.owner)) {
+    for r in ledger.iter().filter(|r| crate::install::is_owned(owners, &r.owner)) {
         let p = ip.addons().join(crate::build::native(&r.name));
         let bytes = std::fs::read(&p).map_err(|e| format!("{} ({}): the install ledger has it, and it can't be read: {e}", r.name, r.owner))?;
         let crc = format!("{:08x}", vpk::crc32(&bytes));

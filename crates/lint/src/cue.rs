@@ -17,6 +17,7 @@
 //! The bytes are a stranger's. A tree is cut at `MAX_LAYERS`, `MAX_SYSTEMS` and `MAX_DEPTH`, and a cut tree is not
 //! judged.
 
+use crate::curve::Curve;
 use crate::deep::compiled;
 use crate::frames::{look, Choice, Look, Use};
 use crate::ledger::{self, mark};
@@ -148,26 +149,15 @@ const FAR: f64 = 60.0;
 
 /// Points read as straight lines between them, over the part from 0 to `end` that is ever reached: the mean, the most,
 /// and where it first comes to a twentieth of that.
-fn over(pts: &[(f64, f64)], end: f64) -> Option<(f64, f64, f64)> {
-    let (first, last) = (pts.first()?, pts.last()?);
-    // before its first point a curve holds that point's value, and after its last that one's
-    let at = |x: f64| -> f64 {
-        if x <= first.0 {
-            return first.1;
-        }
-        match pts.windows(2).find(|w| x <= w[1].0) {
-            Some(w) if w[1].0 - w[0].0 > 1e-12 => w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0),
-            Some(w) => w[1].1,
-            None => last.1,
-        }
-    };
-    let mut xs: Vec<f64> = (0..=64).map(|i| end * f64::from(i) / 64.0).chain(pts.iter().map(|p| p.0).filter(|x| (0.0..=end).contains(x))).collect();
+fn over(c: &Curve, end: f64) -> Option<(f64, f64, f64)> {
+    let marks = c.0.iter().map(|p| p.x).chain(c.turns()).filter(|x| (0.0..=end).contains(x));
+    let mut xs: Vec<f64> = (0..=64).map(|i| end * f64::from(i) / 64.0).chain(marks).collect();
     xs.sort_by(f64::total_cmp);
-    let ys: Vec<f64> = xs.iter().map(|x| at(*x)).collect();
+    let ys = xs.iter().map(|x| c.at(*x)).collect::<Option<Vec<f64>>>()?;
     let peak = ys.iter().cloned().fold(f64::MIN, f64::max);
     let area: f64 = xs.windows(2).zip(ys.windows(2)).map(|(x, y)| (x[1] - x[0]) * (y[0] + y[1]) / 2.0).sum();
     let wait = xs.iter().zip(&ys).find(|(_, y)| **y >= peak * 0.05).map_or(0.0, |(x, _)| *x);
-    Some((if end > 0.0 { area / end } else { at(0.0) }, peak, if peak > 0.0 { wait } else { 0.0 }))
+    Some((if end > 0.0 { area / end } else { c.at(0.0)? }, peak, if peak > 0.0 { wait } else { 0.0 }))
 }
 
 /// A float input as a value over a particle's life. `size` says the value is a size, so one the game hands over
@@ -185,6 +175,7 @@ fn num(v: Option<&Value>, default: f64, size: bool) -> Num {
     let map = v.get("m_nMapType").and_then(Value::as_str).unwrap_or("PF_MAP_TYPE_DIRECT");
     let unknown = |x: f64, from: Option<i64>, why: &str| Num { peak: x, mean: x, from, unknown: Some(format!("{why}{}", mark(v))), wait: 0.0 };
     let maps = |m: &str| map.starts_with(m);
+    let remap = || Curve::straight([(f("m_flInput0", 0.0), f("m_flOutput0", 0.0)), (f("m_flInput1", 1.0), f("m_flOutput1", 1.0))]);
     match kind {
         "PF_TYPE_LITERAL" => Num::of(f("m_flLiteralValue", default)),
         "PF_TYPE_RANDOM_UNIFORM" => Num::of((f("m_flRandomMin", 0.0) + f("m_flRandomMax", 1.0)) / 2.0),
@@ -197,13 +188,13 @@ fn num(v: Option<&Value>, default: f64, size: bool) -> Num {
             let from = Some(f("m_nControlPoint", 0.0) as i64);
             let given = if size { NOMINAL_SIZE } else { 1.0 };
             let ends = if maps("PF_MAP_TYPE_REMAP") {
-                vec![(f("m_flInput0", 0.0), f("m_flOutput0", 0.0)), (f("m_flInput1", 1.0), f("m_flOutput1", 1.0))]
+                remap()
             } else if maps("PF_MAP_TYPE_CURVE") {
-                curve(v)
+                Curve::of(v)
             } else {
-                Vec::new()
+                Curve::default()
             };
-            if let Some((least, most)) = ends.iter().map(|x| (x.1, x.1)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+            if let Some((least, most)) = ends.span() {
                 // which end of the map the game's value falls on is the game's to say; where the two are near each other
                 // it is no matter, and nothing is sized by it
                 if least >= most * 0.5 {
@@ -211,7 +202,7 @@ fn num(v: Option<&Value>, default: f64, size: bool) -> Num {
                 } else {
                     // a map of the same value over the same range and of the same shape gives the same share of its most
                     // on both sides, so between those it is the most that is compared
-                    let shape: Vec<String> = ends.iter().map(|p| format!("{:.4} {:.2}", p.0, p.1 / most)).collect();
+                    let shape: Vec<String> = ends.0.iter().map(|p| format!("{:.4} {:.2} {:.1} {:.1}", p.x, p.y / most, p.into / most, p.out / most)).collect();
                     let shape = Value::Str(format!("{:?} {} {map} {}", from, f("m_nVectorComponent", 0.0), shape.join(" ")));
                     Num { peak: most, mean: most, from, unknown: Some(format!("a value of the game's put through a map{}", mark(&shape))), wait: 0.0 }
                 }
@@ -226,40 +217,32 @@ fn num(v: Option<&Value>, default: f64, size: bool) -> Num {
         "PF_TYPE_COLLECTION_AGE" | "PF_TYPE_ENDCAP_AGE" | "PF_TYPE_PARTICLE_AGE" | "PF_TYPE_PARTICLE_AGE_NORMALIZED" | "PF_TYPE_PARTICLE_NUMBER" | "PF_TYPE_PARTICLE_NUMBER_NORMALIZED" | "PF_TYPE_PARTICLE_NOISE" => {
             let share = kind.ends_with("NORMALIZED");
             let pts = if maps("PF_MAP_TYPE_CURVE") {
-                curve(v)
+                Curve::of(v)
             } else if maps("PF_MAP_TYPE_REMAP") {
-                vec![(f("m_flInput0", 0.0), f("m_flOutput0", 0.0)), (f("m_flInput1", 1.0), f("m_flOutput1", 1.0))]
+                remap()
             } else if kind == "PF_TYPE_PARTICLE_NOISE" && !maps("PF_MAP_TYPE_NOTCHED") {
                 let k = if maps("PF_MAP_TYPE_MULT") { f("m_flMultFactor", 1.0) } else { 1.0 };
                 let (a, b) = (k * f("m_flNoiseOutputMin", 0.0), k * f("m_flNoiseOutputMax", 1.0));
                 return Num { peak: a.max(b), ..Num::of((a + b) / 2.0) };
             } else if share && !maps("PF_MAP_TYPE_NOTCHED") {
-                vec![(0.0, 0.0), (1.0, if maps("PF_MAP_TYPE_MULT") { f("m_flMultFactor", 1.0) } else { 1.0 })]
+                Curve::straight([(0.0, 0.0), (1.0, if maps("PF_MAP_TYPE_MULT") { f("m_flMultFactor", 1.0) } else { 1.0 })])
             } else {
                 return unknown(default, None, &format!("a value read from {}", plain(kind)));
             };
-            let Some(last) = pts.last() else { return Num { unknown: Some("a curve with no points".into()), ..Num::of(default) } };
+            let Some(last) = pts.0.last() else { return Num { unknown: Some("a curve with no points that can be read".into()), ..Num::of(default) } };
             if kind == "PF_TYPE_PARTICLE_NOISE" {
                 // the noise only takes the values between its own ends
                 let (a, b) = (f("m_flNoiseOutputMin", 0.0), f("m_flNoiseOutputMax", 1.0));
-                let moved: Vec<(f64, f64)> = pts.iter().map(|p| ((p.0 - a) / (b - a).max(1e-9), p.1)).collect();
-                return over(&moved, 1.0).map_or(Num::of(default), |(mean, peak, _)| Num { peak, ..Num::of(mean) });
+                return over(&pts.over(a, (b - a).max(1e-9)), 1.0).map_or(Num::of(default), |(mean, peak, _)| Num { peak, ..Num::of(mean) });
             }
-            let end = if share { 1.0 } else { last.0.clamp(0.0, FAR) };
+            let end = if share { 1.0 } else { last.x.clamp(0.0, FAR) };
             let Some((mean, peak, wait)) = over(&pts, end) else { return Num::of(default) };
             // a value over seconds or a count holds its last past its end, where much of the effect is
-            let mean = if share || last.0 > FAR { mean } else { mean.max((mean + last.1) / 2.0) };
+            let mean = if share || last.x > FAR { mean } else { mean.max((mean + last.y) / 2.0) };
             Num { peak, mean, from: None, unknown: None, wait: if kind == "PF_TYPE_COLLECTION_AGE" { wait } else { 0.0 } }
         }
         other => unknown(default, None, &format!("a value read from {}", plain(other))),
     }
-}
-
-/// The stored points of a curve, in the order they are met.
-fn curve(v: &Value) -> Vec<(f64, f64)> {
-    let mut pts: Vec<(f64, f64)> = v.at("m_Curve.m_spline").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|p| Some((p.get("x")?.as_f64()?, p.get("y")?.as_f64()?))).collect();
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    pts
 }
 
 /// `PF_TYPE_PARTICLE_SPEED` as words: `particle speed`.
@@ -284,13 +267,14 @@ fn bright(v: &Value, shine: fn([f64; 3]) -> f64) -> Result<f64, String> {
     if v.get("m_nType").and_then(Value::as_str) == Some("PVEC_TYPE_FLOAT_INTERP_GRADIENT") {
         let mut pts: Vec<(f64, f64)> = v.at("m_Gradient.m_Stops").map(Value::as_array).unwrap_or(&[]).iter().filter_map(|s| Some((s.get("m_flPosition")?.as_f64()?, rgb(s.get("m_Color")?)?))).collect();
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let pts = Curve::straight(pts);
         let at = v.get("m_FloatInterp").and_then(ledger::range).filter(|(a, b)| a == b).map(|(x, _)| x);
         let f = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
         let (lo, hi) = (f("m_flInterpInput0", 0.0), f("m_flInterpInput1", 1.0));
         let found = match at {
             Some(x) => {
                 let t = ((x - lo) / if (hi - lo).abs() > 1e-9 { hi - lo } else { 1.0 }).clamp(0.0, 1.0);
-                over(&pts.iter().map(|p| (p.0 - t, p.1)).collect::<Vec<_>>(), 0.0).map(|o| o.0)
+                pts.at(t)
             }
             None => over(&pts, 1.0).map(|o| o.0),
         };
@@ -521,14 +505,13 @@ fn written(op: &Value, size: bool, had: &Num, attr: &dyn Fn(i64) -> Option<Num>)
         Some(v) if v.get("m_nType").and_then(Value::as_str) == Some("PF_TYPE_PARTICLE_FLOAT") => {
             let f = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
             let map = v.get("m_nMapType").and_then(Value::as_str).unwrap_or("PF_MAP_TYPE_DIRECT");
-            let pts = match map {
-                "PF_MAP_TYPE_DIRECT" => vec![(-1e9, -1e9), (1e9, 1e9)],
-                "PF_MAP_TYPE_MULT" => vec![(-1e9, -1e9 * f("m_flMultFactor", 1.0)), (1e9, 1e9 * f("m_flMultFactor", 1.0))],
-                "PF_MAP_TYPE_REMAP" => vec![(f("m_flInput0", 0.0), f("m_flOutput0", 0.0)), (f("m_flInput1", 1.0), f("m_flOutput1", 1.0))],
-                "PF_MAP_TYPE_CURVE" => curve(v),
-                _ => Vec::new(),
+            let at = |x: f64| match map {
+                "PF_MAP_TYPE_DIRECT" => Some(x),
+                "PF_MAP_TYPE_MULT" => Some(x * f("m_flMultFactor", 1.0)),
+                "PF_MAP_TYPE_REMAP" => Curve::straight([(f("m_flInput0", 0.0), f("m_flOutput0", 0.0)), (f("m_flInput1", 1.0), f("m_flOutput1", 1.0))]).at(x),
+                "PF_MAP_TYPE_CURVE" => Curve::of(v).at(x),
+                _ => None,
             };
-            let at = |x: f64| over(&pts.iter().map(|p| (p.0 - x, p.1)).collect::<Vec<_>>(), 0.0).map(|o| o.0);
             match attr(f("m_nScalarAttribute", RADIUS as f64) as i64) {
                 Some(n) => match (at(n.peak), at(n.mean)) {
                     (Some(a), Some(b)) => Num { peak: a.max(b), mean: b, ..n },
@@ -1399,7 +1382,7 @@ fn drawn(r: &Value, files: &Files, s: &Seen, adds: bool, along: Option<String>, 
         // own size
         let corner = t.get("m_TextureControls").filter(|c| {
             let clamped = c.get("m_bClampUVs").and_then(Value::as_bool) == Some(true);
-            let past = |k: &str, lo: f64, hi: f64| c.get(k).is_some_and(|x| ledger::range(x).is_none_or(|(a, b)| a.abs().min(b.abs()) < lo || a.abs().max(b.abs()) > hi));
+            let past = |k: &str, lo: f64, hi: f64| c.get(k).is_some_and(|x| ledger::range(x).is_none_or(|(a, b)| a.max(-b).max(0.0) < lo || b.max(-a) > hi));
             let most = if clamped { 2.0 } else { f64::INFINITY };
             past("m_flFinalTextureScaleU", 0.45, most) || past("m_flFinalTextureScaleV", 0.45, most) || past("m_flZoomScale", 0.45, most) || clamped && (past("m_flFinalTextureOffsetU", 0.0, 0.25) || past("m_flFinalTextureOffsetV", 0.0, 0.25))
         });

@@ -14,7 +14,10 @@
 //! every value is computed as an **interval** over all possible inputs, so a build can show that a
 //! glow never exceeds a ceiling, nothing divides by zero, and the cost stays small.
 //!
-//! An interval holds every value its expression can take; an end that is not a number widens it to everything. Where
+//! An interval holds every value its expression can take; a value that may not be a number widens it to everything.
+//! An infinite end says there is no limit that way, not that infinity is reached (`time()` is `[0, +inf]`), so
+//! `frac(time())` is `[0, 1]` and `0*time()` is 0; an interval that is infinity alone, `[+inf, +inf]`, is a value that
+//! overflowed. Where
 //! the engine's behaviour is not documented (which bound wins when `clamp`'s bounds cross, what a remap or a
 //! smoothstep of no width gives) the interval holds either answer, and a width of nothing is noted as a divide by
 //! zero. Arithmetic is done in `f64`, not rounded outward.
@@ -67,6 +70,10 @@ impl Iv {
     fn width(&self) -> f64 {
         self.hi - self.lo
     }
+    /// Infinity itself, and not a value without a limit.
+    fn overflowed(&self) -> bool {
+        self.lo == self.hi && self.lo.is_infinite()
+    }
 }
 
 impl fmt::Display for Iv {
@@ -85,6 +92,9 @@ fn times(x: f64, y: f64) -> f64 {
 }
 
 fn mul(a: Iv, b: Iv) -> Iv {
+    if (a.overflowed() && b.contains0()) || (b.overflowed() && a.contains0()) {
+        return Iv::ALL;
+    }
     Iv::of(&[times(a.lo, b.lo), times(a.lo, b.hi), times(a.hi, b.lo), times(a.hi, b.hi)])
 }
 
@@ -93,7 +103,7 @@ fn mul(a: Iv, b: Iv) -> Iv {
 fn mix(x: f64, y: f64, s: f64) -> f64 {
     if s == 1.0 {
         y
-    } else if x.is_finite() && y.is_finite() { x + times(y - x, s) } else { times(x, 1.0 - s) + times(y, s) }
+    } else if (y - x).is_finite() { x + times(y - x, s) } else { times(x, 1.0 - s) + times(y, s) }
 }
 
 fn monotone(a: Iv, f: impl Fn(f64) -> f64) -> Iv {
@@ -146,7 +156,7 @@ impl Val {
         let n = args.iter().map(|a| a.comps()).max().unwrap_or(0);
         Val((0..n).map(|k| f(args.map(|a| a.comp(k)))).collect())
     }
-    fn map(&self, f: impl Fn(Iv) -> Iv) -> Val {
+    fn map(&self, mut f: impl FnMut(Iv) -> Iv) -> Val {
         Val(self.0.iter().map(|&x| f(x)).collect())
     }
     pub fn range(&self) -> Iv {
@@ -488,6 +498,8 @@ pub fn parse(src: &str) -> Result<Program, String> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Note {
     DivideByZero,
+    /// A root or a power of a number that may be below zero.
+    NotANumber,
     UnknownAttr(String),
     Random,
     UsesTime,
@@ -622,10 +634,16 @@ impl Cx<'_> {
                     "sin" => arg(0).map(|i| wave(i, f64::sin, std::f64::consts::FRAC_PI_2)),
                     "cos" => arg(0).map(|i| wave(i, f64::cos, 0.0)),
                     "abs" => arg(0).map(|i| if i.contains0() { Iv::new(0.0, i.lo.abs().max(i.hi.abs())) } else { Iv::new(i.lo.abs(), i.hi.abs()) }),
-                    "frac" => arg(0).map(|i| if i.bounded() && i.lo.floor() == i.hi.floor() { Iv::new(i.lo - i.lo.floor(), i.hi - i.hi.floor()) } else { Iv::new(0.0, 1.0) }),
+                    "frac" => arg(0).map(|i| if i.overflowed() { Iv::ALL } else if i.bounded() && i.lo.floor() == i.hi.floor() { Iv::new(i.lo - i.lo.floor(), i.hi - i.hi.floor()) } else { Iv::new(0.0, 1.0) }),
                     "floor" => arg(0).map(|i| monotone(i, f64::floor)),
                     "ceil" => arg(0).map(|i| monotone(i, f64::ceil)),
-                    "sqrt" => arg(0).map(|i| monotone(Iv::new(i.lo.max(0.0), i.hi.max(0.0)), f64::sqrt)),
+                    "sqrt" => arg(0).map(|i| {
+                        if i.lo < 0.0 {
+                            self.note(Note::NotANumber);
+                            return Iv::ALL;
+                        }
+                        monotone(i, f64::sqrt)
+                    }),
                     "saturate" => arg(0).map(|i| Iv::new(i.lo.clamp(0.0, 1.0), i.hi.clamp(0.0, 1.0))),
                     "min" => Val::zip(&arg(0), &arg(1), |p, q| Iv { lo: p.lo.min(q.lo), hi: p.hi.min(q.hi) }),
                     "max" => Val::zip(&arg(0), &arg(1), |p, q| Iv { lo: p.lo.max(q.lo), hi: p.hi.max(q.hi) }),
@@ -650,7 +668,7 @@ impl Cx<'_> {
                         if e0.lo <= e1.hi && e1.lo <= e0.hi {
                             self.note(Note::DivideByZero);
                         }
-                        if e0.lo == e0.hi && e1.lo == e1.hi && e0.lo < e1.lo {
+                        if e0.lo == e0.hi && e1.lo == e1.hi && e0.lo < e1.lo && (e1.lo - e0.lo).is_finite() {
                             let ss = |v: f64| {
                                 let t = ((v - e0.lo) / (e1.lo - e0.lo)).clamp(0.0, 1.0);
                                 t * t * (3.0 - 2.0 * t)
@@ -665,9 +683,11 @@ impl Cx<'_> {
                         if b.contains0() && e.lo < 0.0 {
                             self.note(Note::DivideByZero);
                         }
-                        if b.lo >= 0.0 && e.bounded() {
-                            let lo = b.lo.abs(); // `-0` to a negative power would be `-inf`
-                            Iv::of(&[lo.powf(e.lo), lo.powf(e.hi), b.hi.powf(e.lo), b.hi.powf(e.hi)])
+                        if b.lo < 0.0 && !(e.lo == e.hi && e.lo.fract() == 0.0) {
+                            self.note(Note::NotANumber);
+                        }
+                        if e.bounded() && (b.lo > 0.0 || b.lo == 0.0 && e.lo >= 0.0) {
+                            Iv::of(&[b.lo.powf(e.lo), b.lo.powf(e.hi), b.hi.powf(e.lo), b.hi.powf(e.hi)])
                         } else {
                             Iv::ALL
                         }
@@ -684,10 +704,11 @@ impl Cx<'_> {
                         for x in [x.lo, x.hi] {
                             for a in [a.lo, a.hi] {
                                 for b in [b.lo, b.hi] {
-                                    let t = (x - a) / (b - a);
+                                    // a span too wide for a number says nothing of where in it `x` is
+                                    let t = if a.is_finite() && b.is_finite() && !(b - a).is_finite() { f64::NAN } else { (x - a) / (b - a) };
                                     for c in [c.lo, c.hi] {
                                         for d in [d.lo, d.hi] {
-                                            // `inf / inf`: nothing is known of t
+                                            // (nor is anything known of `inf / inf`)
                                             vs.push(if t.is_nan() { t } else { mix(c, d, t) });
                                         }
                                     }

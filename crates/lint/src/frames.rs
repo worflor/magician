@@ -162,6 +162,8 @@ impl Played {
         if all <= 0.0 || turns <= 0.0 {
             return first.1;
         }
+        // past this many times through it is what it shows on the whole
+        let turns = turns.min(1e12);
         let last = self.frames.len() - 1;
         // one that ends holds its last frame from when it comes to it; one that starts over is there for whole turns,
         // and for a part of the next
@@ -218,8 +220,9 @@ impl std::str::FromStr for Use {
         let (q, t) = s.split_once(':').ok_or(())?;
         let (t, part) = t.strip_suffix('p').map_or((t, false), |t| (t, true));
         let (t, frames) = t.strip_suffix('f').map_or((t, false), |t| (t, true));
-        let sequences = if q == "?" { None } else { q.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).ok_or(()).map(Some)? };
-        Ok(Use { sequences, turns: if t == "?" { None } else { Some(t.parse().map_err(|_| ())?) }, frames, part })
+        let sequences = if q == "?" { None } else { Some(q.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).filter(|(a, b): &(u32, u32)| a <= b).ok_or(())?) };
+        let turns = if t == "?" { None } else { Some(t.parse().ok().filter(|t: &f64| t.is_finite() && *t >= 0.0).ok_or(())?) };
+        Ok(Use { sequences, turns, frames, part })
     }
 }
 
@@ -449,6 +452,9 @@ mod tests {
         near(q.over(0.5).alpha, 0.5);
         near(q.over(1.0).alpha, 0.5);
         near(q.over(2.0).alpha, 0.25);
+        // however fast it goes, it comes to its last frame and holds it
+        near(played(true, &[0.0, 1.0]).over(f64::MAX).alpha, 1.0);
+        near(played(false, &[0.0, 1.0]).over(f64::MAX).alpha, 0.5);
         // one that starts over shows the same again
         let q = played(false, &[0.0, 1.0, 1.0, 0.0]);
         near(q.over(2.0).alpha, 0.5);
@@ -465,7 +471,7 @@ mod tests {
             assert_eq!(u.to_string().parse(), Ok(u.clone()), "{u}");
         }
         assert_eq!(Use { turns: Some(0.349), ..Default::default() }.rounded().to_string(), "0-0:0.3");
-        for bad in ["", "3", "0-x:1", "0-1:", "0-1:z"] {
+        for bad in ["", "3", "0-x:1", "0-1:", "0-1:z", "5-2:1", "0-1:nan", "0-1:inf", "0-1:-1"] {
             assert!(bad.parse::<Use>().is_err(), "{bad}");
         }
     }
