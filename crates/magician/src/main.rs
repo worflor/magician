@@ -135,7 +135,7 @@ either is not there):
                                                 its own pass, and one report gives each a state (exit 0 ready, 4 look,
                                                 1 failed); `accept` records a pass that was looked at with `prove`
   magician camera check <shots.txt> --take <take.dem> [--fix OUT.txt]
-  magician camera find <what to see> --take <take.dem> --beat B | seen <shots.txt> <film folder> --take <take.dem>
+  magician camera find|cover <what to see> --take <take.dem> --beat B | seen <shots.txt> <film folder> --take <take.dem>
                                                 cinema/look.py: what a take's cameras will see before anything is
                                                 filmed (what hides it, who stands in front, where to film from
                                                 instead), a shot from what you want to see, and what a film really
@@ -165,8 +165,9 @@ and what was used is said on stderr. Anything given explicitly wins. A hero is n
 Every other command:
   magician baseline [--game DIR] [--out FILE]   snapshot the installed build's file table (citadel + core) and, beside it,
                                                 rig.tsv (every skeleton's bones, every anim graph's control parameters)
-                                                and engine.tsv (size and sha256 of every executable, library and shader
-                                                archive the build ships, and gameinfo.gi as shipped)
+                                                engine.tsv (size and sha256 of every executable, library and shader
+                                                archive the build ships, and gameinfo.gi as shipped) and classes.tsv
+                                                (every class the game's libraries describe, with its fields)
   magician ls <vpk> [prefix] [--json]           list files: path, crc, size
   magician diff <a.vpk> <b.vpk> [--json]        whether two paks are the same mod: the same file, or each path only in
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
@@ -355,7 +356,8 @@ Every other command:
                                                 compared from the last build a proof holds its installed bytes on
                                                 (proofs.tsv; owners it installs under other names in [mod] owners =
                                                 [...]), `proven on N of M`, and per era whether the engine changed too
-                                                (`data only` / `engine too`, from engine.tsv). --verify-engine measures
+                                                (`data only` / `engine too`, from engine.tsv) and which classes and
+                                                fields the game gained and lost (classes.tsv). --verify-engine measures
                                                 the installed engine against the build's sidecar: a hotfix within the
                                                 build re-proves every installed mod. Exit 1 broken, 4 re-prove, 0 clear.
                                                 The mods: each --mod, else every mod under MAGICIAN_MODS (or
@@ -1059,6 +1061,8 @@ fn capture_era(game: &Path, b: &Baseline, out: &Path) -> Result<Vec<String>, Str
     let mut lines = vec![format!("build {} : {} files -> {}", b.build, b.files.len(), out.display())];
     lines.push(capture_rig(game, &b.build, &out.with_file_name("rig.tsv"))?);
     lines.push(capture_engine(game, &b.build, &out.with_file_name("engine.tsv"))?);
+    // tables of a shape nobody has met are no reason to have no baseline
+    lines.push(capture_classes(game, &b.build, &out.with_file_name("classes.tsv")).unwrap_or_else(|e| format!("classes {} : not captured ({e})", b.build)));
     Ok(lines)
 }
 
@@ -1098,6 +1102,15 @@ fn capture_engine(game: &Path, build: &str, out: &Path) -> Result<String, String
     e.write(&mut text).map_err(|err| err.to_string())?;
     install::write_atomic(out, &text).map_err(|err| format!("{}: {err}", out.display()))?;
     Ok(format!("engine {build} : {} files (executables, libraries, shader archives, gameinfo){unknown} -> {}", e.files.len(), out.display()))
+}
+
+/// The class sidecar (`classes.tsv`): every class the game's libraries describe, with its fields (patchday.rs, `Classes`).
+fn capture_classes(game: &Path, build: &str, out: &Path) -> Result<String, String> {
+    let c = patchday::Classes::capture(build, game)?;
+    let mut text = Vec::new();
+    c.write(&mut text).map_err(|e| e.to_string())?;
+    install::write_atomic(out, &text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(format!("classes {build} : {} classes, {} fields -> {}", c.all.len(), c.all.values().map(|k| k.fields.len()).sum::<usize>(), out.display()))
 }
 
 fn write_rig(game: &Path, build: &str, out: &Path) -> Result<(), String> {

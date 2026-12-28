@@ -93,6 +93,49 @@ fn engine_report(reference: &Path, from: &str, to: &str) -> (String, String) {
     }
 }
 
+/// What an update did to the classes the game reads its files into, from their sidecars: report lines and JSON.
+fn class_report(reference: &Path, from: &str, to: &str) -> (Vec<String>, String) {
+    let j = jsonout::Obj::new().str("from", from).str("to", to);
+    let load = |b: &str| patchday::Classes::load(&patchday::classes_path(reference, b));
+    let (a, b) = match (load(from), load(to)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (a, _) => {
+            let missing = if a.is_err() { from } else { to };
+            return (vec![format!("classes {from} -> {to}: no class record for build {missing}, so what the game learned to read isn't known")], j.str("state", "unknown").str("no_record", missing).build());
+        }
+    };
+    let d = patchday::class_delta(&a, &b);
+    let j = j
+        .str("state", if d == patchday::ClassDelta::default() { "same" } else { "changed" })
+        .strs("added", &d.added)
+        .strs("removed", &d.removed)
+        .raw("changed", jsonout::arr(d.changed.iter().map(|c| jsonout::Obj::new().str("class", &c.class).strs("gained", &c.gained).strs("lost", &c.lost).build())))
+        .int("moved", d.moved as i64)
+        .build();
+    let few = |v: &[String], n: usize| format!("{}{}", v[..v.len().min(n)].join(", "), if v.len() > n { format!(" and {} more", v.len() - n) } else { String::new() });
+    let mut out = vec![if d == patchday::ClassDelta::default() {
+        format!("classes {from} -> {to}: the same")
+    } else {
+        format!("classes {from} -> {to}: {} new, {} gone, {} with other fields, {} only laid out anew", d.added.len(), d.removed.len(), d.changed.len(), d.moved)
+    }];
+    for (what, v) in [("new", &d.added), ("gone", &d.removed)] {
+        if !v.is_empty() {
+            out.push(format!("  {what}: {}", few(v, 12)));
+        }
+    }
+    // a field that went is a key files still set and nothing reads: those first
+    let mut changed: Vec<&patchday::Reshaped> = d.changed.iter().collect();
+    changed.sort_by_key(|c| c.lost.is_empty());
+    for c in changed.iter().take(8) {
+        let part = |sign: &str, v: &[String]| v.iter().take(4).map(|f| format!(" {sign}{f}")).collect::<String>() + &if v.len() > 4 { format!(" {sign}{} more", v.len() - 4) } else { String::new() };
+        out.push(format!("  {}:{}{}", c.class, part("-", &c.lost), part("+", &c.gained)));
+    }
+    if changed.len() > 8 {
+        out.push(format!("  and {} more (--json lists them)", changed.len() - 8));
+    }
+    (out, j)
+}
+
 /// The patch-day check: one command that answers "did the new build break our skins, and what must be re-proven".
 /// Each installed mod is compared from its own last proven build (its `mod.toml`), so a mod proven on the installed
 /// build is current. Exit 1 when something is broken, 4 when everything loads but something must be re-proven in
@@ -187,6 +230,21 @@ pub fn cmd_patchday(args: &[String]) -> R {
         say!("  no engine sidecar {}: whether the engine changed can't be said next patch; `magician patchday --capture` writes it", epath.display());
         "missing"
     };
+    // What the game's libraries say of their own classes, read from their files.
+    let cpath = patchday::classes_path(&reference, &installed);
+    if capture && !cpath.is_file() {
+        match capture_classes(&game, &installed, &cpath) {
+            Ok(line) => say!("  {line}"),
+            Err(e) => say!("  classes not captured ({e}): the next patch can't say what the game learned to read"),
+        }
+    }
+    let mut forgotten: Vec<String> = Vec::new();
+    if let Ok(c) = patchday::Classes::load(&cpath) {
+        forgotten = headless::world::READS.iter().filter(|(class, field)| !c.has("server", class, field)).map(|(class, field)| format!("{class}.{field}")).collect();
+        if !forgotten.is_empty() {
+            say!("  the headless server's checks read {} this build no longer has: {}. `magician headless check` can't judge what they are for until Magician is updated", if forgotten.len() == 1 { "a field" } else { "fields" }, forgotten.join(", "));
+        }
+    }
     // The hero data as text, kept per build like the baseline: the next patch compares each mod's hero against it.
     let hpath = patchday::hero_data_path(&reference, &installed);
     if capture && !hpath.is_file() {
@@ -385,7 +443,15 @@ pub fn cmd_patchday(args: &[String]) -> R {
         say!("  {text}");
         engine_json.push(j);
     }
-    let doc = doc.raw("engine", jsonout::arr(engine_json));
+    let mut class_json: Vec<String> = Vec::new();
+    for from in &era_list {
+        let (lines, j) = class_report(&reference, from, &installed);
+        for l in lines {
+            say!("  {l}");
+        }
+        class_json.push(j);
+    }
+    let doc = doc.raw("engine", jsonout::arr(engine_json)).raw("classes", jsonout::arr(class_json)).strs("headless_unread", &forgotten);
     let mut reprove: Vec<String> = Vec::new();
     let mut look: Vec<String> = Vec::new();
     let stranger = |owner: &str| strangers.iter().any(|s| s.owner == owner);

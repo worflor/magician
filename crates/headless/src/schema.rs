@@ -3,6 +3,10 @@
 //! Every class the game networks or saves is described in static tables: its name, size, bases, and each field's name,
 //! type and offset. The offsets move with nearly every game update, so nothing here or above holds one: a field is
 //! asked for by name and found in the tables of the build that is running. A name that is gone is an answer too.
+//!
+//! The tables are in the DLL's file as they are in memory, so they can be read with nothing running (`of_file`), the
+//! client's as well as the server's. Only what one DLL has to ask another for is filled in as the game starts: a
+//! field's type, and a base class that lives elsewhere.
 
 use crate::mem::Memory;
 use std::collections::HashMap;
@@ -36,14 +40,77 @@ fn is_name(s: &str) -> bool {
     s.len() >= 2 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b':') && !s.as_bytes()[0].is_ascii_digit()
 }
 
+/// A DLL's file laid out in memory as its own header asks, before any of it has run.
+struct Image {
+    base: usize,
+    data: Vec<u8>,
+    /// Its writable parts: where, how long.
+    writable: Vec<(usize, usize)>,
+}
+
+impl Memory for Image {
+    fn read(&self, at: usize, buf: &mut [u8]) -> bool {
+        let Some(from) = at.checked_sub(self.base) else { return false };
+        let Some(s) = from.checked_add(buf.len()).and_then(|end| self.data.get(from..end)) else { return false };
+        buf.copy_from_slice(s);
+        true
+    }
+}
+
+impl Image {
+    fn of(file: &[u8]) -> Option<Image> {
+        let u16_at = |o: usize| Some(usize::from(u16::from_le_bytes(file.get(o..o.checked_add(2)?)?.try_into().ok()?)));
+        let u32_at = |o: usize| Some(u32::from_le_bytes(file.get(o..o.checked_add(4)?)?.try_into().ok()?) as usize);
+        let pe = u32_at(0x3C)?;
+        let optional = pe.checked_add(24)?;
+        // 64-bit only: the base is eight bytes there
+        if file.get(..2)? != b"MZ" || file.get(pe..pe.checked_add(4)?)? != b"PE\0\0" || u16_at(optional)? != 0x20B {
+            return None;
+        }
+        let base = u32_at(optional + 24)? | u32_at(optional + 28)? << 32;
+        let size = u32_at(optional + 56)?;
+        if size > 1 << 30 {
+            return None;
+        }
+        let mut im = Image { base, data: vec![0; size], writable: Vec::new() };
+        for i in 0..u16_at(pe + 6)? {
+            let s = optional + u16_at(pe + 20)? + 40 * i;
+            let (len, at, raw, from, flags) = (u32_at(s + 8)?, u32_at(s + 12)?, u32_at(s + 16)?, u32_at(s + 20)?, u32_at(s + 36)?);
+            let n = raw.min(if len == 0 { raw } else { len });
+            im.data.get_mut(at..at.checked_add(n)?)?.copy_from_slice(file.get(from..from.checked_add(n)?)?);
+            if flags & 0x8000_0000 != 0 {
+                im.writable.push((base.checked_add(at)?, len.min(size - at)));
+            }
+        }
+        Some(im)
+    }
+}
+
 impl Schema {
+    /// The classes a DLL describes, read from its file. A field's type is empty and a base from another DLL is left
+    /// out: those are filled in as the game starts.
+    pub fn of_file(file: &[u8]) -> Result<Schema, String> {
+        let im = Image::of(file).ok_or("not a 64-bit Windows library this can read")?;
+        let mut s = Schema::default();
+        for data in &im.writable {
+            s.read(&im, (im.base, im.data.len()), *data, false);
+        }
+        Ok(s)
+    }
+
     /// Read every class record in `data` (a DLL's writable data: address, length). `image` is the whole DLL, where all
     /// the names and tables of its records are.
     pub fn scan(mem: &dyn Memory, image: (usize, usize), data: (usize, usize)) -> Schema {
         let mut s = Schema::default();
+        s.read(mem, image, data, true);
+        s
+    }
+
+    /// `started`: the DLL has been loaded and has filled in what it asks others for.
+    fn read(&mut self, mem: &dyn Memory, image: (usize, usize), data: (usize, usize), started: bool) {
         let mut block = vec![0; data.1];
         if !mem.read(data.0, &mut block) {
-            return s;
+            return;
         }
         let inside = |p: usize| p.checked_sub(image.0).is_some_and(|from| from < image.1);
         let word = |o: usize| u64::from_le_bytes(block[o..o + 8].try_into().unwrap_or_default()) as usize;
@@ -52,20 +119,19 @@ impl Schema {
             let (name, module, fields, bases) = (word(o + 0x08), word(o + 0x10), word(o + 0x30), word(o + 0x38));
             let size = word(o + 0x20) & 0xFFFF_FFFF;
             let (count, base_count) = (short(o + 0x24), usize::from(block[o + 0x29]));
-            let plausible = inside(name) && inside(module) && (1..1 << 24).contains(&size) && count < 4096 && base_count < 8 && (inside(fields) || (fields == 0 && count == 0)) && (inside(bases) || (bases == 0 && base_count == 0));
+            let plausible = inside(name) && (if started { inside(module) } else { module == 0 }) && (1..1 << 24).contains(&size) && count < 4096 && base_count < 8 && (inside(fields) || (fields == 0 && count == 0)) && (inside(bases) || (bases == 0 && base_count == 0));
             if !plausible {
                 continue;
             }
             let Some(name) = mem.text(name, 160).filter(|n| is_name(n)) else { continue };
-            if let Some(c) = read_class(mem, size, (fields, count), (bases, base_count)) {
+            if let Some(c) = read_class(mem, size, (fields, count), (bases, base_count), started) {
                 // a record can be met twice (a copy the engine registered); the fuller one is the class
-                let have = s.classes.entry(name).or_default();
+                let have = self.classes.entry(name).or_default();
                 if c.fields.len() >= have.fields.len() {
                     *have = c;
                 }
             }
         }
-        s
     }
 
     /// A field of a class or of any of its bases.
@@ -101,7 +167,7 @@ impl Schema {
     }
 }
 
-fn read_class(mem: &dyn Memory, size: usize, (fields, count): (usize, usize), (bases, base_count): (usize, usize)) -> Option<Class> {
+fn read_class(mem: &dyn Memory, size: usize, (fields, count): (usize, usize), (bases, base_count): (usize, usize), started: bool) -> Option<Class> {
     let mut c = Class { size, ..Class::default() };
     for i in 0..count {
         let at = fields.checked_add(i * FIELD)?;
@@ -115,8 +181,12 @@ fn read_class(mem: &dyn Memory, size: usize, (fields, count): (usize, usize), (b
     }
     for i in 0..base_count {
         let at = bases.checked_add(i * BASE)?;
-        let name = mem.text(mem.ptr(mem.ptr(at.checked_add(8)?)?.checked_add(8)?)?, 160).filter(|n| is_name(n))?;
-        c.bases.push((name, mem.u32(at)? as usize));
+        let name = mem.ptr(at.checked_add(8)?).and_then(|r| mem.ptr(r.checked_add(8)?)).and_then(|n| mem.text(n, 160)).filter(|n| is_name(n));
+        match name {
+            Some(name) => c.bases.push((name, mem.u32(at)? as usize)),
+            None if started => return None,
+            None => {}
+        }
     }
     Some(c)
 }
@@ -222,6 +292,53 @@ pub mod tests {
         assert!(s.is_a("CPawn", "CBaseEntity") && s.is_a("CPawn", "CPawn") && !s.is_a("CBaseEntity", "CPawn"));
     }
 
+    /// A made-up memory as the DLL file it would be loaded from: one writable section, in the file at 0x400.
+    fn as_file(d: &Dll) -> Vec<u8> {
+        let mut f = vec![0u8; 0x400];
+        let mut put = |at: usize, b: &[u8]| f[at..at + b.len()].copy_from_slice(b);
+        put(0, b"MZ");
+        put(0x3C, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x86, &1u16.to_le_bytes());
+        put(0x94, &0xF0u16.to_le_bytes());
+        put(0x98, &0x20Bu16.to_le_bytes());
+        // the block begins a page into the image
+        put(0x98 + 24, &(BASE_AT as u64 - 0x1000).to_le_bytes());
+        put(0x98 + 56, &0x21000u32.to_le_bytes());
+        for (at, v) in [(8, 0x20000u32), (12, 0x1000), (16, 0x20000), (20, 0x400), (36, 0xC000_0040)] {
+            put(0x98 + 0xF0 + at, &v.to_le_bytes());
+        }
+        f.extend(&d.mem.data);
+        f
+    }
+
+    #[test]
+    fn a_dlls_file_says_the_same_as_the_dll_once_loaded() {
+        let mut d = Dll::start();
+        d.class("CEntityInstance", 0x30, None, &[("m_pEntity", "CEntityIdentity*", 0x10)]);
+        d.class("CBaseEntity", 0x400, Some("CEntityInstance"), &[("m_iHealth", "int32", 0x2D0)]);
+        // on the disk nothing says whose a class is, and what looks like one and does is a list of names
+        d.class("Curve", 8, None, &[]);
+        for i in 0..2 {
+            d.mem.put_u64(BASE_AT + 0x100 + i * RECORD + 0x10, 0);
+        }
+        let s = Schema::of_file(&as_file(&d)).unwrap();
+        assert_eq!((s.classes.len(), s.offset("CBaseEntity", "m_pEntity")), (2, Some(0x10)));
+        assert!(d.schema().classes.contains_key("Curve") && d.schema().classes.len() == 1);
+        // a base from another DLL isn't there yet either
+        let (types, base) = (d.mem.data.clone(), d.records["CEntityInstance"]);
+        for (i, w) in types.chunks_exact(8).enumerate() {
+            if u64::from_le_bytes(w.try_into().unwrap()) as usize == base {
+                d.mem.put_u64(BASE_AT + i * 8, 0xF000_0000_0000_000A);
+            }
+        }
+        let s = Schema::of_file(&as_file(&d)).unwrap();
+        assert_eq!((s.classes.len(), s.offset("CBaseEntity", "m_iHealth"), s.classes["CBaseEntity"].bases.len()), (2, Some(0x2D0), 0));
+        // half a file, somebody else's file, none
+        let f = as_file(&d);
+        assert!([&f[..0x500], b"MZ", b"", &f[2..]].iter().all(|f| Schema::of_file(f).is_err()));
+    }
+
     #[test]
     fn an_objects_class_is_the_one_its_function_table_names() {
         let mut d = Dll::start();
@@ -246,8 +363,8 @@ pub mod tests {
         mem.put_u32(locator, 1);
         assert_eq!(class_of(&mem, object), None);
         for at in [usize::MAX - 4, usize::MAX - 20] {
-            assert_eq!(read_class(&mem, 16, (at, 1), (0, 0)), None);
-            assert_eq!(read_class(&mem, 16, (0, 0), (at, 1)), None);
+            assert_eq!(read_class(&mem, 16, (at, 1), (0, 0), true), None);
+            assert_eq!(read_class(&mem, 16, (0, 0), (at, 1), true), None);
         }
         // a record that is plausible only if the image's end wraps round
         mem.put_u64(top + 0x108, top + 0x200);

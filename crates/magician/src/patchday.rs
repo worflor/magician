@@ -220,6 +220,150 @@ pub fn engine_delta(then: &Engine, now: &Engine) -> EngineDelta {
     d
 }
 
+// ------------------------------------------------------------------------------------------------ class sidecar
+
+/// What the game's libraries say of their own classes, per build (`<build>/classes.tsv`): each class's size, bases and
+/// fields. Particle operators, ability data, animation nodes and entities are all classes, and a file's keys are their
+/// fields' names, so this says what an update taught the game to read and what it forgot, which no data file does.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Classes {
+    pub build: String,
+    /// (library, class) -> what it is.
+    pub all: BTreeMap<(String, String), Shape>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Shape {
+    pub size: usize,
+    pub bases: Vec<String>,
+    /// Name and offset, by offset.
+    pub fields: Vec<(String, usize)>,
+}
+
+/// The libraries whose classes the running game uses. The tools beside them describe the same ones again.
+const LIBRARIES: [&str; 12] = [
+    "animationsystem", "client", "engine2", "materialsystem2", "meshsystem", "particles", "pulse_system", "scenesystem", "server", "soundsystem", "vphysics2", "worldrenderer",
+];
+
+pub fn classes_path(reference: &Path, build: &str) -> PathBuf {
+    reference.join(build).join("classes.tsv")
+}
+
+impl Classes {
+    /// Read them from the libraries' files: nothing is started. A library that isn't there has none.
+    pub fn capture(build: &str, game: &Path) -> Result<Classes, String> {
+        let files: Vec<(String, PathBuf)> = engine_files(game)
+            .into_iter()
+            .filter_map(|(rel, abs)| Some((rel.rsplit('/').next()?.strip_suffix(".dll")?.to_string(), abs)))
+            .filter(|(name, _)| LIBRARIES.contains(&name.as_str()))
+            .collect();
+        let read = lint::par::map(&files, |(name, abs)| {
+            let file = std::fs::read(abs).map_err(|e| format!("{}: {e}", abs.display()))?;
+            headless::schema::Schema::of_file(&file).map(|s| (name.clone(), s)).map_err(|e| format!("{}: {e}", abs.display()))
+        });
+        let mut c = Classes { build: build.to_string(), ..Classes::default() };
+        for r in read {
+            let (name, s) = r?;
+            for (class, k) in s.classes {
+                let mut fields: Vec<(String, usize)> = k.fields.into_iter().map(|f| (f.name, f.offset)).collect();
+                fields.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+                c.all.insert((name.clone(), class), Shape { size: k.size, bases: k.bases.into_iter().map(|b| b.0).collect(), fields });
+            }
+        }
+        // a build whose tables have another shape would read as one that lost every class it had
+        if !c.all.is_empty() && c.all.keys().filter(|k| k.0 == "server").count() < 100 {
+            return Err("the game's libraries describe their classes in a way this Magician can't read".into());
+        }
+        Ok(c)
+    }
+
+    /// Whether a class of `library`, or one it is made from, has a field.
+    pub fn has(&self, library: &str, class: &str, field: &str) -> bool {
+        self.all.get(&(library.to_string(), class.to_string())).is_some_and(|k| k.fields.iter().any(|f| f.0 == field))
+    }
+
+    pub fn write(&self, mut w: impl Write) -> std::io::Result<()> {
+        writeln!(w, "# magician classes build={} classes={}", self.build, self.all.len())?;
+        for ((library, class), k) in &self.all {
+            let fields: Vec<String> = k.fields.iter().map(|(n, at)| format!("{n}@{at}")).collect();
+            writeln!(w, "{library}\t{class}\t{}\t{}\t{}", k.size, k.bases.join(","), fields.join(","))?;
+        }
+        Ok(())
+    }
+
+    pub fn parse(text: &str) -> Result<Classes, String> {
+        let mut c = Classes::default();
+        for (n, line) in text.lines().enumerate() {
+            if let Some(rest) = line.strip_prefix('#') {
+                if let Some(i) = rest.find("build=") {
+                    c.build = rest[i + 6..].split_whitespace().next().unwrap_or("").to_string();
+                }
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let bad = |what: &str| format!("classes line {}: {what}", n + 1);
+            let p: Vec<&str> = line.split('\t').collect();
+            let [library, class, size, bases, fields] = p[..] else { return Err(bad(&format!("{} field(s), not 5", p.len()))) };
+            let list = |s: &str| s.split(',').filter(|s| !s.is_empty()).map(String::from).collect::<Vec<_>>();
+            let fields = list(fields).iter().map(|f| f.rsplit_once('@').and_then(|(n, at)| Some((n.to_string(), at.parse().ok()?)))).collect::<Option<Vec<_>>>();
+            c.all.insert((library.into(), class.into()), Shape { size: size.parse().map_err(|_| bad("no size"))?, bases: list(bases), fields: fields.ok_or_else(|| bad("a field has no offset"))? });
+        }
+        Ok(c)
+    }
+
+    pub fn load(path: &Path) -> Result<Classes, String> {
+        Classes::parse(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    }
+}
+
+/// A class both builds have, whose fields aren't the same ones: which came and which went.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Reshaped {
+    pub class: String,
+    pub gained: Vec<String>,
+    pub lost: Vec<String>,
+}
+
+/// What an update did to the game's classes. One that several libraries describe is said once.
+#[derive(Debug, Default, PartialEq)]
+pub struct ClassDelta {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<Reshaped>,
+    /// Classes with the same fields at other places: nothing for a file, everything for whoever keeps offsets.
+    pub moved: usize,
+}
+
+pub fn class_delta(then: &Classes, now: &Classes) -> ClassDelta {
+    let names = |a: &Classes, b: &Classes| -> Vec<String> {
+        let have: HashSet<&str> = b.all.keys().map(|k| k.1.as_str()).collect();
+        a.all.keys().map(|k| k.1.as_str()).filter(|c| !have.contains(c)).collect::<BTreeSet<_>>().into_iter().map(String::from).collect()
+    };
+    let mut d = ClassDelta { added: names(now, then), removed: names(then, now), ..ClassDelta::default() };
+    let mut changed: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
+    let mut moved: BTreeSet<&str> = BTreeSet::new();
+    for (k, a) in &then.all {
+        let Some(b) = now.all.get(k) else { continue };
+        let set = |s: &'_ Shape| s.fields.iter().map(|f| f.0.clone()).collect::<BTreeSet<_>>();
+        let (sa, sb) = (set(a), set(b));
+        if sa == sb {
+            if a != b {
+                moved.insert(&k.1);
+            }
+            continue;
+        }
+        let e = changed.entry(&k.1).or_default();
+        e.0.extend(b.fields.iter().map(|f| f.0.as_str()).filter(|f| !sa.contains(*f)));
+        e.1.extend(a.fields.iter().map(|f| f.0.as_str()).filter(|f| !sb.contains(*f)));
+    }
+    d.moved = moved.iter().filter(|c| !changed.contains_key(*c)).count();
+    let own = |s: BTreeSet<&str>| s.into_iter().map(String::from).collect::<Vec<_>>();
+    d.changed = changed.into_iter().map(|(class, (gained, lost))| Reshaped { class: class.into(), gained: own(gained), lost: own(lost) }).collect();
+    d
+}
+
 // ------------------------------------------------------------------------------------------------ drift core
 
 /// What changed under one mod between two builds.
@@ -633,6 +777,44 @@ mod tests {
     /// no file under the mods changed, the game loaded them without a warning, and the outline went to the shader's
     /// default grey. Drift says so from the two builds' material parameters, as a break: the mod loads, but only new
     /// bytes bring the setting back, and a proof on the new build (which films the default) must not answer it.
+    fn classes(build: &str, rows: &[(&str, &str, &[(&str, usize)])]) -> Classes {
+        let shape = |f: &[(&str, usize)]| Shape { size: 64, bases: vec!["CBase".into()], fields: f.iter().map(|(n, at)| (n.to_string(), *at)).collect() };
+        Classes { build: build.into(), all: rows.iter().map(|(l, c, f)| ((l.to_string(), c.to_string()), shape(f))).collect() }
+    }
+
+    #[test]
+    fn what_an_update_taught_the_game_is_said_by_class_and_field() {
+        let then = classes("6962", &[
+            ("particles", "C_OP_Fade", &[("m_flStart", 8), ("m_flOld", 12)]),
+            ("client", "CAbilityVData", &[("m_a", 8)]),
+            ("server", "CAbilityVData", &[("m_a", 8)]),
+            ("server", "CPawn", &[("m_iHealth", 16)]),
+            ("server", "CGone", &[]),
+        ]);
+        let now = classes("6965", &[
+            ("particles", "C_OP_Fade", &[("m_flStart", 8), ("m_flNew", 12)]),
+            ("client", "CAbilityVData", &[("m_a", 8), ("m_b", 12)]),
+            ("server", "CAbilityVData", &[("m_a", 8), ("m_b", 12)]),
+            ("server", "CPawn", &[("m_iHealth", 24)]),
+            ("client", "CNewHat", &[]),
+        ]);
+        let d = class_delta(&then, &now);
+        assert_eq!((d.added.as_slice(), d.removed.as_slice(), d.moved), (&["CNewHat".to_string()][..], &["CGone".to_string()][..], 1));
+        let row = |c: &str, g: &[&str], l: &[&str]| Reshaped { class: c.into(), gained: g.iter().map(|s| s.to_string()).collect(), lost: l.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(d.changed, [row("CAbilityVData", &["m_b"], &[]), row("C_OP_Fade", &["m_flNew"], &["m_flOld"])], "two libraries' word for one class is one");
+        assert_eq!(class_delta(&now, &now), ClassDelta::default());
+        // a class that only another library describes now has gone nowhere
+        assert!(class_delta(&classes("1", &[("client", "A", &[])]), &classes("2", &[("server", "A", &[])])).removed.is_empty());
+        // kept as it was
+        let mut text = Vec::new();
+        then.write(&mut text).unwrap();
+        assert_eq!(Classes::parse(&String::from_utf8(text).unwrap()), Ok(then.clone()));
+        assert!(then.has("server", "CPawn", "m_iHealth") && !then.has("client", "CPawn", "m_iHealth"));
+        for bad in ["server\tC\t1", "server\tC\tx\t\t", "server\tC\t1\t\tm_a"] {
+            assert!(Classes::parse(bad).unwrap_err().contains("line 1"), "{bad}");
+        }
+    }
+
     #[test]
     fn a_material_input_valve_stopped_setting_is_a_break_only_new_bytes_fix() {
         use lint::matparams::{collect, MaterialParams};

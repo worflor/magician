@@ -106,6 +106,22 @@ pub fn answer(r: &[u8; RESULT]) -> Result<Option<Hit>, String> {
     Ok(Some(hit))
 }
 
+/// Does an answer agree with itself and with what was asked? It says how far along the ray the hit is and also where it
+/// is, and those are one place. An update that moved a field makes them two, however sensible each looks by itself.
+pub fn agrees(q: &Query, h: &Hit) -> Result<(), String> {
+    if h.inside {
+        return Ok(());
+    }
+    let off = (0..3).map(|k| (q.from[k] + (q.to[k] - q.from[k]) * h.fraction - h.point[k]).powi(2)).sum::<f32>().sqrt();
+    if off > AGREES {
+        return Err(format!("the engine's answer to a ray contradicts itself (what it hit is {off:.1} units from the ray's own length along it): its layout has moved"));
+    }
+    Ok(())
+}
+
+/// How far (in units) a hit's place may be from the same place worked out from how far along the ray it is.
+const AGREES: f32 = 1.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +141,16 @@ mod tests {
         assert_eq!((h.fraction, h.point, h.entity, h.hitbox, h.bone, h.inside), (0.5, [1.0, 2.0, 3.0], 0x1234, 0x5678, 7, false));
         r[0xAC..0xB0].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(answer(&r).unwrap_err().contains("layout"));
+    }
+
+    #[test]
+    fn an_answer_that_contradicts_itself_is_a_layout_that_moved() {
+        let q = Query { from: [0.0, 0.0, 100.0], to: [0.0, 0.0, -100.0], with: SOLID, without: 0, only: None, objects: EVERY_SET };
+        let h = Hit { fraction: 0.5, point: [0.0, 0.0, 0.1], normal: [0.0, 0.0, 1.0], entity: 1, hitbox: 0, bone: -1, inside: false };
+        assert_eq!(agrees(&q, &h), Ok(()));
+        assert!(agrees(&q, &Hit { fraction: 0.25, ..h }).unwrap_err().contains("layout has moved"));
+        assert!(agrees(&q, &Hit { point: h.normal, normal: h.point, fraction: 0.4, ..h }).is_err());
+        assert!(agrees(&q, &Hit { fraction: 0.0, inside: true, ..h }).is_ok(), "a ray that began inside has no place it met");
     }
 
     #[test]

@@ -100,6 +100,33 @@ struct Route {
     kind: String,
 }
 
+/// The fields the server is read by, each with the class that has it. One that is gone after an update is a scan or a
+/// check that can't be done, and the game's files say so before a server is started.
+pub const READS: [(&str, &str); 22] = [
+    ("CEntityInstance", "m_pEntity"),
+    ("CEntityIdentity", "m_designerName"),
+    ("CEntityIdentity", "m_name"),
+    ("CBaseEntity", "m_CBodyComponent"),
+    ("CBaseEntity", "m_pCollision"),
+    ("CBaseEntity", "m_lifeState"),
+    ("CBaseEntity", "m_vecAbsVelocity"),
+    ("CBodyComponentSkeletonInstance", "m_skeletonInstance"),
+    ("CGameSceneNode", "m_vecAbsOrigin"),
+    ("CSkeletonInstance", "m_modelState"),
+    ("CModelState", "m_hModel"),
+    ("CCollisionProperty", "m_vecSurroundingMins"),
+    ("CCollisionProperty", "m_vecSurroundingMaxs"),
+    ("CHitBox", "m_name"),
+    ("CHitBox", "m_sBoneName"),
+    ("CHitBox", "m_nGroupId"),
+    ("CCitadel_Ability_PrimaryWeapon", "m_iClip"),
+    ("CCitadel_Ability_PrimaryWeapon", "m_bInReload"),
+    ("CCitadelBaseAbility", "m_bInCastDelay"),
+    ("CCitadelBaseAbility", "m_bChanneling"),
+    ("CCitadelBaseAbility", "m_flCastCompletedTime"),
+    ("CCitadelBaseAbility", "m_flCooldownEnd"),
+];
+
 /// Entities to a chunk of the list, and the bits of a handle that are an index.
 const CHUNK: usize = 512;
 const CHUNKS: usize = 64;

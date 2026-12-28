@@ -186,7 +186,9 @@ mod physics {
             // SAFETY: the engine's own function, on its main thread between two ticks, with live locals of the layouts it
             // expects; it writes the answer into `out`, which is as large as that answer.
             unsafe { (self.cast)(&object, &ray, &q.from, &q.to, &filter, &mut out.0) };
-            trace::answer(&out.0)
+            let hit = trace::answer(&out.0)?;
+            hit.map_or(Ok(()), |h| trace::agrees(q, &h))?;
+            Ok(hit)
         }
     }
 }

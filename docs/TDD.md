@@ -7,7 +7,7 @@ How Magician is built and why. What it is for is in [PDD.md](PDD.md); facts abou
 | Compiler idea | In Magician |
 |---|---|
 | Target | A game build, identified by `ClientVersion` in `game/citadel/steam.inf` |
-| Target description | The build's **baseline** (`baseline.tsv`: every path, CRC and size in `citadel` and `core` `pak01_dir.vpk`) and two sidecars: the **rig** (`rig.tsv`: every skeleton's bone list and every anim graph's control parameters) and the **engine** (`engine.tsv`: every executable, library and shader archive) |
+| Target description | The build's **baseline** (`baseline.tsv`: every path, CRC and size in `citadel` and `core` `pak01_dir.vpk`) and three sidecars: the **rig** (`rig.tsv`: every skeleton's bone list and every anim graph's control parameters), the **engine** (`engine.tsv`: every executable, library and shader archive) and the **classes** (`classes.tsv`: every class the libraries describe, with its fields) |
 | Program | A mod: one or more VPKs built from an addon's sources, described by a `mod.toml` (`[target]` model and skeleton, `[proven] builds`) |
 | Link | Every reference a mod's compiled files make (the RERL of each resource), resolved against the mod plus the build |
 | Contract | What a replaced file must keep from Valve's file at the same path: bones, attachments, hitboxes (M062), the material and texture expectations of the mesh family |
@@ -82,7 +82,7 @@ Plain text, tab-separated where tabular.
 
 | File | Where | What |
 |---|---|---|
-| `baseline.tsv`, `rig.tsv`, `engine.tsv` | `<reference>/<build>/` | The target description, each written whole (a temporary name, then a rename). Never overwritten by `patchday`; `baseline` rewrites on request; the first command on a new build captures them for this machine's own game |
+| `baseline.tsv`, `rig.tsv`, `engine.tsv`, `classes.tsv` | `<reference>/<build>/` | The target description, each written whole (a temporary name, then a rename). Never overwritten by `patchday`; `baseline` rewrites on request; the first command on a new build captures them for this machine's own game |
 | `users.tsv` | `<reference>/<build>/` | Which heroes, abilities and items reach each game file (`magician index`); feeds the shared-file rule M090. Its header names a format revision, and an index from an older one is not read (M091 says so) |
 | `bone_users.tsv` | `<reference>/<build>/` | Who outside a model names each bone (`magician index`): the anim graphs' bone keys (IK, follow and end-effector targets, root motion) and every bone name of Valve's hero models the client library holds, one line per use; M062 reads it for a lost bone. Its header names its format revision and whether the client library was read; without it a lost bone stays an error that says so |
 | `attachment_users.tsv` | `<reference>/<build>/` | Who outside a model names each attachment (`magician index`): every name a vdata entry, particle, anim graph or clip holds under a key that says attach, with who the game runs it for (a vdata entry's owners, a file's users), particle editor previews marked `preview`, and every attachment name of Valve's hero models the client library holds with how many of the playable heroes carry it (`heroes=42/42`); M062 reads it for a lost attachment. Its header names its format revision and whether the client library was read; without it a lost attachment stays an error that says so |

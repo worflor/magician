@@ -137,10 +137,11 @@ The server normally sleeps until its next tick is due. Here the sleep moves the 
 
 Nothing here holds an address or a byte pattern. The server is started, slowed, hooked and cut off through names the engine's DLLs export and import, and entities are found through the game's own class tables. Rays are the exception: the engine's trace function is found by the name of its class (`CNavPhysicsInterface`, from the C++ type information in `server.dll`), but its place in that class's table (slot 3) and the layout of what it is asked and answers are fixed numbers, checked on build 6965. So most updates change nothing. One that takes something away is said plainly:
 
-- **Rays can't be asked, or the answer makes no sense:** the check says the hitboxes were not judged and why, and compares everything else. What wasn't looked at is no pass: with nothing broken elsewhere it is exit 4, and the game itself has to show it. The same goes for a run that failed when it was needed to tell the model from its animations.
+- **Rays can't be asked, or the answer makes no sense** (every hit says how far along its ray it is and where it is, and the two are held against each other): the check says the hitboxes were not judged and why, and compares everything else. What wasn't looked at is no pass: with nothing broken elsewhere it is exit 4, and the game itself has to show it. The same goes for a run that failed when it was needed to tell the model from its animations.
 
 - **The update loop can't be hooked:** the server runs in real time and takes console commands, and `hook.txt` and the run say what is missing. A line with `@` fails.
 - **The entities can't be found, or a field is gone:** the record's first line has `"world":false` and why, or the line that named the field fails with its name.
+- **Before a server is started:** `magician patchday --capture` reads the same class tables from the DLLs on the disk, and names any field of these checks that is gone ([PATCH-DAY.md](../PATCH-DAY.md)).
 - **The network can't be cut, or the engine's entry point is gone:** no server is started.
 
 ## On Linux
