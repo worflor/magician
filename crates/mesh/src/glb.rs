@@ -39,6 +39,11 @@ impl Json {
             _ => None,
         }
     }
+    /// A count, offset or index: a whole number from 0 up that a double holds exactly. A plain cast would make 0 of a
+    /// negative one and read the wrong bytes.
+    pub fn index(&self) -> Option<usize> {
+        self.num().filter(|n| (0.0..=9_007_199_254_740_992.0).contains(n) && n.fract() == 0.0).and_then(|n| usize::try_from(n as u64).ok())
+    }
     pub fn str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
@@ -59,7 +64,7 @@ pub fn parse_json(s: &str) -> Result<Json, String> {
 }
 
 fn ws(b: &[u8], p: &mut usize) {
-    while *p < b.len() && b[*p].is_ascii_whitespace() {
+    while *p < b.len() && matches!(b[*p], b' ' | b'\t' | b'\n' | b'\r') {
         *p += 1;
     }
 }
@@ -149,11 +154,12 @@ fn value(b: &[u8], p: &mut usize, depth: usize) -> Result<Json, String> {
                             _ => return Err(format!("unknown escape at {p}")),
                         }
                     }
+                    0..0x20 => return Err(format!("a control character in a string at byte {}: JSON writes it as an escape", *p - 1)),
                     _ => {
                         // copy the UTF-8 run
                         let start = *p - 1;
                         let mut end = *p;
-                        while end < b.len() && b[end] != b'"' && b[end] != b'\\' {
+                        while end < b.len() && b[end] != b'"' && b[end] != b'\\' && b[end] >= 0x20 {
                             end += 1;
                         }
                         s.push_str(std::str::from_utf8(&b[start..end]).map_err(|e| e.to_string())?);
@@ -246,11 +252,18 @@ impl Glb {
         if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
             return Err("not a glb".into());
         }
+        let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        if word(4) != 2 {
+            return Err(format!("glb version {}, not 2", word(4)));
+        }
+        if word(8) as usize != bytes.len() {
+            return Err(format!("the glb's header says {} bytes and the file has {}: cut off or damaged", word(8), bytes.len()));
+        }
         let mut p = 12;
         let mut json = None;
         let mut bin = Vec::new();
         while p + 8 <= bytes.len() {
-            let len = u32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]]) as usize;
+            let len = word(p) as usize;
             let kind = &bytes[p + 4..p + 8];
             let body = bytes.get(p + 8..p + 8 + len).ok_or("glb chunk past the end")?;
             if kind == b"JSON" {
@@ -266,7 +279,9 @@ impl Glb {
     /// An accessor's values as floats (normalised integer types scaled), `n` components each.
     pub fn accessor(&self, i: usize) -> Result<(usize, Vec<f32>), String> {
         let a = self.json.get("accessors").and_then(|x| x.at(i)).ok_or("accessor out of range")?;
-        let count = a.get("count").and_then(Json::num).unwrap_or(0.0) as usize;
+        // offsets, strides and counts are the file's numbers: each is read as an index, and past the buffer is an error
+        let given = |of: &Json, key: &str| of.get(key).map(|v| v.index().ok_or_else(|| format!("{key} is not a whole number from 0 up"))).transpose();
+        let count = given(a, "count")?.ok_or("accessor without a count")?;
         let n = match a.get("type").and_then(Json::str).unwrap_or("") {
             "SCALAR" => 1,
             "VEC2" => 2,
@@ -283,20 +298,23 @@ impl Glb {
             5125 | 5126 => 4,
             _ => return Err(format!("component type {ct}")),
         };
-        let bv_i = a.get("bufferView").and_then(Json::num).ok_or("sparse/empty accessor")? as usize;
+        let bv_i = given(a, "bufferView")?.ok_or("sparse/empty accessor")?;
         let bv = self.json.get("bufferViews").and_then(|x| x.at(bv_i)).ok_or("bufferView out of range")?;
-        // offsets, strides and counts are the file's numbers: every step is checked, and past the buffer is an error
-        let base = (bv.get("byteOffset").and_then(Json::num).unwrap_or(0.0) as usize).checked_add(a.get("byteOffset").and_then(Json::num).unwrap_or(0.0) as usize).ok_or("accessor offset out of range")?;
-        let stride = bv.get("byteStride").and_then(Json::num).map(|x| x as usize).unwrap_or(n * csize);
-        // a stride of nothing would read the same bytes for as many elements as the count names
-        if stride == 0 {
-            return Err("byteStride is 0".into());
+        let base = given(bv, "byteOffset")?.unwrap_or(0).checked_add(given(a, "byteOffset")?.unwrap_or(0)).ok_or("accessor offset out of range")?;
+        let stride = given(bv, "byteStride")?.unwrap_or(n * csize);
+        // a shorter stride would read the same bytes again, for as many elements as the count names
+        if stride < n * csize {
+            return Err(format!("byteStride {stride} is shorter than one element"));
         }
-        let mut out = Vec::with_capacity(count.min(self.bin.len()).saturating_mul(n));
+        // where the last element ends, checked before the count sizes anything
+        let end = count.checked_sub(1).map_or(Some(0), |last| last.checked_mul(stride)?.checked_add(base)?.checked_add(n * csize));
+        if end.is_none_or(|end| end > self.bin.len()) {
+            return Err("accessor past the buffer".into());
+        }
+        let mut out = Vec::with_capacity(count * n);
         for e in 0..count {
             for c in 0..n {
-                let at = e.checked_mul(stride).and_then(|x| x.checked_add(base)).and_then(|x| x.checked_add(c * csize)).ok_or("accessor past the buffer")?;
-                let b = self.bin.get(at..at.saturating_add(csize)).ok_or("accessor past the buffer")?;
+                let b = &self.bin[base + e * stride + c * csize..][..csize];
                 let v = match ct {
                     5126 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
                     5125 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
@@ -325,13 +343,62 @@ impl Glb {
 
     /// Accessor indices as u32 (index buffers).
     pub fn indices(&self, i: usize) -> Result<Vec<u32>, String> {
-        Ok(self.accessor(i)?.1.into_iter().map(|x| x as u32).collect())
+        let values = self.accessor(i)?.1;
+        if values.iter().any(|x| *x < 0.0 || x.fract() != 0.0) {
+            return Err(format!("accessor {i} holds values that are not indices"));
+        }
+        Ok(values.into_iter().map(|x| x as u32).collect())
     }
 }
 
 #[cfg(test)]
 mod depth_tests {
     use super::*;
+
+    #[test]
+    fn a_number_that_is_not_an_index_is_an_error_not_zero() {
+        let glb = |view: &str, accessor: &str| Glb { json: parse_json(&format!("{{\"bufferViews\":[{{{view}}}],\"accessors\":[{{\"componentType\":5122,\"type\":\"SCALAR\",{accessor}}}]}}")).unwrap(), bin: [1i16, -1].iter().flat_map(|v| v.to_le_bytes()).collect() };
+        let good = "\"bufferView\":0,\"count\":1";
+        assert_eq!(glb("", good).accessor(0).unwrap(), (1, vec![1.0]));
+        assert_eq!(glb("", good).indices(0).unwrap(), [1]);
+        assert!(glb("", "\"bufferView\":0,\"count\":2").indices(0).is_err(), "-1 is no index");
+        for (view, accessor) in [
+            ("\"byteOffset\":-10", good),
+            ("\"byteStride\":-4", good),
+            ("\"byteStride\":1", good),
+            ("\"byteOffset\":1.5", good),
+            ("", "\"bufferView\":0,\"count\":1,\"byteOffset\":-2"),
+            ("", "\"bufferView\":-1,\"count\":1"),
+            ("", "\"bufferView\":0,\"count\":-1"),
+            ("", "\"bufferView\":0"),
+            ("", "\"bufferView\":0,\"count\":3"),
+        ] {
+            assert!(glb(view, accessor).accessor(0).is_err(), "{view} {accessor}");
+        }
+    }
+
+    #[test]
+    fn a_header_with_another_version_or_length_is_refused() {
+        let mut glb = b"glTF".to_vec();
+        for word in [2u32, 24, 4] {
+            glb.extend(word.to_le_bytes());
+        }
+        glb.extend(b"JSON{}  ");
+        assert!(Glb::read(&glb).is_ok());
+        for (at, wrong) in [(4, 1u32), (4, 99), (8, 23), (8, 999_999)] {
+            let mut bad = glb.clone();
+            bad[at..at + 4].copy_from_slice(&wrong.to_le_bytes());
+            assert!(Glb::read(&bad).is_err(), "{at} {wrong}");
+        }
+    }
+
+    #[test]
+    fn a_control_character_stands_in_json_only_as_an_escape() {
+        for bad in ["\"a\u{0}b\"", "\"a\nb\"", "\"\u{1f}\"", "{\"a\tb\":1}", "\u{c}1", "[1,\u{b}2]"] {
+            assert!(parse_json(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(parse_json(" \t\r\n\"a\\nb\u{7f}\" ").unwrap(), Json::Str("a\nb\u{7f}".into()));
+    }
 
     #[test]
     fn nesting_past_the_limit_is_an_error_not_a_stack_overflow() {

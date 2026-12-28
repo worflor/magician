@@ -89,7 +89,14 @@ fn glb(kind: &str, positions: &[f32], indices: &[u16]) -> Vec<u8> {
     out.extend((bin.len() as u32).to_le_bytes());
     out.extend(b"BIN\0");
     out.extend(&bin);
-    out
+    sized(out)
+}
+
+/// A glb with its own length written into its header.
+fn sized(mut glb: Vec<u8>) -> Vec<u8> {
+    let n = glb.len() as u32;
+    glb[8..12].copy_from_slice(&n.to_le_bytes());
+    glb
 }
 
 const TRI: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
@@ -213,7 +220,7 @@ fn a_proof_reads_eight_influence_streams_as_surfaces_do() {
     g.extend((bin.len() as u32).to_le_bytes());
     g.extend(b"BIN\0");
     g.extend(&bin);
-    let p = mesh::prove(&m, &g).unwrap();
+    let p = mesh::prove(&m, &sized(g)).unwrap();
     assert!(p.ok() && p.joint_mismatches == 0, "{:?}", p.failures);
     assert!(p.max_weight_error < 1e-6, "{}", p.worst_weight);
 }
