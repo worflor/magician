@@ -341,6 +341,9 @@ impl Ledger {
 pub struct Binding {
     /// Builds a recorded proof holds these bytes on.
     pub bound: Vec<String>,
+    /// Builds a recorded proof holds these very bytes on, seen when the game loaded other files for them than it does
+    /// now: another mod's pak is in their way, or was.
+    pub beside: Vec<String>,
     /// Builds with a recorded proof, but for other bytes.
     pub other_bytes: Vec<String>,
     /// Builds `[proven] builds` lists with no proof recorded at all (a legacy claim).
@@ -354,9 +357,18 @@ fn by_number(v: &mut Vec<String>) {
 
 impl Binding {
     pub fn for_effective(ledger: &Ledger, claimed: &[String], files: &[FileId], effective: Option<&str>) -> Binding {
-        let mut bound: Vec<_> = ledger.proofs().into_iter().filter(|p| p.complete && p.holds_effective(files, effective)).map(|p| p.build).collect();
-        by_number(&mut bound);
-        Self::with_builds(ledger, claimed, bound)
+        let proofs: Vec<Proof> = ledger.proofs().into_iter().filter(|p| p.complete).collect();
+        let on = |holds: &dyn Fn(&Proof) -> bool| {
+            let mut v: Vec<_> = proofs.iter().filter(|p| holds(p)).map(|p| p.build.clone()).collect();
+            by_number(&mut v);
+            v
+        };
+        let bound = on(&|p| p.holds_effective(files, effective));
+        let beside: Vec<String> = on(&|p| effective.is_some() && p.effective.is_some() && p.holds_effective(files, p.effective.as_deref()));
+        let mut b = Self::with_builds(ledger, claimed, bound);
+        b.beside = beside.into_iter().filter(|x| !b.bound.contains(x)).collect();
+        b.other_bytes.retain(|x| !b.beside.contains(x));
+        b
     }
 
     pub fn of(ledger: &Ledger, claimed: &[String], shas: &[String]) -> Binding {
@@ -369,7 +381,7 @@ impl Binding {
         let mut unrecorded: Vec<String> = claimed.iter().filter(|b| !recorded.contains(b)).cloned().collect();
         by_number(&mut other_bytes);
         by_number(&mut unrecorded);
-        Binding { bound, other_bytes, unrecorded }
+        Binding { bound, beside: Vec::new(), other_bytes, unrecorded }
     }
 
     pub fn holds(&self, build: &str) -> bool {
@@ -382,7 +394,7 @@ impl Binding {
 
     /// Builds claimed or recorded that do not count for these bytes, ascending.
     pub fn unbound(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.other_bytes.iter().chain(&self.unrecorded).cloned().collect();
+        let mut v: Vec<String> = self.beside.iter().chain(&self.other_bytes).chain(&self.unrecorded).cloned().collect();
         by_number(&mut v);
         v
     }
@@ -390,8 +402,13 @@ impl Binding {
     /// `6864 (claimed for other bytes or never recorded)`, or the empty string: said wherever the bound builds are, so a
     /// build the summary lists and the bytes do not have is never a surprise.
     pub fn unbound_note(&self) -> String {
-        let u = self.unbound();
-        if u.is_empty() { String::new() } else { format!("{} (claimed for other bytes or never recorded)", u.join(", ")) }
+        let of = |v: Vec<String>, why: &str| if v.is_empty() { None } else { Some(format!("{} ({why})", v.join(", "))) };
+        let rest = self.unbound().into_iter().filter(|b| !self.beside.contains(b)).collect();
+        [of(self.beside.clone(), "these bytes, with other files around them than now"), of(rest, "claimed for other bytes or never recorded")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     /// The bound builds, or `none`.
@@ -400,7 +417,48 @@ impl Binding {
     }
 }
 
-pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&str>) -> Result<String, String> {
+/// The other paks with files in what the game loads for a mod, each with its owner in the install ledger, as text:
+/// `pak05_dir.vpk (their_mod) wins 2 of its files (a, b) and gives it 1 other file (c)`.
+pub fn others_text(others: &[crate::resources::Other], game: &Path) -> Vec<String> {
+    let list = |v: &[String]| format!("{}{}", v[..v.len().min(2)].join(", "), if v.len() > 2 { ", ..." } else { "" });
+    others
+        .iter()
+        .map(|o| {
+            let does: Vec<String> = [
+                (!o.wins.is_empty()).then(|| format!("wins {} of its files ({})", o.wins.len(), list(&o.wins))),
+                (!o.gives.is_empty()).then(|| format!("holds {} other file(s) it loads ({})", o.gives.len(), list(&o.gives))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            format!("{} ({}) {}", crate::name_for_json(&o.pak), owner_of(&o.pak, game), does.join(" and "))
+        })
+        .collect()
+}
+
+/// The mod an installed pak is installed for, as the install ledger has it.
+pub fn owner_of(pak: &Path, game: &Path) -> String {
+    let rows = crate::install::read_installed(&crate::install::Paths { citadel: game.join("citadel") }.ledger()).unwrap_or_default();
+    let name = crate::name_for_json(pak);
+    rows.into_iter().find(|r| r.name.eq_ignore_ascii_case(&name)).map_or_else(|| "not installed by Magician".into(), |r| r.owner)
+}
+
+/// Why a proof of `build` for these very bytes does not count now: what the game loads for them is not what the pass
+/// saw, and which installed paks are in the way. `None` when that is not the reason.
+pub fn beside_text(binding: &Binding, build: &str, effective: &crate::resources::Effective, game: &Path) -> Option<String> {
+    binding.beside.iter().any(|b| b == build).then(|| {
+        let others = others_text(&effective.others, game);
+        let said = if others.is_empty() { "no other installed pak has a file in it now, so the pass was seen with one that is gone since".into() } else { others.join("; ") };
+        format!("what the game loads for these bytes is not what the pass on {build} saw: {said}")
+    })
+}
+
+/// [`crate::resources::Other`] as JSON, for `check` and `patchday`.
+pub fn others_json(others: &[crate::resources::Other], game: &Path) -> String {
+    crate::jsonout::arr(others.iter().map(|o| crate::jsonout::Obj::new().str("pak", &crate::name_for_json(&o.pak)).str("owner", &owner_of(&o.pak, game)).strs("wins", &o.wins).strs("gives", &o.gives).build()))
+}
+
+pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&str>) -> Result<crate::resources::Effective, String> {
     let mut inputs: Vec<_> = paks.iter().filter(|p| crate::resources::slot(p) < 100).cloned().collect();
     inputs.sort();
     let mut mounted = match game {
@@ -410,7 +468,7 @@ pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&
     mounted.retain(|path| !inputs.iter().any(|p| crate::resources::slot(p) == crate::resources::slot(path)));
     mounted.extend(inputs.iter().cloned());
     mounted.sort();
-    let Some(game) = game else { return crate::resources::effective_digest(&inputs, &mounted) };
+    let Some(game) = game else { return crate::resources::effective(&inputs, &mounted, None, &|_| Vec::new()) };
     let table = hero.and_then(|_| crate::heroes::Heroes::from_game(game).ok());
     let anchor = table.as_ref().zip(hero).and_then(|(table, hero)| table.resolve(hero).ok()).filter(|h| !h.model.is_empty())
         .map(|h| lint::deep::compiled(&h.model));
@@ -423,7 +481,66 @@ pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&
                 .map(|r| r.compiled_path()).filter(|p| !crate::gamefiles::variation_of(path, p)).collect()
         })).unwrap_or_default()
     };
-    crate::resources::effective_digest_with(&inputs, &mounted, anchor, &stock_refs)
+    crate::resources::effective(&inputs, &mounted, anchor, &stock_refs)
+}
+
+/// What a pass filmed, kept in its folder for the proof somebody may record once it has been looked at.
+pub const FILMED: &str = "filmed.tsv";
+
+/// The files a pass filmed and what the game loaded for them, as a proof holds them: written by `prove --hold` while
+/// they are installed, read by a `prove --evidence` that may come after they were taken out. It is no proof.
+///
+/// Its rows are a ledger's, so a file that was cut short or edited no longer adds up to its own id and is refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filmed {
+    pub build: String,
+    pub files: Vec<FileId>,
+    pub effective: String,
+    /// The drift from the last build these bytes were proven on, as `prove --json` says it, when there was one.
+    pub drift: Option<String>,
+}
+
+impl Filmed {
+    pub fn write(&self, dir: &Path, label: &str) -> Result<PathBuf, String> {
+        let mut l = Ledger::default();
+        l.add_effective(&self.build, &mark::scheme::date_text(mark::scheme::today()), &self.files, None, Some(&self.effective))?;
+        let mut s = format!("# magician filmed/1: what the game loaded for {label} in this pass, kept by `magician prove --hold`. It is no proof: `magician prove --evidence` records one, once somebody has looked at the pass\n");
+        if let Some(d) = &self.drift {
+            s += &format!("# drift\t{d}\n");
+        }
+        s += l.text().split_once('\n').map_or("", |(_, rows)| rows);
+        let path = dir.join(FILMED);
+        crate::install::write_atomic(&path, s.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    /// The one in a pass folder; `None` when the pass kept none.
+    pub fn read(dir: &Path) -> Result<Option<Filmed>, String> {
+        let path = dir.join(FILMED);
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let l = Ledger::parse(&text);
+        let mut proofs = l.proofs();
+        match (l.problems.is_empty() && proofs.len() == 1 && proofs[0].complete).then(|| proofs.remove(0)) {
+            Some(Proof { build, files, effective: Some(effective), .. }) => {
+                let drift = text.lines().find_map(|x| x.strip_prefix("# drift\t")).map(|d| d.trim_end().to_string());
+                Ok(Some(Filmed { build, files, effective, drift }))
+            }
+            _ => Err(format!("{} is not as a pass wrote it, so what the pass filmed is not known; film it again", path.display())),
+        }
+    }
+
+    pub fn holds(&self, files: &[FileId]) -> bool {
+        !files.is_empty() && mount_order(&self.files) == mount_order(files)
+    }
+
+    /// The drift that was asked for when the pass ended, if it was from `build`.
+    pub fn drift_from(&self, build: &str) -> Option<String> {
+        self.drift.clone().filter(|d| d.starts_with(&format!("{{\"from\":\"{build}\"")))
+    }
 }
 
 /// Why the files a proof of `build` holds are not `files`: which of `files` it lacks, by owner, and what the proof has

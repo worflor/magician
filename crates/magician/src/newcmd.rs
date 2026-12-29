@@ -83,6 +83,7 @@ impl Plan {
         }
         t += "\n[proven]\nbuilds = []   # the summary `magician prove` keeps after an in-game pass was looked at; the proofs are in proofs.tsv\n";
         t += "\n[rights]\nstate = \"unreviewed\"   # unreviewed | cleared | denied: your call on what the mod ships\nnotes = \"\"\n";
+        t += "\n[mark]\n# sign = true   # every release signs the addon's colour sources first, and is refused without MAGICIAN_MARK_SECRET (\"public\": the public mark alone)\n";
         t += "\n[fair_play]\nnotes = \"\"   # anything that changes the outline (a skirt, a hat), and why it earns its place\n";
         t += "\n[authoring]\n# List local paths relative to this file and installed resources as stock:<game path>.\n# tools = [\"blender\"]\n# inputs = [\"source/original.blend\"]\n# steps = [\"source/export.py\"]\n# outputs = [\"source/generated/mesh.glb\"]\n# pins = [\"source/vendor/export.py#<sha256>\"]\n";
         t += &format!("\n[ingame]\n# the in-game session (ingame/mod_session.py): the game-seat holder, and the scenarios `qa` runs\nholder = {}\npass   = [\"{short}_angles\"]\n", q(&self.slug));

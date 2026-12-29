@@ -31,6 +31,7 @@ use crate::v2::oklab::{
     dark_luminance_gain, linear_to_srgb_f64, oklab_to_linear_srgb, OklabImage,
 };
 use crate::v2::rst::{RstPilot, RST_NUM_TONES, RST_POWER_FRACTION};
+use resource::par;
 
 /// Macro-block side in super-cells (16×16 = 128 even payload + 128 odd sync super-cells).
 /// Each `(bx, by)` macro-block is independently keyed (strictly aperiodic!).
@@ -278,71 +279,55 @@ pub fn separable_highpass(
     rgba: &[u8],
     radius: usize,
 ) -> Vec<f64> {
-    let mut row_v = vec![0.0f64; w * h];
-    let mut row_c = vec![0.0f64; w * h];
-
-    for y in 0..h {
+    // each row's running sum of the opaque values around a pixel, and how many there were
+    let mut row = vec![(0.0f64, 0.0f64); w * h];
+    par::rows(&mut row, w, |y, out| {
         let base = y * w;
+        let opaque = |x: usize| rgba[(base + x) * 4 + 3] >= 16;
         let mut sv = 0.0;
         let mut sc = 0.0;
-        let init_end = (radius + 1).min(w);
-        for x in 0..init_end {
-            let idx = base + x;
-            if rgba[idx * 4 + 3] >= 16 {
-                sv += chan[idx];
+        for x in 0..(radius + 1).min(w) {
+            if opaque(x) {
+                sv += chan[base + x];
                 sc += 1.0;
             }
         }
-        for x in 0..w {
-            row_v[base + x] = sv;
-            row_c[base + x] = sc;
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = (sv, sc);
             let add_x = x + radius + 1;
-            if add_x < w {
-                let idx = base + add_x;
-                if rgba[idx * 4 + 3] >= 16 {
-                    sv += chan[idx];
-                    sc += 1.0;
-                }
+            if add_x < w && opaque(add_x) {
+                sv += chan[base + add_x];
+                sc += 1.0;
             }
-            if x >= radius {
-                let rem_x = x - radius;
-                let idx = base + rem_x;
-                if rgba[idx * 4 + 3] >= 16 {
-                    sv -= chan[idx];
-                    sc -= 1.0;
-                }
+            if x >= radius && opaque(x - radius) {
+                sv -= chan[base + x - radius];
+                sc -= 1.0;
             }
         }
-    }
+    });
 
+    // the same down the columns, every column's sum carried from row to row
     let mut hp = vec![0.0f64; w * h];
-    for x in 0..w {
-        let mut sv = 0.0;
-        let mut sc = 0.0;
-        let init_end = (radius + 1).min(h);
-        for y in 0..init_end {
-            let idx = y * w + x;
-            sv += row_v[idx];
-            sc += row_c[idx];
-        }
-        for y in 0..h {
+    let mut col = vec![(0.0f64, 0.0f64); w];
+    let add = |col: &mut [(f64, f64)], y: usize| col.iter_mut().zip(&row[y * w..(y + 1) * w]).for_each(|(c, r)| *c = (c.0 + r.0, c.1 + r.1));
+    for y in 0..(radius + 1).min(h) {
+        add(&mut col, y);
+    }
+    for y in 0..h {
+        for x in 0..w {
             let idx = y * w + x;
             if rgba[idx * 4 + 3] >= 16 {
+                let (sv, sc) = col[x];
                 let bg = if sc > 0.0 { sv / sc } else { chan[idx] };
                 hp[idx] = chan[idx] - bg;
             }
-            let add_y = y + radius + 1;
-            if add_y < h {
-                let aidx = add_y * w + x;
-                sv += row_v[aidx];
-                sc += row_c[aidx];
-            }
-            if y >= radius {
-                let rem_y = y - radius;
-                let ridx = rem_y * w + x;
-                sv -= row_v[ridx];
-                sc -= row_c[ridx];
-            }
+        }
+        if y + radius + 1 < h {
+            add(&mut col, y + radius + 1);
+        }
+        if y >= radius {
+            let gone = (y - radius) * w;
+            col.iter_mut().zip(&row[gone..gone + w]).for_each(|(c, r)| *c = (c.0 - r.0, c.1 - r.1));
         }
     }
     hp
@@ -438,15 +423,12 @@ impl PooledCells {
         let ny = (h - oy - p) / stride + 1;
         let lut = raised_cosine_lut(p);
 
-        let mut residuals = vec![0.0f64; nx * ny];
-        let mut variance = vec![0.0f64; nx * ny];
-        let mut valid = vec![false; nx * ny];
-        let mut valid_count = 0usize;
         let min_opq = ((p * p) / 4).max(1);
-
-        for cy in 0..ny {
+        // (mean, variance) of each cell with enough opaque texels in it
+        let mut cells: Vec<Option<(f64, f64)>> = vec![None; nx * ny];
+        par::rows(&mut cells, nx, |cy, out| {
             let y0 = oy + cy * stride;
-            for cx in 0..nx {
+            for (cx, cell) in out.iter_mut().enumerate() {
                 let x0 = ox + cx * stride;
                 let mut w_sum = 0.0;
                 let mut val_sum = 0.0;
@@ -469,19 +451,16 @@ impl PooledCells {
                         opq += 1;
                     }
                 }
-                let cell_idx = cy * nx + cx;
                 if opq >= min_opq && w_sum > 1e-9 {
                     let m = val_sum / w_sum;
-                    let var = (sq_sum / w_sum - m * m).max(0.0);
-                    residuals[cell_idx] = m;
-                    variance[cell_idx] = var;
-                    if var > 1e-8 {
-                        valid[cell_idx] = true;
-                        valid_count += 1;
-                    }
+                    *cell = Some((m, (sq_sum / w_sum - m * m).max(0.0)));
                 }
             }
-        }
+        });
+        let residuals: Vec<f64> = cells.iter().map(|c| c.map_or(0.0, |c| c.0)).collect();
+        let variance: Vec<f64> = cells.iter().map(|c| c.map_or(0.0, |c| c.1)).collect();
+        let valid: Vec<bool> = variance.iter().map(|v| *v > 1e-8).collect();
+        let valid_count = valid.iter().filter(|v| **v).count();
 
         Self {
             mode,
@@ -505,14 +484,20 @@ impl PooledCells {
         &self,
         lat: &AperiodicLattice,
     ) -> ([f64; CODE_N], f64, usize) {
-        let mut llrs = [0.0f64; CODE_N];
-        let mut bit_counts = [0usize; CODE_N];
-        let mut bit_sq = [0.0f64; CODE_N];
-        let mut pilot_dot = 0.0f64;
-        let mut pilot_sq = 0.0f64;
+        self.read_with_lattice(&self.weigh(), lat)
+    }
 
+    /// Every salt's reading of the same cells, in the order given: what the cells say by themselves is worked out once.
+    pub fn extract_for_keys(&self, keys: &[[u8; KEY_LEN]]) -> Vec<([f64; CODE_N], f64, usize)> {
+        let weighed = self.weigh();
+        par::map(keys, |k_tex| self.read_with_lattice(&weighed, &AperiodicLattice::new(k_tex)))
+    }
+
+    /// Each valid cell's residual as the detector counts it: clipped, weighted by how quiet the cell is, and clipped
+    /// again. No key enters here.
+    fn weigh(&self) -> Vec<f64> {
         if self.nx == 0 || self.ny == 0 || self.valid_count == 0 {
-            return (llrs, 0.0, 0);
+            return Vec::new();
         }
 
         let mut abs_res: Vec<f64> = self
@@ -569,6 +554,20 @@ impl PooledCells {
             let (_, med_wr, _) = abs_wr.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
             (*med_wr * 2.0).max(1e-7)
         };
+        w_res.iter_mut().for_each(|r| *r = r.clamp(-post_clip, post_clip));
+        w_res
+    }
+
+    fn read_with_lattice(&self, w_res: &[f64], lat: &AperiodicLattice) -> ([f64; CODE_N], f64, usize) {
+        let mut llrs = [0.0f64; CODE_N];
+        let mut bit_counts = [0usize; CODE_N];
+        let mut bit_sq = [0.0f64; CODE_N];
+        let mut pilot_dot = 0.0f64;
+        let mut pilot_sq = 0.0f64;
+
+        if self.nx == 0 || self.ny == 0 || self.valid_count == 0 {
+            return (llrs, 0.0, 0);
+        }
 
         let sc = self.mode.supercell();
         let scx0 = self.cx0 / sc;
@@ -593,7 +592,7 @@ impl PooledCells {
                         continue;
                     }
                     let gx = self.cx0.saturating_add(cx);
-                    let r = w_res[idx].clamp(-post_clip, post_clip);
+                    let r = w_res[idx];
                     if (gx + gy).is_multiple_of(2) {
                         let bit_idx = bit_grid[srow + (gx - scx0)] as usize;
                         llrs[bit_idx] += lat.sign_pay(gx, gy) * r;
@@ -624,7 +623,7 @@ impl PooledCells {
                     }
                     let gx = self.cx0.saturating_add(cx);
                     let scx = gx / sc;
-                    let r = w_res[idx].clamp(-post_clip, post_clip);
+                    let r = w_res[idx];
                     let sidx = srow + (scx - scx0);
                     sc_sum[sidx] += r;
                     sc_cnt[sidx] = sc_cnt[sidx].saturating_add(1);
@@ -720,9 +719,9 @@ fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8], guard_mask: Option<&[bool
 
     let use_bc_guard = uniform_opq_px >= 4_096;
     let mut mask = vec![0.0f64; w * h];
-    for y in 0..h {
+    par::rows(&mut mask, w, |y, out| {
         let by = y / 4;
-        for x in 0..w {
+        for (x, gain) in out.iter_mut().enumerate() {
             let i = y * w + x;
             if guard_mask.is_some_and(|gm| gm.get(i).copied().unwrap_or(false)) {
                 continue;
@@ -739,9 +738,9 @@ fn build_pixel_gain_mask(ok: &OklabImage, rgba: &[u8], guard_mask: Option<&[bool
             } else {
                 ((a - 16) as f64) / 224.0
             };
-            mask[i] = alpha_gain * dark_luminance_gain(ok.l[i]);
+            *gain = alpha_gain * dark_luminance_gain(ok.l[i]);
         }
-    }
+    });
     mask
 }
 
@@ -768,17 +767,17 @@ fn contrast_gain(ok: &OklabImage, floor: f64) -> Vec<f64> {
     }
     let at = |x: usize, y: usize| sum[y * stride + x];
     let mut out = vec![0.0f64; w * h];
-    for y in 0..h {
+    par::rows(&mut out, w, |y, row| {
         let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
-        for x in 0..w {
+        for (x, o) in row.iter_mut().enumerate() {
             let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
             let n = ((x1 - x0) * (y1 - y0)) as f64;
             let a = at(x1, y1).0 - at(x0, y1).0 - at(x1, y0).0 + at(x0, y0).0;
             let b = at(x1, y1).1 - at(x0, y1).1 - at(x1, y0).1 + at(x0, y0).1;
             let t = ((b / n - (a / n) * (a / n)).max(0.0).sqrt() / full).min(1.0);
-            out[y * w + x] = floor + (1.0 - floor) * t * t * (3.0 - 2.0 * t);
+            *o = floor + (1.0 - floor) * t * t * (3.0 - 2.0 * t);
         }
-    }
+    });
     out
 }
 
@@ -804,30 +803,63 @@ fn build_aperiodic_field(
     let lut = raised_cosine_lut(p);
     let mut field = vec![0.0f64; w * h];
 
-    for cy in 0..ny {
-        let y0 = cy * stride;
-        let scy = cy / sc;
-        let srow = scy * snx;
-        for cx in 0..nx {
-            let x0 = cx * stride;
-            let scx = cx / sc;
-            let amp = if (scx + scy).is_multiple_of(2) {
-                let b = bit_grid[srow + scx] as usize;
+    let amps: Vec<f64> = (0..ny * nx)
+        .map(|i| {
+            let (scx, scy) = ((i % nx) / sc, (i / nx) / sc);
+            if (scx + scy).is_multiple_of(2) {
+                let b = bit_grid[scy * snx + scx] as usize;
                 let bit_sign = if (codeword >> b) & 1 == 0 { 1.0 } else { -1.0 };
                 lat.sign_pay(scx, scy) * bit_sign * bit_gain[b]
             } else {
                 lat.sign_sync(scx, scy) * pilot_amp
-            };
-            for dy in 0..p {
-                let wy = lut[dy] * amp;
-                let row = (y0 + dy) * w;
-                for dx in 0..p {
-                    field[row + x0 + dx] += wy * lut[dx];
+            }
+        })
+        .collect();
+    par::rows(&mut field, w, |y, out| {
+        // the rows of cells that reach this row of pixels, first to last
+        for cy in (y + 1).saturating_sub(p).div_ceil(stride)..(y / stride + 1).min(ny) {
+            let wave = lut[y - cy * stride];
+            for cx in 0..nx {
+                let wy = wave * amps[cy * nx + cx];
+                for (o, l) in out[cx * stride..cx * stride + p].iter_mut().zip(&lut) {
+                    *o += wy * l;
                 }
             }
         }
-    }
+    });
     field
+}
+
+/// The three channels of a pixel moved by `d` along the carrier's direction in Oklab, less what they are now (grey levels).
+#[inline]
+fn moved(ok: &OklabImage, rgba: &[u8], i: usize, d: f64) -> [f64; 3] {
+    let (lr, lg, lb) = oklab_to_linear_srgb(
+        (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
+        ok.a[i] + 0.05 * d,
+        ok.b[i] + 0.05 * d,
+    );
+    let base = i * 4;
+    [
+        linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64),
+        linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64),
+        linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64),
+    ]
+}
+
+/// The mean squared change (grey levels, over the three channels) summed over the pixels the mask lets change, each
+/// moved by `d(i)`. Worked out over threads and added up in the picture's order, so the sum is the same on any machine.
+fn squared_change(ok: &OklabImage, rgba: &[u8], mask: &[f64], d: impl Fn(usize) -> f64 + Sync) -> f64 {
+    let mut each = vec![0.0f64; mask.len()];
+    par::rows(&mut each, ok.w, |y, row| {
+        for (x, e) in row.iter_mut().enumerate() {
+            let i = y * ok.w + x;
+            if mask[i] != 0.0 {
+                let [dr, dg, db] = moved(ok, rgba, i, d(i));
+                *e = (dr * dr + dg * dg + db * db) / 3.0;
+            }
+        }
+    });
+    each.iter().sum()
 }
 
 /// Calibrate continuous Oklab scalar multiplier `alpha` so that `alpha * field * mask` hits
@@ -855,24 +887,7 @@ fn calibrate_oklab_alpha(
     let mut alpha = (target_rms * 0.0038) / field_rms.max(1e-9);
 
     for _ in 0..2 {
-        let mut sq_err = 0.0f64;
-        for i in 0..field.len() {
-            let g = mask[i];
-            if g == 0.0 {
-                continue;
-            }
-            let d = alpha * field[i] * g;
-            let (lr, lg, lb) = oklab_to_linear_srgb(
-                (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
-                ok.a[i] + 0.05 * d,
-                ok.b[i] + 0.05 * d,
-            );
-            let base = i * 4;
-            let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
-            let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
-            let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
-            sq_err += (dr * dr + dg * dg + db * db) / 3.0;
-        }
+        let sq_err = squared_change(ok, rgba, mask, |i| alpha * field[i] * mask[i]);
         let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
         if cur_rms > 1e-6 {
             alpha *= (target_rms / cur_rms).clamp(0.25, 4.0);
@@ -881,26 +896,84 @@ fn calibrate_oklab_alpha(
     alpha
 }
 
+/// A picture's pixels by whether the keyed mark can go in them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    pub total: usize,
+    pub usable: usize,
+    /// See-through: nobody would see a mark there, and the detector skips it.
+    pub clear: usize,
+    /// Too near black for a change to stay out of sight.
+    pub dark: usize,
+    /// Too near an edge of the alpha, or of a map packed into it.
+    pub edge: usize,
+}
+
+/// What embedding needs of a picture whichever carrier, strength or key it is then given, so a second try at the same
+/// picture does not work it out again.
+pub struct Canvas<'a> {
+    pub ok: OklabImage,
+    rgba: &'a [u8],
+    /// How much of the carrier each pixel may take: none at an alpha edge, under a guard or in the dark.
+    mask: Vec<f64>,
+    active_cnt: usize,
+    host_chan: Vec<f64>,
+    /// The log-polar pilot of the key and strength last asked for: the same for every carrier.
+    rst: Option<([u8; KEY_LEN], MarkProfile, Vec<f64>, f64)>,
+}
+
+impl<'a> Canvas<'a> {
+    pub fn new(w: usize, h: usize, rgba: &'a [u8], guard_mask: Option<&[bool]>) -> Result<Canvas<'a>, String> {
+        let ok = OklabImage::from_rgba8(w, h, rgba)?;
+        if let Some(gm) = guard_mask {
+            if gm.len() != w.saturating_mul(h) {
+                return Err(format!("guard_mask length {} != expected {}", gm.len(), w.saturating_mul(h)));
+            }
+        }
+        let mask = build_pixel_gain_mask(&ok, rgba, guard_mask);
+        let active_cnt = mask.iter().filter(|&&g| g > 0.0).count();
+        let host_chan = (0..w * h).map(|i| 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i]).collect();
+        Ok(Canvas { ok, rgba, mask, active_cnt, host_chan, rst: None })
+    }
+
+    /// Where the picture has room for the mark, in pixels.
+    pub fn room(&self) -> Room {
+        let mut r = Room { total: self.mask.len(), usable: self.active_cnt, clear: 0, dark: 0, edge: 0 };
+        for (i, _) in self.mask.iter().enumerate().filter(|(_, g)| **g == 0.0) {
+            if self.rgba[i * 4 + 3] < 16 {
+                r.clear += 1;
+            } else if dark_luminance_gain(self.ok.l[i]) == 0.0 {
+                r.dark += 1;
+            } else {
+                r.edge += 1;
+            }
+        }
+        r
+    }
+
+    /// The pilot's field for this key, and the strength that gives it `target_rms`.
+    fn rst_field(&mut self, k_tex: &[u8; KEY_LEN], profile: MarkProfile, target_rms: f64) -> (&[f64], f64) {
+        if !self.rst.as_ref().is_some_and(|(k, p, _, _)| k == k_tex && *p == profile) {
+            let field = RstPilot::from_key(k_tex, RST_NUM_TONES).synthesize_field(self.ok.w, self.ok.h);
+            let alpha = calibrate_oklab_alpha(&self.ok, self.rgba, &field, &self.mask, self.active_cnt, target_rms);
+            self.rst = Some((*k_tex, profile, field, alpha));
+        }
+        self.rst.as_ref().map_or((&[], 0.0), |(_, _, field, alpha)| (field, *alpha))
+    }
+}
+
 /// Embed a 128-bit `eBCH(128, 50)` codeword + aperiodic sample-split sync pilot + keyed Log-Polar
-/// RST pilot (`min(W, H) >= 128`) into `rgba` using a precomputed [`OklabImage`] and 5-iteration
+/// RST pilot (`min(W, H) >= 128`) into a [`Canvas`]'s picture, using 5-iteration
 /// pilot-synced Kaczmarz projection in a single continuous Oklab pass.
-pub fn embed_spatial_carrier_from_oklab(
-    ok: &OklabImage,
-    rgba: &[u8],
+pub fn embed_spatial_carrier(
+    canvas: &mut Canvas,
     k_tex: &[u8; KEY_LEN],
     codeword: u128,
     mode: CarrierMode,
     profile: MarkProfile,
-    guard_mask: Option<&[bool]>,
     flat_share: f64,
 ) -> Result<Vec<u8>, String> {
-    let w = ok.w;
-    let h = ok.h;
-    if let Some(gm) = guard_mask {
-        if gm.len() != w.saturating_mul(h) {
-            return Err(format!("guard_mask length {} != expected {}", gm.len(), w.saturating_mul(h)));
-        }
-    }
+    let (w, h, rgba) = (canvas.ok.w, canvas.ok.h, canvas.rgba);
     let p = mode.period();
     let stride = mode.stride();
     let sc = mode.supercell();
@@ -908,13 +981,12 @@ pub fn embed_spatial_carrier_from_oklab(
         return Ok(rgba.to_vec());
     }
 
-    let mask = build_pixel_gain_mask(ok, rgba, guard_mask);
-    // applied after the strength is set, so detail keeps what it had and flat paint gets less
-    let calm = contrast_gain(ok, flat_share);
-    let active_cnt = mask.iter().filter(|&&g| g > 0.0).count();
+    let active_cnt = canvas.active_cnt;
     if active_cnt == 0 {
         return Ok(rgba.to_vec());
     }
+    // applied after the strength is set, so detail keeps what it had and flat paint gets less
+    let calm = contrast_gain(&canvas.ok, flat_share);
 
     let nx = (w - p) / stride + 1;
     let ny = (h - p) / stride + 1;
@@ -931,11 +1003,6 @@ pub fn embed_spatial_carrier_from_oklab(
     };
     let target_spatial_rms = (1.0 - eta).sqrt() * target_rms;
     let base_ok_scale = target_spatial_rms * 0.0038;
-
-    let mut host_chan = vec![0.0f64; w * h];
-    for i in 0..(w * h) {
-        host_chan[i] = 0.90 * ok.l[i] + 0.05 * ok.a[i] + 0.05 * ok.b[i];
-    }
 
     let mut bit_gain = [1.0f64; CODE_N];
     let target_bit_llr = match mode {
@@ -967,7 +1034,7 @@ pub fn embed_spatial_carrier_from_oklab(
 
         let mut active_sq = 0.0f64;
         for i in 0..(w * h) {
-            let g = mask[i];
+            let g = canvas.mask[i];
             if g > 0.0 {
                 let f = field[i] * g;
                 active_sq += f * f;
@@ -976,9 +1043,12 @@ pub fn embed_spatial_carrier_from_oklab(
         let field_rms = (active_sq / (active_cnt as f64)).sqrt().max(1e-9);
         let alpha_est = base_ok_scale / field_rms;
 
-        for i in 0..(w * h) {
-            cand_chan[i] = host_chan[i] + alpha_est * field[i] * mask[i] * calm[i];
-        }
+        par::rows(&mut cand_chan, w, |y, row| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let i = y * w + x;
+                *o = canvas.host_chan[i] + alpha_est * field[i] * canvas.mask[i] * calm[i];
+            }
+        });
         let hp = separable_highpass(w, h, &cand_chan, rgba, p);
         let pooled = PooledCells::pool_from_highpass(w, h, &hp, rgba, mode, 0, 0, 0, 0);
         let (llrs, _, _) = pooled.extract_llrs_with_lattice(&lat);
@@ -1007,47 +1077,23 @@ pub fn embed_spatial_carrier_from_oklab(
     );
 
     let alpha_spatial =
-        calibrate_oklab_alpha(ok, rgba, &spatial_field, &mask, active_cnt, target_spatial_rms);
+        calibrate_oklab_alpha(&canvas.ok, rgba, &spatial_field, &canvas.mask, active_cnt, target_spatial_rms);
     if alpha_spatial == 0.0 {
         return Ok(rgba.to_vec());
     }
 
     // Combine spatial carrier + keyed RST pilot in continuous Oklab space before single rounding
-    let mut combined_delta = vec![0.0f64; w * h];
+    let mut combined_delta = spatial_field;
     if eta > 0.0 {
-        let rst_pilot = RstPilot::from_key(k_tex, RST_NUM_TONES);
-        let rst_field = rst_pilot.synthesize_field(w, h);
-        let target_rst_rms = eta.sqrt() * target_rms;
-        let alpha_rst =
-            calibrate_oklab_alpha(ok, rgba, &rst_field, &mask, active_cnt, target_rst_rms);
-        for i in 0..(w * h) {
-            combined_delta[i] = alpha_spatial * spatial_field[i] + alpha_rst * rst_field[i];
-        }
+        let (rst_field, alpha_rst) = canvas.rst_field(k_tex, profile, eta.sqrt() * target_rms);
+        combined_delta.iter_mut().zip(rst_field).for_each(|(d, r)| *d = alpha_spatial * *d + alpha_rst * r);
     } else {
-        for i in 0..(w * h) {
-            combined_delta[i] = alpha_spatial * spatial_field[i];
-        }
+        combined_delta.iter_mut().for_each(|d| *d *= alpha_spatial);
     }
+    let Canvas { ok, mask, .. } = &*canvas;
 
     // Final pre-rounding RMS cap so Bernoulli quantization variance keeps PSNR >= 42.0 dB (Stealth)
-    let mut sq_err = 0.0f64;
-    for i in 0..(w * h) {
-        let g = mask[i];
-        if g == 0.0 {
-            continue;
-        }
-        let d = combined_delta[i] * g;
-        let (lr, lg, lb) = oklab_to_linear_srgb(
-            (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
-            ok.a[i] + 0.05 * d,
-            ok.b[i] + 0.05 * d,
-        );
-        let base = i * 4;
-        let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
-        let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
-        let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
-        sq_err += (dr * dr + dg * dg + db * db) / 3.0;
-    }
+    let sq_err = squared_change(ok, rgba, mask, |i| combined_delta[i] * mask[i]);
     let cur_rms = (sq_err / (active_cnt as f64)).sqrt();
     let comb_scale = if cur_rms > 1e-6 {
         ((target_rms * 0.98) / cur_rms).clamp(0.5, 1.35)
@@ -1057,30 +1103,19 @@ pub fn embed_spatial_carrier_from_oklab(
 
     let seed = rounding_seed(k_tex);
     let mut out = rgba.to_vec();
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let i = row + x;
+    par::rows(&mut out, w * 4, |y, row| {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let i = y * w + x;
             let g = mask[i];
             if g == 0.0 {
                 continue;
             }
-            let d = combined_delta[i] * g * comb_scale * calm[i];
-            let (lr, lg, lb) = oklab_to_linear_srgb(
-                (ok.l[i] + 0.90 * d).clamp(0.0, 1.0),
-                ok.a[i] + 0.05 * d,
-                ok.b[i] + 0.05 * d,
-            );
-            let base = i * 4;
-            let dr = linear_to_srgb_f64(lr) * 255.0 - (rgba[base] as f64);
-            let dg = linear_to_srgb_f64(lg) * 255.0 - (rgba[base + 1] as f64);
-            let db = linear_to_srgb_f64(lb) * 255.0 - (rgba[base + 2] as f64);
-
-            out[base] = bernoulli_round_u8(rgba[base], dr, seed, x, y, 0);
-            out[base + 1] = bernoulli_round_u8(rgba[base + 1], dg, seed, x, y, 1);
-            out[base + 2] = bernoulli_round_u8(rgba[base + 2], db, seed, x, y, 2);
+            let change = moved(ok, rgba, i, combined_delta[i] * g * comb_scale * calm[i]);
+            for (channel, (v, d)) in px.iter_mut().zip(change).enumerate() {
+                *v = bernoulli_round_u8(*v, d, seed, x, y, channel);
+            }
         }
-    }
+    });
 
     Ok(out)
 }

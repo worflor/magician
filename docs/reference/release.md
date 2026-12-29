@@ -19,10 +19,19 @@ write anything else, the store's `check` fails a release zip that holds more, an
 
 The readme has to describe that zip. `bundle.py` refuses one that still sends the player to the old folder layout
 (`mod-interchange.json`, `mod.config.json`, `SHA256SUMS`, DMM's Open export file, a pak under `files/NNNN-.../`), names
-a `pakNN_dir.vpk` the release does not carry, or says it is built for a Deadlock build other than the spec's
-`game_build`, or still holds the line `magician new` leaves for you to write. A pak with a lint error is refused too.
+a `pakNN_dir.vpk` the release does not carry, a Deadlock build other than the spec's `game_build` or a Version other
+than its `release`, or still holds the line `magician new` leaves for you to write. A warning, a description and the
+changelog's section for this release are held to the same build; a sentence about a picture may name the build it was
+taken on. Write the numbers once, in the spec: `{game_build}`, `{release}`, `{version}` and `{date}` in the readme, in a
+page description or in any other text of `bundle.json` (`warnings`, `out`, `zip`) are put in from it. The changelog is
+copied as it is. A pak with a lint error is refused too.
 For a mod manager, the readme says: in Mods Library, open **Add mods** and drop the zip on it. That
 dialog runs the same steps as Divine's Install with DMM button (extract the zip, install every `.vpk`).
+
+The bundle ends with what changed since the last release. It finds the mod's newest earlier zip beside the new one and
+compares the paks, however they are numbered now: how many models, clips, materials, textures, sounds, effects and
+interface files are different, new or gone. `<zip>.changes.txt`, beside the zip, names every file and what differs in it
+(`magician diff`).
 
 ## What a rebuild replaces
 

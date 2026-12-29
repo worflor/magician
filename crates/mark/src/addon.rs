@@ -14,6 +14,7 @@
 use crate::image::{self, Image};
 use crate::metrics;
 use crate::scheme::{self, Found, Key, Payload, Pool};
+use resource::par;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -319,12 +320,32 @@ pub fn discover(root: &Path) -> Result<Vec<Source>, String> {
 }
 
 pub fn fnv64(b: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for x in b {
-        h ^= *x as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h = Fnv::default();
+    h.over(b);
+    h.0
+}
+
+/// FNV-1a over several pieces.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
     }
-    h
+}
+
+impl Fnv {
+    fn over(&mut self, b: &[u8]) {
+        for x in b {
+            self.0 ^= *x as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    /// One piece and its length, so two pieces never read as other two that join to the same bytes.
+    fn add(&mut self, b: &[u8]) {
+        self.over(&(b.len() as u64).to_le_bytes());
+        self.over(b);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,11 +385,40 @@ pub struct Entry {
     pub de_mips: f64,
     pub max_abs: u8,
     pub note: String,
+    /// Set when it is skipped.
+    pub skip: Option<Skip>,
+    /// Where the search for a carrier came to nothing: a hash of all that went into it but the secret key (`settled_on`).
+    /// 0 when there was no such search. The next signing takes the answer as it stands while this is the same.
+    pub settled: u64,
+    /// This entry is the last signing's answer, not worked out again.
+    pub remembered: bool,
     pub engine: &'static str,
     pub v2_salt: Option<u8>,
     pub v2_mode: Option<crate::v2::CarrierMode>,
     pub v2_ln_e: f64,
     pub normal_chirality: Option<i8>,
+}
+
+/// Why a source carries no mark, or no keyed one: what a reader should do about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// It isn't plain colour art, and the mark stays out of it on purpose.
+    ByDesign,
+    /// The mark can't hold in it. The art is fine.
+    Limit,
+    /// The file itself can't be read or written back.
+    File,
+}
+
+impl Skip {
+    /// How a note about it starts.
+    pub fn words(self) -> &'static str {
+        match self {
+            Skip::ByDesign => "not for the mark",
+            Skip::Limit => "limit of the mark",
+            Skip::File => "file to fix",
+        }
+    }
 }
 
 pub struct SignOptions {
@@ -476,12 +526,23 @@ fn build_edge_guard_mask(w: usize, h: usize, guard: Option<&[u8]>, packed: Optio
 }
 
 pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, path: &str, role: &str) -> (Option<Image>, Entry) {
-    let mut e = Entry {
+    sign_seen(src, guard, packed, format, o, path, role, &Seen::default())
+}
+
+/// What the detectors have read in a source already, so signing it doesn't read it a second time.
+#[derive(Default)]
+struct Seen {
+    public: Option<Option<Found>>,
+    keyed: Option<Option<crate::v2::AttributionResult>>,
+}
+
+fn blank(path: &str, role: &str, engine: &'static str) -> Entry {
+    Entry {
         path: path.into(),
         role: role.into(),
         status: Status::Skipped,
         hash: 0,
-        size: (src.w, src.h),
+        size: (0, 0),
         cells: 0,
         z: 0.0,
         z_bc1: 0.0,
@@ -492,17 +553,34 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         de_mips: 0.0,
         max_abs: 0,
         note: String::new(),
-        engine: "v1",
+        skip: None,
+        settled: 0,
+        remembered: false,
+        engine,
         v2_salt: None,
         v2_mode: None,
         v2_ln_e: 0.0,
         normal_chirality: None,
-    };
+    }
+}
+
+/// An entry left without a mark, and why.
+fn skipped(mut e: Entry, skip: Skip, why: &str) -> Entry {
+    e.status = Status::Skipped;
+    e.skip = Some(skip);
+    e.note = format!("{}: {why}", skip.words());
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_seen(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, path: &str, role: &str, seen: &Seen) -> (Option<Image>, Entry) {
+    let mut e = blank(path, role, "v1");
+    e.size = (src.w, src.h);
     // the public mark goes in first, so anyone can check a signed skin by its author's name; the keyed one sits on top
-    let public = sign_public(src, guard, packed, format, o, &mut e);
+    let public = sign_public(src, guard, packed, format, o, seen, &mut e);
     let signed = match o.v2_author_key {
         None => public,
-        Some(k_author) => match sign_keyed(public.as_ref().unwrap_or(src), guard, packed, format, o, &k_author, path, &mut e) {
+        Some(k_author) => match sign_keyed(public.as_ref().unwrap_or(src), guard, packed, format, o, &k_author, path, seen, &mut e) {
             Ok(img) => {
                 e.note = match &public {
                     Ok(_) => format!("public mark z {:.0} under it", z_of(&img, o.key)),
@@ -512,7 +590,7 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
             }
             Err(why) => {
                 if public.is_ok() {
-                    e.note = format!("public mark only: {why}");
+                    e.note = format!("{PUBLIC_ONLY}, {}: {why}", Skip::Limit.words());
                 }
                 public.map_err(|_| why)
             }
@@ -520,10 +598,7 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
     };
     let img = match signed {
         Ok(img) => img,
-        Err(why) => {
-            e.note = why;
-            return (None, e);
-        }
+        Err(why) => return (None, skipped(e, Skip::Limit, &why)),
     };
     if img.rgba == src.rgba {
         e.status = Status::Already;
@@ -539,18 +614,23 @@ pub fn sign_image(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, form
         if a.w < 2 || a.h < 2 {
             break;
         }
-        a = metrics::mip(&a);
-        b = metrics::mip(&b);
+        (a, b) = par::join(|| metrics::mip(&a), || metrics::mip(&b));
         e.de_mips = e.de_mips.max(metrics::diff(&a, &b).de_mean);
     }
     e.status = Status::Signed;
     (Some(img), e)
 }
 
+/// The public mark a source carries already, at the size it was made.
+fn public_in(img: &Image, o: &SignOptions) -> Option<Found> {
+    scheme::detect(&img.rgba, img.w, img.h, o.key, None).filter(|f| f.step == 0 && f.z >= ALREADY_Z)
+}
+
 /// The mark anyone who knows the author's name can check. The image is given back as it is when it carries it already.
-fn sign_public(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, e: &mut Entry) -> Result<Image, String> {
+fn sign_public(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, seen: &Seen, e: &mut Entry) -> Result<Image, String> {
     if o.v2_author_key.is_some() && !o.force {
-        if let Some(f) = scheme::detect(&src.rgba, src.w, src.h, o.key, None).filter(|f| f.step == 0 && f.z >= ALREADY_Z) {
+        let fresh = if seen.public.is_none() { public_in(src, o) } else { None };
+        if let Some(f) = seen.public.as_ref().unwrap_or(&fresh) {
             (e.cells, e.z) = (f.cells, f.z);
             return Ok(src.clone());
         }
@@ -562,11 +642,10 @@ fn sign_public(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format:
     let r = scheme::embed_guarded(&mut img, guard, packed, &p)?;
     e.cells = r.marked;
     if r.marked < MIN_CELLS {
-        return Err(format!("{} markable cells (opaque, clear of alpha edges), {} needed: too small to carry the mark", r.marked, MIN_CELLS));
+        return Err(format!("{} of its {} cells can carry it (opaque, and {} px clear of any alpha edge), {MIN_CELLS} needed", r.marked, r.cells, scheme::GUARD));
     }
-    e.z = z_of(&img, o.key);
-    e.z_bc1 = z_of(&crate::bc::round_trip(&img, crate::bc::Format::Bc1), o.key);
-    e.z_bc7 = z_of(&crate::bc::round_trip(&img, crate::bc::Format::Bc7), o.key);
+    let after = |f| z_of(&crate::bc::round_trip(&img, f), o.key);
+    (e.z, (e.z_bc1, e.z_bc7)) = par::join(|| z_of(&img, o.key), || par::join(|| after(crate::bc::Format::Bc1), || after(crate::bc::Format::Bc7)));
     let (projected, as_) = match format.map(|f| f.to_ascii_uppercase()) {
         Some(f) if f == "DXT1" || f == "DXT5" => (e.z_bc1, f),
         Some(f) if f.contains("8888") => (e.z, f),
@@ -574,21 +653,19 @@ fn sign_public(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format:
         None => (e.z_bc7, "BC7".to_string()),
     };
     if projected < MIN_Z {
-        return Err(format!("projected z {projected:.1} after {as_} is under {MIN_Z}: too small, busy or flat to carry a mark provable on its own"));
+        return Err(format!("the public mark would read z {projected:.1} after {as_}, {MIN_Z} needed (small, busy or flat art)"));
     }
     Ok(img)
 }
 
 /// The Mark v2 layer, keyed by the author's secret. The entry's scores become this layer's only when it holds.
 #[allow(clippy::too_many_arguments)]
-fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, k_author: &[u8; crate::v2::KEY_LEN], path: &str, e: &mut Entry) -> Result<Image, String> {
+fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: Option<&str>, o: &SignOptions, k_author: &[u8; crate::v2::KEY_LEN], path: &str, seen: &Seen, e: &mut Entry) -> Result<Image, String> {
     let mut eopts = crate::v2::EmbedOptions::new(crate::v2::mod_id_26(&o.mod_name), "color", path);
     eopts.profile = o.v2_profile;
     eopts.skip_if_already_marked = !o.force;
     eopts.guard_mask = build_edge_guard_mask(src.w, src.h, guard, packed);
-    let dopts = crate::v2::DetectOptions::new("color", false);
-    let found = |img: &Image| crate::v2::detect(img, k_author, &dopts).ok().map(|r| r.attribution);
-    let format = format.map(|f| f.to_ascii_uppercase());
+    let found = |img: &Image| keyed_in(img, k_author);
     let z = |a: &Option<crate::v2::AttributionResult>| a.as_ref().map_or(0.0, |a| a.z_par);
     let detected = |a: &Option<crate::v2::AttributionResult>| a.as_ref().is_some_and(|a| a.detected);
     let take = |e: &mut Entry, a: &Option<crate::v2::AttributionResult>, salt: u8, mode: crate::v2::CarrierMode| {
@@ -598,7 +675,11 @@ fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: 
     };
     // already carries this mod's keyed mark, whichever carrier holds it: leave it, never lay a second one over it
     if !o.force {
-        let a = found(src);
+        // what was read before signing still stands when the public mark was there and nothing has been laid since
+        let a = match &seen.keyed {
+            Some(read) if matches!(seen.public, Some(Some(_))) => read.clone(),
+            _ => found(src),
+        };
         if let Some(hit) = a.as_ref().filter(|a| a.detected && a.mod_id == Some(eopts.mod_id)) {
             let (salt, mode) = (hit.salt_index.unwrap_or(0), hit.carrier_mode);
             take(e, &a, salt, mode);
@@ -606,44 +687,80 @@ fn sign_keyed(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: 
             return Ok(src.clone());
         }
     }
+    // what the texture compiles to: the mark has to be there after that, and it is asked about nothing else until it is
+    let (compiled, as_) = match format.map(|f| f.to_ascii_uppercase()) {
+        Some(f) if f == "DXT1" || f == "DXT5" => (Some(crate::bc::Format::Bc1), f),
+        Some(f) if f.contains("8888") => (None, f),
+        Some(f) => (Some(crate::bc::Format::Bc7), f),
+        None => (Some(crate::bc::Format::Bc7), "BC7".to_string()),
+    };
+    let after = |img: &Image, f: Option<crate::bc::Format>| f.map(|f| crate::bc::round_trip(img, f));
     // the carrier the texture's size calls for, then the other carriers a detector also tries: a small or mostly clear
     // picture (a card, a weapon's HUD art) often holds the finer one when the size's own does not
     let primary = crate::v2::CarrierMode::select_adaptive(src.w, src.h, &src.rgba);
     let mut modes = vec![primary];
     modes.extend_from_slice(primary.fallback_modes());
     let start_share = eopts.flat_share;
-    let mut first_miss: Option<(f64, f64)> = None;
+    let mut canvas = crate::v2::Canvas::new(src.w, src.h, &src.rgba, eopts.guard_mask.as_deref())?;
+    let room = canvas.room();
+    if room.usable == 0 {
+        return Err(no_room(&room, &as_, 0.0));
+    }
+    let mut nearest = 0.0f64;
     for carrier in modes {
         eopts.carrier_override = Some(carrier);
         eopts.flat_share = start_share;
         // the mark eases off flat paint; where that leaves it too weak to be recovered from a crop or a warp, it takes
         // more of the flat paint, up to all of it
-        let (img, salt, mode, raw, bc1, bc7, held) = loop {
-            let (img, salt, mode) = crate::v2::embed(src, k_author, &eopts)?;
-            let raw = found(&img);
-            let bc1 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc1));
-            let bc7 = found(&crate::bc::round_trip(&img, crate::bc::Format::Bc7));
-            let projected = match format.as_deref() {
-                Some("DXT1" | "DXT5") => &bc1,
-                Some(f) if f.contains("8888") => &raw,
-                _ => &bc7,
-            };
-            let strong = detected(projected) && z(projected) >= crate::v2::ecc::Z_PAR_FORENSIC_GATE;
+        let (img, salt, mode, projected) = loop {
+            let (img, salt, mode) = crate::v2::embed_on(&mut canvas, src, k_author, &eopts)?;
+            let shipped = after(&img, compiled);
+            let projected = found(shipped.as_ref().unwrap_or(&img));
+            let strong = detected(&projected) && z(&projected) >= crate::v2::ecc::Z_PAR_FORENSIC_GATE;
             if strong || eopts.flat_share >= 1.0 {
-                let held = detected(projected);
-                break (img, salt, mode, raw, bc1, bc7, held);
+                if !detected(&projected) {
+                    nearest = nearest.max(crate::v2::held(shipped.as_ref().unwrap_or(&img), k_author, &eopts, salt, mode)?);
+                }
+                break (img, salt, mode, projected);
             }
             eopts.flat_share = (eopts.flat_share + 0.2).min(1.0);
         };
-        if held {
+        if detected(&projected) {
+            // the ways it doesn't ship, for the table
+            let read = |f: Option<crate::bc::Format>| if f == compiled { projected.clone() } else { found(after(&img, f).as_ref().unwrap_or(&img)) };
+            let (raw, (bc1, bc7)) = par::join(|| read(None), || par::join(|| read(Some(crate::bc::Format::Bc1)), || read(Some(crate::bc::Format::Bc7))));
             take(e, &raw, salt, mode);
             (e.z, e.z_bc1, e.z_bc7) = (z(&raw), z(&bc1), z(&bc7));
             return Ok(img);
         }
-        first_miss.get_or_insert((z(&raw), z(&bc7)));
     }
-    let (raw, bc7) = first_miss.unwrap_or((0.0, 0.0));
-    Err(format!("the keyed mark didn't survive the texture's compression (z {raw:.1}, after BC7 {bc7:.1}) in any carrier"))
+    Err(no_room(&room, &as_, nearest))
+}
+
+/// The keyed mark a picture carries, as the detector reads it.
+fn keyed_in(img: &Image, k_author: &[u8; crate::v2::KEY_LEN]) -> Option<crate::v2::AttributionResult> {
+    crate::v2::detect(img, k_author, &crate::v2::DetectOptions::new("color", false)).ok().map(|r| r.attribution)
+}
+
+/// Why no carrier of the keyed mark held: how much of the picture could take it, what the rest is, and how near it came.
+fn no_room(r: &crate::v2::Room, as_: &str, nearest: f64) -> String {
+    let share = |n: usize| 100.0 * n as f64 / r.total.max(1) as f64;
+    let lost: Vec<String> = [(r.clear, "clear"), (r.edge, "too near an alpha edge"), (r.dark, "too dark")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{:.0}% {what}", share(n).max(1.0)))
+        .collect();
+    let lost = lost.join(", ");
+    if r.usable == 0 {
+        return format!("none of its {} pixels can carry it ({lost})", r.total);
+    }
+    let gate = crate::v2::ecc::Z_PAR_FAST_GATE;
+    let reads = if nearest >= gate {
+        format!("too many of its bits are wrong after {as_}")
+    } else {
+        format!("after {as_} the keyed mark reads z {:.1}, {gate} needed", nearest.max(0.0))
+    };
+    format!("{} of its {} pixels can carry it{}; {reads}", r.usable, r.total, if lost.is_empty() { String::new() } else { format!(" ({lost})") })
 }
 
 /// The coverage the compiled texture will carry: the image's own alpha, and every translucency map the
@@ -673,134 +790,230 @@ fn packed_map(root: &Path, img: &Image, packed: &[String]) -> Result<Option<Vec<
     Ok(Some(image::resample_nearest(&lum, t.w, t.h, img.w, img.h)))
 }
 
-/// Sign every colour source of an addon. Idempotent: a source that already carries the mark is left alone.
+/// Pixels signed at once: the working room of a source is about 130 bytes a pixel, so this many stay near 3 GB.
+pub(crate) const AT_ONCE: usize = 24 << 20;
+
+/// Sources in lots whose pictures are signed together, the largest first: `size` in pixels, and no lot past `AT_ONCE`
+/// unless one picture is.
+pub(crate) fn lots(sizes: &[(usize, usize)]) -> Vec<Vec<usize>> {
+    let mut order: Vec<(usize, usize)> = sizes.to_vec();
+    order.sort_by_key(|&(i, px)| (std::cmp::Reverse(px), i));
+    let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (i, px) in order {
+        match out.iter_mut().find(|l| l.0 + px <= AT_ONCE) {
+            Some(l) => {
+                l.0 += px;
+                l.1.push(i);
+            }
+            None => out.push((px, vec![i])),
+        }
+    }
+    out.into_iter().map(|l| l.1).collect()
+}
+
+/// Sign every colour source of an addon. Idempotent: a source that already carries the mark is left alone. The sources
+/// are worked out side by side and reported in the order of their paths; the files are written at the end, once every one
+/// of them is known to be good, so a run that stops on an error has changed nothing.
+///
+/// A source no carrier held in is the slow one, tried again in full at every signing. The manifest keeps what that answer
+/// was reached on, so the same art, maps, settings and Magician get the same answer at once. A secret key is not kept in
+/// any form: that it is still the one the answer was reached with is shown by a texture of the same manifest that still
+/// reads as signed with it. Without one, or with `force`, everything is worked out again.
 pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)) -> Result<Vec<Entry>, String> {
+    let sources = discover(root)?;
+    let mut done: Vec<Option<(Entry, Option<Vec<u8>>)>> = sources.iter().map(|_| None).collect();
+    let mut sizes = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        match &s.skip {
+            Some(why) => done[i] = Some((skipped(blank(&s.path, &s.role.label(), engine(o)), Skip::ByDesign, why), None)),
+            None => sizes.push((i, image::stated_size(&root.join(&s.path)).map_or(0, |(w, h)| w.saturating_mul(h)))),
+        }
+    }
+    let last = Last::read(root, o);
+    let settled: Vec<usize> = sizes.iter().map(|s| s.0).filter(|&i| last.answer(root, &sources[i], o).is_some()).collect();
+    let mut told = 0;
+    let mut tell = |done: &[Option<(Entry, Option<Vec<u8>>)>]| {
+        while let Some(Some((e, _))) = done.get(told) {
+            progress(e);
+            told += 1;
+        }
+    };
+    tell(&done);
+    for again in [false, true] {
+        if again && last.same_key(done.iter().flatten().map(|d| &d.0), o) {
+            for &i in &settled {
+                done[i] = last.answer(root, &sources[i], o).map(|e| (e, None));
+            }
+        }
+        let left: Vec<(usize, usize)> = sizes.iter().copied().filter(|&(i, _)| done[i].is_none() && (again || !settled.contains(&i))).collect();
+        for lot in lots(&left) {
+            for (&i, one) in lot.iter().zip(par::map(&lot, |&i| sign_source(root, &sources[i], o))) {
+                done[i] = Some(one.map_err(|e| format!("{e}. No file was changed"))?);
+            }
+            tell(&done);
+        }
+        tell(&done);
+    }
     let mut out = Vec::new();
-    for s in discover(root)? {
-        let role = s.role.label();
-        let blank = |note: String| Entry {
-            path: s.path.clone(),
-            role: role.clone(),
-            status: Status::Skipped,
-            hash: 0,
-            size: (0, 0),
-            cells: 0,
-            z: 0.0,
-            z_bc1: 0.0,
-            z_bc7: 0.0,
-            psnr: f64::INFINITY,
-            de_mean: 0.0,
-            de_max: 0.0,
-            de_mips: 0.0,
-            max_abs: 0,
-            note,
-            engine: if o.v2_author_key.is_some() { "v2" } else { "v1" },
-            v2_salt: None,
-            v2_mode: None,
-            v2_ln_e: 0.0,
-            normal_chirality: None,
-        };
-        if let Some(why) = &s.skip {
-            let e = blank(why.clone());
-            progress(&e);
-            out.push(e);
-            continue;
+    for (e, bytes) in done.into_iter().flatten() {
+        if let Some(b) = bytes.filter(|_| !o.dry_run) {
+            replace(&root.join(&e.path), &b)?;
         }
-        let path = root.join(&s.path);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let (img, container) = match image::decode(&s.path, &bytes) {
-            Ok(x) => x,
-            Err(err) => {
-                let e = blank(err);
-                progress(&e);
-                out.push(e);
-                continue;
-            }
-        };
-        if !o.force {
-            let public = scheme::detect(&img.rgba, img.w, img.h, o.key, None).filter(|f| f.step == 0 && f.z >= ALREADY_Z);
-            if let Some(k_author) = o.v2_author_key.filter(|_| public.is_some()) {
-                let want_mod_id = crate::v2::mod_id_26(&o.mod_name);
-                if let Ok(rep) = crate::v2::detect(&img, &k_author, &crate::v2::DetectOptions::new("color", false)) {
-                    if rep.attribution.detected && rep.attribution.mod_id == Some(want_mod_id) {
-                        let mut e = blank(String::new());
-                        e.status = Status::Already;
-                        e.hash = fnv64(&bytes);
-                        e.size = (img.w, img.h);
-                        e.cells = rep.attribution.n_valid_llr;
-                        e.z = rep.attribution.z_par;
-                        e.v2_salt = rep.attribution.salt_index;
-                        e.v2_mode = Some(rep.attribution.carrier_mode);
-                        e.v2_ln_e = rep.attribution.ln_e_value;
-                        if let Some(mid) = rep.attribution.mod_id {
-                            e.note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}", mid, rep.attribution.salt_index.unwrap_or(0), rep.attribution.ln_e_value);
-                        }
-                        progress(&e);
-                        out.push(e);
-                        continue;
-                    }
-                }
-            } else if let Some(f) = public.filter(|_| o.v2_author_key.is_none()) {
-                let mut e = blank(String::new());
-                e.status = Status::Already;
-                e.hash = fnv64(&bytes);
-                e.size = (img.w, img.h);
-                e.cells = f.cells;
-                e.z = f.z;
-                if let Some(p) = f.payload {
-                    e.note = format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value));
-                }
-                progress(&e);
-                out.push(e);
-                continue;
-            }
-        }
-        let guard = guard_alpha(root, &img, &s.guards)?;
-        let packed = packed_map(root, &img, &s.packed)?;
-        let (signed, mut e) = sign_image(&img, guard.as_deref(), packed.as_deref(), s.format.as_deref(), o, &s.path, &role);
-        if o.v2_author_key.is_some() {
-            if let Some(np) = s.normals.first() {
-                if let Ok((nimg, _)) = image::load(&root.join(np)) {
-                    if let Ok((_, sign)) = crate::v2::normal_holonomy_chirality_encoded(nimg.w, nimg.h, &nimg.rgba, crate::v2::NormalEncoding::TangentRgb) {
-                        e.normal_chirality = Some(sign);
-                        let ch_tag = format!("normal_chirality={sign:+}");
-                        e.note = if e.note.is_empty() { ch_tag } else { format!("{}; {ch_tag}", e.note) };
-                    }
-                }
-            }
-        }
-        if !s.guards.is_empty() {
-            e.note = format!("{}{}alpha guard from {}", e.note, if e.note.is_empty() { "" } else { "; " }, s.guards.join(", "));
-        }
-        if !s.packed.is_empty() {
-            e.note = format!("{}{}clear of the edges of {} (packed into alpha)", e.note, if e.note.is_empty() { "" } else { "; " }, s.packed.join(", "));
-        }
-        if e.status == Status::Already {
-            e.hash = fnv64(&bytes);
-        }
-        if let Some(si) = signed {
-            match image::encode(&si, &container) {
-                Ok(b) => {
-                    // the written file must still decode to the signed pixels, alpha untouched
-                    let (back, _) = image::decode(&s.path, &b).map_err(|err| format!("{}: re-read failed: {err}", s.path))?;
-                    if back.rgba != si.rgba || back.alpha() != img.alpha() {
-                        return Err(format!("{}: the re-encoded file does not read back as signed", s.path));
-                    }
-                    e.hash = fnv64(&b);
-                    if !o.dry_run {
-                        std::fs::write(&path, &b).map_err(|err| format!("{}: {err}", path.display()))?;
-                    }
-                }
-                Err(err) => {
-                    e.status = Status::Skipped;
-                    e.note = err;
-                }
-            }
-        }
-        progress(&e);
         out.push(e);
     }
     Ok(out)
+}
+
+/// How the notes of a source start that has the public mark, and no keyed one because none held.
+const PUBLIC_ONLY: &str = "public mark only";
+
+/// All that decides whether a carrier holds in a source, but the secret key: its bytes and its maps', what it compiles to,
+/// how it is asked to be signed, and the Magician asking.
+fn settled_on(root: &Path, s: &Source, o: &SignOptions, bytes: &[u8]) -> u64 {
+    let mut h = Fnv::default();
+    let how = format!("{} {} {:?} {:?} {} {:016x} {:?}", env!("CARGO_PKG_VERSION"), engine(o), o.v2_profile, s.format, o.mod_name, o.key.0, o.target_rms);
+    for part in [how.as_bytes(), bytes] {
+        h.add(part);
+    }
+    for map in s.guards.iter().chain(&s.packed).chain(&s.normals) {
+        h.add(map.as_bytes());
+        h.add(&std::fs::read(root.join(map)).unwrap_or_default());
+    }
+    h.0.max(1)
+}
+
+/// The last signing, as its manifest has it.
+#[derive(Default)]
+struct Last {
+    rows: BTreeMap<String, ManifestLine>,
+}
+
+impl Last {
+    fn read(root: &Path, o: &SignOptions) -> Last {
+        if o.force {
+            return Last::default();
+        }
+        Last { rows: read_manifest(root).unwrap_or_default().into_iter().map(|l| (l.path.clone(), l)).collect() }
+    }
+
+    /// What it found for a source where no carrier held, if nothing that went into it has changed.
+    fn answer(&self, root: &Path, s: &Source, o: &SignOptions) -> Option<Entry> {
+        let l = self.rows.get(&s.path).filter(|l| l.settled != 0)?;
+        let bytes = std::fs::read(root.join(&s.path)).ok()?;
+        if settled_on(root, s, o, &bytes) != l.settled {
+            return None;
+        }
+        let mut e = blank(&s.path, &s.role.label(), engine(o));
+        (e.size, e.cells, e.z, e.note, e.settled, e.remembered) = (l.size, l.cells, l.z, l.note.clone(), l.settled, true);
+        if l.status == Status::Skipped.word() {
+            e.skip = Some(Skip::Limit);
+        } else {
+            (e.status, e.hash) = (Status::Already, l.hash);
+        }
+        Some(e)
+    }
+
+    /// Was it signed with this secret? Shown by a texture it signed that is unchanged and reads as signed with it now.
+    /// The public key is a name, and part of `settled_on`.
+    fn same_key<'a>(&self, now: impl Iterator<Item = &'a Entry>, o: &SignOptions) -> bool {
+        o.v2_author_key.is_none()
+            || now.filter(|e| e.status == Status::Already && e.v2_salt.is_some()).any(|e| {
+                self.rows.get(&e.path).is_some_and(|l| l.hash == e.hash && l.status != Status::Skipped.word() && !l.note.starts_with(PUBLIC_ONLY))
+            })
+    }
+}
+
+/// Put `bytes` in the place of a file in one step: written beside it, then moved over it, so a run that is stopped leaves
+/// the art as it was or as signed, never half a file.
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let say = |e: std::io::Error| format!("{}: {e}", path.display());
+    // through a link to the file it names, not over the link
+    let path = std::fs::canonicalize(path).map_err(say)?;
+    let beside = path.with_extension(format!("{}.signing", image::ext(&path.to_string_lossy())));
+    std::fs::write(&beside, bytes).and_then(|_| std::fs::rename(&beside, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        say(e)
+    })
+}
+
+fn engine(o: &SignOptions) -> &'static str {
+    if o.v2_author_key.is_some() { "v2" } else { "v1" }
+}
+
+/// One colour source: its entry, and the file's new bytes when it is signed now. Nothing is written.
+fn sign_source(root: &Path, s: &Source, o: &SignOptions) -> Result<(Entry, Option<Vec<u8>>), String> {
+    let role = s.role.label();
+    let path = root.join(&s.path);
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (img, container) = match image::decode(&s.path, &bytes) {
+        Ok(x) => x,
+        Err(err) => return Ok((skipped(blank(&s.path, &role, engine(o)), Skip::File, &err), None)),
+    };
+    let mut seen = Seen::default();
+    if !o.force {
+        let already = |cells: usize, z: f64, note: String| {
+            let mut e = blank(&s.path, &role, engine(o));
+            (e.status, e.hash, e.size, e.cells, e.z, e.note) = (Status::Already, fnv64(&bytes), (img.w, img.h), cells, z, note);
+            e
+        };
+        let public = public_in(&img, o);
+        if let Some(k_author) = o.v2_author_key.filter(|_| public.is_some()) {
+            let keyed = keyed_in(&img, &k_author);
+            if let Some(a) = keyed.as_ref().filter(|a| a.detected && a.mod_id == Some(crate::v2::mod_id_26(&o.mod_name))) {
+                let note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}", a.mod_id.unwrap_or(0), a.salt_index.unwrap_or(0), a.ln_e_value);
+                let mut e = already(a.n_valid_llr, a.z_par, note);
+                (e.v2_salt, e.v2_mode, e.v2_ln_e) = (a.salt_index, Some(a.carrier_mode), a.ln_e_value);
+                return Ok((e, None));
+            }
+            seen.keyed = Some(keyed);
+        } else if let Some(f) = public.as_ref().filter(|_| o.v2_author_key.is_none()) {
+            let note = f.payload.map_or(String::new(), |p| format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value)));
+            return Ok((already(f.cells, f.z, note), None));
+        }
+        seen.public = Some(public);
+    }
+    let guard = guard_alpha(root, &img, &s.guards)?;
+    let packed = packed_map(root, &img, &s.packed)?;
+    let (signed, mut e) = sign_seen(&img, guard.as_deref(), packed.as_deref(), s.format.as_deref(), o, &s.path, &role, &seen);
+    if o.v2_author_key.is_some() {
+        if let Some(np) = s.normals.first() {
+            if let Ok((nimg, _)) = image::load(&root.join(np)) {
+                if let Ok((_, sign)) = crate::v2::normal_holonomy_chirality_encoded(nimg.w, nimg.h, &nimg.rgba, crate::v2::NormalEncoding::TangentRgb) {
+                    e.normal_chirality = Some(sign);
+                    let ch_tag = format!("normal_chirality={sign:+}");
+                    e.note = if e.note.is_empty() { ch_tag } else { format!("{}; {ch_tag}", e.note) };
+                }
+            }
+        }
+    }
+    if !s.guards.is_empty() {
+        e.note = format!("{}{}alpha guard from {}", e.note, if e.note.is_empty() { "" } else { "; " }, s.guards.join(", "));
+    }
+    if !s.packed.is_empty() {
+        e.note = format!("{}{}clear of the edges of {} (packed into alpha)", e.note, if e.note.is_empty() { "" } else { "; " }, s.packed.join(", "));
+    }
+    if e.status == Status::Already {
+        e.hash = fnv64(&bytes);
+    }
+    // the answer is about the file as it is left: a public mark laid now is part of what the next signing finds
+    let held_none = e.skip == Some(Skip::Limit) || e.note.starts_with(PUBLIC_ONLY);
+    let settle = |bytes: &[u8]| if held_none { settled_on(root, s, o, bytes) } else { 0 };
+    let Some(si) = signed else {
+        e.settled = settle(&bytes);
+        return Ok((e, None));
+    };
+    match image::encode(&si, &container) {
+        Ok(b) => {
+            // the file must still decode to the signed pixels, alpha untouched
+            let (back, _) = image::decode(&s.path, &b).map_err(|err| format!("{}: re-read failed: {err}", s.path))?;
+            if back.rgba != si.rgba || back.alpha() != img.alpha() {
+                return Err(format!("{}: the re-encoded file does not read back as signed", s.path));
+            }
+            (e.hash, e.settled) = (fnv64(&b), settle(&b));
+            Ok((e, Some(b)))
+        }
+        Err(err) => Ok((skipped(e, Skip::File, &err), None)),
+    }
 }
 
 fn fmt_f(x: f64) -> String {
@@ -812,7 +1025,9 @@ fn fmt_f(x: f64) -> String {
 }
 
 /// Write the sidecar manifest: one line per colour source.
-pub fn write_manifest(root: &Path, entries: &[Entry], o: &SignOptions, key_name: &str) -> Result<PathBuf, String> {
+/// `also` are further lines for it, after the sources. A manifest that says all of this already, whenever it was
+/// written, is left as it is: signing again changes no file, so nothing is compiled again for it.
+pub fn write_manifest(root: &Path, entries: &[Entry], o: &SignOptions, key_name: &str, also: &[String]) -> Result<PathBuf, String> {
     let mut t = String::new();
     t.push_str("# magician sign: the colour sources this addon's maker's mark lives in. Written by `magician sign`; read by\n");
     t.push_str("# `magician build` and `release` to check the sources are still signed. Do not hand-edit.\n");
@@ -832,10 +1047,10 @@ pub fn write_manifest(root: &Path, entries: &[Entry], o: &SignOptions, key_name:
         scheme::date_text(o.day),
         if o.secret.is_some() { "yes" } else { "no" }
     ));
-    t.push_str("# path\tstatus\tfnv64\tsize\tcells\tz\tz_bc1\tz_bc7\tpsnr_db\tde2000_mean\tde2000_max\tde2000_mips\tmax_levels\trole\tnote\n");
+    t.push_str("# path\tstatus\tfnv64\tsize\tcells\tz\tz_bc1\tz_bc7\tpsnr_db\tde2000_mean\tde2000_max\tde2000_mips\tmax_levels\trole\tsettled\tnote\n");
     for e in entries {
         t.push_str(&format!(
-            "{}\t{}\t{:016x}\t{}x{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{}\n",
+            "{}\t{}\t{:016x}\t{}x{}\t{}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.3}\t{:.3}\t{:.3}\t{}\t{}\t{:016x}\t{}\n",
             e.path,
             e.status.word(),
             e.hash,
@@ -851,12 +1066,36 @@ pub fn write_manifest(root: &Path, entries: &[Entry], o: &SignOptions, key_name:
             e.de_mips,
             e.max_abs,
             e.role,
+            e.settled,
             e.note
         ));
     }
+    for l in also {
+        t.push_str(l);
+        t.push('\n');
+    }
     let p = root.join(MANIFEST);
+    if std::fs::read_to_string(&p).is_ok_and(|old| says(&old) == says(&t)) {
+        return Ok(p);
+    }
     std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(p)
+}
+
+/// What a manifest says, without the day it was written and what was measured while signing: a source signed that day
+/// is `already` signed the next.
+fn says(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| match l.strip_prefix("# key ").and_then(|k| k.split_once(" | date ")) {
+            Some((key, rest)) => format!("{key} {}", rest.split_once(" | ").map_or("", |r| r.1)),
+            None if l.starts_with('#') => l.to_string(),
+            None => match manifest_line(l) {
+                Some(m) if m.status == Status::Skipped.word() => format!("{} {:016x} {}", m.path, m.settled, m.note),
+                Some(m) => format!("{} {:016x} {:016x} {}", m.path, m.hash, m.settled, m.note.starts_with(PUBLIC_ONLY)),
+                None => l.to_string(),
+            },
+        })
+        .collect()
 }
 
 /// The key and mod name an addon's manifest says it was signed with (its `# key K (public identity) | mod M (..)`
@@ -878,20 +1117,32 @@ pub struct ManifestLine {
     pub path: String,
     pub status: String,
     pub hash: u64,
+    pub size: (usize, usize),
+    pub cells: usize,
+    pub z: f64,
+    /// See `Entry::settled`; 0 in a manifest from before it was kept.
+    pub settled: u64,
     pub note: String,
 }
 
 pub fn read_manifest(root: &Path) -> Option<Vec<ManifestLine>> {
     let t = std::fs::read_to_string(root.join(MANIFEST)).ok()?;
-    Some(
-        t.lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .filter_map(|l| {
-                let c: Vec<&str> = l.split('\t').collect();
-                Some(ManifestLine { path: c.first()?.to_string(), status: c.get(1)?.to_string(), hash: u64::from_str_radix(c.get(2)?, 16).ok()?, note: c.last()?.to_string() })
-            })
-            .collect(),
-    )
+    Some(t.lines().filter(|l| !l.starts_with('#')).filter_map(manifest_line).collect())
+}
+
+fn manifest_line(l: &str) -> Option<ManifestLine> {
+    let c: Vec<&str> = l.split('\t').collect();
+    let hex = |s: &str| u64::from_str_radix(s, 16).ok();
+    Some(ManifestLine {
+        path: c.first()?.to_string(),
+        status: c.get(1)?.to_string(),
+        hash: hex(c.get(2)?)?,
+        size: c.get(3).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((0, 0)),
+        cells: c.get(4).and_then(|s| s.parse().ok()).unwrap_or(0),
+        z: c.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0),
+        settled: if c.len() == 16 { hex(c[14]).unwrap_or(0) } else { 0 },
+        note: c.last()?.to_string(),
+    })
 }
 
 /// Are the sources still the files that were signed?

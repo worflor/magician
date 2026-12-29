@@ -473,37 +473,51 @@ fn emit_block(w: &mut BitOut, syms: &[Sym], last: bool) {
     w.put(lc[256], ll[256] as u32);
 }
 
-/// Raw deflate.
-pub fn deflate(data: &[u8]) -> Vec<u8> {
-    const WSIZE: usize = 1 << 15;
-    const HBITS: u32 = 15;
-    const MAX_CHAIN: usize = 48;
-    const NICE: usize = 128;
-    let mut w = BitOut { out: Vec::with_capacity(data.len() / 3 + 64), buf: 0, n: 0 };
-    if data.is_empty() {
-        emit_block(&mut w, &[], true);
-        w.flush();
-        return w.out;
-    }
-    let mut head = vec![usize::MAX; 1 << HBITS];
-    let mut prev = vec![usize::MAX; WSIZE];
-    let hash = |p: usize| -> usize {
-        let v = (data[p] as u32) | (data[p + 1] as u32) << 8 | (data[p + 2] as u32) << 16;
-        (v.wrapping_mul(0x9E37_79B1) >> (32 - HBITS)) as usize
-    };
-    let n = data.len();
-    let insert = |p: usize, head: &mut Vec<usize>, prev: &mut Vec<usize>| {
-        if p + 2 < n {
-            let h = hash(p);
-            prev[p & (WSIZE - 1)] = head[h];
-            head[h] = p;
+const WSIZE: usize = 1 << 15;
+const HBITS: u32 = 15;
+const MAX_CHAIN: usize = 48;
+const NICE: usize = 128;
+/// Bytes one thread matches at a time.
+const RUN: usize = 1 << 18;
+
+/// The matcher: chains of earlier positions with the same three bytes. Every position is entered, in order, so what is
+/// found at `p` depends on the data and `p` alone, and a run can be matched without the runs before it.
+struct Matcher<'a> {
+    data: &'a [u8],
+    head: Vec<usize>,
+    prev: Vec<usize>,
+}
+
+impl<'a> Matcher<'a> {
+    /// Ready to match from `start`: the window before it entered.
+    fn at(data: &'a [u8], start: usize) -> Matcher<'a> {
+        let mut m = Matcher { data, head: vec![usize::MAX; 1 << HBITS], prev: vec![usize::MAX; WSIZE] };
+        for p in start.saturating_sub(WSIZE)..start {
+            m.insert(p);
         }
-    };
-    let longest = |p: usize, head: &Vec<usize>, prev: &Vec<usize>| -> (usize, usize) {
+        m
+    }
+
+    fn hash(&self, p: usize) -> usize {
+        let v = (self.data[p] as u32) | (self.data[p + 1] as u32) << 8 | (self.data[p + 2] as u32) << 16;
+        (v.wrapping_mul(0x9E37_79B1) >> (32 - HBITS)) as usize
+    }
+
+    fn insert(&mut self, p: usize) {
+        if p + 2 < self.data.len() {
+            let h = self.hash(p);
+            self.prev[p & (WSIZE - 1)] = self.head[h];
+            self.head[h] = p;
+        }
+    }
+
+    fn longest(&self, p: usize) -> (usize, usize) {
+        let data = self.data;
+        let n = data.len();
         if p + 2 >= n {
             return (0, 0);
         }
-        let mut cand = head[hash(p)];
+        let mut cand = self.head[self.hash(p)];
         let (mut best, mut bd) = (0usize, 0usize);
         let maxlen = (n - p).min(258);
         let mut chain = 0;
@@ -521,7 +535,7 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
                     }
                 }
             }
-            let nx = prev[cand & (WSIZE - 1)];
+            let nx = self.prev[cand & (WSIZE - 1)];
             if nx == usize::MAX || nx >= cand {
                 break;
             }
@@ -529,32 +543,69 @@ pub fn deflate(data: &[u8]) -> Vec<u8> {
             chain += 1;
         }
         (best, bd)
-    };
-    let mut syms: Vec<Sym> = Vec::with_capacity(1 << 16);
-    let mut p = 0;
-    while p < n {
-        let (l, d) = longest(p, &head, &prev);
-        insert(p, &mut head, &mut prev);
-        if l >= 3 {
-            // one step of lazy matching
-            let (l2, _) = if l < NICE && p + 1 < n { longest(p + 1, &head, &prev) } else { (0, 0) };
-            if l2 > l {
-                syms.push(Sym::Lit(data[p]));
-                p += 1;
-            } else {
-                syms.push(Sym::Match(l as u16, d as u16));
-                for q in p + 1..p + l {
-                    insert(q, &mut head, &mut prev);
-                }
-                p += l;
-            }
-        } else {
-            syms.push(Sym::Lit(data[p]));
-            p += 1;
+    }
+
+    /// The symbol at `p`, with one step of lazy matching, and where the next one starts.
+    fn step(&mut self, p: usize) -> (Sym, usize) {
+        let (l, d) = self.longest(p);
+        self.insert(p);
+        if l < 3 {
+            return (Sym::Lit(self.data[p]), p + 1);
         }
+        let (l2, _) = if l < NICE && p + 1 < self.data.len() { self.longest(p + 1) } else { (0, 0) };
+        if l2 > l {
+            return (Sym::Lit(self.data[p]), p + 1);
+        }
+        for q in p + 1..p + l {
+            self.insert(q);
+        }
+        (Sym::Match(l as u16, d as u16), p + l)
+    }
+}
+
+/// Raw deflate.
+pub fn deflate(data: &[u8]) -> Vec<u8> {
+    deflate_in(data, RUN)
+}
+
+/// Matched in runs of `run` bytes over threads and joined where one run's symbols meet the next's, so the bytes are the
+/// same whatever the run or the number of threads.
+fn deflate_in(data: &[u8], run: usize) -> Vec<u8> {
+    let mut w = BitOut { out: Vec::with_capacity(data.len() / 3 + 64), buf: 0, n: 0 };
+    let mut syms: Vec<Sym> = Vec::with_capacity(1 << 16);
+    let mut push = |w: &mut BitOut, s: Sym| {
+        syms.push(s);
         if syms.len() >= 1 << 16 {
-            emit_block(&mut w, &syms, false);
+            emit_block(w, &syms, false);
             syms.clear();
+        }
+    };
+    let starts: Vec<usize> = (0..data.len()).step_by(run).collect();
+    let mut p = 0;
+    // a few runs per thread at once, so the symbols held stay small whatever the size of the data
+    for some in starts.chunks(resource::par::threads() * 2) {
+        let matched = resource::par::map(some, |&start| {
+            let (mut m, mut at, mut out) = (Matcher::at(data, start), start, Vec::new());
+            while at < data.len().min(start + run) {
+                let (s, next) = m.step(at);
+                out.push((at, s));
+                at = next;
+            }
+            (out, at)
+        });
+        for (&start, (found, end)) in some.iter().zip(matched) {
+            // the run before may end inside this one: match on from there until the two agree on where a symbol starts
+            let mut m = None;
+            while p < data.len().min(start + run) {
+                if let Ok(k) = found.binary_search_by_key(&p, |f| f.0) {
+                    found[k..].iter().for_each(|f| push(&mut w, f.1));
+                    p = end;
+                    break;
+                }
+                let (s, next) = m.get_or_insert_with(|| Matcher::at(data, p)).step(p);
+                push(&mut w, s);
+                p = next;
+            }
         }
     }
     emit_block(&mut w, &syms, true);
@@ -601,6 +652,19 @@ mod tests {
         let z = zlib(&flat);
         assert!(z.len() < 2_000, "a flat run compresses ({} bytes)", z.len());
         assert_eq!(unzlib(&z).unwrap(), flat);
+    }
+
+    #[test]
+    fn the_run_a_thread_matches_does_not_change_a_byte() {
+        let mut texty: Vec<u8> = (0..90_000u32).map(|i| b"the quick brown fox "[(i % 20) as usize] ^ ((i / 1000) % 3) as u8).collect();
+        texty.extend(vec![0u8; 70_000]);
+        for d in [sample(200_000, 9), texty, vec![7u8; 100_000]] {
+            let whole = deflate_in(&d, d.len());
+            assert_eq!(inflate(&whole).unwrap(), d);
+            for run in [257, 4096, 65_521] {
+                assert!(deflate_in(&d, run) == whole, "in runs of {run}");
+            }
+        }
     }
 
     #[test]

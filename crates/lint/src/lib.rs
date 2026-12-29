@@ -39,7 +39,7 @@ pub mod stacks;
 pub mod svg;
 pub mod throughwalls;
 pub mod mesh;
-pub mod par;
+pub use resource::par;
 pub use baseline::{Baseline, FileInfo};
 
 use std::collections::{HashMap, HashSet};

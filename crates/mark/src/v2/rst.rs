@@ -129,19 +129,18 @@ impl RstPilot {
                 sin_x[off + x] = a.sin();
             }
         }
-        for y in 0..h {
+        resource::par::rows(&mut field, w, |y, row| {
             let yf = y as f64;
-            let row_off = y * w;
             for (ti, t) in self.tones.iter().enumerate() {
                 let a_y = 2.0 * PI * t.vy * yf;
                 let cy = a_y.cos() * norm;
                 let sy = a_y.sin() * norm;
                 let off = ti * w;
-                for x in 0..w {
-                    field[row_off + x] += cos_x[off + x] * cy - sin_x[off + x] * sy;
+                for (o, (c, s)) in row.iter_mut().zip(cos_x[off..off + w].iter().zip(&sin_x[off..off + w])) {
+                    *o += c * cy - s * sy;
                 }
             }
-        }
+        });
         field
     }
 

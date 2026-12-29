@@ -447,7 +447,7 @@ pub fn fill(args: &[String]) -> Result<Vec<Vec<String>>, Stop> {
                 let ledger = crate::proofs::Ledger::for_toml(&ctx.toml).map_err(Stop::Usage)?;
                 let paks: Vec<_> = ctx.paks(game.as_deref())?.into_iter().map(|p| p.path).collect();
                 let effective = ledger.has_effective().then(|| crate::proofs::effective_for_paths(&paks, game.as_deref(), ctx.hero().as_deref()).ok()).flatten();
-                let b = crate::proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_deref());
+                let b = crate::proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_ref().map(|e| e.digest.as_str()));
                 let installed = game.as_deref().and_then(|g| crate::game_build(g).ok());
                 let note = b.unbound_note();
                 let from = match (b.last(), &installed) {

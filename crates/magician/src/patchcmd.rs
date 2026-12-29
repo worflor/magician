@@ -45,6 +45,8 @@ struct Manifest {
     /// The mod's files as installed, when every one the ledger holds for it reads as installed.
     files: Option<Vec<proofs::FileId>>,
     binding: proofs::Binding,
+    /// What the game loads for them, when the ledger says what its passes loaded.
+    effective: Option<crate::resources::Effective>,
 }
 
 /// The files the install ledger holds for `owners`, with their bytes' sha256, when every one of them reads as the ledger
@@ -357,8 +359,8 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 let paks: Vec<_> = files.as_deref().unwrap_or_default().iter().map(|f| ip.addons().join(&f.file)).collect();
                 proofs::effective_for_paths(&paks, Some(&game), grade::manifest::string(&text, "mod", "hero").as_deref()).ok()
             }).flatten();
-            let binding = proofs::Binding::for_effective(&proof_ledger, &claimed, files.as_deref().unwrap_or_default(), effective.as_deref());
-            Some(Manifest { owners, claimed, ledger: proof_ledger, files, binding, slug, text, path })
+            let binding = proofs::Binding::for_effective(&proof_ledger, &claimed, files.as_deref().unwrap_or_default(), effective.as_ref().map(|e| e.digest.as_str()));
+            Some(Manifest { owners, claimed, ledger: proof_ledger, files, binding, effective, slug, text, path })
         })
         .collect();
 
@@ -418,6 +420,10 @@ pub fn cmd_patchday(args: &[String]) -> R {
                             }
                             None => (e, None),
                         },
+                        (e, Some(_)) if !m.binding.beside.is_empty() => {
+                            let why = format!("its passes on {} saw other files than the game loads for it now; compared from {e}", m.binding.beside.join(", "));
+                            (e, Some(why))
+                        }
                         other => other,
                     },
                     None if others.contains(&r.name) => (previous.clone(), None),
@@ -554,6 +560,9 @@ pub fn cmd_patchday(args: &[String]) -> R {
             for d in proofs::differences(&m.ledger, &installed, files) {
                 say!("    {d}");
             }
+            if let Some(why) = m.effective.as_ref().and_then(|e| proofs::beside_text(&m.binding, &installed, e, &game)) {
+                say!("    {why}");
+            }
         }
         for p in &m.ledger.problems {
             say!("    {}: {p} (the line counts for nothing)", proofs::FILE);
@@ -641,6 +650,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 .strs("proven", &m.binding.bound)
                 .strs("claimed", &m.claimed)
                 .strs("unbound", &m.binding.unbound())
+                .raw("others", m.effective.as_ref().map_or_else(|| "[]".into(), |e| proofs::others_json(&e.others, &game)))
                 .str("proofs", &m.path.with_file_name(proofs::FILE).display().to_string())
                 .strs("proof_problems", &m.ledger.problems)
                 .bool("proven_on_installed", here)
@@ -710,13 +720,43 @@ pub fn cmd_patchday(args: &[String]) -> R {
 /// `[proven] builds`, the summary a person reads. Refused, with nothing written, when the mod has no installed file,
 /// what is installed is not what the install ledger says it installed, or these bytes were proven on an earlier build
 /// and their drift from it to this one is broken (only new bytes fix a break; `proven_before`).
+///
+/// `--hold` records nothing: it writes what the proof would say into the evidence folder (`filmed.tsv`,
+/// [`proofs::Filmed`]), after the same refusals. A session does it before it takes its paks out, since what the pass
+/// saw can't be read afterwards. A proof with that folder as its evidence is of those files, installed or not.
 pub fn cmd_prove(args: &[String]) -> R {
-    let usage = "prove <mod.toml> [--build <build>] [--date YYYY-MM-DD] [--evidence DIR] [--pak FILE]...";
+    let usage = "prove <mod.toml> [--build <build>] [--date YYYY-MM-DD] [--evidence DIR] [--hold] [--pak FILE]...";
     let p = positional(args);
     let ctx = crate::modctx::ModCtx::load(Path::new(p.first().ok_or(usage)?.as_str()), "given")?;
     let game = game_dir(args);
     let installed = game.as_ref().ok().and_then(|g| game_build(g).ok());
-    let build = match (flag(args, "--build"), &installed) {
+    let named = flags(args, "--pak");
+    let hold = args.iter().any(|a| a == "--hold");
+    let evidence_dir = flag(args, "--evidence").map(|e| {
+        let path = std::path::absolute(Path::new(&e)).unwrap_or_else(|_| PathBuf::from(&e));
+        if path.is_file() { path.parent().map(Path::to_path_buf).unwrap_or(path) } else { path }
+    });
+    if hold && (evidence_dir.as_ref().is_none_or(|d| !d.is_dir()) || !named.is_empty()) {
+        return Err(Stop::Usage("--hold keeps what is installed now for a later proof, in the pass folder: it needs --evidence <that folder>, and takes no --pak".into()));
+    }
+    if let (true, Some(b), Some(i)) = (hold, flag(args, "--build"), &installed) {
+        if b != *i {
+            return Err(Stop::Refused(format!("{}: the installed game is build {i} now, not {b}, so what the pass loaded can't be read any more. Nothing was held", ctx.label())));
+        }
+    }
+    let filmed = match &evidence_dir {
+        Some(d) if !hold => proofs::Filmed::read(d).map_err(|e| Stop::Refused(format!("{}: {e}. Nothing was recorded", ctx.label())))?,
+        _ => None,
+    };
+    if let Some(f) = filmed.as_ref().filter(|_| named.is_empty()) {
+        if let Some(x) = f.files.iter().find(|x| !install::is_owned(&ctx.owners(), &x.owner)) {
+            return Err(Stop::Refused(format!("{}: that pass filmed {} of {}, another mod. Nothing was recorded", ctx.label(), x.file, x.owner)));
+        }
+        if let Some(b) = flag(args, "--build").filter(|b| *b != f.build) {
+            return Err(Stop::Refused(format!("{}: that pass was filmed on build {}, not {b}. Nothing was recorded", ctx.label(), f.build)));
+        }
+    }
+    let build = match (flag(args, "--build").or_else(|| filmed.as_ref().filter(|_| named.is_empty()).map(|f| f.build.clone())), &installed) {
         (Some(b), _) => b,
         (None, Some(b)) => b.clone(),
         (None, None) => return Err(Stop::Usage(format!("no installed game to read the build from ({}); pass --build", game.err().unwrap_or_default()))),
@@ -726,10 +766,12 @@ pub fn cmd_prove(args: &[String]) -> R {
         Some(d) => return Err(Stop::Usage(format!("--date {d} is not a date (YYYY-MM-DD)"))),
         None => mark::scheme::date_text(mark::scheme::today()),
     };
-    let named = flags(args, "--pak");
     // the paks among the files, where they are, for the drift a proof must answer to (below)
     let mut pak_paths: Vec<PathBuf> = Vec::new();
-    let files: Vec<proofs::FileId> = if named.is_empty() {
+    let held = filmed.as_ref().filter(|_| named.is_empty());
+    let files: Vec<proofs::FileId> = if let Some(f) = held {
+        f.files.clone()
+    } else if named.is_empty() {
         let g = game.as_ref().map_err(|e| Stop::Usage(format!("{e}; pass --pak FILE to prove files that are not installed")))?;
         let owners = ctx.owners();
         let files = proofs::installed(g, &owners).map_err(|e| Stop::Refused(format!("{}: what is installed is not readable as the install ledger has it, so nothing was recorded: {e}", ctx.label())))?;
@@ -759,11 +801,24 @@ pub fn cmd_prove(args: &[String]) -> R {
     let mut ledger = proofs::Ledger::for_toml(&ctx.toml)?;
     let mut drift_json: Option<String> = None;
     let mut drift_note: Option<String> = None;
-    let effective = if named.is_empty() {
+    let looked = if named.is_empty() && held.is_none() {
         Some(proofs::effective_for_paths(&pak_paths, game.as_deref().ok(), ctx.hero().as_deref())?)
     } else { None };
+    // a release copy of the very paks a pass filmed was seen with what that pass loaded
+    let effective: Option<String> = looked.as_ref().map(|e| e.digest.clone()).or_else(|| filmed.as_ref().filter(|f| f.build == build && f.holds(&files)).map(|f| f.effective.clone()));
     let history = ledger.artifact_history(&files);
     if let Some(from) = proven_before(&history, &build).cloned() {
+        if let Some(f) = held {
+            // the paks may be gone: what they were compared with was asked while they were in
+            drift_json = f.drift_from(&from);
+            let why = match &drift_json {
+                None => Some("that proof was recorded after this pass"),
+                Some(d) => d.contains("\"state\":\"unknown\"").then_some("it could not be when the pass ended"),
+            };
+            drift_note = why.map(|w| format!("not compared with {from}, the build these bytes were proven on before: {w}"));
+        }
+    }
+    if let Some(from) = proven_before(&history, &build).filter(|_| held.is_none()).cloned() {
         let here = installed.as_deref() == Some(build.as_str());
         let gf = game.as_ref().ok().filter(|_| here).map(|g| gamefiles::GameFiles::open(g, None));
         let j = jsonout::Obj::new().str("from", &from).str("to", &build);
@@ -781,6 +836,23 @@ pub fn cmd_prove(args: &[String]) -> R {
                 drift_json = Some(j.str("state", "unknown").str("why", &e).build());
             }
         }
+    }
+    if hold {
+        let dir = evidence_dir.unwrap_or_default();
+        let e = looked.unwrap_or_default();
+        let filmed = proofs::Filmed { build: build.clone(), files, effective: e.digest, drift: drift_json };
+        let path = filmed.write(&dir, &ctx.label())?;
+        say!("{}: {} file(s) of build {build} held in {}; a proof is recorded once somebody has looked at the pass: `magician prove --evidence {}`", ctx.label(), filmed.files.len(), path.display(), dir.display());
+        if let Ok(g) = &game {
+            for o in proofs::others_text(&e.others, g) {
+                say!("  note: seen while {o}");
+            }
+        }
+        if json_mode() {
+            let rows = filmed.files.iter().map(|f| jsonout::Obj::new().str("owner", &f.owner).str("file", &f.file).str("crc", &f.crc).str("sha256", &f.sha256).build());
+            outln!("{}", jsonout::Obj::new().str("schema", "magician.prove/1").str("mod", &ctx.label()).str("build", &build).bool("recorded", false).str("held", &path.display().to_string()).raw("files", jsonout::arr(rows)).str("effective_sha256", &filmed.effective).build());
+        }
+        return Ok(ExitCode::SUCCESS);
     }
     let evidence = match flag(args, "--evidence") {
         None => None,
@@ -813,9 +885,18 @@ pub fn cmd_prove(args: &[String]) -> R {
     for f in &files {
         say!("  {:<20} {:<32} crc {}  sha256 {}", f.owner, f.file, f.crc, f.sha256);
     }
-    if named.is_empty() {
+    if held.is_some() {
+        say!("  these are the files that pass filmed ({}), whatever is installed now", proofs::FILMED);
+    } else if named.is_empty() {
         for o in ctx.owners().iter().filter(|o| !files.iter().any(|f| install::same_mod(&f.owner, o))) {
             say!("  note: nothing is installed for {o}, so this proof says nothing about its files");
+        }
+    } else if filmed.as_ref().is_some_and(|f| !f.holds(&files)) {
+        say!("  note: the pass in {} filmed other files than the ones named here ({})", evidence.as_ref().map_or("", |(p, _)| p.as_str()), proofs::FILMED);
+    }
+    if let Ok(g) = &game {
+        for o in looked.iter().flat_map(|e| proofs::others_text(&e.others, g)) {
+            say!("  note: seen while {o}");
         }
     }
     match &evidence {

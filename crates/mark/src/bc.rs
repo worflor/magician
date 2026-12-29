@@ -299,20 +299,21 @@ impl Format {
 /// Block-compress one image.
 pub fn encode(img: &Image, f: Format) -> Vec<u8> {
     let (bw, bh) = (img.w.div_ceil(4), img.h.div_ceil(4));
-    let mut out = Vec::with_capacity(bw * bh * 16);
-    for by in 0..bh {
-        for bx in 0..bw {
+    let size = if f == Format::Bc1 { 8 } else { 16 };
+    let mut out = vec![0u8; bw * bh * size];
+    resource::par::rows(&mut out, bw * size, |by, row| {
+        for (bx, to) in row.chunks_exact_mut(size).enumerate() {
             let px = block(img, bx, by);
             match f {
-                Format::Bc1 => out.extend_from_slice(&bc1_block(&px).0),
+                Format::Bc1 => to.copy_from_slice(&bc1_block(&px).0),
                 Format::Bc3 => {
-                    out.extend_from_slice(&alpha_block(&px));
-                    out.extend_from_slice(&bc1_block(&px).0);
+                    to[..8].copy_from_slice(&alpha_block(&px));
+                    to[8..].copy_from_slice(&bc1_block(&px).0);
                 }
-                Format::Bc7 => out.extend_from_slice(&bc7_mode6_block(&px)),
+                Format::Bc7 => to.copy_from_slice(&bc7_mode6_block(&px)),
             }
         }
-    }
+    });
     out
 }
 

@@ -21,6 +21,11 @@ Spec keys: name, slug, author, hero, category, description, version, game_build,
 mods [{slug, name, description, order, files [{name, src}], gamebanana_id, optional, category, hero}],
 previews [{src, out, crop [l,t,r,b], made, edited}], allowed_overlap [paths that may live in two paks; the lower-order mod wins],
 warnings [strings].
+What the spec says once can be used in its texts: {game_build}, {release}, {version} and {date}, in any other text of the
+spec (warnings, out, zip, a description) and in the readme and the page descriptions, are put in from those keys. The
+changelog is history and is copied as it is. A readme, a warning, a description or the changelog's section for this
+release that names another game build than `game_build` is refused, and so is a readme that opens a line with another
+Version than `release`. A sentence about a picture may name the build it was taken on.
 A preview's `made` says how the picture was made (game, viewer, tools, sfm, blender, render, drawn, ai: source.py's
 MADE), and `edited: true` that it was retouched or put together; the mod source shows it as a badge on the picture.
 A mod's own `category` or `hero` overrides the spec's: give an add-on pak (a voice pak beside a skin) its own category,
@@ -44,6 +49,9 @@ to install by hand, which is what Divine asks of a readme.
 
 --zip writes <zip>.zip beside the bundle folder: one top-level folder named like the zip, files in sorted order with
 the spec's date, so the same inputs give the same zip. With a `divine` block it refuses a zip over Divine's 300 MB.
+The newest earlier release of the mod is looked for beside it (by its .release.json, else by the zip's name with an
+earlier version in it), and each pak is compared with the one it held: the files that are new, gone or different, by
+kind, with everything named in <zip>.changes.txt.
 
 Checks before it writes anything: the spec has every key it needs, each name is one plain file or folder name,
 and every source exists; no path lives in two paks unless listed in `allowed_overlap`; no compiled file is
@@ -346,10 +354,56 @@ def readme_problem(md, spec):
     # a file that is no pak is refused on its own, by the build
     if all(re.fullmatch(r"pak[0-9]{2}_dir\.vpk", p) for p in paks) and named - paks:
         return f"it names {', '.join(sorted(named - paks))}, which the release does not carry (it carries {', '.join(sorted(paks))})"
-    built = re.findall(r"[Bb]uilt for Deadlock build ([0-9]+)", md)
-    if spec.get("game_build") is not None and any(int(b) != int(spec["game_build"]) for b in built):
-        return f"it says built for Deadlock build {', '.join(built)}, and the release is for build {spec['game_build']}"
+    said = other_build(md, spec)
+    if said:
+        return said
+    release = str(spec.get("release") or "")
+    for v in re.findall(r"^\W*Version ([0-9]+(?:\.[0-9]+)+)(?=\W*$|[,;:.]?\s*\(|[,;:.] )", md, re.M):
+        if release and v != release:
+            return f"it says Version {v}, and this is {release}: write {{release}} there, and it is always this one's"
     return None
+
+
+PICTURED = re.compile(r"\b(screenshots?|screengrabs?|pictures?|images?|previews?|photos?|stills?|shots?|videos?|clips?|filmed)\b", re.I)
+
+
+def other_build(text, spec, heading=False):
+    """Why a text of the release names another game build than it is for, or None: a "Deadlock build" or "game build"
+    (one, or a list without this one) that is not `game_build`, outside a sentence about a picture. `heading`: a bare
+    "build 6899" counts too, as a changelog's heading writes it."""
+    ours = spec.get("game_build")
+    if ours is None:
+        return None
+    word = r"(?:(?:deadlock|game)\s+)?" if heading else r"(?:deadlock|game)\s+"
+    for sentence in re.split(r"(?<=[.!?])\s+|\n\s*\n|\n(?=\s*[-*#|>])", text):
+        if PICTURED.search(sentence):
+            continue
+        for m in re.finditer(r"\b" + word + r"builds?\s+([0-9]{3,}(?:(?:\s*,\s*|\s+)(?:and\s+|or\s+|to\s+)?[0-9]{3,})*)", sentence, re.I):
+            if str(ours) not in re.findall(r"[0-9]+", m.group(1)):
+                return (f"it says \"{' '.join(m.group(0).split())}\", and the release is for build {ours}: write "
+                        "{game_build} there, and it is always this one's")
+    return None
+
+
+def changelog_problem(text, spec):
+    """Why the changelog's section for this release does not match it, or None. Older sections keep their builds."""
+    release = str(spec.get("release") or "")
+    at = [m.start() for m in re.finditer(r"^#{1,3} ", text, re.M)] + [len(text)]
+    for a, b in zip(at, at[1:]):
+        head, _, body = text[a:b].partition("\n")
+        if release and re.search(r"(?<![0-9.])" + re.escape(release) + r"(?![0-9.])", head):
+            why = other_build(head, spec, heading=True) or other_build(body, spec)
+            # its history is written once and stays, so nothing is put in for it
+            return why and why.split(": write", 1)[0]
+    return None
+
+
+def put_in(text, spec, where):
+    """A text with the spec's build, release and date put in where it asks for them."""
+    try:
+        return source.filled(text, spec)
+    except ValueError as e:
+        sys.exit(f"{where}: {e}")
 
 
 def check_spec(spec, base, args, target="dmm"):
@@ -388,11 +442,20 @@ def check_spec(spec, base, args, target="dmm"):
     for k in ("readme", "changelog"):
         if spec.get(k) and not os.path.isfile(resolve(base, spec[k])):
             sys.exit(f"{k} {resolve(base, spec[k])} does not exist")
-    if spec.get("readme"):
-        with open(resolve(base, spec["readme"]), encoding="utf-8") as f:
-            problem = readme_problem(f.read(), spec)
-        if problem:
-            sys.exit(f"readme {resolve(base, spec['readme'])}: {problem}")
+    for k, problem_of in (("readme", readme_problem), ("changelog", changelog_problem)):
+        if spec.get(k):
+            path = resolve(base, spec[k])
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            problem = problem_of(put_in(text, spec, path) if k == "readme" else text, spec)
+            if problem:
+                sys.exit(f"{k} {path}: {problem}")
+    texts = [(f"warning {w!r}", w) for w in spec.get("warnings", [])] + [("the description", spec["description"])]
+    texts += [(f"mod {m['slug']}'s description", m["description"]) for m in spec["mods"]]
+    for what, text in texts:
+        why = other_build(str(text), spec)
+        if why:
+            sys.exit(f"{what}: {why}")
     if spec.get("zip") is not None and not plain_name(spec["zip"]):
         sys.exit(f"zip {spec['zip']!r} must be a plain name")
     if spec.get("date") is not None:
@@ -431,8 +494,13 @@ def check_divine(spec, base):
     for k in ("title", "short", "description", "thumbnail", "gallery", "ai"):
         if not d.get(k):
             sys.exit(f"divine needs {k}")
-    if not os.path.isfile(resolve(base, d["description"])):
-        sys.exit(f"divine description {resolve(base, d['description'])} does not exist")
+    page = resolve(base, d["description"])
+    if not os.path.isfile(page):
+        sys.exit(f"divine description {page} does not exist")
+    with open(page, encoding="utf-8-sig") as f:
+        why = other_build(put_in(f.read(), spec, page), spec)
+    if why:
+        sys.exit(f"divine description {page}: {why}")
     if d.get("zip") is not None and not plain_name(d["zip"]):
         sys.exit(f"divine zip {d['zip']!r} must be a plain name")
     release = str(spec.get("release") or spec["version"])
@@ -575,7 +643,7 @@ def kit_into(spec, base, out, z, zpath):
         size = divine_image(resolve(base, g["src"]), g.get("crop"), os.path.join(out, "gallery", gname), DIVINE_GALLERY_MAX)
         gallery.append((f"gallery/{gname}", size, g))
         sums.append(f"{sha256(os.path.join(out, 'gallery', gname))}  gallery/{gname}")
-    description = open(resolve(base, d["description"]), encoding="utf-8-sig").read().replace("\r\n", "\n")
+    description = put_in(open(resolve(base, d["description"]), encoding="utf-8-sig").read().replace("\r\n", "\n"), spec, resolve(base, d["description"]))
     with open(os.path.join(out, "description.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(description)
     sums.append(f"{sha256(os.path.join(out, 'description.md'))}  description.md")
@@ -610,6 +678,8 @@ def main():
             sys.exit(f"{k} needs a value")
         return args[i + 1]
 
+    if isinstance(spec, dict):
+        spec = put_in(spec, spec, spec_path)
     target = flag("--target") or "dmm"
     if target not in ("dmm", "divine"):
         sys.exit(f"--target {target}: dmm (the default, a Deadlock Mod Manager bundle) or divine (a Divine Skins kit)")
@@ -699,7 +769,7 @@ def main():
                 print("  preview", p["out"], im.size)
         scenes = build_scenes(spec, base, out)
         if spec.get("readme"):
-            md = open(resolve(base, spec["readme"]), encoding="utf-8").read()
+            md = put_in(open(resolve(base, spec["readme"]), encoding="utf-8").read(), spec, spec["readme"])
             if scenes:
                 import scene_block
                 about = " ".join(sc["about"].strip() for sc in spec["scenes"])
@@ -754,6 +824,165 @@ def main():
         json.dump(release, f, indent=2, ensure_ascii=False)
         f.write("\n")
     print("release facts ->", side)
+    what_changed(exe, os.path.dirname(out), name, release, [f["_src"] for _, f in paks])
+
+
+def number(release):
+    """1.0.10 as (1, 0, 10), so releases sort as a person counts them; None for anything else."""
+    return tuple(map(int, release.split("."))) if re.fullmatch(r"[0-9]+(\.[0-9]+)+", str(release)) else None
+
+
+def last_release(folder, name, release):
+    """The newest earlier release of the same mod in `folder`: (its number, its zip, {component id: pak}, or None when
+    only the zip's name says it is one)."""
+    ours = number(release["release"])
+    if not ours:
+        return None
+    found = {}
+    stem = re.escape(name).replace(re.escape(release["release"]), r"([0-9]+(?:\.[0-9]+)+)", 1)
+    for f in sorted(os.listdir(folder)):
+        path = os.path.join(folder, f)
+        m = re.fullmatch(stem + r"\.zip", f)
+        if m and m.groups() and number(m.group(1)):
+            found.setdefault(number(m.group(1)), (m.group(1), path, None))
+        if f.endswith(".release.json"):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    d = json.load(fh)
+                old, zpath = number(d["release"]), os.path.join(folder, d["zip"]["name"])
+                if d["slug"] == release["slug"] and old and os.path.isfile(zpath):
+                    found[old] = (d["release"], zpath, {c["id"]: c["pak"] for c in d["components"]})
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    earlier = [v for v in found if v < ours]
+    return found[max(earlier)] if earlier else None
+
+
+KINDS = (("models", ("vmdl_c", "vmesh_c", "vphys_c")), ("clips", ("vnmclip_c", "vnmskel_c", "vnmgraph_c", "vanim_c", "vseq_c")),
+         ("materials", ("vmat_c",)), ("textures", ("vtex_c",)), ("sounds", ("vsnd_c", "vsndevts_c", "vsndstck_c")),
+         ("effects", ("vpcf_c", "vsnap_c")))
+
+
+def kind_of(path):
+    """What a player would call a file of a pak."""
+    if path.startswith("panorama/"):
+        return "interface"
+    return next((k for k, exts in KINDS if path.rsplit(".", 1)[-1] in exts), "other")
+
+
+def what_changed(exe, folder, name, release, srcs):
+    """Say what differs from the mod's last release: printed by kind, and every file with what differs in it in
+    <name>.changes.txt. Nothing here can fail a bundle that is already built."""
+    record = os.path.join(folder, name + ".changes.txt")
+    if os.path.isfile(record):
+        os.remove(record)
+    last = last_release(folder, name, release)
+    if not last:
+        print(f"no earlier release of {release['slug']} beside it, so nothing to compare with")
+        return
+    said, zpath, by_id = last
+    print(f"since {said} ({os.path.basename(zpath)}):")
+    full = [f"{release['name']} {release['release']} against {said} ({os.path.basename(zpath)})", ""]
+    with tempfile.TemporaryDirectory(prefix="magician-last-") as tmp:
+        try:
+            with zipfile.ZipFile(zpath) as z:
+                old = {}
+                for n in z.namelist():
+                    base = n.rsplit("/", 1)[-1]
+                    if re.fullmatch(r"pak[0-9]{2}_dir\.vpk", base):
+                        old[base] = os.path.join(tmp, base)
+                        with z.open(n) as r, open(old[base], "wb") as w:
+                            shutil.copyfileobj(r, w, 1 << 20)
+        except (OSError, zipfile.BadZipFile) as e:
+            print(f"  {zpath} can't be read: {e}")
+            return
+        kept = set()
+        for comp, src in zip(release["components"], srcs):
+            was = (by_id or {}).get(comp["id"], "").rsplit("/", 1)[-1] or comp["pak"]
+            if was not in old:
+                full.append(f"{comp['pak']}: not in {said}")
+                print(f"  {comp['pak']} ({comp['name']}) is new")
+                continue
+            kept.add(was)
+            r = subprocess.run([exe, "diff", old[was], src, "--json"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            try:
+                d = json.loads(r.stdout)
+                lines, more = changes_by_kind(d)
+            except (ValueError, KeyError) as e:
+                print(f"  {comp['pak']} could not be compared: {said_or(r, e)}")
+                continue
+            print(f"  {comp['pak']}: " + lines[0])
+            for l in lines[1:]:
+                print("    " + l)
+            full += [f"{comp['pak']}: {lines[0]}"] + more + [""]
+        for gone in sorted(set(old) - kept):
+            full.append(f"{gone}: only in {said}")
+            print(f"  {gone} was in {said} and is not in this one")
+    with open(record, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(full).rstrip("\n") + "\n")
+    print("  every file ->", record)
+
+
+def said_or(r, e):
+    return said(r) if r.returncode not in (0, 1) else str(e)
+
+
+SHOWN = 5
+HASHED = re.compile(r"_(?:png|tga|psd|jpg|exr)_([0-9a-f]{4,8})(?=\.vtex_c$)")   # a texture's name carries a hash of how it was compiled
+
+
+def renamed(changes, n):
+    """The changes, with a texture that is gone under one hash and new under another as the one texture it is."""
+    of = {}
+    for c in changes:
+        m = HASHED.search(c["path"])
+        if m and c["change"] in ("only_a", "only_b"):
+            of.setdefault(c["path"][:m.start(1)], []).append(c)
+    pairs = [v for v in of.values() if sorted(c["change"] for c in v) == ["only_a", "only_b"]]
+    gone = {id(c) for v in pairs for c in v if c["change"] == "only_a"}
+    came = {id(b): a for v in pairs for a, b in [sorted(v, key=lambda c: c["change"])]}
+    k = len(pairs)
+    n = dict(n, only_a=n["only_a"] - k, only_b=n["only_b"] - k, changed=n["changed"] + k)
+    out = []
+    for c in changes:
+        if id(c) in came:
+            c = dict(c, change="changed", why=f"compiled under another name, {came[id(c)]['path'].rsplit('/', 1)[-1]} before")
+        elif id(c) in gone:
+            continue
+        out.append(c)
+    return out, n
+
+
+def changes_by_kind(d):
+    """A `magician diff --json` as ([its sum, a line for each kind of file with the first few names], [every file, with
+    what differs in it])."""
+    if not d["changes"]:
+        return ["nothing changed"], []
+    changes, n = renamed(d["changes"], d["counts"])
+    word = {"changed": "different", "only_b": "new", "only_a": "gone"}
+    head = ", ".join(f"{n[k]} {w}" for k, w in word.items() if n[k]) or "the same contents"
+    head += f"; {n['same']} the same" + (f", {n['recompiled']} compiled again with the same contents" if n["recompiled"] else "")
+    kinds, more = {}, []
+    for c in changes:
+        if c["change"] == "recompiled":
+            continue
+        kinds.setdefault(kind_of(c["path"]), []).append(c)
+    lines = [head]
+    for kind in [k for k, _ in KINDS] + ["interface", "other"]:
+        these = kinds.get(kind)
+        if not these:
+            continue
+        counts = ", ".join(f"{sum(c['change'] == k for c in these)} {w}" for k, w in word.items() if any(c["change"] == k for c in these))
+        names = [HASHED.sub(lambda m: m.group(0)[:4], c["path"].rsplit("/", 1)[-1]) for c in these]
+        lines.append(f"{kind}: {counts}: " + ", ".join(names[:SHOWN]) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""))
+        more.append(f"  {kind}")
+        for c in these:
+            more.append(f"    {word[c['change']]:<9} {c['path']}" + (f" ({c['why']})" if c.get("why") else ""))
+            for x in c.get("differences", []):
+                more.append(f"              {x['name']}: {x.get('a') or 'none'} -> {x.get('b') or 'none'}")
+            if c.get("not_listed"):
+                more.append(f"              and {c['not_listed']} more")
+    return lines, more
 
 
 if __name__ == "__main__":

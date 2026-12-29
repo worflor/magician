@@ -26,7 +26,10 @@ magician sign <addon|dir> --legacy-v1
   - `stealth` (default): the lighter of the two. On real skin textures, both marks together measure 41 to 45 dB PSNR, a mean ΔE2000 under 0.8.
   - `fortress`: more strength, for heavy recompression, posterization or aggressive crops.
 - **Idempotency**: Re-running `magician sign` without `--force` detects already-signed textures (requiring matching `mod_id_26` for v2) and skips them without double-embedding.
-- **Manifest (`magician.signed`)**: Records the signing engine, key, mod ID, date, per-texture FNV-64 hash, status, `normal_chirality` (when a paired `TextureNormal` is present), and `# mesh` `SE(3)` Plücker binding records for any `.vmdl_c` models found in the addon.
+- **Manifest (`magician.signed`)**: Records the signing engine, key, mod ID, date, per-texture FNV-64 hash, status, `normal_chirality` (when a paired `TextureNormal` is present), and `# mesh` `SE(3)` Plücker binding records for any `.vmdl_c` models found in the addon. It is left as it is when nothing in it would change. A mod's addon holds model sources, so `magician release` records its models' bindings from the pak it built, in a `magician.signed` beside the pak, each with the FNV-64 of the compiled model.
+- **In a release**: `sign = true` under `[mark]` in `mod.toml` has every `magician release` sign its addons' sources before it compiles them. It names each file it writes, and it is refused before anything is compiled when `MAGICIAN_MARK_SECRET` is not set, or when `--no-compile` would package textures that aren't signed. `sign = "public"` asks for the public mark alone. With no `sign` in the file, a release of a mod that was signed once and has since changed ends by naming the sources that lost their mark.
+- **Sources without a mark** are listed under one of three headings. `not for the mark` is what the mark keeps off (below). `limit of the mark` is art with nothing wrong with it: too little of it is opaque, light enough and clear of alpha edges, or the pattern does not survive its compression, and the line gives the numbers (how many pixels can carry it, where the rest went, the score it reads after BC7 and the score needed). `file to fix` is a source Magician can't read.
+- **Speed**: textures are worked out on every core (`MAGICIAN_THREADS=N` for fewer), with the same result whatever their number. An answer that no carrier holds is kept in the manifest, and taken again while the source, its alpha and normal maps, the settings and Magician's version are the same. The secret is not part of what is kept: a texture that still reads as signed with it shows it is the same one, and without such a texture everything is tried again.
 
 ### Verifying a compiled VPK (`magician verify`)
 
@@ -41,6 +44,7 @@ magician verify <pak.vpk> --forensic [--json]
 
 - `verify` reads the public mark with the author's key, and Mark v2 as well when `MAGICIAN_MARK_SECRET` is set. The secret must be long and random: everything else about the mark is public.
 - `magician build` and `magician release` automatically run fast-tier Mark v2 + v1 verification over every packaged colour texture via `mark_report`.
+- A model whose binding no longer fits is a `MISMATCH`, and the line says whether it is the model the binding was recorded from (`same_model` in JSON), so an old record is told from a changed model. A model with no binding on record is named too.
 - **JSON contract (`magician.verify/1`)**: All existing v1 fields are preserved; Mark v2 adds additive fields (`engine`, `z_par`, `ln_e_value`, `salt_index`, `carrier_mode`, `mod_id_26`, `v2_pooled`, `mesh_bindings`) so existing consumers (`mcp/server.py`, contract tests) remain unaffected.
 
 ---

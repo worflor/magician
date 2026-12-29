@@ -18,6 +18,8 @@ enum Kind {
     Either,
     /// Builds: numbers, or numbers in quotes.
     Builds,
+    /// How a release signs: yes, no, or with the public mark alone.
+    Sign,
 }
 use Kind::*;
 
@@ -28,7 +30,7 @@ const KEYS: &[(&str, &[(&str, Kind)])] = &[
     ("proven", &[("builds", Builds), ("evidence", List)]),
     ("identity", &[("name", Text), ("voice", Text)]),
     ("rights", &[("state", Text), ("notes", Text), ("policy", Text)]),
-    ("mark", &[("key", Text)]),
+    ("mark", &[("key", Text), ("sign", Sign)]),
     ("authoring", &[("tools", List), ("inputs", List), ("steps", List), ("outputs", List), ("pins", List)]),
     ("ingame", &[("holder", Text), ("map", Text), ("pass", Either), ("quick", Either)]),
     ("fair_play", &[("notes", Text)]),
@@ -44,6 +46,7 @@ fn wrong(kind: Kind, v: &Value) -> Option<&'static str> {
         List => (!all(v, &text)).then_some("a list of texts, [\"a\", \"b\"]"),
         Either => (!text(v) && !all(v, &text)).then_some("a text in quotes, or a list of them"),
         Builds => (!all(v, &build)).then_some("a list of build numbers, [6965]"),
+        Sign => (!matches!(v, Value::Truth(_)) && *v != Value::Text("public".into())).then_some("true, false or \"public\""),
     }
 }
 
@@ -107,6 +110,8 @@ mod tests {
             "[ mod ]\nname = 'C#Coder \"the\" maker'\n[target]\nmodel = \"models/a.vmdl\"\nassistant = \"models/b.vmdl\"\nmaterials_dir = \"x\"\n",
             "[regions]\nhat = \"hat|crown\"\nmirror = { see = \"mirror_glass\", keep = \"dark\" }\n[notes]\nwhen = 2026-12-27\nsize = 1.5e3\non = true\nlong = \"\"\"two\nlines \\\" \"\"\"\nraw = '''a\\'''\n[[clip]]\nname = \"a\"\n[[clip]]\nname = \"b\"\n",
             "[ingame]\npass = \"lash_angles\"\nquick = [\"a\"]\n[mod]\n\"slug\" = \"x\"\n",
+            "[mark]\nsign = true\n",
+            "[mark]\nkey = \"Jane\"\nsign = \"public\"\n",
         ] {
             assert_eq!(problem(good), None, "{good:?}");
         }
@@ -136,6 +141,8 @@ mod tests {
             ("[mod]\naddon = \"D:\\new\\x\"\n", 2, "backslash"),
             ("[mod]\nslug = \"x\" y\n", 2, "after slug's value"),
             ("slug = \"x\"\n", 1, "put it under [mod]"),
+            ("[mark]\nsign = \"yes\"\n", 2, "[mark] sign is true, false or \"public\""),
+            ("[mark]\nsing = true\n", 2, "did you mean sign?"),
         ] {
             let p = problem(bad).unwrap_or_else(|| panic!("nothing wrong with {bad:?}"));
             assert!(p.starts_with(&format!("line {line}: ")) && p.contains(says), "{bad:?}: {p}");

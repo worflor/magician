@@ -467,6 +467,18 @@ class Publish(unittest.TestCase):
         code, o, e = self.run_publish(self.bundle(nexus={"file_id": "4242", "mod_id": "77", "summary_file": "nexus-summary.txt"}), "--page")
         self.assertEqual(code, 0, o + e)
         self.assertEqual(self.server.page_body, {"summary": "A maid. Cosmetic only."})
+        # the build and the release are written once, in the bundle.json
+        self.server.reset()
+        said = dict({"file_id": "4242", "mod_id": "77"}, **self.page_files(summary="A maid, {release}.", description="For build {game_build}."))
+        code, o, e = self.run_publish(self.bundle(nexus=said, game_build=6965), "--page")
+        self.assertEqual(code, 0, o + e)
+        self.assertEqual(self.server.page_body, {"summary": "A maid, 1.0.2.", "description": "For build 6965."})
+        self.server.reset()
+        code, o, e = self.run_publish(self.bundle(nexus=said), "--page")
+        self.assertEqual(code, 2)
+        self.assertIn("nexus.description_file: {game_build} is used in its texts, and the spec has no game_build", e)
+        self.assertEqual(self.server.calls, [])
+        self.page_files()
         # its failure is named; --page with nothing to send, or no page, is a usage error; a blank text is refused
         self.server.fail = {"page": (403, json.dumps({"title": "Forbidden", "detail": "not on the mod's team"}))}
         code, o, e = self.run_publish(self.bundle(nexus=nexus), "--page")

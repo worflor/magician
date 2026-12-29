@@ -43,7 +43,8 @@ session's and the running game the one its launch bound (gamelock.may_drive): if
 and each goes into its own --as or the slot its file is named for), `--vanilla` uninstalls the mod's paks for a
 vanilla pass, and `--restore` puts back at `down` exactly the paks that were there (copies are kept in <out>/restore/;
 `down` compares `magician install --status` with the one taken before); a --pak put into a slot that was free is
-uninstalled again at `down`. `--force` (only with --pak and --restore) installs a pak that lint refuses, to look at
+uninstalled again at `down`. Before anything goes out, `down` keeps what the pass filmed in <out>/filmed.tsv, so
+`magician reprove accept <out>` can record its proof afterwards. `--force` (only with --pak and --restore) installs a pak that lint refuses, to look at
 what the game does with it; the session still takes it out at the end. `--without` (only with --restore) takes other
 mods' paks out for the pass, by ledger owner, and puts them back at `down`: a weapon or a recolour filmed over vanilla
 while an outfit for the same hero is installed, then again without it, over that outfit. Without --pak or --vanilla
@@ -402,6 +403,28 @@ def same_as_filmed(st):
     say("CHANGED BY OTHERS while the game was starting (none of this mod's): " + said)
 
 
+def forget_filmed(out):
+    """A new pass in a folder an earlier one used: what that one filmed is not what this one will."""
+    if os.path.exists(os.path.join(out, "filmed.tsv")):
+        os.remove(os.path.join(out, "filmed.tsv"))
+
+
+def hold_filmed(st):
+    """What this pass filmed, kept in its folder (filmed.tsv) while the paks are still in, so a proof can be recorded once
+    somebody has looked, wherever the paks are by then. It is no proof, and never the reason a session fails."""
+    if st.get("vanilla") or not st.get("mod") or not st.get("runs") or any(r["rc"] for r in st["runs"]):
+        return   # none of these can be accepted
+    if {tuple(r[:3]) for r in status_rows(install_status())} != {tuple(r[:3]) for r in status_rows(st["installed_filmed"])}:
+        st["held_error"] = "the installed paks are not the ones it filmed any more"
+    else:
+        rc, out = magician("prove", st["mod"], "--hold", "--evidence", st["out"], "--build", str(st["build"]))
+        st["held_error"] = None if rc == 0 else (last_line(out) or f"prove --hold rc {rc}")
+    if st["held_error"]:
+        say(f"no proof can be made of this pass once its paks are out: {st['held_error']}")
+    else:
+        say(f"when it has been looked at: magician reprove accept \"{st['out']}\"")
+
+
 def restore_installs(st, holder):
     """Take out a --pak put into a free slot, put back every pak kept at `up` (as the same slot, for the same owner),
     then compare the status with before."""
@@ -560,6 +583,7 @@ def _up(st, o, mod):
         save(st)
         raise Stop(5, "a game this session did not start is running (stop it first, or wait for its holder)")
     st["installed_before"] = install_status()
+    forget_filmed(st["out"])
     with open(os.path.join(st["out"], "installed_before.txt"), "w", encoding="utf-8") as f:
         f.write(st["installed_before"])
     rows = status_rows(st["installed_before"])
@@ -1172,6 +1196,11 @@ def down_state(st):
         time.sleep(3)
     if gamelock.bound_alive(gamelock.read()):
         raise Stop(1, "GAME STILL RUNNING: the seat is kept; stop it with stop_game.py --holder " + holder)
+    for s in [st] + members:
+        try:
+            hold_filmed(s)
+        except (OSError, Stop, KeyError, ValueError) as e:
+            say(f"note: what this pass filmed could not be kept for its proof ({e})")
     failed = None
     if st.get("restore") or st.get("added"):
         try:
@@ -1435,6 +1464,7 @@ def join(o):
           "stale": [] if vanilla else [{"pak": p, "crc": c, "installed": h} for p, c, h in not_installed(mod["paks"], rows, mod["owners"])]}
     if vanilla:
         st["vanilla"] = True
+    forget_filmed(out)
     with open(os.path.join(out, "installed_before.txt"), "w", encoding="utf-8") as f:
         f.write(st["installed_before"] or "")
     ours(st)

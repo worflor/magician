@@ -33,7 +33,7 @@ What a script on an always-on machine can do without anyone, and where it has to
 4.  M drift <pak> --from <old>              full lists for any pak patchday flagged (paks are in game/citadel/addons/)
 5.  fix, rebuild, M release ...             only for BROKEN (next section); a clean patch skips this
 6.  M reprove                               re-prove in game: every mod that needs it, one report (below). LOOK at the sheets
-7.  M reprove accept <pass folder>          record a proof of the installed bytes on this build, per mod, then commit its
+7.  M reprove accept <pass folder>          record a proof of the bytes it filmed on this build, per mod, then commit its
                                             proofs.tsv and mod.toml
 ```
 
@@ -127,7 +127,7 @@ Then record it:
 M reprove accept <pass folder>
 ```
 
-`accept` refuses a vanilla pass, a pass with a failed scenario, a pass filmed on another build, and a pass whose paks are not the ones installed now. Otherwise it runs `magician prove <mod.toml> --evidence <pass folder>` for the pass's mod, which records the proof against the bytes of the paks installed now, and leaves an `ACCEPTED` note in the folder. Commit the mod's `mod.toml` and `proofs.tsv` afterwards.
+`accept` refuses a vanilla pass, a pass with a failed scenario, and a pass filmed on another build. Otherwise it runs `magician prove <mod.toml> --evidence <pass folder>` for the pass's mod, which records the proof against the bytes the pass filmed (kept in its `filmed.tsv` as the session ended, so the paks may be out again), and leaves an `ACCEPTED` note in the folder. A pass that kept none, from an older Magician or a session that never reached its `down`, is refused unless its paks are the ones installed now. Commit the mod's `mod.toml` and `proofs.tsv` afterwards.
 
 Build 6913, six mods: one vanilla game for four heroes (13 minutes, nothing filmed), one game for the four mods whose paks were installed (21 minutes), then Maid Lash and the Ghost Gauntlet alone, each with its pak installed first (7 and 4 minutes): 44 minutes of game time where 6909 took twelve games and over three hours. The pieces can be run by hand: `M session qa --mod <mod folder> --out <dir> [--vanilla --restore]`, `python -I ingame/logdiff.py --build N --scene <hero>_<map> --mod <console log>`. `M reprove` is `ingame/reprove.py` and `M session` is `ingame/mod_session.py`; [ingame/README.md](../ingame/README.md) describes both. A scenario is looked up in the mod's own folders first, then in `ingame/scenarios` (the stock-hero examples `enter_haze.txt`, `angles.txt`, `motion.txt`).
 

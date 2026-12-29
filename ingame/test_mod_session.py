@@ -604,6 +604,51 @@ class InstallAndRestore(unittest.TestCase):
             self.assertEqual(S.down_state(self.st), 0)
         self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
 
+    def test_a_pass_whose_paks_went_out_as_it_ended_is_proven_by_what_it_filmed(self):
+        import reprove
+        rows = S.status_rows(self.st["installed_before"])
+        toml = os.path.join(self.d, "mod", "mod.toml")
+        os.makedirs(os.path.dirname(toml))
+        write(toml, '[mod]\nslug = "example-skin"\n\n[proven]\nbuilds = []\n')
+        S.install_for(self.st, self.paks["new"], "pak12_dir.vpk", "drill", restore=True)
+        self.st.update(holder="drill", held=True, mod=toml, slug="example-skin", hero="hero_x", build="6865", runs=[{"name": "angles", "rc": 0}],
+                       installed_filmed=S.install_status(), owners=["example_skin"])
+        failed = dict(self.st, out=os.path.join(self.d, "failed"), runs=[{"name": "angles", "rc": 8}], restore=[], added=[])
+        os.makedirs(failed["out"])
+        S.hold_filmed(failed)
+        self.assertEqual(os.listdir(failed["out"]), [], "a pass that can't be accepted keeps nothing")
+        down = (patch.object(S.gamelock, "read", return_value=None), patch.object(S.gamelock, "game_running", return_value=False),
+                patch.object(S.gamelock, "acquire", return_value=True), patch.object(S.gamelock, "release", return_value=True),
+                patch.object(S.gamelock, "bound_alive", return_value=False), patch.object(S.gamelock, "is_stale", return_value=True))
+        for p in down:
+            p.start()
+            self.addCleanup(p.stop)
+        self.assertEqual(S.down_state(self.st), 0)
+        self.assertEqual(sorted(S.status_rows(S.install_status())), sorted(rows), "the skin's own pak is back in its slot")
+        ledger = os.path.join(self.d, "mod", "proofs.tsv")
+        self.assertFalse(os.path.exists(ledger), "nobody has looked yet")
+        self.assertEqual(reprove.accept(self.st["out"]), 0)
+        with open(ledger, encoding="utf-8") as f:
+            row = f.read().strip().splitlines()[-1].split("\t")
+        self.assertEqual((row[0], row[3], row[4], row[5]), ("6865", "example_skin", "pak12_dir.vpk", S.crc_of(self.paks["new"])))
+        self.assertEqual((len(row), len(row[9])), (10, 64), "with what the game loaded for it")
+        # one whose record is of other files, and one that was edited, prove nothing
+        with open(os.path.join(self.st["out"], "session.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        write(os.path.join(self.st["out"], "session.json"), json.dumps(dict(st, installed_filmed=self.st["installed_before"])))
+        with self.assertRaisesRegex(S.Stop, "not of the paks this pass filmed"):
+            reprove.accept(self.st["out"])
+        write(os.path.join(self.st["out"], "session.json"), json.dumps(st))
+        kept = os.path.join(self.st["out"], "filmed.tsv")
+        with open(kept, encoding="utf-8") as f:
+            text = f.read()
+        write(kept, text.replace(row[6], "0" * 64))
+        with self.assertRaisesRegex(S.Stop, "magician prove failed"):
+            reprove.accept(self.st["out"])
+        S.forget_filmed(self.st["out"])     # another pass in this folder
+        with self.assertRaisesRegex(S.Stop, "not the ones this pass filmed"):
+            reprove.accept(self.st["out"])
+
     def test_a_hand_back_leaves_the_game_of_another_session_of_the_same_mod(self):
         self.st.update(holder="drill", held=True)
         seat = {"holder": "drill", "session": os.path.join(self.d, "another"), "game_pid": 7}

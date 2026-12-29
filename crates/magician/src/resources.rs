@@ -69,29 +69,63 @@ pub fn addon_paks(citadel: &Path, gameinfo: &str) -> Result<(Vec<Mounted>, Vec<S
     Ok((out, mounts))
 }
 
-/// Digest the winning bytes reachable from the project's resources. Unrelated mounts contribute nothing.
-/// The build binds stock bytes. Add-on overrides contribute exact contents, even when a stock file was expected.
-pub fn effective_digest(roots: &[PathBuf], overlays: &[PathBuf]) -> Result<String, String> {
-    effective_digest_with(roots, overlays, None, &|_| Vec::new())
+/// What the game loads for a mod, among everything mounted.
+#[derive(Debug, Clone, Default)]
+pub struct Effective {
+    /// The digest of the winning bytes reachable from the mod's resources. Unrelated mounts contribute nothing. The
+    /// build binds stock bytes; add-on overrides contribute exact contents, even when a stock file was expected.
+    pub digest: String,
+    /// The other paks with a file in what the mod loads, in the order they are mounted.
+    pub others: Vec<Other>,
 }
 
-pub fn effective_digest_with(roots: &[PathBuf], overlays: &[PathBuf], anchor: Option<String>, stock_refs: &dyn Fn(&str) -> Vec<String>) -> Result<String, String> {
+/// Another mod's pak with files in what a mod loads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Other {
+    pub pak: PathBuf,
+    /// The mod's own files it wins with other bytes.
+    pub wins: Vec<String>,
+    /// Files it holds that the mod's files, or the game's own on the way from them, name.
+    pub gives: Vec<String>,
+}
+
+pub fn effective(roots: &[PathBuf], overlays: &[PathBuf], anchor: Option<String>, stock_refs: &dyn Fn(&str) -> Vec<String>) -> Result<Effective, String> {
     let root_view = View::open(roots)?;
-    let working = root_view.providers.keys().cloned().chain(anchor).collect();
-    let combined = if roots == overlays { root_view } else { View::open(overlays)? };
-    Ok(hash_reachable(&combined, working, stock_refs))
+    let working: BTreeSet<String> = root_view.providers.keys().cloned().chain(anchor).collect();
+    if roots == overlays {
+        return Ok(Effective { digest: hash_reachable(&root_view, working, &|_| true, stock_refs).0, others: Vec::new() });
+    }
+    let combined = View::open(overlays)?;
+    let ours: Vec<bool> = combined.archives.iter().map(|a| roots.contains(&a.path)).collect();
+    let (digest, named) = hash_reachable(&combined, working, &|path| combined.providers.get(path).is_none_or(|&a| ours[a]), stock_refs);
+    let mut others: Vec<Other> = combined.archives.iter().map(|a| Other { pak: a.path.clone(), wins: Vec::new(), gives: Vec::new() }).collect();
+    let bytes = |view: &View, path: &str| view.files.iter().find(|f| f.path == path).map(|f| grade::sha256::hex(&f.data));
+    for path in named {
+        let Some(&at) = combined.providers.get(&path).filter(|&&a| !ours[a]) else { continue };
+        if !root_view.providers.contains_key(&path) {
+            others[at].gives.push(path);
+        } else if bytes(&root_view, &path) != bytes(&combined, &path) {
+            others[at].wins.push(path);
+        }
+    }
+    others.retain(|o| !o.wins.is_empty() || !o.gives.is_empty());
+    Ok(Effective { digest, others })
 }
 
-fn hash_reachable(view: &View, mut pending: BTreeSet<String>, stock_refs: &dyn Fn(&str) -> Vec<String>) -> String {
+/// The digest of everything reachable from `pending`, and the paths named by it, by a file `counts` says is the mod's
+/// own or by the game's: another mod's file named only by that mod's own is left out.
+fn hash_reachable(view: &View, mut pending: BTreeSet<String>, counts: &dyn Fn(&str) -> bool, stock_refs: &dyn Fn(&str) -> Vec<String>) -> (String, BTreeSet<String>) {
     let by_path: BTreeMap<_, _> = view.files.iter().map(|f| (f.path.as_str(), &f.data)).collect();
     let mut seen = BTreeMap::new();
+    let mut named = pending.clone();
     while let Some(path) = pending.pop_first() {
         if seen.contains_key(&path) { continue; }
-        let sha = by_path.get(path.as_str()).map(|data| {
-            if let Ok(r) = resource::parse(data) { pending.extend(lint::ref_targets(&r)); }
-            grade::sha256::hex(data)
-        });
-        if sha.is_none() { pending.extend(stock_refs(&path)); }
+        let (sha, refs) = match by_path.get(path.as_str()) {
+            Some(data) => (Some(grade::sha256::hex(data)), resource::parse(data).map(|r| lint::ref_targets(&r).into_iter().collect::<Vec<_>>()).unwrap_or_default()),
+            None => (None, stock_refs(&path)),
+        };
+        if counts(&path) { named.extend(refs.iter().cloned()); }
+        pending.extend(refs);
         seen.insert(path, sha);
     }
     let mut digest = grade::sha256::Sha256::new();
@@ -101,7 +135,7 @@ fn hash_reachable(view: &View, mut pending: BTreeSet<String>, stock_refs: &dyn F
         digest.update(path.as_bytes());
         digest.update(sha.as_deref().unwrap_or("stock").as_bytes());
     }
-    digest.hex()
+    (digest.hex(), named)
 }
 
 pub fn slot(path: &Path) -> u32 {
@@ -208,11 +242,32 @@ mod tests {
         let view = View::open(&roots).unwrap();
         assert_eq!(view.files[0].data, b"one");
         assert_eq!(view.shadowed, ["panorama/styles/stock.vcss_c (pak10_dir.vpk wins over pak20_dir.vpk)"]);
-        let a = effective_digest(&roots, &roots).unwrap();
-        assert_eq!(effective_digest(&roots, &[first.clone(), second.clone(), extra]).unwrap(), a);
+        let of = |roots: &[PathBuf], mounted: &[PathBuf]| effective(roots, mounted, None, &|_| Vec::new()).unwrap();
+        let a = of(&roots, &roots).digest;
+        let beside = of(&roots, &[first.clone(), second.clone(), extra]);
+        assert_eq!((beside.digest, beside.others), (a.clone(), vec![]));
         vpk::write(&first, &[(stock.clone(), b"two".to_vec())]).unwrap();
         vpk::write(&second, &[(stock, b"one".to_vec())]).unwrap();
-        assert_ne!(effective_digest(&roots, &roots).unwrap(), a);
+        assert_ne!(of(&roots, &roots).digest, a);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn another_mods_pak_is_named_with_the_files_it_wins_and_gives() {
+        let root = std::env::temp_dir().join(format!("magician-resource-others-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paks: Vec<PathBuf> = [5, 7, 10, 20].iter().map(|n| root.join(format!("pak{n:02}_dir.vpk"))).collect();
+        let file = |name: &str, bytes: &[u8]| (format!("panorama/styles/{name}.vcss_c"), bytes.to_vec());
+        // ours is pak10, which names a game file; pak05 holds that one and one of ours, pak07 the same bytes as ours
+        let ours = [file("a", b"ours"), file("b", b"ours")];
+        vpk::write(&paks[0], &[file("a", b"theirs"), file("game", b"theirs"), file("own", b"theirs")]).unwrap();
+        vpk::write(&paks[1], &[file("b", b"ours")]).unwrap();
+        vpk::write(&paks[2], &ours).unwrap();
+        vpk::write(&paks[3], &[file("a", b"later"), file("elsewhere", b"later")]).unwrap();
+        let refs = |p: &str| if p == "panorama/styles/start.vcss_c" { vec!["panorama/styles/game.vcss_c".to_string()] } else { vec![] };
+        let e = effective(&paks[2..3], &paks, Some("panorama/styles/start.vcss_c".into()), &refs).unwrap();
+        assert_eq!(e.others, [Other { pak: paks[0].clone(), wins: vec!["panorama/styles/a.vcss_c".into()], gives: vec!["panorama/styles/game.vcss_c".into()] }]);
+        assert_ne!(e.digest, effective(&paks[2..3], &paks[2..3], Some("panorama/styles/start.vcss_c".into()), &refs).unwrap().digest);
         let _ = std::fs::remove_dir_all(root);
     }
 }

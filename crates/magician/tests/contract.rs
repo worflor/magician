@@ -1994,3 +1994,324 @@ fn mark_v2_sign_and_verify_cli_round_trip() {
 
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A busy opaque 256x256 picture as a PNG.
+fn painted(seed: usize) -> Vec<u8> {
+    let px: Vec<u8> = (0..256 * 256)
+        .flat_map(|i| {
+            let (x, y) = (i % 256 + seed, i / 256);
+            let n = ((x * 37 + y * 91) ^ (x * y)) & 0xff;
+            [80 + (n % 90) as u8, 70 + ((n * 3) % 90) as u8, 90 + ((n * 7) % 90) as u8, 255]
+        })
+        .collect();
+    mark::png::write(256, 256, &px, 6, &[])
+}
+
+/// Signing writes the same bytes and says the same of every source on one thread as on many, and a second signing
+/// leaves the manifest as it is.
+#[test]
+fn signing_does_not_depend_on_the_number_of_threads() {
+    let d = scratch("sign-threads");
+    let run = |threads: &str| {
+        let addon = d.join(threads).join("addon");
+        let mats = addon.join("materials");
+        std::fs::create_dir_all(&mats).unwrap();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            std::fs::write(mats.join(format!("{name}_color.png")), painted(i * 5)).unwrap();
+            std::fs::write(mats.join(format!("{name}.vmat")), format!("Layer0\n{{\n\tshader \"hero.vfx\"\n\tTextureColor \"materials/{name}_color.png\"\n}}\n")).unwrap();
+        }
+        let sign = || {
+            let o = Command::new(env!("CARGO_BIN_EXE_magician"))
+                .args(["sign", &addon.to_string_lossy(), "--key", "Jane Example", "--mod", "threads", "--date", "2026-12-01"])
+                .current_dir(&d)
+                .env("MAGICIAN_MARK_SECRET", "one secret")
+                .env("MAGICIAN_THREADS", threads)
+                .env("MAGICIAN_CONFIG", d.join("config.txt"))
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+            String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("signed")).map(String::from).collect::<Vec<_>>()
+        };
+        let rows = sign();
+        assert_eq!(rows.len(), 3);
+        let files = || ["materials/a_color.png", "materials/b_color.png", "materials/c_color.png", "magician.signed"].map(|f| std::fs::read(addon.join(f)).unwrap());
+        let first = files();
+        assert!(sign().is_empty());
+        assert_eq!(files(), first, "signing again changed a file");
+        (rows, first)
+    };
+    assert_eq!(run("1"), run("7"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The RGBA8888 texture a compiler makes of a PNG.
+fn compiled(png: &Path) -> Vec<u8> {
+    let (w, h, px, _) = mark::png::read(&std::fs::read(png).unwrap()).unwrap();
+    let mut t = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(w as u16, h as u16, 4))]);
+    t.extend_from_slice(&px);
+    t
+}
+
+/// A compiled model of a few triangles; `far` moves one corner.
+fn small_model(far: f32) -> Vec<u8> {
+    use mesh::synth::{model, SynthDraw, SynthMesh, SynthModel};
+    let positions = vec![[0.0, 0.0, 0.0], [9.0, 1.0, 0.0], [2.0, 14.0, 3.0], [far, 2.0, 21.0], [5.0, 30.0, 11.0], [17.0, 8.0, 4.0]];
+    let n = positions.len();
+    let draw = SynthDraw {
+        material: "materials/hero.vmat".into(),
+        positions,
+        normals: vec![[0.0, 0.0, 1.0]; n],
+        uvs: vec![[0.5, 0.5]; n],
+        joints: vec![[0; 4]; n],
+        weights: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        tris: vec![[0, 1, 2], [0, 2, 3], [2, 4, 3], [1, 5, 3], [5, 4, 2]],
+    };
+    model(&SynthModel { name: "hero".into(), meshes: vec![SynthMesh { name: "body".into(), lod_mask: 1, draws: vec![draw], bones: vec![("root".into(), [0.0; 3])], no_uv: false }], skeleton: vec![("root".into(), -1, [0.0; 3])], raw: true, ..Default::default() })
+}
+
+/// `[mark] sign` in a mod.toml: `release` signs the sources before it compiles them and names each one it wrote, is
+/// refused before anything runs without the secret, and never packages unsigned textures as signed ones. It also binds
+/// the models of the pak it wrote, and `verify` tells an old binding from a good one.
+#[test]
+fn a_release_signs_its_sources_and_binds_its_models_or_is_refused() {
+    let d = scratch("release-signs");
+    let game = fake_install(&d, "6864", b"valve clip").to_string_lossy().into_owned();
+    let csdk = d.join("csdk");
+    let src = csdk.join("content").join("citadel_addons").join("a");
+    let built = csdk.join("game").join("citadel_addons").join("a");
+    let bin = csdk.join("game").join("bin").join("win64");
+    for dir in [src.join("materials"), src.join("models"), src.join("particles"), built.join("materials"), built.join("models"), bin.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let png = src.join("materials").join("hero_color.png");
+    std::fs::write(&png, painted(0)).unwrap();
+    std::fs::write(src.join("materials").join("hero.vmat"), "Layer0\n{\n\tshader \"hero.vfx\"\n\tTextureColor \"materials/hero_color.png\"\n}\n").unwrap();
+    std::fs::write(src.join("models").join("hero.vmdl"), "<!-- kv3 -->\n{ }\n").unwrap();
+    std::fs::write(built.join("materials").join("hero.vmat_c"), resource::synth(&["materials/hero_color_png_12345678.vtex"])).unwrap();
+    std::fs::write(built.join("models").join("hero.vmdl_c"), small_model(3.0)).unwrap();
+    // a source the compiler can't read stops a real compile before resourcecompiler.exe would be run
+    let bom = src.join("particles").join("x.vpcf");
+    std::fs::write(&bom, "\u{feff}<!-- kv3 -->\n{ }\n").unwrap();
+    std::fs::write(bin.join("resourcecompiler.exe"), b"never run").unwrap();
+    let out = d.join("mod");
+    std::fs::create_dir_all(&out).unwrap();
+    let toml = out.join("mod.toml");
+    let says = |sign: &str| std::fs::write(&toml, format!("[mod]\nslug = \"hero-skin\"\nauthor = \"Jane Example\"\n[mark]\n{sign}\n")).unwrap();
+    let pak = out.join("pak10_dir.vpk");
+    let run = |args: &[&str], secret: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_magician"));
+        c.args(args).current_dir(&out).env_remove("MAGICIAN_POLICY").env_remove("MAGICIAN_MARK_SECRET").env("MAGICIAN_REFERENCE", d.join("reference")).env("MAGICIAN_CONFIG", d.join("config.txt"));
+        if let Some(s) = secret {
+            c.env("MAGICIAN_MARK_SECRET", s);
+        }
+        c.output().unwrap()
+    };
+    let release = |extra: &[&str], secret: Option<&str>| {
+        let (c, p, t) = (csdk.to_string_lossy(), pak.to_string_lossy(), toml.to_string_lossy());
+        let mut a = vec!["release", "a", "--hero", "hero_lash", "--csdk", &c, "--out", &p, "--game", &game, "--mod", &t];
+        a.extend(extra);
+        run(&a, secret)
+    };
+    let plain = std::fs::read(&png).unwrap();
+
+    // it has to be signed and there is no secret: refused, and nothing was touched
+    says("sign = true");
+    let o = release(&[], None);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("MAGICIAN_MARK_SECRET is not set") && text(&o).contains("Nothing was compiled"), "{}", text(&o));
+    // what was compiled from unsigned sources is not packaged as a signed release
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("its sources were never signed"), "{}", text(&o));
+    assert_eq!(std::fs::read(&png).unwrap(), plain);
+    assert!(!pak.exists());
+
+    // with it, the sources are signed before the compiler is reached, and each file written is named
+    let o = release(&[], Some("one secret"));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("written: materials/hero_color.png") && text(&o).contains("byte-order mark"), "{}", text(&o));
+    let signed = std::fs::read(&png).unwrap();
+    assert_ne!(signed, plain);
+    let manifest = std::fs::read(src.join("magician.signed")).unwrap();
+    assert!(String::from_utf8_lossy(&manifest).contains("| mod hero_skin ("), "signed under the mod's slug");
+    // and signing them again changes no file, so the compile that follows finds nothing new
+    let o = release(&[], Some("one secret"));
+    assert!(text(&o).contains("0 of 1 colour source(s) signed before this compile, 1 already signed"), "{}", text(&o));
+    assert_eq!((std::fs::read(&png).unwrap(), std::fs::read(src.join("magician.signed")).unwrap()), (signed, manifest));
+    std::fs::remove_file(&bom).unwrap();
+
+    // the pak's own models are bound beside it, and the check after packaging sees the mark
+    let texture = built.join("materials").join("hero_color_png_12345678.vtex_c");
+    std::fs::write(&texture, compiled(&png)).unwrap();
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert!(text(&o).contains("model bindings: 1 recorded") && text(&o).contains("signed: 1/1 colour textures"), "{}", text(&o));
+    let bindings = std::fs::read_to_string(out.join("magician.signed")).unwrap();
+    assert!(bindings.contains("# mesh\tmodels/hero.vmdl_c\t") && bindings.contains("\tpak10_dir.vpk"), "{bindings}");
+    let v = run(&["verify", &pak.to_string_lossy()], Some("one secret"));
+    assert!(text(&v).contains("mesh binding models/hero.vmdl_c: verified SE(3)"), "{}", text(&v));
+    // no secret in anything it wrote
+    assert!(!bindings.contains("one secret") && !String::from_utf8_lossy(&std::fs::read(src.join("magician.signed")).unwrap()).contains("one secret"));
+
+    // a pak built since with another model, its bindings not recorded again: verify says which it is
+    let entries = vec![("materials/hero_color.vtex_c".to_string(), compiled(&png)), ("models/hero.vmdl_c".to_string(), small_model(90.0)), ("models/new.vmdl_c".to_string(), small_model(3.0))];
+    vpk::write(&pak, &entries).unwrap();
+    let v = run(&["verify", &pak.to_string_lossy()], Some("one secret"));
+    assert!(text(&v).contains("models/hero.vmdl_c: MISMATCH") && text(&v).contains("not the model it was recorded from"), "{}", text(&v));
+    assert!(text(&v).contains("none on record for 1 model(s) of this pak: models/new.vmdl_c"), "{}", text(&v));
+
+    // a texture compiled before its source was signed is no signed release: no pak is written
+    let mut old = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(256, 256, 4))]);
+    old.extend_from_slice(&mark::png::read(&plain).unwrap().2);
+    std::fs::write(&texture, old).unwrap();
+    std::fs::remove_file(&pak).unwrap();
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("don't carry the mark their sources do") && !pak.exists(), "{}", text(&o));
+
+    // nothing said in the mod.toml: it releases, and the sources that lost their mark and the bindings that would be an
+    // earlier pak's are both named
+    says("# nothing");
+    std::fs::write(&png, painted(9)).unwrap();
+    std::fs::write(built.join("models").join("hero.vmdl_c"), small_model(90.0)).unwrap();
+    let o = release(&["--no-compile"], None);
+    assert!(text(&o).contains("1 source(s) changed since signing"), "{}", text(&o));
+    assert!(text(&o).contains("model bindings: not recorded, because MAGICIAN_MARK_SECRET is not set. 1 in "), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Another mod's pak in the way of a proof is named, with the files it wins and gives, wherever the proof is asked for.
+#[test]
+fn a_proof_seen_beside_other_files_names_the_pak_in_its_way() {
+    let d = scratch("proof-beside");
+    let game = fake_rig_install(&d, "6865", &["pelvis", "head"], b"valve clip").to_string_lossy().into_owned();
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    // a clip, and a model that names Valve's skeleton
+    let addons = PathBuf::from(&game).join("citadel/addons");
+    let ours = addons.join("pak10_dir.vpk");
+    let model = resource::synth_with(&["models/heroes/x/x.vnmskel"], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"ours\" m_vecNmSkeletonRefs = [ \"models/heroes/x/x.vnmskel\" ] }").unwrap()))]);
+    vpk::write(&ours, &[(CLIP.to_string(), kv3_file("{ m_name = \"ours\" }")), (MODEL.to_string(), model)]).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&ours).unwrap());
+    std::fs::write(addons.join(".magician-installed.tsv"), format!("pak10_dir.vpk\t{crc:08x}\tmod_a\n")).unwrap();
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-20"]).status.code(), Some(0));
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(0), "{doc}");
+
+    // another mod below it takes its clip, and the skeleton its model names
+    let theirs = addons.join("pak05_dir.vpk");
+    vpk::write(&theirs, &[(CLIP.to_string(), kv3_file("{ m_name = \"theirs\" }")), (SKEL.to_string(), kv3_file("{ m_boneIDs = [ \"pelvis\", \"head\" ] }"))]).unwrap();
+    let mine = std::fs::read_to_string(addons.join(".magician-installed.tsv")).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&theirs).unwrap());
+    std::fs::write(addons.join(".magician-installed.tsv"), format!("pak05_dir.vpk\t{crc:08x}\tmod_b\n{mine}")).unwrap();
+    let way = format!("pak05_dir.vpk (mod_b) wins 1 of its files ({CLIP}) and holds 1 other file(s) it loads ({SKEL})");
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(4), "{doc}");
+    assert!(doc.contains(&format!("what the game loads for these bytes is not what the pass on 6865 saw: {way}")), "{doc}");
+    assert!(doc.contains(&format!("\"others\":[{{\"pak\":\"pak05_dir.vpk\",\"owner\":\"mod_b\",\"wins\":[\"{CLIP}\"],\"gives\":[\"{SKEL}\"]}}]")), "{doc}");
+    let o = magician(&d, &["patchday", "--game", &game, "--mod", &ts]);
+    let out = text(&o);
+    assert!(out.contains(&way) && out.contains("6865 (these bytes, with other files around them than now)") && !out.contains("claimed for other bytes"), "{out}");
+    assert!(out.contains("its passes on 6865 saw other files than the game loads for it now"), "{out}");
+    // a proof made with it there says so, and is lost again when it goes
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-21"]);
+    assert!(o.status.success() && text(&o).contains(&format!("note: seen while {way}")), "{}", text(&o));
+    assert_eq!(check_doc(&d, &ts, &game).0, Some(0));
+    std::fs::remove_file(d.join("proofs.tsv")).unwrap();
+    assert!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-21"]).status.success());
+    std::fs::remove_file(&theirs).unwrap();
+    std::fs::write(addons.join(".magician-installed.tsv"), mine).unwrap();
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(4), "{doc}");
+    assert!(doc.contains("no other installed pak has a file in it now, so the pass was seen with one that is gone since"), "{doc}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// What a pass filmed is held while its paks are in, and a proof with that pass as its evidence is of those files.
+#[test]
+fn a_proof_can_be_recorded_after_the_paks_are_out() {
+    let d = scratch("proof-held");
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    let game = fake_rig_install(&d, "6865", &["pelvis"], b"valve clip").to_string_lossy().into_owned();
+    let pass = d.join("pass");
+    std::fs::create_dir_all(&pass).unwrap();
+    std::fs::write(pass.join("index.md"), "# pass\n").unwrap();
+    let ps = pass.to_string_lossy().into_owned();
+    let pak = PathBuf::from(&game).join("citadel/addons/pak10_dir.vpk");
+    let copy = d.join("copy").join("pak10_dir.vpk");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::copy(&pak, &copy).unwrap();
+
+    // held, and nothing recorded
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps, "--build", "6865"]);
+    assert!(o.status.success() && text(&o).contains("held in"), "{}", text(&o));
+    assert!(!d.join("proofs.tsv").exists() && std::fs::read_to_string(&toml).unwrap().contains("builds = []"));
+    let held = std::fs::read_to_string(pass.join("filmed.tsv")).unwrap();
+    assert!(held.starts_with("# magician filmed/1") && held.contains("It is no proof"), "{held}");
+    // on another build, or with no folder to hold it in, it is refused
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps, "--build", "6864"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--hold"]).status.code(), Some(2));
+
+    // the paks go out and another build of the mod goes in: the proof is of what the pass filmed
+    let filmed = sha256_hex(&std::fs::read(&copy).unwrap());
+    vpk::write(&pak, &[(CLIP.to_string(), b"another build".to_vec())]).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&pak).unwrap());
+    std::fs::write(pak.with_file_name(".magician-installed.tsv"), format!("pak10_dir.vpk\t{crc:08x}\tmod_a\n")).unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(o.status.success() && text(&o).contains("these are the files that pass filmed"), "{}", text(&o));
+    let row = std::fs::read_to_string(d.join("proofs.tsv")).unwrap().lines().last().unwrap().to_string();
+    let c: Vec<&str> = row.split('\t').collect();
+    assert!(c.len() == 10 && c[6] == filmed && c[8] == sha256_hex(b"# pass\n"), "{row}");
+    // naming the same paks from elsewhere is the same proof, with what the game loaded for them
+    std::fs::remove_file(d.join("proofs.tsv")).unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &copy.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(o.status.success() && std::fs::read_to_string(d.join("proofs.tsv")).unwrap().contains(c[9]), "{}", text(&o));
+    // on the build the pass was filmed on, and no other
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &copy.to_string_lossy(), "--evidence", &ps, "--build", "6861", "--date", "2026-11-21"]);
+    let rows = std::fs::read_to_string(d.join("proofs.tsv")).unwrap();
+    assert!(o.status.success() && rows.lines().any(|l| l.starts_with("6861\t") && l.split('\t').count() == 9), "{rows}");
+    // paks the pass did not film are said to be others
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &pak.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(text(&o).contains("filmed other files than the ones named here"), "{}", text(&o));
+
+    // another build named, another mod's pass and a record that was edited are refused, with nothing written
+    let before = std::fs::read_to_string(d.join("proofs.tsv")).unwrap();
+    let refused = |args: &[&str], why: &str| {
+        let o = magician(&d, &[&["prove", &ts, "--game", &game, "--evidence", &ps], args].concat());
+        assert!(o.status.code() == Some(3) && text(&o).contains(why), "{}", text(&o));
+        assert_eq!(std::fs::read_to_string(d.join("proofs.tsv")).unwrap(), before);
+    };
+    refused(&["--build", "6864"], "filmed on build 6865, not 6864");
+    std::fs::write(pass.join("filmed.tsv"), held.replace("mod_a", "mod_b")).unwrap();
+    refused(&[], "another mod");
+    std::fs::write(pass.join("filmed.tsv"), held.replace(&filmed, &"0".repeat(64))).unwrap();
+    refused(&[], "not as a pass wrote it");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A contract the bytes lost is refused while the paks are in, so no pass of them holds anything to prove later.
+#[test]
+fn a_held_pass_answers_for_the_drift_as_a_proof_does() {
+    let d = scratch("proof-held-drift");
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    let game = fake_rig_install(&d, "6864", &["pelvis"], b"valve clip v1").to_string_lossy().into_owned();
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-20"]).status.code(), Some(0));
+    fake_rig_install(&d, "6865", &["pelvis"], b"valve clip v2");
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    let ps = d.join("pass").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&ps).unwrap();
+    assert!(magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps]).status.success());
+    let addons = PathBuf::from(&game).join("citadel/addons");
+    std::fs::remove_file(addons.join("pak10_dir.vpk")).unwrap();
+    std::fs::write(addons.join(".magician-installed.tsv"), "").unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--evidence", &ps, "--json"]);
+    assert!(o.status.success() && text(&o).contains("\"drift\":{\"from\":\"6864\",\"to\":\"6865\",\"state\":\"re-prove\",\"changed\":1,\"rig\":0}"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}

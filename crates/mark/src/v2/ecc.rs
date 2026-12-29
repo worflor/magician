@@ -186,29 +186,9 @@ impl Ebch128_50 {
         (mod_id, mac)
     }
 
-    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(24) (`3,300` candidates).
-    ///
-    /// Uses differential non-MRB parity correlation (iterating only over set bits of the parity
-    /// mask difference via `trailing_zeros`) and rejects non-finite LLRs / invalid salts up front.
-    pub fn decode_osd(
-        &self,
-        llrs: &[f64; CODE_N],
-        k_author: &[u8; KEY_LEN],
-        role: &str,
-        salt: u8,
-        z_gate: f64,
-    ) -> Option<OsdDecodeResult> {
-        if salt >= SALT_PALETTE_SIZE || !z_gate.is_finite() {
-            return None;
-        }
-        if llrs.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        let n_valid = llrs.iter().filter(|&&v| v.abs() > 1e-12).count();
-        if n_valid < CODE_K {
-            return None;
-        }
-
+    /// The code with its most reliable positions first, reduced so those carry the message: the rows, and which position
+    /// each column was.
+    fn most_reliable(&self, llrs: &[f64; CODE_N]) -> Option<([u128; CODE_K], [usize; CODE_N])> {
         let mut order: [usize; CODE_N] = [0; CODE_N];
         for i in 0..CODE_N {
             order[i] = i;
@@ -256,6 +236,48 @@ impl Ebch128_50 {
         if pivot_row < CODE_K {
             return None;
         }
+        Some((mat, col_perm))
+    }
+
+    /// How strongly a reading holds a codeword that is already known: the score `decode_osd` gives it, on the positions
+    /// that do not carry the message, whether or not enough of them are right to decode. 0 where nothing can be read.
+    pub fn parity_z(&self, llrs: &[f64; CODE_N], codeword: u128) -> f64 {
+        if llrs.iter().any(|v| !v.is_finite()) {
+            return 0.0;
+        }
+        let Some((_, col_perm)) = self.most_reliable(llrs) else { return 0.0 };
+        let (mut dot, mut sq) = (0.0f64, 0.0f64);
+        for &j in &col_perm[CODE_K..] {
+            dot += if (codeword >> j) & 1 == 0 { llrs[j] } else { -llrs[j] };
+            sq += llrs[j] * llrs[j];
+        }
+        if sq > 0.0 { dot / sq.sqrt() } else { 0.0 }
+    }
+
+    /// Soft-decision Ordered Statistics Decoding: Full Order-2 + Order-3(24) (`3,300` candidates).
+    ///
+    /// Uses differential non-MRB parity correlation (iterating only over set bits of the parity
+    /// mask difference via `trailing_zeros`) and rejects non-finite LLRs / invalid salts up front.
+    pub fn decode_osd(
+        &self,
+        llrs: &[f64; CODE_N],
+        k_author: &[u8; KEY_LEN],
+        role: &str,
+        salt: u8,
+        z_gate: f64,
+    ) -> Option<OsdDecodeResult> {
+        if salt >= SALT_PALETTE_SIZE || !z_gate.is_finite() {
+            return None;
+        }
+        if llrs.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let n_valid = llrs.iter().filter(|&&v| v.abs() > 1e-12).count();
+        if n_valid < CODE_K {
+            return None;
+        }
+
+        let (mat, col_perm) = self.most_reliable(llrs)?;
 
         let mut p_llr = [0.0f64; CODE_N];
         for i in 0..CODE_N {

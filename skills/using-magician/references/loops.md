@@ -166,13 +166,14 @@ magician reprove accept <pass folder>    record a pass that was looked at
 - A mod's first pass on a build is two: a vanilla pass (the mod's paks out, the same scenarios, the paks put back exactly) gives the console log every later pass on that build is read against. A vanilla pass that cannot put the install back stops the whole run.
 - The report (`reprove-<build>-<date>-<time>.md` under `<reference>/work/passes/`, and `--json`) gives each mod `ready` (every scenario ran, no warning over vanilla), `look` (it adds warnings, or they could not be compared: listed) or `failed` (a scenario failed, a crash dump, no `[ingame] pass` in its `mod.toml`). Exit 0, 4, 1.
 - None of those is proof. Open the pass's contact sheets (`*_sheet.png`, listed in its `index.md`). Say what you saw (a T-pose, a pink material, cloth snapping, an ability that reads wrong), not that the run exited 0. If you cannot see images, stop here and report the pass folders for a person.
-- `accept` refuses a vanilla pass, a pass with a failed scenario, a pass on another build, and a pass whose paks are not the ones installed now. Otherwise it records the proof (`magician prove <mod.toml> --evidence <pass folder>`). The mod's `mod.toml` and `proofs.tsv` change: say so, and commit them only if that is the task.
+- `accept` refuses a vanilla pass, a pass with a failed scenario, and a pass on another build. Otherwise it records the proof (`magician prove <mod.toml> --evidence <pass folder>`) of the paks the pass filmed, which may be out again: don't reinstall them for it. The mod's `mod.toml` and `proofs.tsv` change: say so, and commit them only if that is the task.
 
 One mod, or a pak that is not installed yet:
 
 ```
 magician session qa --mod <mod folder> --out <dir> [scenario ...]        the mod's [ingame] pass, or the scenarios named
-magician session qa --mod <mod folder> --out <dir> --pak <pak> --restore  a candidate pak over the mod's slot, the old one back at the end
+magician session qa --mod <mod folder> --out <dir> --pak <pak> --restore  a candidate pak over the mod's slot, the old one back at the end;
+                                                                          its proof can still be recorded with reprove accept <dir>
 magician session qa --mod <mod folder> --out <dir> --without OWNER,... --restore   filmed with other mods' paks taken out (a weapon mod over vanilla while its parent skin is installed), put back at down
 magician session up | run | film | down --out <dir> ...                    the same session in parts, steered between
 ```
