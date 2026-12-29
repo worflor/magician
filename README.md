@@ -10,7 +10,7 @@ You run it from your own terminal, or leave it to a script or an autonomous agen
 
 Before you pick a Deadlock toolkit, mine included, look at what its author has released with it.
 
-I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.dev/deadlock-skins/)**:
+I'm woflo. These eight are mine, and they're free in **[my store](https://woflo.dev/deadlock-skins/)**:
 
 <table>
 <tr>
@@ -23,10 +23,11 @@ I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.
 <td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/lash-grey-sweatpants/"><img src="docs/showcase/store/lash-grey-sweatpants.jpg" alt="Lash in nothing but grey sweatpants"></a><br><b><a href="https://woflo.dev/deadlock-skins/lash-grey-sweatpants/">Lash in nothing but grey sweatpants</a></b><br>Glass gauntlet, gym chalk, a ghost rope and new HUD art</td>
 <td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/xoxo-witch/"><img src="docs/showcase/store/xoxo-witch.jpg" alt="XOXO, Witch"></a><br><b><a href="https://woflo.dev/deadlock-skins/xoxo-witch/">XOXO, Witch</a></b><br>Baba's gun as a rhinestone flip phone that takes selfies</td>
 <td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/lash-ghost-gauntlet/"><img src="docs/showcase/store/lash-ghost-gauntlet.jpg" alt="Lash's Ghost Gauntlet"></a><br><b><a href="https://woflo.dev/deadlock-skins/lash-ghost-gauntlet/">Lash's Ghost Gauntlet</a></b><br>The glass gauntlet by itself, for Valve's Lash</td>
+<td width="25%" valign="top"><a href="https://woflo.dev/deadlock-skins/geist-i-hate-you/"><img src="docs/showcase/store/geist-i-hate-you.jpg" alt="I Hate You."></a><br><b><a href="https://woflo.dev/deadlock-skins/geist-i-hate-you/">I Hate You.</a></b><br>Lady Geist's pistol as a bouquet, in four arrangements</td>
 </tr>
 </table>
 
-I've kept them all alive with it since November, through 35 releases and 16 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
+I've kept them all alive with it since November, through 36 releases and 16 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
 
 The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
 
@@ -121,7 +122,7 @@ Some of these will suit you better, depending on the job:
 | Move and restyle the HUD live while the game runs, on Linux | [DeadlockMCP](https://github.com/johnsusek/DeadlockMCP) |
 | Check a mod against the game itself, prove it, release it and look after it patch after patch | Magician |
 
-I'm biased about that last row. I'm also the one who has to fix it when a patch breaks one of my seven mods, so Magician has had to be good at it. You can read [how it handled real patches](docs/PATCH-DAY.md#drills) and [what it still gets wrong](docs/STATUS.md#loose-ends).
+I'm biased about that last row. I'm also the one who has to fix it when a patch breaks one of my eight mods, so Magician has had to be good at it. You can read [how it handled real patches](docs/PATCH-DAY.md#drills) and [what it still gets wrong](docs/STATUS.md#loose-ends).
 
 I built Magician for my own mods and I'll keep building it for them, whoever else turns up. Think of it as a walled garden with the gate left open. It's MIT licensed and works on your mods the same way it works on mine.
 
