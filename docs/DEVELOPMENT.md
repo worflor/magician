@@ -11,7 +11,7 @@ On either system:
 - A stable Rust toolchain with clippy (`rustup component add clippy`). The workspace has no external crates, so a build downloads nothing.
 - Python 3.11 or newer on PATH, standard library only. The bundler's and the mod-source writer's tests make preview images with Pillow (`python -m pip install pillow`, or `python3-pil` on Debian and Ubuntu); `cinema/test_scene.py` needs ffmpeg.
 - git (the commit `--version` names), and `curl` and `tar` for `crates/magician/tests/update.rs`.
-- On Linux, to test the harness's X11 side: `xvfb`, `libx11-6` and `libxtst6` (the Debian and Ubuntu names).
+- On Linux, to test the harness's X11 side: `xvfb`, `libx11-6`, `libxtst6` and `libxres1` (the Debian and Ubuntu names), and ffmpeg for `cinema/test_capture.py`. The Windows half of the headless server also builds there, with `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`.
 
 Nothing needs the game, Valve's CSDK, Source 2 Viewer or Blender: every test makes its own fixtures. Commands below are written once for both systems: paths with `/`, `python` for the Python 3 on PATH (`python3` on most Linux distributions), and an environment variable the way bash sets it, `NAME=value command` (in PowerShell: `$env:NAME = "value"; command`).
 
@@ -82,7 +82,11 @@ crates/specimens  the labelled set `magician specimens` makes out of working mod
                   can be wrong on purpose, used nowhere else), check.rs (the linter's word on a case), write.rs
 crates/headless   the game's own server with no window: seat.rs (its private folder), host.rs (what runs inside its process),
                   driver.rs, script.rs, world.rs, schema.rs, mem.rs (the hook in its update loop: scripts, entities, the record; tested
-                  against a made-up server), win.rs (the system calls); host.rs and win.rs are Windows only and may use unsafe code
+                  against a made-up server), win.rs and unix.rs (the system calls); host.rs and win.rs are Windows only, and
+                  only host.rs, win.rs and unix.rs may use unsafe code
+crates/sight      what a camera in the game will see: the map near a shot, heroes posed by their clips, whether a shot shows what
+                  it is of and where to film it from instead, a film held against its forecast
+crates/cuet       Cue-T, the live camera director `magician camera live` runs: one step a tick, no allocation
 crates/fuzz       the fuzz harness, a dev-dependency only: seeded cases, byte and text mutators, a hang watchdog and an
                   allocation cap; each crate's tests/fuzz.rs holds its targets and tests/fuzz-cases/ the inputs they found
 crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit codes, the nearest real name for a typo),
@@ -111,14 +115,15 @@ ingame/           retail-game driver, Python stdlib: mod_session.py is the one d
 qa/ harness/      offline visual QA and Blender render scripts; qa/heroes/haze.json is the example hero profile (a mod
                   keeps its own and passes its path)
 cinema/           the optional, dev-only film kit for trailers and stills (pak90, never installed during QA or play)
-tools/            bundle.py (player release bundles with mod-interchange.json), source.py (a static mod source from
+tools/            bundle.py (the release zip, with its facts beside it), source.py (a static mod source from
                   bundles) and publish.py (a bundle's zip onto a Nexus Mods page), behind `magician bundle`,
                   `magician source` and `magician publish`; make-release.ps1 (the release files: the
                   asset for this platform, VERSION, SHA256SUMS; Windows PowerShell 5.1 or PowerShell 7),
                   scene_install.py (scene patches: read, build, install), scene_block.py (the README's pasted scene
                   blocks and their data), scene_lump.py (re-dress a
                   UI scene map), rip_heroes.py (hero glbs for reference, never committed) and s2v_mcp.py (the Source 2
-                  Viewer MCP launcher), each with a .ps1 caller; test_bundle.py, test_source.py,
+                  Viewer MCP launcher), these two with a .ps1 caller, smoke_release.py (an unpacked release tried on a
+                  made-up game); test_bundle.py, test_source.py,
                   test_publish.py and test_scene_install.py hold their guards
 docs/             PDD.md, TDD.md, STATUS.md, PATCH-DAY.md, SHOWCASE.md, reference/
 ```
@@ -156,15 +161,20 @@ python ingame/test_walk.py       # a scenario's walk against the map's teleporte
 python ingame/test_logdiff.py    # baselines by build and scene, and what is and is not compared
 python ingame/test_reprove.py    # patch day in game: the plan, the states and accept, on a fake session
 python ingame/test_overlay.py    # the pause, a menu and a frozen burst seen in frames, and the guard before any input, offline
+python ingame/test_views.py      # where the camera was for each still, offline
+python ingame/test_launch.py     # a game Steam starts late, after an update, offline
+                                 # beside them: test_gamepaths, test_capture, test_console, test_sweep, test_steam_console
+python cinema/test_look.py       # `magician camera`: shots and words in, shot lines out, offline
 python cinema/test_replay.py     # the free-camera film's shot list and demo-end check, offline
 python cinema/test_capture.py    # the film kit's grabs and recording on X11, against its own window (Xvfb and ffmpeg)
 python -I tools/test_bundle.py   # the bundler's guards (needs the release binary, not the game)
 python -I tools/test_source.py   # the mod-source writer, offline
 python -I tools/test_publish.py  # the Nexus Mods upload against a fake Nexus on this machine, offline
-python -I tools/test_scene_install.py  # both player installers and magician on good and malformed patches, offline
+python -I tools/test_scene_install.py  # scene patches good and malformed, and the README's pasted blocks, offline
 python cinema/test_scene.py      # the film kit's language and encode, offline (needs ffmpeg)
 python cinema/test_session.py    # the film kit's seat hand-back, on a fake clock
 python harness/test_hud_topbar.py  # the top-bar portrait sheet on synthetic cards, offline (needs Pillow)
+python harness/test_harness_cli.py # the harness's small scripts on input they cannot use, offline
 ```
 
 The Python tests and tools that run the program find the release build where cargo put it (`CARGO_TARGET_DIR`, else `target/`); `MAGICIAN_BIN=<a program>` names another. The program finds its toolkit above itself, else in the checkout it was built from.
@@ -177,7 +187,7 @@ cargo clippy --workspace --all-targets -- -D warnings       # the lint set below
 ```
 
 The lint set lives in the workspace `Cargo.toml` (`[workspace.lints]`, which every crate takes): unsafe code is denied
-and each library crate forbids it (the exceptions, the build lock's process check, the fuzz allocator and `headless`'s two files that call the system and the game's engine, say why
+and each library crate forbids it (the exceptions, the build lock's process check, the allocators that count for the fuzz and `cuet` tests, and `headless`'s three files that call the system and the game's engine, say why
 where they are); clippy's correctness and suspicious groups are errors; the readers of other people's bytes (`vpk`,
 `resource`, `mesh`) also deny `unwrap`, `expect` and slicing a `str` at a byte offset. Every profile checks integer
 overflow. A lint is fixed, not allowed, unless the allow says why on its line.

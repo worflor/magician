@@ -92,6 +92,9 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `material` | `magician.material/1`, `magician.material-diff/1` and the others of its sub-commands | a material, or two side by side |
 | `changes` | `magician.changes/1` | per file of the mod: `state`, what an effect or a sound `shows` on both sides, and every value that differs, by path with both |
 | `headless` | `magician.headless-check/1` and the others of its sub-commands | what differed, what runs |
+| `reprove` | `magician.reprove/1` | `build`, `stamp`, `mods[]` with each one's state |
+| `scene check` | `magician.scene-check/1` | `build`, `map`, `hero`, `valve_files`, `own_files`, `ok` |
+| `expr` | `magician.expr/1` | `wrong`, `expressions[]` (`verdict`, `range`, `cost`, `inputs`, what is `wrong`) |
 | `project`, `inspect`, `heroes` | `magician.project/1`, `magician.part/1`, `magician.heroes/1` | a project, its archives, the hero table |
 | `ls` | `magician.ls/1` | `prefix`, `paks[]`, `total`, `files[]` (`vpk`, `path`, `crc`, `size`) |
 | `diff` | `magician.diff/1` | `state`, `a` and `b` (`vpk`, `sha256`, `files`), `counts`, `changes[]` (`path`, `change`, `why`, and for a changed file `differences[]`: `name`, `a`, `b`, with `not_listed`) |
@@ -117,5 +120,5 @@ An agent that drives the CLI itself can load a skill, in the Agent Skills format
 What it leaves to the host:
 
 - **Noticing the update.** Magician reads the installed build. Watching Steam, scheduling the check and sending the message are the scheduler's.
-- **A desktop for the game.** The in-game pass types into the retail game and captures its window, so it needs a logged-in desktop with the game in front: an interactive Windows session, or on Linux an X display (XWayland under a Wayland desktop). It can't run as a service with nobody logged in. What Linux needs is under [Platforms](setup.md#platforms).
+- **A display for the game.** The in-game pass types into the retail game and captures its window. On Windows that takes a logged-in session with the game in front, so it can't run as a service. On Linux it takes an X display (XWayland under a Wayland desktop), which can be a private one that a background service starts. What Linux needs is under [Platforms](setup.md#platforms).
 - **The look.** A pass ends in contact sheets, and something that can see has to read them before a proof is recorded.

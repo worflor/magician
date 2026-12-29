@@ -17,7 +17,7 @@ For reading code and rules when a finding needs explaining, or when you are aske
 | `crates/magician/src/build.rs`, `lock.rs` | Compiling with resourcecompiler, packing, the per-addon build lock |
 | `crates/lint/src/lib.rs` | The rule catalogue (`RULES`: code, name, severity, in-game consequence) and the light rules |
 | `crates/lint/src/deep.rs`, `cloth.rs`, `pbrcombo.rs`, `distfield.rs` | Rules that read inside compiled files |
-| `crates/lint/src/mesh/` | The mesh family M100-M148: `census.rs` measures, `rules.rs` judges (every threshold a named constant, the fair-play limits too), `openings.rs`, `views.rs` |
+| `crates/lint/src/mesh/` | The mesh family M100-M148 and M183: `census.rs` measures, `rules.rs` judges (every threshold a named constant, the fair-play limits too), `openings.rs`, `views.rs` |
 | `crates/lint/src/policy.rs` | The fair-play limits a lint run is handed, and their policy keys and ranges |
 | `crates/lint/src/tests.rs`, `mesh_fixtures.rs` | A fixture that breaks each rule; `every_rule_has_a_fixture` enforces it |
 | `crates/lint/src/allow.rs` | `magician.allow`: per-site allowances and stale detection |
@@ -26,6 +26,9 @@ For reading code and rules when a finding needs explaining, or when you are aske
 | `crates/grade/src/identity.rs`, `compliance.rs`, `record.rs` | What kind of mod it is; fair play; the record, its label and the release gate |
 | `crates/grade/src/policy.rs` | The policy file: every key, its range, the reader, the fingerprint |
 | `crates/vpk`, `resource`, `mesh`, `geom`, `expr`, `mark` | Readers and writers: VPK, resources and KV3, meshes and cloth, geometry, material expressions, the maker's mark |
+| `crates/headless` | The game's own server with no window (`magician headless`) |
+| `crates/sight`, `cuet` | What a camera in the game will see, and the live director (`magician camera`) |
+| `crates/specimens` | Working mods broken on purpose, with labels (`magician specimens`) |
 | `mcp/server.py` | The MCP server (one JSON tool per command that reads or builds; no install or launch tool) |
 | `ingame/` | The in-game harness: `mod_session.py` (one session), `reprove.py` (patch day's passes), `logdiff.py` (warnings over vanilla), `gamelock.py` (the seat), `gamepaths.py` (locations), `scenarios/` (examples on a stock hero) |
 | `qa/`, `harness/` | Offline Blender QA and renders; `qa/heroes/<hero>.json` per-hero configs |
@@ -36,7 +39,7 @@ For reading code and rules when a finding needs explaining, or when you are aske
 
 ## A mod's manifest
 
-Every command run for a mod reads the `mod.toml` in its folder. It is read line by line: flat tables of strings, numbers and lists, the shape `magician new` and `magician init` write.
+Every command run for a mod reads the `mod.toml` in its folder. It is TOML, in flat tables of strings, numbers and lists, the shape `magician new` and `magician init` write.
 
 ```toml
 [mod]

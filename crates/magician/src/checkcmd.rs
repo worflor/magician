@@ -1,7 +1,7 @@
 //! `magician check`: everything Magician can say about one mod on the installed build, as one verdict.
 //!
 //! For the mod of the working folder (or the folder or `mod.toml` given): its paks are linted and graded together
-//! (deep unless `--light`; a lint alone when Source 2 Viewer is not there to grade with), compared with the build it
+//! (deep unless `--light`), compared with the build it
 //! was last proven on, and its scene patches are checked against the player's stock maps. The answer comes first, the
 //! evidence after it, then what to do next:
 //!

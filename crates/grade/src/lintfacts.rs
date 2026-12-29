@@ -1,5 +1,5 @@
 //! What a lint run tells the grade. One function, used by `magician grade` whether it lints itself or reads the run
-//! `magician release` made, so `broken` sees every rule family the run checked (the mesh rules M100-M140 included
+//! `magician release` made, so `broken` sees every rule family the run checked (the mesh rules included
 //! when the run was deep).
 //!
 //! Fair-play findings (and M144, a fair-play check that could not run) are left out here: they set compliance

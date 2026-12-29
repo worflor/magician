@@ -97,7 +97,7 @@ What it may say, and what you do:
 - **`not a pakNN_dir.vpk ...; rename it, or pass --as pakNN_dir.vpk`**: a pak with a free-form name. Pick a number no one uses (`install --status`, and the files in the addons folder) and pass `--as`.
 - **`lint errors: not installing`**: the mod is broken by Magician's rules. That is step 3's report. Do not `--force` it in.
 
-If the person installs this mod with a mod manager, leave installing to the manager. Everything else still works on the folder: `check`, `lint`, `grade` and `drift` read the paks beside the `mod.toml`. Say that Magician's patch-day check only follows paks its own ledger installed.
+If the person installs this mod with a mod manager, leave installing to the manager. Everything else still works on the folder: `check`, `lint`, `grade` and `drift` read the paks beside the `mod.toml`. Magician's patch-day check reads every pak the game loads, a manager's too, but it knows those only by their file name and the heroes they change; say so.
 
 ## 5. Sources: rebuild only if asked
 
@@ -122,7 +122,7 @@ Run one only if the task includes it, the machine has a desktop, and the seat is
 magician session qa --mod <folder> --out <dir> angles motion
 ```
 
-`angles` and `motion` are stock scenarios that work for any hero. A mod with no hero has no stock scenario; for those, install it and tell the person what to look at (the prop, the HUD element, the sound, the effect). Then open the contact sheets. Say what you saw, or that you could not look. Record a proof only by the rule: frames looked at, the same paks still installed.
+`angles` and `motion` are stock scenarios that work for any hero. A mod with no hero has no stock scenario; for those, install it and tell the person what to look at (the prop, the HUD element, the sound, the effect). Then open the contact sheets. Say what you saw, or that you could not look. Record a proof only by the rule: frames looked at, and of the paks that were filmed.
 
 ## 7. Report
 

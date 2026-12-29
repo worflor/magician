@@ -73,7 +73,7 @@ No tool installs, uninstalls or starts the game's client, and the server refuses
 
 ## JSON from the CLI
 
-A tool runs its command with `--json` and reads that one document from stdout; stderr goes to the log. `mesh` reads the file `--json-out` writes. `build`, `new`, `pack`, `unpack` and `kv` have no JSON form: they return the exit code's meaning and the command's text.
+A tool runs its command with `--json` and reads that one document from stdout; stderr goes to the log. `mesh` reads the file `--json-out` writes. `new`, `pack`, `unpack` and `kv` have no JSON form: they return the exit code's meaning and the command's text.
 
 ## Test
 
@@ -81,4 +81,4 @@ A tool runs its command with `--json` and reads that one document from stdout; s
 python mcp/test_server.py [path/to/small/pakNN_dir.vpk]
 ```
 
-Starts the server, lists the tools, calls `rules`, `doctor`, `policy` (a good one and a bad file), `lint` (light and deep), `grade` (a pak with nothing of the hero: not graded, the gate blocked), `check`, `patchday`, `ls`, `install_status`, `csdk` and `material`, then on a small made-up game folder `diff`, `init`, `check` on a pak, `verify` and the errors of the rest, and checks the JSON shape, the error paths and that no install tool exists. Without an argument (or `MAGICIAN_TEST_PAK`) it packs a one-file pak of its own; the lint, grade, check and patchday calls need the game (grade the Source 2 Viewer CLI too) and are skipped, with a line saying so, when it isn't found.
+Starts the server, lists the tools, calls `rules`, `doctor`, `policy` (a good one and a bad file), `lint` (light and deep), `grade` (a pak with nothing of the hero: not graded, the gate blocked), `check`, `patchday`, `ls`, `install_status`, `csdk` and `material`, then on a small made-up game folder `diff`, `init`, `check` on a pak, `verify` and the errors of the rest, and checks the JSON shape, the error paths and that no install tool exists. Without an argument (or `MAGICIAN_TEST_PAK`) it packs a one-file pak of its own; the lint, grade, check and patchday calls need the game and are skipped, with a line saying so, when it isn't found.

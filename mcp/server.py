@@ -10,7 +10,7 @@ ALLOWED_SUBCOMMANDS can be run at all. headless_check runs the game's own server
 of its own; it is the one `headless` form here.
 
 Every command with a JSON form runs with --json and its one JSON document is read from stdout; nothing here parses
-their human text. The few without one (`build`, `new`, `pack`, `unpack`, `kv`) return the text itself and the log.
+their human text. The few without one (`new`, `pack`, `unpack`, `kv`) return the text itself and the log.
 """
 import json
 import os
@@ -75,7 +75,7 @@ class ToolError(Exception):
 
 
 def _kill_tree(proc):
-    """End the command and whatever it started (the Source 2 Viewer a grade runs, the compiler a build runs)."""
+    """End the command and whatever it started (the compiler a build runs)."""
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=15)

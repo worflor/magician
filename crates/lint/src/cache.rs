@@ -1,6 +1,6 @@
 //! The findings cache: what the expensive per-model rules said, keyed by what they read.
 //!
-//! One entry per (model, depth): the findings of the model rules (M062 contract, the mesh family M100-M140
+//! One entry per (model, depth): the findings of the model rules (M062 contract, the mesh family
 //! and its material audit). An entry is valid when
 //!  - the code that produced it is the code that is running (`CODE`: a hash of the rule, mesh, geometry,
 //!    resource and VPK sources, fixed at build time), so editing a rule retires every entry;

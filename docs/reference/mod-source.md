@@ -240,7 +240,7 @@ Read from DMM's code at commit `7634a34` (December 2026).
   installs an update by itself. Older releases can be read (the Changelog tab) but not installed.
 - There are no release channels, drafts, schedules or unlisted mods. What is not in the catalog does not exist to
   DMM; `unavailable` is the one in-between state.
-- Nothing in DMM helps a player find a source: they need its address or a `sources/add` link.
+- Outside that directory, nothing in DMM helps a player find a source: they need its address or a `sources/add` link.
 
 ## The second reader: Shiv
 

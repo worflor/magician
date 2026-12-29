@@ -33,7 +33,7 @@ Ideas and facts are free to learn from; code is copied only where its licence al
 | [deadlock-ai-mod-kit](https://github.com/UnExploration/deadlock-ai-mod-kit) | MIT | Three-way merge of a UI override across a patch |
 | [dezlock-dump](https://github.com/dougwithseismic/dezlock-dump), [Source2SchemaDumper](https://github.com/GammaCase/Source2SchemaDumper) | none / MIT | Finding singletons through their tables; schema dumps to diff across builds |
 
-Nobody found a way to read posed bone transforms without a byte signature. Traces make that unnecessary for hit questions: the engine poses the skeleton itself when asked.
+None of them reads posed bone transforms without a byte signature. Magician does since 0.13.0, for the camera ([`@take`](../reference/headless.md#a-run-as-a-take)). Hit questions don't need it: the engine poses the skeleton itself when a trace asks.
 
 ## Roadmap
 
@@ -46,7 +46,7 @@ Each step is useful without the next.
 | 3 | **Collision from files**: read `PHYS` in Magician, check it against the engine's rays on the same pose | medium | Without a server: hitbox set or hull differs from Valve's, a physics body on a bone that no longer exists, a ragdoll body with no parent |
 | 4 | **More moments**: dash, slide, mantle, zipline, ragdoll on death; abilities that need a target | medium | The same hitbox and event checks over everything a hero does |
 | 5 | **Fit the laws, then judge**: gravity, speeds and drag fitted from a record, so walking bots are judged by the law they follow and not tick by tick | medium | A movement constant changed; motion a mod made that no law of the game's explains |
-| 6 | **Attachments in motion**: rays or bone reads at effect attachment points | needs a route to bones | An attachment left behind, or inside the body |
+| 6 | **Attachments in motion**: rays or bone reads at effect attachment points | medium, now that the bones are read | An attachment left behind, or inside the body |
 | 7 | **Cloth**: the server doesn't simulate it. An offline solver from the model's cloth data, checked against the client | large | A cloth that blows up (distance from rest grows without bound), a cloth node with no parent |
 | 8 | **Demo differential**: replay the engine's recorded bullets against our own file-based traces | medium | No mod rule; it proves step 3 correct |
 

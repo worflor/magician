@@ -164,7 +164,7 @@ pub const RULES: &[Rule] = &[
         in_game: "A mod that replaces one hero's model also replaces a file only another hero uses (read from the build's users index): everyone who installs it sees the other hero changed, though the mod is not about them. A template's sample image left in the addon changes another hero's icons this way. Files shared by several heroes are M090's." },
     Rule { code: "M091", name: "shared-file-unchecked", severity: Severity::Info,
         in_game: "Deep lint had no users index for this build (or one from an older Magician), so the files this mod replaces were not checked for other heroes, abilities or items that use them (M090). A shared file it replaces changes those too; unchecked is not clean. `magician index` builds the index, once per build." },
-    // The mesh family (M100-M140, M145-M147): compiled models decoded natively, measured with the geometry kernel,
+    // The mesh family: compiled models decoded natively, measured with the geometry kernel,
     // judged against Valve's model at the same path (`mesh/`). Derived from scene3d's census and lint.
     Rule { code: "M100", name: "mesh-unchecked", severity: Severity::Warn,
         in_game: "Part of the model could not be measured (a buffer that doesn't decode, a capped search). Silence there is not evidence: those rules did not run." },

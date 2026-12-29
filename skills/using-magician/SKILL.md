@@ -38,7 +38,7 @@ The installed build number is `ClientVersion` in `<game>/citadel/steam.inf`; eve
 3. **One user of the game at a time.** The game seat is a lock: `python -I ingame/gamelock.py status` (exit 0 free, 3 held). If someone holds it, wait or report; never take it from them. If `deadlock.exe` is running and the seat isn't yours, install refuses: ask the person to close the game, don't override. Drive the game only through `magician session` or `magician reprove`: they take the seat under a name, bind the game they launch to it, and nothing in the harness will type into or stop a game that is not bound to you. A refused step is a stop: never fall back to killing `deadlock.exe` or forcing the lock.
 4. **Don't launch the game unless the task asks for in-game proof**, the machine has an interactive desktop, and the seat is free.
 5. **Never weaken a check to make a mod pass.** No editing rules, no blanket allowances. A finding is accepted only per site, in the addon's `magician.allow`, with a written reason, and only when the user agrees.
-6. **Never record a proof (`magician prove`, `magician reprove accept`) unless the frames for that build were actually looked at**, by the user, or by you if you can see images and did. A green lint is not proof, and neither is a pass that ran. A proof belongs to the bytes installed when it is recorded (`proofs.tsv` beside the `mod.toml`), so record it with the same paks installed that the pass ran on, never after a reinstall or rebuild. A rebuilt pak is unproven whatever `[proven] builds` lists. Never edit `proofs.tsv` or `[proven] builds` by hand.
+6. **Never record a proof (`magician prove`, `magician reprove accept`) unless the frames for that build were actually looked at**, by the user, or by you if you can see images and did. A green lint is not proof, and neither is a pass that ran. A proof belongs to the bytes installed when it is recorded (`proofs.tsv` beside the `mod.toml`), or to the ones the pass filmed when a pass folder is its evidence, so never record one for a pak that was rebuilt since. A rebuilt pak is unproven whatever `[proven] builds` lists. Never edit `proofs.tsv` or `[proven] builds` by hand.
 7. **Don't edit the user's mod sources, `mod.toml` or `bundle.json`** unless that is the task.
 8. **Nothing extracted from Valve's files goes into a repository**: no VPKs, `*_c` files, decompiled sources, textures or captures.
 
@@ -50,12 +50,12 @@ The installed build number is `ClientVersion` in `<game>/citadel/steam.inf`; eve
 | 1 | Broken: a contract or rule failed (lint errors, mesh FAIL, drift or patchday BROKEN, a scene patch that no longer fits, a failed release lint, `grade --gate` with a blocker, a re-prove pass that failed) | This is a result, not a crash. Report the findings; don't retry |
 | 2 | Usage error: bad arguments, an option without its value or given twice, a missing file, a tool that is not there, a policy that does not read | Read the line after `magician:` on stderr (with `--json`, the `magician.error/1` document on stdout says the same) and fix your call |
 | 3 | Refused on purpose: lint errors at install, a game seat or build lock someone else holds, a slot another mod owns, an uninstall of a file whose bytes are not the ones Magician installed, a proof of nothing installed, a publish the release gate blocks | A decision, not a bug: report it, don't route around it |
-| 4 | Re-prove: it loads, but must be proven in game on this build (`check`, `drift`, `patchday`); from `reprove`, at least one mod's pass needs a look | Report which mods need an in-game pass, or which passes to read |
+| 4 | Re-prove: it loads, but must be proven in game on this build (`check`, `drift`, `patchday`); from `headless check`, part of it couldn't be judged; from `reprove`, at least one mod's pass needs a look | Report which mods need an in-game pass, or which passes to read |
 | 5 | An update is available (`update --check` only) | Report it. Apply it only on the operator's standing instruction (below) |
 
 A session has a few of its own, and they are the session's alone (`magician session`, `reprove`; 5 from `update --check` is not one of them): 9 (the seat or the game is no longer this session's: nothing was done), 8 (a frozen hero), 7 (the hero never loaded), 6 (the demo ended before the film did), 5 (a game this session did not start is running).
 
-`--json` on `check`, `doctor`, `lint`, `grade`, `drift`, `patchday`, `prove`, `release`, `rules`, `update`, `install --status`, `csdk`, `material`, `changes` and `reprove` prints one JSON document (with a `schema` string) and nothing else; prefer it to reading text. Progress lines and colour appear only on a terminal, never in what you read.
+`--json` prints one JSON document (with a `schema` string) and nothing else, on nearly every command that has something to report (`magician help --json` says which); prefer it to reading text. Progress lines and colour appear only on a terminal, never in what you read.
 
 ## The loops
 
@@ -64,10 +64,10 @@ Each is a short recipe here; the full versions, with what to read in the output,
 **Validate a mod** (the default reading of "check", "validate", "lint" a mod):
 ```
 magician check <mod folder> --json       # the one verdict (magician.check/1): lint + grade together, drift since its last proven build, its proofs, scene patches
-magician lint <pak> [--deep]             # one pak's findings in full; --deep adds the mesh family M100-M148 (~8 s per hero model; MAGICIAN_THREADS=2 caps its threads beside a running game)
+magician lint <pak> [--deep]             # one pak's findings in full; --deep adds the mesh family, M100-M148 and M183 (~8 s per hero model; MAGICIAN_THREADS=2 caps its threads beside a running game)
 magician grade <pak>... --mod <mod.toml> --json   # the grade record: label, description, identity, fair play, freshness, gate
 ```
-`check` exits 0 (`ok`: proven on this build and clean), 4 (`re-prove`: loads, not proven on this build) or 1 (`broken`, or `not_allowed` by the policy in force), and its `next` lines say what remains. A proof answers a re-prove, never a break: a drift that broke since the build these bytes were proven on before stays `broken` after a proof on this build (the drift step carries `proven_here`), and only new bytes fix it. Under its lint line it counts the findings by rule (errors, warnings, fair play, and fair play's advisories, which never fail it; `by_rule` in the JSON): report those, and read `magician lint --deep` for the sites (`check` lints deep; a bare `lint` is light and lists less). On a first look at a mod nobody has proven, `re-prove` with no errors is the good answer: the files hold nothing that breaks it, and its `next` line says so before it offers the in-game pass. It grades only when the Source 2 Viewer CLI is set up; otherwise its `grade` step says why and lint stands alone.
+`check` exits 0 (`ok`: proven on this build and clean), 4 (`re-prove`: loads, not proven on this build) or 1 (`broken`), and its `next` lines say what remains. A proof answers a re-prove, never a break: a drift that broke since the build these bytes were proven on before stays `broken` after a proof on this build (the drift step carries `proven_here`), and only new bytes fix it. Under its lint line it counts the findings by rule (errors, warnings, fair play, and fair play's advisories, which never fail it; `by_rule` in the JSON): report those, and read `magician lint --deep` for the sites (`check` lints deep; a bare `lint` is light and lists less). On a first look at a mod nobody has proven, `re-prove` with no errors is the good answer: the files hold nothing that breaks it, and its `next` line says so before it offers the in-game pass.
 
 **Patch day** (a new Deadlock build landed):
 ```
@@ -82,7 +82,7 @@ magician reprove --plan                  # what would run for each mod, and what
 magician reprove                         # every mod to re-prove: a vanilla pass when the build has no baseline, the mod's pass, one report
 magician reprove accept <pass folder>    # only after the contact sheets were looked at (rule 6)
 ```
-It holds the seat only while it plays, puts back any pak it took out, and gives each mod `ready`, `look` or `failed` (exit 0, 4, 1) in a report under `<reference>/work/passes/`. None of the three is proof: it judges warnings, not pictures. Open the contact sheets and say what you saw, or say that you could not look. `accept` refuses a pass that is not whole, not on the installed build, or not of the installed paks, then records the proof with the pass as evidence. One mod by hand: `magician session qa --mod <folder> --out <dir>`.
+It holds the seat only while it plays, puts back any pak it took out, and gives each mod `ready`, `look` or `failed` (exit 0, 4, 1) in a report under `<reference>/work/passes/`. None of the three is proof: it judges warnings, not pictures. Open the contact sheets and say what you saw, or say that you could not look. `accept` refuses a pass that is not whole or not on the installed build, then records the proof of the paks the pass filmed, with the pass as evidence; they may be out again. One mod by hand: `magician session qa --mod <folder> --out <dir>`.
 
 **Is a finding true?** (a mod is BROKEN and someone asks whether it really is; rules 3 and 4 first):
 ```
@@ -104,7 +104,7 @@ magician session film --out <dir> shots.txt                            # films e
 ```
 Don't work out cameras by hand. A shot line needs only what it is of (`dash beat=dash dur=4 see=upper from=front`), and a plan that starts with `home near X Y Z PITCH YAW` is played from the best place near there. Read `film/seen.txt`: a shot that failed has been filmed once more already, as `<shot>_2`, so what is still wrong there needs you. "should show" in it is a forecast, "showed" was counted, and `good` means that none of the things it looks for were found: look at the sheets all the same (rule 6). To see what a change to the mod did, film the same take before it (twice) and after it, the later ones from the first one's `film/shots.txt` with `--as-typed`: `magician camera compare <before>/film/shots.txt <before>/film <after>/film --again <before2>/film --take <take.dem>`, exit 0 the same, 1 different, 4 can't say. [../../docs/reference/camera.md](../../docs/reference/camera.md).
 
-**Before an in-game pass, without the game** (Windows; takes no seat, needs no Steam):
+**Before an in-game pass, without the game** (on Linux through Wine; takes no seat, needs no Steam running):
 
 ```
 magician headless check <mod folder> --json   # magician.headless-check/1: does it load, new console errors, and did any shot, reload, swing or cast move
@@ -151,7 +151,7 @@ For an effect, `a_shows` and `b_shows` say what a player reads from each side, a
 
 **Publishing:** `magician bundle <bundle.json> --out <scratch dir>` makes a Deadlock Mod Manager release bundle; it refuses a path in two paks or any file byte-identical to Valve's. With `--target divine` it writes a Divine Skins upload kit instead (the zip, the pictures, `listing.txt` with the form's fields and AI answers); it submits nothing. `magician source <source.json>` writes a static mod source and its pages from bundles; it states only the builds a proof holds the zip's own paks on. Neither publishes anything: putting the result on a host is the user's step. `magician publish nexus <bundle.json>` does publish: it uploads the bundle's zip to a Nexus Mods page the user made on the site, as its first file or a new version of it (the page and file in bundle.json's `nexus` block, the key in `NEXUSMODS_API_KEY`; after a first file, tell the user the printed file id belongs in that block), and refuses with 3 when the release gate on the zip's own paks has a blocker. `--page` rewrites the page's summary and description. Never run it, `--page` or `--ignore-gate` least of all, without the operator's instruction for that release; `--dry-run` sends nothing, so show its output first. Nexus requires each page to declare generative-AI use; the author sets it on the page, never the tool or you.
 
-**Inspecting:** `doctor`, `paths`, `install --status`, `ls`, `diff` (two paks: the same mod or not, exit 1 when not), `refs`, `dump`, `kv`, `textures`, `mesh`, `cloth`, `rules`, `rubric`, `policy` only read. `grade` and `footprint` need the Source 2 Viewer CLI; if it isn't installed they exit 2, so report that instead of the grade.
+**Inspecting:** `doctor`, `paths`, `install --status`, `ls`, `diff` (two paks: the same mod or not, exit 1 when not), `refs`, `dump`, `kv`, `textures`, `mesh`, `cloth`, `rules`, `rubric`, `policy` only read. `grade` and `footprint` need the game and nothing else.
 
 ## Reporting
 

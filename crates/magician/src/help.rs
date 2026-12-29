@@ -34,7 +34,7 @@ pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("dump", "print a block of a compiled resource", &[0, 2]),
     ("index", "build the index of who uses each game file", &[0, 2]),
     ("corpus", "calibrate the rules on Valve's content", &[0, 2]),
-    ("specimens", "render a mod's effects and materials as labelled specimens", &[0, 1, 2, 3]),
+    ("specimens", "break copies of a working mod on purpose, each with a label", &[0, 1, 2, 3]),
     ("kv", "find every value under a key across files", &[0, 2]),
     ("textures", "texture formats and sizes in a pak", &[0, 2]),
     ("scan", "parse every compiled resource and find unresolved references", &[0, 1, 2]),

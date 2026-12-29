@@ -19,7 +19,8 @@ mod's build). Testing in it is invalid, so it is refused (exit 4) unless the cal
 its own instance, which binds it.
 
 Exit codes: 0 launched, 1 timed out, 2 this machine can't drive the game (said why), 3 someone else holds the game,
-4 a game it did not start is running, 5 Steam has to verify or update the game first (which resets gameinfo.gi: install again).
+4 a game it did not start is running, 5 Steam has to verify or update the game first (which resets gameinfo.gi: install again),
+26 the Steam account is in use on another machine, 27 Steam wants a sign-in, 28 a Steam Cloud conflict is in the way.
 
 Steam can find that out after it was asked, and then it still starts the game once the update is in. That game has no
 mods on and belongs to nobody, so the launch keeps the seat, waits for it (up to UPDATE_WAIT), closes it, and only then

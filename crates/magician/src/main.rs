@@ -499,9 +499,9 @@ Every other command:
                                                 \"could not check\"). Also says whether updating would change judgement:
                                                 the grading rubric, the built-in policy and the lint rule set, so grades
                                                 and lint are re-run. Changes nothing; exit 0 current or ahead, 5 an update
-                                                is available, 3 could not check. This and `update` are the only commands
-                                                that touch the network, each step bounded to 10 s, besides `publish`,
-                                                whose whole job is an upload
+                                                is available, 3 could not check. This, `update` and `doctor --updates`
+                                                are the only commands that touch the network, each step bounded to 10 s,
+                                                besides `publish`, whose whole job is an upload
   magician update [--dry-run] [--source LOCATION] [--json]
                                                 apply it, only when asked. A release install (the folder its archive
                                                 unpacks to): fetch the archive and SHA256SUMS, check its SHA-256, unpack
@@ -532,8 +532,8 @@ FAIL, drift or patchday BROKEN, a scene patch that no longer fits the game, an e
 release whose lint failed, `grade --gate` with a blocker); 2 usage error (bad arguments, a missing file, a tool that is
 not there); 3 refused on purpose, nothing changed (lint errors at install, a game seat or build lock someone else
 holds, a slot another mod owns, an update that could not be fetched or verified, a publish the release gate blocks);
-4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday); 5 an update is available
-(`update --check`, and nothing else).
+4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday), or part of it couldn't be
+judged (headless check); 5 an update is available (`update --check`, and nothing else).
 `magician help --json` (or `help <command> --json`) is every command as data: its usage, purpose, options and exit
 codes.
 The reason for 1, 2 and 3 follows `magician:` on stderr; with --json, a command that stops on one prints it as the one
@@ -2550,7 +2550,7 @@ fn cmd_rubric(args: &[String]) -> R {
     }
     say!("Grading rubric {} (policy {}, fingerprint {})", grade::rubric::RULES_VERSION, p.file.as_deref().unwrap_or("built-in"), &p.fingerprint()[..12]);
     say!("A grade names the kind of mod and which of the hero's look, effects and sound it makes its own.");
-    say!("Kinds: new character -> Echo; same character, new model -> Costume; Valve's mesh kept -> Variant; no model -> Kit; not a hero mod -> not graded");
+    say!("Kinds: new character -> Echo; same character, new model -> Costume; Valve's mesh kept -> Variant; no model -> Kit; the hero's weapon alone -> Weapon; not a hero mod -> not graded");
     say!("Criteria:");
     for g in grade::Group::all() {
         for c in grade::CRITERIA.iter().filter(|c| c.group == g) {

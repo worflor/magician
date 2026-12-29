@@ -1,4 +1,4 @@
-//! The mesh rule family (M100-M140): compiled models decoded natively (`mesh` crate), measured with
+//! The mesh rule family: compiled models decoded natively (`mesh` crate), measured with
 //! the geometry kernel (`geom` crate), judged against Valve's original at the same path.
 
 pub mod census;
@@ -14,7 +14,7 @@ use crate::policy::FairPlay;
 const LIGHT: &[&str] = &["M100", "M120", "M122", "M123", "M131", "M132", "M133", "M134", "M146"];
 
 /// Mesh-family codes numbered past the family's first block (M100-M140).
-const LATER: &[&str] = &["M145", "M146", "M147"];
+const LATER: &[&str] = &["M145", "M146", "M147", "M183"];
 
 /// Whether `code` runs only in a deep lint.
 pub fn deep_only(code: &str) -> bool {

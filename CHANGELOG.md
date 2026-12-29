@@ -3,6 +3,15 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## Unreleased
+
+Lint rules (114), rubric (3.6.0) and built-in policy as in 0.15.0.
+
+- **A light lint no longer calls an M183 allowance unused.** That rule only runs deep, and the list of those had left it out.
+- **The docs caught up with the program.** Grading has needed no Source 2 Viewer since 0.13, a mod's `mod.toml` is read as TOML, Linux is
+  a working platform, and the pages say so now. `magician rubric` names the Weapon kind, and `magician help` says what
+  `specimens` does.
+
 ## 0.15.0 (2026-12-29)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.1.**

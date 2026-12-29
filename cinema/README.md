@@ -472,7 +472,7 @@ Valve's cameras in `dl_midtown` (origin, then pitch and yaw; all in `stage.py li
 | `addon/` | The CSDK addon `cinema_dev`: cfgs (aliases, keypad, reset), the overhead-bar override, studio lights, the bridge layouts and chains (generated, git-ignored) |
 | `scenes/`, `scenarios/` | `example_run` (a worked example on a stock hero; a mod's own scenes live with the mod) and the bridge's probe scenario |
 | `shoot.py`, `shots/` | The first renderer, kept for `shots/example_orbit.json` |
-| `test_scene.py`, `test_replay.py`, `test_look.py`, `test_session.py` | Offline tests: the language, takes and the encode (needs ffmpeg); the free-camera film's shot list and demo-end check; the camera's lines, verdicts and retakes; the seat hand-back on a fake clock |
+| `test_scene.py`, `test_replay.py`, `test_look.py`, `test_session.py`, `test_capture.py` | Offline tests: the language, takes and the encode (needs ffmpeg); the free-camera film's shot list and demo-end check; the camera's lines, verdicts and retakes; the seat hand-back on a fake clock; grabs and recording on X11, against a window of its own |
 
 ## Not tried yet
 

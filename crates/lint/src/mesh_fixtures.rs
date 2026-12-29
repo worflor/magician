@@ -1,4 +1,4 @@
-//! Fixtures for the mesh family (M100-M135): one deliberately bad model (or material, particle,
+//! Fixtures for the mesh family: one deliberately bad model (or material, particle,
 //! texture) per rule, built with `mesh::synth` against a synthetic "Valve" hero: a 20 x 20 x 60
 //! skinned body box with a capsule hitbox, two LODs, a skin material with the status proxy and NPR.
 //! Each test asserts the rule fires for that reason; the clean copy proves the family is silent on
@@ -1407,6 +1407,8 @@ fn m146_lod_inversion() {
     assert!(!has(&run_against(&m, &m), "M146", "triangles at LOD1"));
     // it needs no census: the light lint says it too
     assert!(!crate::mesh::deep_only("M146") && crate::mesh::deep_only("M145") && crate::mesh::deep_only("M147"));
+    // the slanted views do need it, so a light lint can't call an M183 allowance unused
+    assert!(crate::mesh::deep_only("M183"));
 }
 
 #[test]

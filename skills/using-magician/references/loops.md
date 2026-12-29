@@ -33,7 +33,7 @@ With a person pairing, do the same but ask before anything that writes outside t
 ```
 magician check <mod folder or mod.toml> [--light] [--json]   the one verdict: lint + grade + drift + scenes
 magician lint <pak>                          light
-magician lint <pak> --deep                   plus the mesh family (M100-M148)
+magician lint <pak> --deep                   plus the mesh family (M100-M148, M183)
 magician lint <pak> --json                  one JSON document on stdout, same findings (--json-out FILE writes it beside the report)
 magician rules                               the catalogue: code, name, severity, in-game consequence
 ```
@@ -148,7 +148,7 @@ magician source <source.json> [--out <dir>]
 magician publish nexus <bundle.json> --dry-run        what would go to Nexus Mods; sends nothing
 ```
 
-`bundle` builds a Deadlock Mod Manager bundle (`mod-interchange.json`, paks, previews, scene patches with standalone installers, `SHA256SUMS.txt`). It refuses a path shipped in two paks and any file byte-identical to Valve's. `source` writes a static mod source from bundles: the catalogue the manager reads, a page per mod, a release feed. It states only the builds a proof holds the zip's own paks on. Write to a scratch `--out` unless told where releases go; never overwrite a published bundle or site, and never push one: publishing is the user's step. `publish nexus` without `--dry-run` uploads to Nexus Mods: run it only when the operator says to publish that release, after showing them the dry run; exit 3 is the release gate refusing, and is reported, not overridden.
+`bundle` builds the release: paks, readme, changelog and previews, in one zip with `--zip`, and the facts about it beside the zip (`<zip>.release.json`). It refuses a path shipped in two paks and any file byte-identical to Valve's. `source` writes a static mod source from bundles: the catalogue the manager reads, a page per mod, a release feed. It states only the builds a proof holds the zip's own paks on. Write to a scratch `--out` unless told where releases go; never overwrite a published bundle or site, and never push one: publishing is the user's step. `publish nexus` without `--dry-run` uploads to Nexus Mods: run it only when the operator says to publish that release, after showing them the dry run; exit 3 is the release gate refusing, and is reported, not overridden.
 
 ## In-game proof
 

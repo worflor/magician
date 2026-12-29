@@ -556,6 +556,11 @@ Warning.
 
 A pbr material shows one cell of a sheet through a texture transform (a scale of 1/n), and its offset leaves the window across two cells: half of each is drawn. The shader scales a sheet about its middle, so the first cell of n is not at offset 0 but at -(n-1)/2n. Seen in game on 6897 and 6916: a light tube on an eight-column sheet, scale 0.125 and offset 0, drew half of its fourth column and half of its fifth. Only an aimed window is judged: an offset of whole cells, or an expression that moves a window of three cells or more. A pattern stretched to a fraction with no offset is Valve's own habit (ten materials on 6916), so a first cell left at offset 0 with nothing driving it is not seen. Where an expression drives the offset, the static value is what is judged: keep it on the cell the expression starts from, and take the same shift in the expression.
 
+### normal-map-upside-down (M184)
+Warning.
+
+A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped.
+
 ## Effects and sound
 
 ### sound-louder (M064)
@@ -582,10 +587,3 @@ A replaced particle that nothing in the game names: no hero, ability or item dat
 Breaks the mod.
 
 A particle effect whose data names the generic format. A compiled effect names the particle format and its version (all 18,369 of Valve's do on 6942, in seven versions), and the game drops one that says generic: nothing is drawn and nothing is logged. Seen on 6942: a weapon whose light, badge and shots are particles went dark, its values unchanged. It is what is left of an effect that a tool took apart and wrote again. Compile it, or keep the sixteen bytes after the data's first four as they were.
-
-## Everything else
-
-### normal-map-upside-down (M184)
-Warning.
-
-A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped.
