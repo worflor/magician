@@ -248,6 +248,29 @@ def load_json(path, what):
         die(f"{what} {path}: {e}")
 
 
+# What a bundle.json says once: each of these in braces, in any other text of the spec or in the readme and page
+# descriptions it names, is put in from the spec, so moving a release to another game build is one edit.
+SAID_ONCE = ("game_build", "release", "version", "date")
+
+
+def filled(v, spec):
+    """`v` (a text, or a spec with all its texts) with {game_build}, {release}, {version} and {date} put in. The four
+    keys themselves stay as written. ValueError when a text asks for one the spec does not give."""
+    if isinstance(v, dict):
+        return {k: x if v is spec and k in SAID_ONCE else filled(x, spec) for k, x in v.items()}
+    if isinstance(v, list):
+        return [filled(x, spec) for x in v]
+    if not isinstance(v, str):
+        return v
+
+    def put(m):
+        said = spec.get(m.group(1))
+        if said in (None, ""):
+            raise ValueError(f"{{{m.group(1)}}} is used in its texts, and the spec has no {m.group(1)}")
+        return str(said)
+    return re.sub(r"\{(" + "|".join(SAID_ONCE) + r")\}", put, v)
+
+
 def check_links(links, lid):
     """A mod's links [{label, url, kind}]: a trailer, the mod on another site."""
     if not isinstance(links, list):
@@ -277,6 +300,10 @@ def read_bundle(entry, base, taxonomy):
         die(f"each mod needs bundle (a bundle.json): {entry!r}")
     spec_path = os.path.abspath(resolve(base, entry["bundle"]))
     spec = load_json(spec_path, "bundle")
+    try:
+        spec = filled(spec, spec)
+    except ValueError as e:
+        die(f"{spec_path}: {e}")
     sbase = os.path.dirname(spec_path)
     for k in ("name", "slug", "author", "hero", "description", "release", "date", "hero_id", "content_type", "mods"):
         if spec.get(k) in (None, "", []):

@@ -277,6 +277,109 @@ class Bundle(unittest.TestCase):
         r = self.run_bundle(spec)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
+    def readme(self, text):
+        with open(os.path.join(self.spec_dir, "README.md"), "w", encoding="utf-8") as f:
+            f.write("# Test\n\nCopy pak10_dir.vpk into addons.\n\n" + text)
+
+    def test_the_build_and_the_version_are_said_once(self):
+        s = self.spec(game_build=6965, warnings=["Built for Deadlock build {game_build}."], zip="Test_{release}",
+                      out=os.path.join(self.d, "test-{release}"))
+        s["mods"][0]["description"] = "For build {game_build}."
+        self.readme("Built for Deadlock build {game_build}.\n\nVersion {release} (build {version}), {date}. `{ release }` stays.\n")
+        r = self.run_bundle(s, "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        with open(os.path.join(self.d, "Test_1.0.0.release.json"), encoding="utf-8") as f:
+            facts = json.load(f)
+        self.assertEqual((facts["warnings"], facts["folder"]), (["Built for Deadlock build 6965."], "test-1.0.0"))
+        self.assertEqual(facts["components"][0]["description"], "For build 6965.")
+        with zipfile.ZipFile(os.path.join(self.d, "Test_1.0.0.zip")) as z:
+            for name in ("README.md", "README.txt"):
+                text = z.read(f"Test_1.0.0/{name}").decode("utf-8")
+                self.assertIn("Built for Deadlock build 6965.", text)
+                self.assertIn("Version 1.0.0 (build b1), 2026-11-22.", text)
+        # a text that asks for what the spec does not give
+        s = self.spec()
+        self.readme("Built for Deadlock build {game_build}.\n")
+        r = self.run_bundle(s)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the spec has no game_build", r.stderr)
+
+    def test_a_text_that_names_another_build_is_refused(self):
+        r = self.run_bundle(self.spec(game_build=6950, warnings=["Built for Deadlock build 6913."]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("warning 'Built for Deadlock build 6913.': it says \"Deadlock build 6913\", and the release is for build 6950", r.stderr)
+        for text in ("Version 1.0.0 (build b54), 2026-12-28, game build 6913.\n", "Tested in the sandbox on Deadlock\nbuild 6913.\n",
+                     "Tested on Deadlock builds 6909, 6911 and 6913.\n"):
+            s = self.spec(game_build=6950)
+            self.readme(text)
+            r = self.run_bundle(s)
+            self.assertNotEqual(r.returncode, 0, text)
+            self.assertIn("the release is for build 6950", r.stderr)
+        s = self.spec(game_build=6950)
+        self.readme("Version 0.9.0, 2026-12-01.\n")
+        self.assertIn("it says Version 0.9.0, and this is 1.0.0", self.run_bundle(s).stderr)
+        # the changelog's own section for this release, and not its history
+        for log, ok in (("## 1.0.0 (build 6913)\n\n- First.\n", False), ("## 1.0.0\n\n- Tested on Deadlock build 6913.\n", False),
+                        ("## 1.0.0 (build 6950)\n\n- New.\n\n## 0.9.0 (build 6913)\n\n- Tested on Deadlock build 6913.\n", True)):
+            s = self.spec(game_build=6950)
+            with open(os.path.join(self.spec_dir, "CHANGELOG.md"), "w", encoding="utf-8") as f:
+                f.write(log)
+            r = self.run_bundle(s)
+            self.assertEqual(r.returncode == 0, ok, log + r.stderr)
+            if not ok:
+                self.assertIn("6913\", and the release is for build 6950", r.stderr)
+                self.assertNotIn("{game_build}", r.stderr, "nothing is put into the changelog")
+        # what a picture was taken on is history, and so is a list this build is in
+        s = self.spec(game_build=6950)
+        self.readme("Version 1.0.0, for a mod manager of\nVersion 2.0 or later. Tested on Deadlock builds 6913 and 6950. The screenshots are from Deadlock build 6899.\n\n- `previews/`: stills from the build 6899 pass.\n")
+        r = self.run_bundle(s)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_it_says_what_changed_since_the_last_release(self):
+        scene_install.write_vpk(self.pak, {"particles/x.vpcf_c": b"ours", "sounds/old.vsnd_c": b"hum", "materials/a.vmat_c": b"kept"})
+        r = self.run_bundle(self.spec(), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no earlier release of test", r.stdout)
+        first = {n: self.bytes(os.path.join(self.d, n)) for n in ("test-1.0.0.zip", "test-1.0.0.release.json")}
+        scene_install.write_vpk(self.pak, {"particles/x.vpcf_c": b"OURS", "materials/a.vmat_c": b"kept", "models/a/b.vmdl_c": b"new", "models/a/walk.vnmclip_c": b"new"})
+        self.assertEqual(self.run_bundle(self.spec(release="1.0.9"), "--zip").returncode, 0)
+        r = self.run_bundle(self.spec(release="1.0.10", mods=[
+            dict(self.spec()["mods"][0], files=[{"name": "pak12_dir.vpk", "src": self.pak}]),
+            {"slug": "voice", "name": "Voice", "description": "v", "order": 1, "files": [{"name": "pak13_dir.vpk", "src": self.pak}]}],
+            allowed_overlap=["particles/x.vpcf_c", "materials/a.vmat_c", "models/a/b.vmdl_c", "models/a/walk.vnmclip_c"], readme=None), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # 1.0.9 came before 1.0.10, and its pak is known by the mod it is, whatever number it has now
+        self.assertIn("since 1.0.9 (test-1.0.9.zip):\n  pak12_dir.vpk: nothing changed\n  pak13_dir.vpk (Voice) is new", r.stdout.replace("\r", ""))
+        r = self.run_bundle(self.spec(release="1.0.9"), "--zip")
+        out = r.stdout.replace("\r", "")
+        self.assertIn("since 1.0.0 (test-1.0.0.zip):", out)
+        self.assertIn("pak10_dir.vpk: 1 different, 2 new, 1 gone; 1 the same", out)
+        for line in ("models: 1 new: b.vmdl_c", "clips: 1 new: walk.vnmclip_c", "sounds: 1 gone: old.vsnd_c", "effects: 1 different: x.vpcf_c"):
+            self.assertIn("\n    " + line, out)
+        full = self.text(self.d, "test-1.0.9.changes.txt")
+        for line in ("Test 1.0.9 against 1.0.0", "different particles/x.vpcf_c (different bytes", "gone      sounds/old.vsnd_c"):
+            self.assertIn(line, full)
+        self.assertEqual({n: self.bytes(os.path.join(self.d, n)) for n in first}, first, "the last release is only read")
+        # a texture compiled again has another hash in its name, and is one texture all the same
+        lines, more = bundle.changes_by_kind({"counts": {"same": 1, "recompiled": 0, "changed": 0, "only_a": 2, "only_b": 1}, "changes": [
+            {"path": "materials/a_png_11aa22bb.vtex_c", "change": "only_a"}, {"path": "materials/a_png_33cc44d.vtex_c", "change": "only_b"},
+            {"path": "materials/b_png_11aa22bb.vtex_c", "change": "only_a"}]})
+        self.assertEqual(lines, ["1 different, 1 gone; 1 the same", "textures: 1 different, 1 gone: a_png.vtex_c, b_png.vtex_c"])
+        self.assertIn("a_png_33cc44d.vtex_c (compiled under another name, a_png_11aa22bb.vtex_c before)", more[1])
+        with zipfile.ZipFile(os.path.join(self.d, "test-1.0.9.zip")) as z:
+            self.assertFalse([n for n in z.namelist() if "changes" in n])
+        # a zip from before the facts were written beside it is known by its name; another mod's is not this one's
+        os.remove(self.side)
+        os.rename(os.path.join(self.d, "test-1.0.9.zip"), os.path.join(self.d, "other-1.0.9.zip"))
+        with open(os.path.join(self.d, "other.release.json"), "w", encoding="utf-8") as f:
+            json.dump({"slug": "other", "release": "1.0.8", "zip": {"name": "other-1.0.9.zip"}, "components": []}, f)
+        r = self.run_bundle(self.spec(release="1.1.0"), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("since 1.0.10", r.stdout)
+        for f in ("test-1.0.10.zip", "test-1.0.10.release.json"):
+            os.remove(os.path.join(self.d, f))
+        self.assertIn("since 1.0.0 (test-1.0.0.zip)", self.run_bundle(self.spec(release="1.1.0"), "--zip").stdout)
+
     def divine_spec(self, **over):
         from PIL import Image
         for name, size in (("wide.png", (2560, 1440)), ("tall.png", (1000, 1800)), ("big.png", (3840, 2160))):

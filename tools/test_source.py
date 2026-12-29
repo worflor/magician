@@ -227,6 +227,13 @@ class Source(unittest.TestCase):
             r = subprocess.run(["node", CHECK, self.out], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_the_build_and_the_release_are_put_into_the_bundles_texts(self):
+        self.ok(self.source(self.bundle(description="A test skin for build {game_build}, {release}.")))
+        self.assertIn("A test skin for build 6864, 1.0.0.", self.text("index.html"))
+        r = self.run_source(self.source(self.bundle(description="For build {game_build}.", game_build=None)))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("{game_build} is used in its texts, and the spec has no game_build", r.stderr)
+
     def test_the_same_inputs_give_the_same_tree(self):
         spec = self.source(self.bundle())
         self.ok(spec)

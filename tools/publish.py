@@ -137,6 +137,7 @@ def read_bundle(spec_path, zip_arg):
     spec_path = os.path.abspath(spec_path)
     try:
         spec = json.load(open(spec_path, encoding="utf-8-sig"))
+        spec = source.filled(spec, spec)
     except (OSError, ValueError) as e:
         raise usage(f"{spec_path}: {e}")
     base = os.path.dirname(spec_path)
@@ -257,8 +258,8 @@ def nexus_block(spec, spec_path, base):
             raise usage(f"{spec_path}: nexus.{k} must be a file name")
         p = os.path.abspath(source.resolve(base, n[k]))
         try:
-            text = open(p, encoding="utf-8-sig").read()
-        except (OSError, UnicodeDecodeError) as e:
+            text = source.filled(open(p, encoding="utf-8-sig").read(), spec)
+        except (OSError, ValueError) as e:
             raise usage(f"{spec_path}: nexus.{k}: {e}")
         # the summary as Nexus stores it: line breaks and runs of whitespace collapsed; neither may be blank
         text = one_line(text) if field == "summary" else text.strip()
