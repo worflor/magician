@@ -23,7 +23,7 @@ magician prove mod.toml --build 6864 --pak <release copy>/pak10_dir.vpk    bytes
 
 A session that ends keeps what its pass filmed in `filmed.tsv` in the pass folder (`prove --hold`), before it takes a pak out or puts one back. A proof with that folder as its evidence is of those files, so a pass from `session qa --restore` can be looked at and recorded with other paks installed. `filmed.tsv` is no proof: `accept` still refuses a vanilla pass, one with a failed scenario and one from another build.
 
-A proof of installed files also holds a digest of everything the game loaded for them. When another mod's pak wins one of those files, or the pak that did is gone, the proof stops counting for the build, and `check`, `patchday` and `doctor` name that pak, its owner and the files.
+A proof of installed files also holds a digest of everything the game loaded for them. When another mod's pak wins one of those files, or the pak that did is gone, the proof stops counting for the build, and `check`, `patchday` and `doctor` name that pak, its owner and the files. When the proof was seen without that pak, `check` and `doctor` add that taking it out makes the proof count again, and `check` puts that first in its `next:` line. Paks that lie over each other in the same file are named together.
 
 The ledger is plain text, one row per file per proof, sorted, and deterministic:
 

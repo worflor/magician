@@ -16,7 +16,9 @@ up) and shows them again at the end, however it ends.
 A film stops when the demo has ended: once the log says "Demo playback finished" (or a demo command answers "Not
 currently playing back a demo"), every later shot would record the main menu (one run filmed the menu for three
 shots, 2026-11-24). The shot that was recording when it ended is renamed <shot>.after_end.mkv, the rest are listed as
-not filmed, and the run exits 6. A shot that starts past the take's last tick is skipped before seeking.
+not filmed, and the run exits 6. A shot that starts past the take's last tick is skipped before seeking. A list that
+won't fit on the disk is refused before the take is loaded (exit 7), and a shot the recorder failed on is said, with why,
+and the run exits 1: a drive that filled up used to leave a film cut short that passed for a whole one (2026-12-29).
 
 <marks.tsv> is takes.py stage's (wall time, beat, seconds). <w0> is the wall-clock time of the take's tick 0. `auto`
 reads it off the take: the file is last written when the recording stops, so w0 = its modified time - its length (right
@@ -40,12 +42,14 @@ to its first frame, so cloth arrives simulated (README.md).
 """
 import math
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
 import clihelp  # noqa: E402
+import gamepaths  # noqa: E402
 import names  # noqa: E402
 import track as T  # noqa: E402
 
@@ -53,6 +57,7 @@ WARM = 1.5
 LEAD = 1.0          # record.py films up to this long before it resumes the take ...
 OPENS = 0.7         # ... and this long as a rule; look.py reads each film's own off its first movement
 TICKS = 64
+ROOM = 0.7          # bytes a lossless film takes for each pixel of a frame, at the most: 0.59 is usual, 0.66 with snow in the air
 DEMO_UP = "Host activate: Playing Demo"   # the demo runs; "Playing Demo" alone comes seconds before, and a pause then crashed the client
 DEMO_ENDED = ("Demo playback finished", "Not currently playing back a demo")
 
@@ -105,6 +110,17 @@ def shot_ticks(k, beats, w0):
     return t0, tick, dur
 
 
+def film_seconds(dur, scale):
+    """How long the recording of a shot is."""
+    return LEAD + (WARM + dur) / scale + 0.5
+
+
+def film_bytes(plan, beats, w0, last, fps, width, height):
+    """What a list of shots takes on the disk, at the most: the ones past the take's `last` tick aren't filmed."""
+    at = [(shot_ticks(k, beats, w0), float(k.get("scale", 0.5))) for _, k, _ in plan]
+    return sum(film_seconds(dur, scale) for (_, tick, dur), scale in at if tick <= last) * fps * width * height * ROOM
+
+
 def take_start(modified, total_ticks, beats):
     """The wall time of tick 0, from when the take's file was last written; refused if a beat falls outside the take."""
     w0 = modified - total_ticks / TICKS
@@ -153,6 +169,7 @@ def film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended):
     """Record every shot off the screen; the game is paused in the take, with the HUD and the names hidden."""
     import subprocess
     import time
+    failed = []
     for i, (name, k, flags) in enumerate(plan):
         t0, tick, dur = shot_ticks(k, beats, w0)
         scale = float(k.get("scale", 0.5))
@@ -171,7 +188,7 @@ def film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended):
         time.sleep(1.5)
         con.run("spec_goto %.1f %.1f %.1f %.1f %.1f" % (x, y, z, pitch, yaw))
         time.sleep(0.4)
-        secs = LEAD + (WARM + dur) / scale + 0.5
+        secs = film_seconds(dur, scale)
         mkv = os.path.join(out, name + ".mkv")
         r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "record.py"), mkv, "--seconds", "%.1f" % secs,
                             "--fps", rfps, "--then", "demo_timescale %g;demo_resume" % scale], capture_output=True, text=True)
@@ -184,9 +201,14 @@ def film_shots(plan, beats, w0, tr, actor, out, rfps, con, C, ended):
                   + (f"; not filmed: {', '.join(left)}" if left else ""), flush=True)
             return 6
         con.run("demo_pause")
+        if r.returncode:
+            failed.append(name)
+            said = [x.strip() for x in re.split(r"[\r\n]+", r.stderr) if x.strip()]
+            print(f"{name} NOT FILMED (what there is of it is cut short): {next((x for x in said if 'No space' in x), (said or ['the recorder gave no reason'])[-1])}", flush=True)
+            continue
         print(name, (r.stdout.strip().splitlines() or ["?"])[-1], flush=True)
-    print("FILM_DONE", out)
-    return 0
+    print("FILM_DONE" if not failed else "FILM_FAILED " + ", ".join(failed) + " in", out)
+    return int(bool(failed))
 
 
 def main(a):
@@ -217,6 +239,13 @@ def main(a):
         import console as C
         os.makedirs(out, exist_ok=True)
         rfps = str(clihelp.number(a, "--fps", 30, int, lowest=1))
+        from capture import client_rect, find_window
+        window = find_window()
+        size = client_rect(window)[2:] if window else (1920, 1080)
+        short = gamepaths.short_of_room(out, film_bytes(plan, beats, w0, tr.total_ticks, int(rfps), *size))
+        if short:
+            print(f"replay: nothing filmed: {short}. Make room, or give --out on another drive", flush=True)
+            return 7
         con = C.Console(clihelp.value(a, "--key"))
         C.release_stuck()
         C.focus_game()

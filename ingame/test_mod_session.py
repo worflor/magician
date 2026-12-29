@@ -145,7 +145,8 @@ class Films(unittest.TestCase):
 
     def test_a_take_is_loaded_once_and_a_bad_forecast_does_not_stop_the_film(self):
         ran, rc = self.film({"look.py": 1, "replay.py": 0})
-        self.assertEqual([os.path.basename(c[2]) for c in ran], ["look.py", "replay.py"])
+        self.assertEqual([(os.path.basename(c[2]), c[3]) for c in ran if c[2].endswith("look.py")], [("look.py", "check"), ("look.py", "seen")])
+        self.assertEqual([os.path.basename(c[2]) for c in ran], ["look.py", "replay.py", "look.py"], "nothing to film again: it isn't")
         self.assertEqual(rc, 0)
         self.assertIn("--load", ran[1])
         self.assertEqual(ran[0][ran[0].index("--pak") + 1], "C:/a/pak11_dir.vpk")
@@ -159,6 +160,8 @@ class Films(unittest.TestCase):
     def looked(self, line, **o):
         """film() with a camera check that writes the list it is told to, with `line` in it: (the check, the filming)."""
         def run(cmd, **_):
+            if "seen" in cmd:                       # the films are good
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
             ran.append(cmd)
             if "--fix" in cmd:
                 with open(cmd[cmd.index("--fix") + 1], "w", encoding="utf-8") as f:
@@ -207,6 +210,61 @@ class Films(unittest.TestCase):
         with patch.object(S, "look", lambda *_: None):
             self.assertEqual(S.with_home(plan, dict(self.st, map="town")), plan, "where it can't be worked out")
 
+    def again(self, said, **o):
+        """film() where the films come out as `said`, a verdict per look at them (1: one wants a retake): the commands."""
+        said, ran = list(said), []
+
+        def run(cmd, **_):
+            ran.append(cmd)
+            if "seen" not in cmd:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            bad = said.pop(0)
+            if bad and "--fix" in cmd:
+                with open(cmd[cmd.index("--fix") + 1], "w", encoding="utf-8") as f:
+                    f.write("# was: a beat=x\na_2 beat=x dist=90\n")
+            return SimpleNamespace(returncode=bad, stdout=f"look {len(ran)}: {'bad' if bad else 'good'}\n", stderr="")
+        with patch.object(S.subprocess, "run", run), patch.object(S, "ours"), patch.object(S, "marks_for", lambda *_: None):
+            self.assertEqual(S.film(dict({"out": self.d, "take": self.take, "actor": "Haze"}, **o), self.shots), 0)
+        return ran
+
+    def test_a_bad_film_is_made_again_before_the_game_is_given_back(self):
+        fix = os.path.join(self.d, "film", "again.txt")
+        for second, why in ((0, "the retake is good"), (1, "the retake is no better, and there is no third")):
+            ran = self.again([1, second])
+            films = [c for c in ran if c[2].endswith("replay.py")]
+            self.assertEqual([(c[7], "--load" in c) for c in films], [(self.shots, second == 0), (fix, False)], why)
+            self.assertEqual([c[c.index("--retakes") + 1] for c in ran if "seen" in c], ["3", "0"])
+            st = S.load(self.d)
+            self.assertEqual([(f["shots"], f.get("of")) for f in st["filmed"]], [(self.shots, None), (fix, self.shots)], "filmed again, a list takes its retakes with it")
+        with patch.object(S, "look", lambda *_: self.fail("looked at twice")):
+            S.watch(self.d)
+        with open(os.path.join(self.d, "film", "seen.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("bad"), 2)
+
+    def test_films_are_left_for_after_the_game_when_no_retakes_are_wanted(self):
+        self.assertEqual([c[3] for c in self.again([], retakes="0") if c[2].endswith("look.py")], ["check"])
+        asked = []
+        with patch.object(S, "look", lambda st, verb, args, *_: asked.append(args) or (1, "bad")):
+            S.watch(self.d)
+        self.assertEqual(asked[0][asked[0].index("--fix") + 1], os.path.join(self.d, "film", "retakes.txt"))
+        with self.assertRaises(S.Stop):
+            S.parse(["film", "--out", self.d, "--retakes", "some", self.shots])
+
+    def test_a_pak_with_less_in_it_is_said_before_the_game_starts(self):
+        rows, asked, said = [("pak14_dir.vpk", "aa", "my_mod", "ok"), ("pak10_dir.vpk", "bb", "other", "ok")], [], []
+
+        def magician(*a):
+            asked.append(a)
+            return int(a[2] == "short.vpk"), "  a.vmdl_c has lost all of its cloth\n"
+        with patch.object(S, "magician", magician), patch.object(S, "addons_dir", lambda: "addons"), patch.object(S, "say", said.append):
+            for pak, slot, owner in (("short.vpk", "pak14_dir.vpk", "my_mod"), ("whole.vpk", "pak14_dir.vpk", "my_mod"),
+                                     ("short.vpk", "pak09_dir.vpk", "my_mod"), ("short.vpk", "pak09_dir.vpk", "new_mod")):
+                S.less_than_installed(rows, pak, slot, owner)
+        mine = os.path.join("addons", "pak14_dir.vpk")
+        self.assertEqual(asked, [("diff", mine, "short.vpk", "--gone"), ("diff", mine, "whole.vpk", "--gone"), ("diff", mine, "short.vpk", "--gone")])
+        self.assertEqual(len(said), 2)
+        self.assertIn("lost all of its cloth", said[0])
+
     def test_a_take_still_recording_is_stopped_before_it_is_filmed(self):
         typed = []
 
@@ -252,7 +310,7 @@ class Films(unittest.TestCase):
         self.assertNotIn("--pak", ran[0])
 
     def test_what_the_films_show_is_kept_beside_them(self):
-        self.film({"look.py": 0, "replay.py": 0})
+        self.film({"look.py": 0, "replay.py": 0}, retakes="0")
         asked = []
 
         def run(cmd, **_):

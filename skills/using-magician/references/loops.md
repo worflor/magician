@@ -101,7 +101,7 @@ magician release <addon> --hero <hero> [--with <addon>]... [--out FILE]
 - One build per addon at a time: a second waits for the lock; `--no-wait` fails at once instead (use it when unattended).
 - A text source with a UTF-8 BOM is refused by name; the fix is to rewrite the file without one, not to bypass the check.
 - `magician.exclude` in the addon keeps listed paths out of the pak (when another pak owns them).
-- `release` writes `release-report.txt`, `lint.json` and `grade.json` beside the pak (lint, grade, mark; `--mod <mod.toml>` gives the grade its proof and rights) and exits 1 if lint failed. `--json` prints the whole release as one document. Default output is `<reference>/work/release/<addon>/pak10_dir.vpk`.
+- `release` writes `release-report.txt`, `lint.json` and `grade.json` beside the pak (lint, grade, mark; `--mod <mod.toml>` gives the grade its proof and rights) and exits 1 if lint failed. When its last line says the pak has less in it than the one it replaces, and you took nothing out, a `--with` is missing or a step before it failed: find it before anybody films the pak. `--json` prints the whole release as one document. Default output is `<reference>/work/release/<addon>/pak10_dir.vpk`.
 
 ## Install and roll back
 

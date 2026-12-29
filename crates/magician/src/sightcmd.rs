@@ -7,7 +7,7 @@ use crate::gamefiles::GameFiles;
 use geom::v3::{dist, dot, sub, Aabb, V3};
 use grade::json::{self, Obj};
 use mesh::glb::{parse_json, Json};
-use sight::body::{self, Body, Mark, Skin};
+use sight::body::{self, Body, Mark, Skin, Stand};
 use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
 use sight::home::{self, Home};
 use sight::lens::Camera;
@@ -70,13 +70,22 @@ struct Member {
     hero: String,
     clip: String,
     seconds: f64,
+    /// The question named the clip: that is the pose they want.
+    told: bool,
 }
+
+/// How many moments of each of a standing hero's clips a shot goes through.
+const SWAYS: usize = 4;
+/// A hero's look up or down is told apart in steps of so many degrees: each is a body to make.
+const LOOK: f64 = 5.0;
 
 struct Moments {
     t: Vec<f64>,
     cameras: Option<Vec<Camera>>,
     /// For each moment, where each of the cast is (`None`: not there).
     cast: Vec<Vec<Option<Mark>>>,
+    /// For each moment, how far down each of them looks, in steps of `LOOK`.
+    looks: Vec<Vec<i32>>,
     /// For each moment, how the game's server held each one's bones, when that is known.
     bones: Vec<Vec<Option<Vec<f64>>>>,
     /// For each moment, the player whose own camera it is seen through, when it is.
@@ -163,6 +172,7 @@ fn question(text: &str) -> Result<Question, String> {
             hero: word(a, "hero").unwrap_or("").to_string(),
             clip: word(a, "clip").unwrap_or(body::STANDING).to_string(),
             seconds: a.get("clip_at").and_then(Json::num).unwrap_or(0.0),
+            told: word(a, "clip").is_some(),
         })
         .collect();
     if cast.is_empty() {
@@ -172,7 +182,7 @@ fn question(text: &str) -> Result<Question, String> {
     for (i, s) in at(&j, "shots").iter().enumerate() {
         let name = word(s, "name").map_or_else(|| format!("shot {}", i + 1), str::to_string);
         let bad = |what: &str| format!("shot {name}: {what}");
-        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), bones: Vec::new(), players: Vec::new() };
+        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), looks: Vec::new(), bones: Vec::new(), players: Vec::new() };
         for k in at(s, "samples") {
             m.t.push(k.get("t").and_then(Json::num).ok_or_else(|| bad("a sample has no t"))?);
             let player = k.get("player").map(|p| player(p, at(k, "at"))).transpose().map_err(|e| bad(&e))?;
@@ -199,6 +209,9 @@ fn question(text: &str) -> Result<Question, String> {
                 return Err(bad("a sample doesn't say where the subject is"));
             }
             m.cast.push(marks);
+            // a view's 350 is 10 up
+            let down = |p: &Json| nums(p).get(4).map_or(0, |p| (((p + 180.0).rem_euclid(360.0) - 180.0).clamp(-90.0, 90.0) / LOOK).round() as i32);
+            m.looks.push(at(k, "at").iter().map(down).collect());
             m.bones.push(at(k, "bones").iter().map(|b| Some(nums(b)).filter(|b| !b.is_empty())).collect());
         }
         if m.t.is_empty() {
@@ -581,8 +594,13 @@ fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], c
     let still = cameras.windows(2).all(|c| c[0] == c[1]);
     let cuts: Vec<Result<Cut, String>> = dark.iter().map(|t| cut(f.size, t, s.aspect, at, cameras)).collect();
     let good: Vec<Cut> = cuts.iter().filter_map(|c| c.as_ref().ok().copied()).collect();
-    let (clock, began) = clocked(ffmpeg, &f.file, f.fps, f)?;
-    let mut read = reels(ffmpeg, &f.file, f.fps, &clock, dur, &good)?.into_iter();
+    // a film that was cut off before its shot is no reason to look at none of the others: only its own answer says so
+    let whole = clocked(ffmpeg, &f.file, f.fps, f).and_then(|(clock, began)| Ok((reels(ffmpeg, &f.file, f.fps, &clock, dur, &good)?, clock, began)));
+    let (read, clock, began) = match whole {
+        Err(why) if why.starts_with(&f.file) => return Ok(Obj::new().str("camera", "can't tell").num("ends_early", r(dur, 2)).raw("flaws", json::arr(Vec::<String>::new())).build()),
+        other => other?,
+    };
+    let mut read = read.into_iter();
     let main = read.next().ok_or("no picture")?;
     let mut flaws = Vec::new();
     let mut o = match film::placed(&main, &clock, all, still) {
@@ -593,6 +611,9 @@ fn watched(ffmpeg: &str, f: &Footage, s: &Subject, dark: &[Target], at: &[At], c
     // (a film that starts with the shot has no such moment to look for)
     if f.warm.is_some() {
         o = o.raw("began", began.map_or_else(|| "null".to_string(), |b| json::num(r(b, 3))));
+    }
+    if let Some(s) = film::ends_early(&main, &clock, dur) {
+        o = o.num("ends_early", r(s, 2));
     }
     let stuck = film::stuck(&main, &clock, dur);
     o = o.raw("stuck", json::arr(stuck.iter().map(|(a, b)| json::arr([json::num(r(*a, 2)), json::num(r(*b, 2))]))));
@@ -826,6 +847,13 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         notes.extend(q.cast.iter().enumerate().filter(|(i, _)| looks(*i) && rigs[*i].is_none()).map(|(_, c)| format!("{}: the model has no camera points, so another hero's stand in", c.name)));
         q.shots.iter_mut().for_each(|s| play(&mut s.moments, &set, &rigs));
     }
+    // nobody knows how a standing hero is held at a moment of a recording, so a shot has to do for all the ways there are
+    let stands: Vec<Option<(&Skin, Vec<Stand>)>> = lint::par::map(&(0..q.cast.len()).collect::<Vec<_>>(), |&i| {
+        let c = &q.cast[i];
+        let skin = skins.iter().find(|s| s.0 == c.model).and_then(|s| s.1.as_ref().ok()).filter(|_| !c.told)?;
+        // the others only have to be about right
+        Some((skin, skin.standing(if i == 0 { SWAYS } else { 1 }, &clips, &read))).filter(|s| !s.1.is_empty())
+    });
     let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
     let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
     let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
@@ -865,7 +893,23 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             return Err(format!("shot {}: {e}", s.name).into());
         }
         let pose_of = |k: usize, i: usize| slots.iter().position(|x| *x == (k, i)).and_then(|n| held[n].as_ref().ok());
-        let own: Vec<Option<[Option<Target>; 4]>> = (0..s.moments.t.len()).map(|k| pose_of(k, 0).map(|b| [Some(t.moved(b)), Some(whole.moved(b)), face.as_ref().map(|f| f.moved(b)), eyes.as_ref().map(|e| e.moved(b))])).collect();
+        let parts_in = |b: &Body| [Some(t.moved(b)), Some(whole.moved(b)), face.as_ref().map(|f| f.moved(b)), eyes.as_ref().map(|e| e.moved(b))];
+        let own: Vec<Option<[Option<Target>; 4]>> = (0..s.moments.t.len()).map(|k| pose_of(k, 0).map(parts_in)).collect();
+        // the rest stand, looking where the take says: (who, which of the ways they may stand, how far down)
+        let way = |k: usize, i: usize| {
+            let n = stands.get(i)?.as_ref()?.1.len();
+            Some((i, if i == 0 { k * n / s.moments.t.len().max(1) } else { 0 }, s.moments.looks[k].get(i).copied().unwrap_or(0)))
+        };
+        let mut ways: Vec<(usize, usize, i32)> = Vec::new();
+        for (k, marks) in s.moments.cast.iter().enumerate() {
+            ways.extend(marks.iter().enumerate().filter(|(i, m)| m.is_some() && !slots.contains(&(k, *i))).filter_map(|(i, _)| way(k, i)));
+        }
+        ways.sort_unstable();
+        ways.dedup();
+        let stood: Vec<Option<Body>> = lint::par::map(&ways, |&(i, n, down)| stands[i].as_ref().map(|(skin, s)| skin.stood(&s[n], f64::from(down) * LOOK)));
+        let stood_of = |k: usize, i: usize| way(k, i).and_then(|w| ways.binary_search(&w).ok()).and_then(|n| Some((n, stood[n].as_ref()?)));
+        // the subject is the first of the cast, so theirs come first
+        let swayed: Vec<[Option<Target>; 4]> = lint::par::map(&stood[..ways.partition_point(|w| w.0 == 0)], |b| b.as_ref().map_or([None, None, None, None], parts_in));
         let subject = Subject { target: &t, parts: Parts { body: &whole, face: face.as_ref(), eyes: eyes.as_ref() }, aspect: q.aspect };
         let ats: Vec<At> = s
             .moments
@@ -875,13 +919,13 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             .enumerate()
             .map(|(k, (&t, marks))| At {
                 t,
-                own: match &own[k] {
+                own: match own[k].as_ref().or_else(|| stood_of(k, 0).and_then(|(n, _)| swayed.get(n))) {
                     Some([Some(t), Some(body), face, eyes]) => Some((t, Parts { body, face: face.as_ref(), eyes: eyes.as_ref() })),
                     _ => None,
                 },
                 moment: Moment {
                     stage: &set,
-                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: pose_of(k, i).unwrap_or(&bodies[(*which.get(i)?)?].1), mark: (*m)? })).collect(),
+                    cast: marks.iter().enumerate().filter_map(|(i, m)| Some(Actor { name: &q.cast.get(i)?.name, body: pose_of(k, i).or_else(|| stood_of(k, i).map(|(_, b)| b)).unwrap_or(&bodies[(*which.get(i)?)?].1), mark: (*m)? })).collect(),
                 },
             })
             .collect();

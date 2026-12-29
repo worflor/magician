@@ -1,11 +1,15 @@
 """Tests for replay.py's shot list and demo-end check, offline: python test_replay.py"""
+import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import replay as R
 
@@ -53,6 +57,29 @@ class Shots(unittest.TestCase):
         ended, up = "[Demo] Demo playback finished ( 9.0 seconds, 90 render frames, 10.00 fps).\n", "[HostStateManager] Host activate: Playing Demo (replays/x.dem)\n"
         self.assertFalse(R.demo_ended(up + ended + up))
         self.assertTrue(R.demo_ended(up + ended + up + ended))
+
+
+class Recording(unittest.TestCase):
+    """film_shots with the game and the recorder faked."""
+
+    def test_a_list_is_sized_before_it_is_filmed(self):
+        plan = R.read_shots("a tick=640 dur=2 pos=1,2,3 ang=0,0\nb tick=640 dur=2 scale=1 pos=1,2,3 ang=0,0\nlate tick=9999 dur=60 pos=1,2,3 ang=0,0\n")
+        self.assertEqual(R.film_seconds(2, 0.5), 8.5)
+        self.assertAlmostEqual(R.film_bytes(plan, {}, 0, 5000, 30, 1920, 1080), (8.5 + 5.0) * 30 * 1920 * 1080 * R.ROOM)
+
+    def test_a_shot_the_recorder_failed_on_is_no_film(self):
+        """2026-12-29: the drive filled up, a film was cut short after a second, and the run said it was filmed."""
+        plan = R.read_shots("a tick=640 dur=2 pos=1,2,3 ang=0,0\nb tick=640 dur=2 pos=1,2,3 ang=0,0\n")
+        for fails, rc, last in (((), 0, "FILM_DONE out"), (("b",), 1, "FILM_FAILED b in out")):
+            def run(cmd, **_):
+                bad = os.path.basename(cmd[3])[:-4] in fails
+                return SimpleNamespace(returncode=int(bad), stdout="RECORD x\n", stderr="frame= 9\rError writing trailer: No space left on device\nConversion failed!\n" if bad else "")
+            said = io.StringIO()
+            con, C = SimpleNamespace(run=lambda c: None), SimpleNamespace(log_size=lambda: 0, wait_log=lambda *a: True)
+            with patch.object(subprocess, "run", run), patch("time.sleep"), contextlib.redirect_stdout(said):
+                self.assertEqual(R.film_shots(plan, {}, 0, SimpleNamespace(total_ticks=5000), "Haze", "out", "30", con, C, lambda: False), rc)
+            self.assertEqual(said.getvalue().splitlines()[-1], last)
+            self.assertEqual("No space left" in said.getvalue(), bool(fails))
 
 
 class ShotNames(unittest.TestCase):

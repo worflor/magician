@@ -77,6 +77,11 @@ pub mod lines {
     pub const REACH: i32 = 12;
     /// A match stands out from every place farther off by at least this.
     pub const STANDS_OUT: f64 = 0.12;
+    /// A match this near the right place (in cells) needs only `AHEAD` over the best place farther off. 18 films were held
+    /// against their own forecasts and 42 of wrong cameras: the right one always fitted best within a cell, by 0.107 or more,
+    /// and a wrong one never did both.
+    pub const DEAD_ON: i32 = 1;
+    pub const AHEAD: f64 = 0.04;
     /// Where the set's nearness bends by this share of itself inside a cell, it has an edge.
     pub const BEND: f32 = 0.02;
     /// A paused take has this many cells (of 57,600, on the right) that change from frame to frame, at most: grain.
@@ -84,6 +89,8 @@ pub mod lines {
     /// So long a run of frames that are each the last one again, to the cell, is no pause and no calm: the game draws
     /// its grain anew in every frame it makes.
     pub const STUCK: f64 = 0.3;
+    /// A film that ends this many seconds of the take before its shot does was cut off.
+    pub const CUT_OFF: f64 = 0.4;
     /// Fewer cells of edge than this say nothing.
     pub const EDGES: usize = 150;
     /// A cell this far (of 255) from its usual self has changed.
@@ -155,6 +162,11 @@ pub fn begins(r: &Reel) -> Option<f64> {
         run as f64 >= r.fps * 0.15
     });
     (!held).then_some(r.from + (first + 1) as f64 / r.fps)
+}
+
+/// The seconds of the take a film ends before its shot does, when it was cut off: a recorder stops a moment after.
+pub fn ends_early(r: &Reel, c: &Clock, dur: f64) -> Option<f64> {
+    Some(dur - c.shot_second(r, r.len())).filter(|s| *s > lines::CUT_OFF)
 }
 
 /// Where a film stands still while the take runs on, as (from, to) in the film's seconds: the game or the recorder
@@ -321,8 +333,10 @@ pub fn placed(r: &Reel, c: &Clock, passes: &[Pass], still: bool) -> Placed {
     let here = best(&near);
     // the cells next to the right place are half right themselves: they are no rival
     let rival = best(&|k| ((k % side) as i32 - reach).abs() > lines::OFF + 2 || ((k / side) as i32 - reach).abs() > lines::OFF + 2);
-    if sum[here] > sum[rival] + lines::STANDS_OUT {
-        Placed::There((here % side) as i32 - reach, (here / side) as i32 - reach)
+    let (dx, dy) = ((here % side) as i32 - reach, (here / side) as i32 - reach);
+    let over = if dx.abs().max(dy.abs()) <= lines::DEAD_ON { lines::AHEAD } else { lines::STANDS_OUT };
+    if sum[here] > sum[rival] + over {
+        Placed::There(dx, dy)
     } else {
         Placed::Elsewhere
     }
@@ -1250,6 +1264,14 @@ mod tests {
         for (w, h) in [(0, 0), (0, 3), (1, 3), (3, 1), (2, 2)] {
             assert!(steep(&vec![1.0; w * h], w, h).iter().all(|x| *x == 0.0), "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn a_film_that_was_cut_off_says_how_much_of_the_shot_it_lacks() {
+        let c = Clock { zero: 2.0, speed: 0.5 };
+        let of = |secs: usize| Reel { w: 2, h: 2, fps: 10.0, from: 1.0, data: vec![0; 2 * 2 * 3 * 10 * secs] };
+        assert_eq!(ends_early(&of(5), &c, 2.0), None, "six seconds in, the shot's two at half speed are over");
+        assert!(ends_early(&of(3), &c, 2.0).is_some_and(|s| (s - 1.0).abs() < 1e-9));
     }
 
     #[test]

@@ -132,8 +132,35 @@ fn chain(parents: &[i32], local: &[Placed]) -> Vec<Placed> {
     out
 }
 
+/// What a hero who has stood about for a while is in. A recording says neither which of the two it is nor how far in.
+pub const RESTING: [&str; 2] = ["out_of_combat_stand_idle", "out_of_combat_idle"];
+
 /// What a hero's standing clip is called where it isn't [`STANDING`], best first: gun up, then gun down.
 const OR_STANDING: [&str; 6] = ["weapon_idle", "primary_stand_idle", "out_of_combat_stand_idle", "item_stand_idle", "out_of_combat_idle", "stand_idle"];
+
+/// The clips that turn a hero to what they look at (`_down` and `_up` beside each), for a standing clip and for a resting one,
+/// best first. The game's shared graph (`hero_aim`) lays them over whatever the hero is doing.
+const AIMING: [&str; 2] = ["aim_weapon_idle", "aim_idle"];
+const AIMING_RESTED: &str = "aim_out_of_combat_idle";
+
+/// How far up or down the last of those clips is, in degrees.
+const AIMED: f64 = 90.0;
+
+/// A bone's turn (x y z w) and shift, to be laid over a pose.
+type Nudge = ([f64; 4], V3);
+
+/// One way a hero may stand, still looking level: see [`Skin::standing`].
+pub struct Stand {
+    pub clip: String,
+    local: Vec<Placed>,
+    /// Looking down, level and up. `None` for a hero without the clips.
+    aim: Option<[Vec<Nudge>; 3]>,
+}
+
+/// How long a clip is, in seconds.
+fn length(clip: &[u8]) -> f64 {
+    resource::kv3_block(clip, b"DATA").and_then(Result::ok).and_then(|d| d.get("m_flDuration").and_then(Value::as_f64)).unwrap_or(0.0)
+}
 
 /// The clip of a model whose file is named `name`, or `<hero>_<name>`: one made for a skeleton the model uses. `clips` is every clip of
 /// the paks; a name with a slash is a path.
@@ -238,20 +265,7 @@ impl Skin {
         let mut local = self.made.clone();
         let mut take = |clip: &str| {
             find_clip(clip, &self.skeletons, clips, read).and_then(|(path, b)| {
-                let p = lint::carry::clip_pose(&b, seconds).ok_or_else(|| format!("{path} can't be read"))?;
-                if p.additive {
-                    return Err(format!("{path} is laid over another pose, so it is not one by itself"));
-                }
-                let names = read(&lint::deep::compiled(&p.skeleton))
-                    .and_then(|b| resource::kv3_block(&b, b"DATA"))
-                    .and_then(Result::ok)
-                    .and_then(|s| s.get("m_boneIDs").map(|v| v.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()))
-                    .ok_or_else(|| format!("{} can't be read", p.skeleton))?;
-                for (n, (pos, rot, _)) in names.iter().zip(&p.bones) {
-                    if let Some(i) = self.names.iter().position(|x| x.eq_ignore_ascii_case(n)) {
-                        local[i] = (*pos, turn(*rot), 1.0);
-                    }
-                }
+                local = self.local(&path, &b, seconds, read)?;
                 Ok(path)
             })
         };
@@ -260,6 +274,69 @@ impl Skin {
             pose = OR_STANDING.iter().find_map(|c| take(c).ok()).ok_or_else(|| "none of the game's standing clips is made for this model's skeleton".to_string());
         }
         self.posed(&local, pose)
+    }
+
+    /// A clip's pose for each of the model's bones it has: which bone, then what the clip says of it.
+    fn of_clip(&self, path: &str, p: lint::carry::ClipPose, read: Read) -> Result<Vec<(usize, V3, [f64; 4])>, String> {
+        let names = read(&lint::deep::compiled(&p.skeleton))
+            .and_then(|b| resource::kv3_block(&b, b"DATA"))
+            .and_then(Result::ok)
+            .and_then(|s| s.get("m_boneIDs").map(|v| v.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect::<Vec<_>>()))
+            .ok_or_else(|| format!("{path}: {} can't be read", p.skeleton))?;
+        let place = |n: &str| self.names.iter().position(|x| x.eq_ignore_ascii_case(n));
+        Ok(names.iter().zip(p.bones).filter_map(|(n, (pos, rot, _))| Some((place(n)?, pos, rot))).collect())
+    }
+
+    /// Each bone against its parent, `seconds` into a clip that is a pose by itself.
+    fn local(&self, path: &str, bytes: &[u8], seconds: f64, read: Read) -> Result<Vec<Placed>, String> {
+        let p = lint::carry::clip_pose(bytes, seconds).ok_or_else(|| format!("{path} can't be read"))?;
+        if p.additive {
+            return Err(format!("{path} is laid over another pose, so it is not one by itself"));
+        }
+        let mut local = self.made.clone();
+        for (i, pos, rot) in self.of_clip(path, p, read)? {
+            local[i] = (pos, turn(rot), 1.0);
+        }
+        Ok(local)
+    }
+
+    /// The ways somebody who stands may be held, for a recording that doesn't say: `each` moments of the standing clip and
+    /// `each` of the resting one, spread over the whole of both. Empty for a model with neither.
+    pub fn standing(&self, each: usize, clips: &[String], read: Read) -> Vec<Stand> {
+        let find = |n: &str| find_clip(n, &self.skeletons, clips, read).ok();
+        // these sweep from looking hard to one side to the other: straight ahead is halfway
+        let nudges = |n: &str| -> Option<Vec<Nudge>> {
+            let (path, b) = find(n)?;
+            let p = lint::carry::clip_pose(&b, length(&b) * 0.5).filter(|p| p.additive)?;
+            let mut out = vec![([0.0, 0.0, 0.0, 1.0], [0.0; 3]); self.names.len()];
+            self.of_clip(&path, p, read).ok()?.into_iter().for_each(|(i, pos, rot)| out[i] = (rot, pos));
+            Some(out)
+        };
+        let aim = |names: &[&str]| names.iter().find_map(|n| Some([nudges(&format!("{n}_down"))?, nudges(n)?, nudges(&format!("{n}_up"))?]));
+        let up = std::iter::once(STANDING).chain(OR_STANDING).find_map(find);
+        let down = RESTING.iter().find_map(|n| find(n)).filter(|d| up.as_ref().is_none_or(|u| u.0 != d.0));
+        let mut out = Vec::new();
+        for ((path, bytes), aim) in up.map(|c| (c, aim(&AIMING))).into_iter().chain(down.map(|c| (c, aim(&[AIMING_RESTED, AIMING[0], AIMING[1]])))) {
+            let long = length(&bytes);
+            let n = if long > 0.0 { each } else { 1 };
+            out.extend((0..n).filter_map(|i| Some(Stand { clip: path.clone(), local: self.local(&path, &bytes, long * i as f64 / n as f64, read).ok()?, aim: aim.clone() })));
+        }
+        out
+    }
+
+    /// Somebody who stands and looks `pitch` degrees down (up when it is under 0).
+    pub fn stood(&self, s: &Stand, pitch: f64) -> Body {
+        let mut local = s.local.clone();
+        if let Some([down, level, up]) = &s.aim {
+            let by = (pitch.abs() / AIMED).min(1.0);
+            for (((p, r, _), a), b) in local.iter_mut().zip(level).zip(if pitch < 0.0 { up } else { down }) {
+                // the short way round
+                let side = if (0..4).map(|i| a.0[i] * b.0[i]).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+                *r = after(r, &turn([0, 1, 2, 3].map(|i| a.0[i] * (1.0 - by) + b.0[i] * by * side)));
+                *p = add(*p, [0, 1, 2].map(|i| a.1[i] * (1.0 - by) + b.1[i] * by));
+            }
+        }
+        self.posed(&local, Ok(s.clip.clone()))
     }
 
     /// The body as the game's server held it: each bone's place against its parent, its size and its turn (x y z, size,
@@ -415,6 +492,60 @@ mod tests {
         // what is seen through is no part of it
         assert_eq!((b.mesh.tris.len(), b.glass.len(), b.surface.len()), (24, 12, 36));
         assert!((b.height - 72.0).abs() < 1e-3 && b.surfaces[b.surface[24] as usize].named("aura") && b.tri(36).is_none());
+    }
+
+    #[test]
+    fn somebody_who_stands_is_held_every_way_they_may_be() {
+        let mut f = files();
+        let ways = |f: &HashMap<String, Vec<u8>>| {
+            let mut clips: Vec<String> = f.keys().filter(|k| k.ends_with(".vnmclip_c")).cloned().collect();
+            clips.sort();
+            let read = |p: &str| f.get(p).cloned();
+            let s = Skin::read("models/man.vmdl", &read).unwrap();
+            s.standing(2, &clips, &read).iter().map(|w| s.stood(w, 0.0)).collect::<Vec<_>>()
+        };
+        let one = ways(&f);
+        assert!(!one.is_empty() && one.iter().all(|b| b.pose.as_deref() == Ok("c/weapon_stand_idle.vnmclip_c")));
+        // gun down for a while, they are in another clip: the arm hangs there
+        let still = f["b/weapon_stand_idle.vnmclip_c"].clone();
+        f.insert("b/out_of_combat_stand_idle.vnmclip_c".into(), still);
+        assert_eq!(ways(&f).len(), one.len(), "another skeleton's is no pose of theirs");
+        let hangs = vec![([0.0, 0.0, 0.0, 1.0], [0.0; 3]), ([0.0, 0.0, 0.0, 1.0], [0.0, 14.0, 60.0])];
+        f.insert("c/out_of_combat_stand_idle.vnmclip_c".into(), nm_clip("a/man.vnmskel", &[hangs.clone(), hangs], false));
+        let two = ways(&f);
+        assert!(two.len() > one.len() && arm(&two[0]).max[0] > 29.0 && arm(two.last().unwrap()).max[0] < 10.0, "{:?}", two.iter().map(|b| arm(b).max[0]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn somebody_who_looks_down_is_bent_that_far() {
+        let mut f = files();
+        let (still, h) = (([0.0, 0.0, 0.0, 1.0], [0.0; 3]), std::f32::consts::FRAC_1_SQRT_2);
+        // all the way down: the arm a quarter turn back and the whole of them 8 lower; all the way up: 4 higher. The ends of
+        // the clip look aside and are no part of it
+        let aside = vec![([0.0, 0.0, h, h], [0.0; 3]), ([h, 0.0, 0.0, h], [0.0; 3])];
+        let clip = |mid: Vec<([f32; 4], [f32; 3])>| nm_clip("a/man.vnmskel", &[aside.clone(), mid, aside.clone()], true);
+        f.insert("c/aim_idle.vnmclip_c".into(), clip(vec![still, still]));
+        f.insert("c/aim_idle_down.vnmclip_c".into(), clip(vec![(still.0, [0.0, 0.0, -8.0]), ([0.0, h, 0.0, h], [0.0; 3])]));
+        let mut clips: Vec<String> = f.keys().filter(|k| k.ends_with(".vnmclip_c")).cloned().collect();
+        let read = |p: &str| f.get(p).cloned();
+        let s = Skin::read("models/man.vmdl", &read).unwrap();
+        let tops = |clips: &[String], pitch: f64| {
+            let b = s.stood(&s.standing(1, clips, &read)[0], pitch);
+            (b.height, arm(&b).max[0])
+        };
+        assert_eq!(tops(&clips, 40.0), tops(&clips, 0.0), "without all three nobody is bent halfway to nothing");
+        f.insert("c/aim_idle_up.vnmclip_c".into(), clip(vec![(still.0, [0.0, 0.0, 4.0]), still]));
+        clips.push("c/aim_idle_up.vnmclip_c".into());
+        let read = |p: &str| f.get(p).cloned();
+        let tops = |pitch: f64| {
+            let b = s.stood(&s.standing(1, &clips, &read)[0], pitch);
+            (b.height, arm(&b).max[0])
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.2 && (a.1 - b.1).abs() < 0.2;
+        assert!(near(tops(0.0), (72.0, 30.0)), "{:?}", tops(0.0));
+        // the arm that pointed forward hangs again
+        assert!(near(tops(90.0), (64.0, 2.0)) && near(tops(200.0), tops(90.0)), "{:?}", tops(90.0));
+        assert!((tops(45.0).0 - 68.0).abs() < 0.1 && tops(45.0).1 > 15.0 && (tops(-45.0).0 - 74.0).abs() < 0.1, "{:?} {:?}", tops(45.0), tops(-45.0));
     }
 
     #[test]

@@ -128,7 +128,7 @@ fn files(n: usize) -> String {
 pub fn cmd_diff(args: &[String]) -> R {
     let p = positional(args);
     let (Some(pa), Some(pb)) = (p.first(), p.get(1)) else {
-        return Err(Stop::Usage("diff <a.vpk> <b.vpk>".into()));
+        return Err(Stop::Usage("diff <a.vpk> <b.vpk> [--gone]".into()));
     };
     let verbose = args.iter().any(|x| x == "--verbose");
     let (pa, pb) = (Path::new(pa.as_str()), Path::new(pb.as_str()));
@@ -136,6 +136,17 @@ pub fn cmd_diff(args: &[String]) -> R {
     let (all_a, all_b) = (hashes(&a)?, hashes(&b)?);
     let (sa, sb) = (all_a[0].clone(), all_b[0].clone());
     let (na, nb) = apart(pa, pb);
+    if args.iter().any(|x| x == "--gone") {
+        let paths: Vec<&str> = b.entries.iter().map(|e| e.path.as_str()).collect();
+        let gone = gone::since(&a, &paths, &|p| b.find(p).and_then(|e| b.read(e).ok()))?;
+        let lines = gone.lines();
+        say!("{}", if lines.is_empty() { format!("nothing that is in {na} is missing in {nb}") } else { format!("not in {nb}, of what is in {na}:") });
+        lines.iter().for_each(|l| say!("  {l}"));
+        if json_mode() {
+            outln!("{}", gone.json());
+        }
+        return Ok(ExitCode::from(if gone.less() { cli::BROKEN } else { cli::CLEAN }));
+    }
     if all_a == all_b {
         say!("the same file: {}, sha256 {sa}", files(a.entries.len()));
         if json_mode() {

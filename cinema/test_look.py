@@ -26,7 +26,7 @@ class Actor:
     """Somebody who walks along x and looks along `yaw`."""
 
     def __init__(self, yaw=30.0, x=0.0, speed=0.0):
-        self.way, self.x, self.speed, self.yaw = yaw, x, speed, [yaw, yaw]
+        self.way, self.x, self.speed, self.yaw, self.pitch = yaw, x, speed, [yaw, yaw], [350.0, 350.0]
 
     def at(self, tick):
         return self.x + self.speed * tick / 64, 50.0, 8.0, 100, True
@@ -606,6 +606,16 @@ class Asked(unittest.TestCase):
         with open(fix, encoding="utf-8") as f:
             self.assertEqual(f.read(), "bad_2 beat=dash dur=1 bear=h+90 dist=100\n")
         self.assertEqual(len(self.asked), 1, "no other place is looked for")
+
+    def test_a_film_that_was_cut_off_is_filmed_again_and_the_others_are_still_judged(self):
+        """2026-12-29: the drive filled up during the last of seven films, and none of them was looked at."""
+        fix = os.path.join(self.d, "again.txt")
+        rc, said = self.seen({"bad": {"film": film(camera="can't tell", ends_early=2.5)}}, fix=fix)
+        self.assertEqual(rc, 1)
+        self.assertIn("ends 2.5 s of the take before the shot does", said)
+        self.assertIn("1 not good", said)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "bad_2 beat=dash dur=1 bear=h+90 dist=100\n", "from the same place")
 
     def test_what_is_the_mods_gets_no_retake(self):
         rc, said = self.seen({"good": {"film": film([flaw("lit", "mirror: it must stay dark")])}}, regions={"mirror": {"see": "glass", "keep": "dark"}})

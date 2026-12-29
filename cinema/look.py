@@ -287,7 +287,7 @@ class Take:
         raise LookError(f"{name} isn't in the take at tick {int(tick)} (it has them from {int(first)} to {int(last)}). There then: {others}")
 
     def place(self, name, tick):
-        """[x, y, z, the way it looks] at a tick, or None before it is seen."""
+        """[x, y, z, the way it looks, how far down] at a tick, or None before it is seen."""
         a = self.tr.get(name)
         first, last = a.span()
         if not first - 64 <= tick <= last + 64:
@@ -295,7 +295,7 @@ class Take:
         x, y, z = a.at(tick)[:3]
         i, s = a._index(tick)
         yaw = a.yaw[i] + (turn(a.yaw[i + 1] - a.yaw[i]) * s if s else 0.0)
-        return [round(x, 2), round(y, 2), round(z, 2), round(yaw % 360, 2)]
+        return [round(x, 2), round(y, 2), round(z, 2), round(yaw % 360, 2), round(turn(a.pitch[i]), 2)]
 
     def pose(self, name, tick):
         """How somebody's bones are at a tick, where the take knows it (a server run's does) and they are there."""
@@ -715,6 +715,9 @@ def judged(a):
     film can't settle), each a list of sentences. The first is a retake's to put right; the second is the mod's."""
     v, f = a["typed"], a["film"]
     retake, mod, unsure = [], [], []
+    if f.get("ends_early"):
+        # what isn't on the film can't be judged, and what is on it would be judged as the whole
+        return [f"the film ends {f['ends_early']:.1f} s of the take before the shot does: the recording was cut off"], [], []
     if f["camera"] == "elsewhere":
         retake.append("the camera was not where the shot put it, or something covers the picture")
     elif f["camera"] == "can't tell":
@@ -744,7 +747,7 @@ def judged(a):
 def as_it_is(a):
     """Whether a shot has to be filmed again from the same place: the place wasn't what was wrong with it."""
     f = a["film"]
-    return f["camera"] == "elsewhere" or bool(f.get("stuck")) and not a["typed"]["wrong"] and not any(x["kind"] == "looms" for x in f["flaws"])
+    return bool(f.get("ends_early")) or f["camera"] == "elsewhere" or bool(f.get("stuck")) and not a["typed"]["wrong"] and not any(x["kind"] == "looms" for x in f["flaws"])
 
 
 def kept_dark(answers):

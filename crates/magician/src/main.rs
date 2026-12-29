@@ -53,6 +53,7 @@ mod witness;
 mod doctor;
 mod frontdoor;
 mod gamefiles;
+mod gone;
 mod gameinfo;
 mod headlesscheck;
 mod headlesshit;
@@ -173,13 +174,16 @@ Every other command:
                                                 archive the build ships, and gameinfo.gi as shipped) and classes.tsv
                                                 (every class the game's libraries describe, with its fields)
   magician ls <vpk> [prefix] [--json]           list files: path, crc, size
-  magician diff <a.vpk> <b.vpk> [--verbose] [--json]
+  magician diff <a.vpk> <b.vpk> [--gone] [--verbose] [--json]
                                                 whether two paks are the same mod: the same file, or each path only in
                                                 one, the same bytes, recompiled (only the compiler's record differs) or
                                                 different, with what differs in it: a material's parameters, a texture's
                                                 pixels, a model's surfaces, bones, hitboxes and cloth, the values of an
                                                 effect, a sound, a clip or a data file (a few of each; --verbose lists
-                                                them all); exit 0 when no file differs in what it holds, 1 when one does
+                                                them all); exit 0 when no file differs in what it holds, 1 when one does;
+                                                --gone lists only what the second no longer has: files, and a model's
+                                                meshes, cloth, face shapes, bones, hitboxes and the like; exit 1 when it
+                                                has fewer of something, 0 when things only have other names
   magician refs <vpk> <path> [--with <vpk>]... [--baseline FILE] [--json]
                                                 what a compiled resource depends on, and where each is found: in the
                                                 pak(s) given, then in the game (the installed one, or the one
@@ -347,7 +351,9 @@ Every other command:
   magician release <addon> --hero <hero> [--with <addon>]... [--out FILE] [--scene-root DIR]... [--mod <mod.toml>]
                 [--no-compile] [--force-compile] [--no-wait] [--lock-timeout SECS] [--baseline FILE] [--timings] [--json]
                                                 one VPK from every department, lint (allow file), grade, and a
-                                                release-report.txt beside it (with the grade record, grade.json); with
+                                                release-report.txt beside it (with the grade record, grade.json), which
+                                                also says what the pak no longer has that the one it replaces does (the
+                                                mod's own in the game, else the one at --out); with
                                                 sign = true under [mark] in the mod.toml it signs each addon's colour
                                                 sources before compiling them, naming every file it writes, and is
                                                 refused when MAGICIAN_MARK_SECRET is not set (sign = \"public\": the public
@@ -843,7 +849,7 @@ const COMMANDS: &[&str] = &[
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh", "--legacy-v1", "--forensic", "--hold",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--gone", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh", "--legacy-v1", "--forensic", "--hold",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
@@ -3390,6 +3396,10 @@ fn cmd_release(args: &[String]) -> R {
         phases.push(("maker's mark, before the pak", lap.elapsed().as_secs_f64()));
         lap = std::time::Instant::now();
     }
+    // Before the new pak is written: what it takes the place of may lie where it goes.
+    let before = replaced(args, &addon, toml.as_deref(), &out, &files)?;
+    phases.push(("against the last pak", lap.elapsed().as_secs_f64()));
+    lap = std::time::Instant::now();
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
@@ -3416,6 +3426,14 @@ fn cmd_release(args: &[String]) -> R {
     }
     for (why, l) in &left {
         line(format!("left out {} {why}", l.len()));
+    }
+    if let Some((what, gone)) = &before {
+        line(String::new());
+        line("## Since the last one".into());
+        let l = gone.lines();
+        line(if l.is_empty() { format!("nothing that is in {what} is missing here") } else { format!("not here any more, of what is in {what}:") });
+        l.into_iter().for_each(|x| line(format!("  {x}")));
+        line(String::new());
     }
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let allow = content.join("magician.allow");
@@ -3553,6 +3571,7 @@ fn cmd_release(args: &[String]) -> R {
             .strs("signed_now", &signed.written)
             .strs("mark_missing", &mark.missing)
             .strs("mark", &mark.lines.iter().chain(&bound).cloned().collect::<Vec<_>>())
+            .raw("since", before.as_ref().map_or_else(|| "null".to_string(), |(what, g)| jsonout::Obj::new().str("pak", what).raw("gone", g.json()).build()))
             .raw("lint", raw(&lint_json))
             .raw("grade", raw(&grade_json))
             .str("report", &rp.display().to_string())
@@ -3566,7 +3585,33 @@ fn cmd_release(args: &[String]) -> R {
     if let Some(note) = signing.left_unsigned(&addon, &roots) {
         errln!("magician: {note}");
     }
+    if let Some((what, gone)) = before.filter(|(_, g)| g.less()) {
+        errln!("magician: this pak has less in it than {what}: {}. Nothing is wrong if you took it out. A forgotten `--with` looks the same: list them once, as `with = [...]` under [mod] in the mod.toml", gone.short());
+    }
     Ok(if lint_ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// The pak a release takes the place of, by name, and what of it the release no longer has: the mod's own in the game
+/// when it is installed, else the one that lies where the release goes. `None` when there is neither, or when the two
+/// have no file in common.
+fn replaced(args: &[String], addon: &str, toml: Option<&str>, out: &Path, files: &[(String, Vec<u8>)]) -> Result<Option<(String, gone::Gone)>, Stop> {
+    let mut owners = vec![addon.to_string()];
+    owners.extend(toml.and_then(|t| grade::manifest::string(t, "mod", "slug")));
+    let now: std::collections::HashMap<&str, &Vec<u8>> = files.iter().map(|(p, d)| (p.as_str(), d)).collect();
+    let paths: Vec<&str> = now.keys().copied().collect();
+    let shares = |v: &vpk::Vpk| v.entries.iter().any(|e| now.contains_key(e.path.as_str()));
+    // a pak that can't be read, or no game on this machine, is no reason to stop a release
+    let installed = install_paths(args).ok().and_then(|ip| {
+        let rows = install::read_installed(&ip.ledger()).ok()?;
+        rows.iter().filter(|r| install::is_pak_name(&r.name) && install::is_owned(&owners, &r.owner)).find_map(|r| {
+            let v = vpk::Vpk::open(ip.addons().join(&r.name)).ok().filter(|v| shares(v))?;
+            Some((format!("the {} in the game ({})", r.name, r.owner), v))
+        })
+    });
+    let last = installed.or_else(|| vpk::Vpk::open(out).ok().filter(|v| shares(v)).map(|v| (format!("the {} this one is written over", name_for_json(out)), v)));
+    let Some((what, then)) = last else { return Ok(None) };
+    let gone = gone::since(&then, &paths, &|p| now.get(p).map(|d| d.to_vec()))?;
+    Ok(Some((what, gone)))
 }
 
 /// The two baselines and rig sidecars a drift compares. A missing baseline is an error that says how to get it; a

@@ -362,6 +362,7 @@ class Track:
         self.name, self.hero = name, hero
         self.ticks = [s[0] for s in samples]
         self.pos = [s[1:4] for s in samples]
+        self.pitch = [s[4] for s in samples]
         self.yaw = [s[5] for s in samples]
         self.alive = [s[7] for s in samples]
 

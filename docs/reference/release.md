@@ -37,6 +37,10 @@ compares the paks, however they are numbered now: how many models, clips, materi
 interface files are different, new or gone. `<zip>.changes.txt`, beside the zip, names every file and what differs in it
 (`magician diff`).
 
+`magician release` does the short version of that for the pak it has just made, against the one the pak takes the place of:
+the mod's own in the game, or the one that was at `--out`. It says what there is fewer of now, down to a model's cloth, meshes and face shapes, in the
+report and as the last line of the run. A forgotten `--with` shows up there; `with = ["my_anims"]` under `[mod]` in the `mod.toml` means nobody has to type it.
+
 ## What a rebuild replaces
 
 `bundle.py` records what it put in `out` in `<out>.made.json`, beside the folder. A rebuild replaces the folder only

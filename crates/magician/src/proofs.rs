@@ -458,13 +458,50 @@ pub fn others_json(others: &[crate::resources::Other], game: &Path) -> String {
     crate::jsonout::arr(others.iter().map(|o| crate::jsonout::Obj::new().str("pak", &crate::name_for_json(&o.pak)).str("owner", &owner_of(&o.pak, game)).strs("wins", &o.wins).strs("gives", &o.gives).build()))
 }
 
+/// Which of the paks in the way have to come out for the proof these bytes already have on `build` to hold again: the
+/// fewest that do it, worked out from the files alone. `None` when taking any of them out would not bring it back.
+pub fn way_clear(ledger: &Ledger, build: &str, files: &[FileId], paks: &[PathBuf], game: &Path, hero: Option<&str>, effective: &crate::resources::Effective) -> Option<String> {
+    let others: Vec<PathBuf> = effective.others.iter().map(|o| o.pak.clone()).collect();
+    let proofs: Vec<Proof> = ledger.proofs().into_iter().filter(|p| p.complete && p.build == build && p.effective.is_some()).collect();
+    if proofs.is_empty() {
+        return None;
+    }
+    let without = |out: &[PathBuf]| effective_without(paks, Some(game), hero, out).ok();
+    let holds = |e: &crate::resources::Effective| proofs.iter().any(|p| p.holds_effective(files, Some(&e.digest)));
+    let one = others.iter().filter(|_| others.len() > 1).map(|p| vec![p.clone()]).find(|out| without(out).is_some_and(|e| holds(&e)));
+    let out = one.or_else(|| {
+        // all of them, then whatever was lying under them
+        let mut out = others;
+        loop {
+            let e = without(&out)?;
+            if holds(&e) {
+                return Some(out);
+            }
+            let before = out.len();
+            out.extend(e.others.into_iter().map(|o| o.pak));
+            if out.len() == before {
+                return None;
+            }
+        }
+    })?;
+    let names: Vec<String> = out.iter().map(|p| format!("{} ({})", crate::name_for_json(p), owner_of(p, game))).collect();
+    let them = if names.len() == 1 { "it" } else { "them" };
+    Some(format!("the pass was seen without {}: take {them} out and these bytes are proven again, with nothing to film", names.join(" and ")))
+}
+
 pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&str>) -> Result<crate::resources::Effective, String> {
+    effective_without(paks, game, hero, &[])
+}
+
+/// [`effective_for_paths`] with some of the installed paks left out.
+fn effective_without(paks: &[PathBuf], game: Option<&Path>, hero: Option<&str>, without: &[PathBuf]) -> Result<crate::resources::Effective, String> {
     let mut inputs: Vec<_> = paks.iter().filter(|p| crate::resources::slot(p) < 100).cloned().collect();
     inputs.sort();
     let mut mounted = match game {
         Some(g) => crate::resources::mounted_paks(&g.join("citadel/addons"))?,
         None => Vec::new(),
     };
+    mounted.retain(|path| !without.contains(path));
     mounted.retain(|path| !inputs.iter().any(|p| crate::resources::slot(p) == crate::resources::slot(path)));
     mounted.extend(inputs.iter().cloned());
     mounted.sort();
@@ -697,6 +734,39 @@ mod tests {
         assert!(check(&moved, &digest), "the same winning bytes can be proved even after renumbering");
         assert!(!check(&moved, &"8".repeat(64)));
         assert!(!check(&[a], &digest));
+    }
+
+    #[test]
+    fn a_pass_seen_without_a_pak_names_the_pak_to_take_out() {
+        let game = std::env::temp_dir().join(format!("magician-way-clear-{}", std::process::id()));
+        let addons = game.join("citadel/addons");
+        std::fs::create_dir_all(&addons).unwrap();
+        let pak = |n: u32| addons.join(format!("pak{n:02}_dir.vpk"));
+        let (style, other) = ("panorama/styles/a.vcss_c".to_string(), "panorama/styles/b.vcss_c".to_string());
+        vpk::write(pak(20), &[(style.clone(), b"mine".to_vec())]).unwrap();
+        let (own, files) = ([pak(20)], [f("x_skin", "pak20_dir.vpk", "x")]);
+        let seen = effective_for_paths(&own, Some(&game), None).unwrap();
+        let mut ledger = Ledger::default();
+        ledger.add_effective("6866", "2026-11-24", &files, None, Some(&seen.digest)).unwrap();
+        let ledger = Ledger::parse(&ledger.text());
+        let said = |build: &str| {
+            let now = effective_for_paths(&own, Some(&game), None).unwrap();
+            way_clear(&ledger, build, &files, &own, &game, None, &now)
+        };
+        vpk::write(pak(10), &[(style.clone(), b"theirs".to_vec())]).unwrap();
+        vpk::write(pak(30), &[(other, b"unrelated".to_vec())]).unwrap();
+        let one = said("6866").unwrap();
+        assert!(one.contains("without pak10_dir.vpk (not installed by Magician): take it out") && !one.contains("pak30"), "{one}");
+        assert_eq!(said("6867"), None, "nothing was seen on that build");
+        // one lying under the other: the first out only uncovers the second
+        vpk::write(pak(11), &[(style.clone(), b"theirs too".to_vec())]).unwrap();
+        let two = said("6866").unwrap();
+        assert!(two.contains("pak10_dir.vpk") && two.contains("pak11_dir.vpk") && two.contains("take them out"), "{two}");
+        // its own bytes changed since: no pak that comes out brings the proof back
+        let theirs = [f("x_skin", "pak20_dir.vpk", "y")];
+        let now = effective_for_paths(&own, Some(&game), None).unwrap();
+        assert_eq!(way_clear(&ledger, "6866", &theirs, &own, &game, None, &now), None);
+        std::fs::remove_dir_all(game).unwrap();
     }
 
     #[test]

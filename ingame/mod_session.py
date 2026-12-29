@@ -7,7 +7,7 @@ back, cut contact sheets. Standard library only; no Git Bash.
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
     python -I mod_session.py film   --out DIR <shots.txt> [--take FILE.dem] [--marks marks.tsv] [--w0 SECS] [--load]
-                                [--actor NAME] [--fps 30] [--no-check | --as-typed]
+                                [--actor NAME] [--fps 30] [--retakes 3] [--no-check | --as-typed]
     python -I mod_session.py down   --out DIR
     python -I mod_session.py sheets --out DIR
     python -I mod_session.py index  --out DIR                         index.md again, the log read against vanilla anew
@@ -69,9 +69,14 @@ A pass says which of its stills don't show what they are of (`magician camera vi
 
 `film` looks before it films (`magician camera check`, about ten seconds): a shot that won't show what it is of is filmed
 from where it will, and one that says no camera is given one. The cameras it used are in film/shots.txt, for filming the
-same again. --as-typed films the typed ones and only says what is wrong; --no-check says nothing. The take is loaded when the game isn't playing it. Once the game is
-closed, `down` holds every film against that forecast (`magician camera seen`): film/seen.txt says what each one
-shows and what is wrong in it, film/retakes.txt has the shots worth filming again, and film/flaws/ the frames to look at.
+same again. --as-typed films the typed ones and only says what is wrong; --no-check says nothing. The take is loaded when the game isn't playing it.
+
+Then it looks at the films (`magician camera seen`) while the game still has the take up, and films again what came out
+wrong and another camera or another try can put right, at most --retakes of them (3; 0 for none), beside the first as
+<shot>_2: a retake is seconds now and a whole launch once the game is closed. What is wrong with the mod itself is said and not filmed again.
+A list that won't fit on the drive is refused before the take is loaded, with how much it needs (exit 7), and `up` wants 1 GB free.
+film/seen.txt says what each film shows and what is wrong in it, film/again.txt has the retakes as they were filmed, and
+film/flaws/ the frames to look at. `down` looks at whatever hasn't been looked at by then.
 
 As a session ends it clears the raw frames of earlier sessions over three days old whose contact sheets are cut, and
 the paks they kept to put back (sweep.py says what goes and what stays). `up --keep-frames` keeps this session's.
@@ -334,6 +339,17 @@ def addons_dir():
     return os.path.join(gamepaths.citadel(), "addons")
 
 
+def less_than_installed(rows, pak, slot, owner):
+    """Say what the pak about to be filmed has less of than the one the mod has installed, before anything is launched
+    for it: a build that lost its cloth or its clips is a pass wasted. Said and not refused, since less may be meant."""
+    name = slot if any(n == slot and own == owner for n, _, own, _ in rows) else slot_of(rows, owner)
+    if not name:
+        return
+    rc, out = magician("diff", os.path.join(addons_dir(), name.replace("/", os.sep)), pak, "--gone")
+    if rc == 1:
+        say(f"LESS: {os.path.basename(pak)} has less in it than the {name} installed for {owner}. If that isn't meant, stop here and build it again\n" + out.strip())
+
+
 def install_for(st, pak, slot, holder, restore, force=False, owner=None):
     """Install `pak` as `slot` for `owner`, else the mod's own; with `restore`, keep a copy of what that slot held first, or, for
     a slot that was free, remember to take it out again at `down`. `force` installs past lint errors."""
@@ -528,6 +544,9 @@ def up(o):
     holder = o.get("holder") or os.environ.get("MAGICIAN_GAME_HOLDER") or mod["holder"] or mod["slug"]
     os.environ["MAGICIAN_GAME_HOLDER"] = holder
     out = os.path.abspath(o["out"])
+    short = gamepaths.short_of_room(out, ROOM)
+    if short:   # before the seat is taken: a drive that fills up in the middle of a pass costs the pass
+        raise Stop(4, f"no room for a session: {short} for its frames, its take and its log. Make room, or give --out on another drive")
     os.makedirs(out, exist_ok=True)
     hero = None if o.get("no-hero") else (o.get("hero") or mod["hero"])
     if hero and not hero.startswith("hero_"):
@@ -617,6 +636,7 @@ def _up(st, o, mod):
     tried = []                                       # the slots this session's --pak went in
     if st["paks"]:
         for pak, slot, owner in slots_for(st["paks"], o.get("as") or [], rows, st["owner"], st["owners"]):
+            less_than_installed(rows, pak, slot, owner)
             install_for(st, pak, slot, holder, bool(o.get("restore")), bool(o.get("force")), owner)
             tried.append(slot)
     elif o.get("vanilla"):
@@ -1110,13 +1130,59 @@ def film(o, shots):
            shots, os.path.join(st["out"], "film")] + (["--actor", actor] if actor else []) + (["--load"] if o.get("load") or st.get("loaded") != loaded else [])
     cmd += ["--fps", str(o.get("fps", 30))] + (["--key", st["key"]] if st.get("key") else [])
     rc = subprocess.run(cmd).returncode
+    if rc == 7:
+        raise Stop(7, "nothing filmed: no room for it (see above)")
     st["loaded"] = None if rc else loaded
-    st["filmed"] = [f for f in st.get("filmed", []) if f["shots"] != shots and f.get("typed") != typed] + [
-        {"shots": shots, "typed": typed, "take": take, "marks": marks, "actor": actor, "w0": str(o.get("w0", "auto"))}]
+    this = {"shots": shots, "typed": typed, "take": take, "marks": marks, "actor": actor, "w0": str(o.get("w0", "auto"))}
+    st["filmed"] = [f for f in st.get("filmed", []) if f["shots"] != shots and typed not in (f.get("typed"), f.get("of"))] + [this]
     save(st)
+    most = 0 if o.get("no-check") else whole(o, "retakes", 3)
+    if rc == 0 and most:
+        film_again(st, this, cmd, most)
     if rc == 6:
         raise Stop(6, "the demo ended before the film did (see above)")
     return 0 if rc == 0 else 1
+
+
+def film_again(st, this, cmd, most):
+    """Look at the films just made while the game still plays their take, and film what came out wrong once more, at
+    most `most` of them. A second try that is no better is left at that: the first film is kept, and seen.txt says so."""
+    folder = os.path.join(st["out"], "film")
+    n = sum("of" in f for f in st["filmed"]) + 1
+    fix = os.path.join(folder, f"again{n if n > 1 else ''}.txt")
+    if os.path.isfile(fix):
+        os.remove(fix)
+    if not seen(st, this, "--retakes", str(most), "--fix", fix) or not os.path.isfile(fix):
+        return
+    with open(fix, encoding="utf-8") as f:
+        names = [line.split()[0] for line in f if line.strip() and not line.startswith("#")]
+    say(f"filming {', '.join(names)} while the game has the take up")
+    again = dict(this, shots=fix, typed=None, of=this["typed"])
+    if subprocess.run([fix if c == this["shots"] else c for c in cmd if c != "--load"]).returncode:
+        st["loaded"] = None         # it isn't known what the game plays now
+        say("the retakes could not all be filmed (above)")
+    st["filmed"].append(again)
+    seen(st, again, "--retakes", "0")
+    save(st)
+
+
+def seen(st, f, *args):
+    """Whether a list's films are good, kept with it for film/seen.txt: 1 when one isn't, 0 when all are, None when they
+    couldn't be looked at."""
+    folder = os.path.join(st["out"], "film")
+    got = look(st, "seen", [f["shots"], folder, *args, "--pictures", os.path.join(folder, "flaws")], f["take"], f["marks"], f["actor"], f["w0"])
+    if not got:
+        return None
+    f["said"] = got[1]
+    save(st)
+    return got[0]
+
+
+def whole(o, name, default):
+    """A count from the command line."""
+    if not re.fullmatch(r"\d+", str(o.get(name, default))):
+        raise Stop(2, f"--{name} is a whole number, got {o[name]!r}")
+    return int(o.get(name, default))
 
 
 def lined_up(st, shots, take, marks, actor, w0, as_typed=False):
@@ -1159,8 +1225,8 @@ def look(st, verb, args, take, marks, actor, w0=None):
 
 
 def watch(out):
-    """Once the game is closed: what this session's films show, into film/seen.txt, and the retakes, into
-    film/retakes.txt (`magician camera seen`)."""
+    """What this session's films show, into film/seen.txt. The ones `film` hasn't looked at are looked at now that the
+    game is closed, and the retakes they need go into film/retakes.txt (`magician camera seen`)."""
     try:
         st = load(out)
     except Stop:
@@ -1169,10 +1235,10 @@ def watch(out):
     for i, f in enumerate(st.get("filmed", [])):
         if not os.path.isfile(f["shots"]) or not os.path.isfile(f["take"]):
             continue
-        fix = os.path.join(folder, f"retakes{i + 1 if i else ''}.txt")
-        got = look(st, "seen", [f["shots"], folder, "--fix", fix, "--pictures", os.path.join(folder, "flaws")], f["take"], f["marks"], f["actor"], f["w0"])
-        if got:
-            said.append(got[1])
+        if "said" not in f:
+            seen(st, f, "--fix", os.path.join(folder, f"retakes{i + 1 if i else ''}.txt"))
+        if "said" in f:
+            said.append(f["said"])
     if said:
         with open(os.path.join(folder, "seen.txt"), "w", encoding="utf-8", newline="\n") as h:
             h.write("\n\n".join(said) + "\n")
@@ -1601,8 +1667,9 @@ def group(o, specs):
 
 # ---- the command line ----------------------------------------------------------------------------------------------
 
+ROOM = 1e9          # bytes a pass wants free before the game is launched; a list of films is worked out for itself (replay.py)
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
-          "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
+          "--take", "--marks", "--w0", "--actor", "--fps", "--retakes", "--without", "--session", "--mods"}
 FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-check", "--as-typed", "--no-probe", "--as-installed",
          "--no-frames", "--quick", "--keep-frames"}
 VERBS = ("up", "run", "film", "down", "sheets", "index", "all", "qa", "where", "join", "group")
@@ -1643,6 +1710,7 @@ def parse(argv):
         o["as"] = [as_slot(s) for s in o["as"]]
     if o.get("size") and not re.fullmatch(r"[1-9]\d*x[1-9]\d*", o["size"].lower()):
         raise Stop(2, f"--size is WIDTHxHEIGHT, as in 1920x1080, got {o['size']!r}")
+    whole(o, "retakes", 3)
     for name in ("wait", "timeout"):
         if name in o and not re.fullmatch(r"\d+(\.\d+)?", o[name]):
             raise Stop(2, f"--{name} is a number of seconds, got {o[name]!r}")

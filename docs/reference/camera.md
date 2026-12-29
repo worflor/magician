@@ -106,7 +106,7 @@ It is stepped 64 times a second. A step against a map takes under a millisecond.
 |---|---|---|
 | The set | The map's own files: world nodes, props, breakables and their collision | What the game draws. Effects, decals and moving scenery are not in it |
 | Where everybody stands and looks | The take: a recording, through Boon, or [a run of the game's server](headless.md#a-run-as-a-take) | The take's own ticks |
-| How the cast is posed | One clip of the hero's own (`weapon_stand_idle` or what that hero calls it, or `--clip NAME[@S]`) on its compiled model, the mod's when it has one | A hand's width for somebody standing, a limb's for somebody casting or running |
+| How the cast is posed | The hero's own clips on its compiled model, the mod's when it has one. A hero who has stood about for a while is in another idle than one who just fought (`out_of_combat_stand_idle` after `weapon_stand_idle`), and a recording says neither which nor how far in, so a shot's moments go through four poses of each and a camera has to do for all of them. Everybody is bent to where the take says they look, up or down, with the hero's own aim clips laid on as the game's `hero_aim` graph does it. `--clip NAME[@S]` names one pose, as it is in its file. The rest of the cast hold `weapon_stand_idle` | A hand's width for somebody standing, a limb's for somebody casting or running |
 | The same, in a take from the server | Every bone as the animation graph held it, at each moment looked at | The game's own pose, without cloth and what else only a client moves |
 | The camera | The shot line or the scene | `spec_goto`'s |
 | What flies through | Nothing | Not forecast. The film says |
@@ -209,8 +209,9 @@ them.
 
 | Said | How it is told | What it can't tell |
 |---|---|---|
+| The film was cut off | It ends more than 0.4 s of the take before the shot does (a full drive, a recorder that was stopped). It is filmed again as it is, and nothing else is said about it | |
 | The film stands still | The game draws its grain anew in every frame, so a frame that is the last one again to the cell was never drawn. A third of a second of them, and the shot is filmed again as it is. 7 of 32 films had one, three of them filmed while this toolkit was being compiled: leave the machine alone while it films | |
-| The camera wasn't where the shot put it, or a menu covers the picture | The set's worked-out edges on the film's edges, against the same edges moved elsewhere. Eleven films against eleven forecasts: each fitted its own by at least 0.18 of the picture's spread of steepness, none of the 110 others by more than 0.09, and the line is 0.12 | A picture with hardly any set in it: it says so |
+| The camera wasn't where the shot put it, or a menu covers the picture | The set's worked-out edges on the film's edges, against the same edges moved elsewhere. Eleven films against eleven forecasts: each fitted its own by at least 0.18 of the picture's spread of steepness, none of the 110 others by more than 0.09, and the line is 0.12. A fit within one cell needs 0.04: over 18 more films the right camera always fitted there, by 0.107 or more, and none of 42 wrong ones did | A picture with hardly any set in it: it says so |
 | Something looms | A thing with a hard outline that is in nobody's worked-out place, hides what is behind it and fills 12% of the picture. Held against the shot's usual picture and against the few seconds round the frame. Light has no outline of its own and hides nothing | What crosses the hero's own body, and anything in a shot whose camera moves. No good film raised one. Of discs painted over films for 8 frames, it found 28 in 60 at 15% of the picture and 50 in 60 at 30% |
 | The hero blinks | Their brightness jumps, by more than 22 of 255 in a tenth of a second and three times what the rest of the picture does, at least four times over at least a second, on a beat | A flicker that is over in under a second, and a hero who runs too small or too fast for their worked-out place to hold them |
 | A material is missing | The game's error material is flat red (`error.vfx`, tint 1 0 0), and nothing else on a hero is that red with no green or blue at all | A missing texture that falls back to white or grey |
@@ -223,6 +224,10 @@ looked.
 **Which flaw gets a retake.** A blocked view, a wrong size, a camera that was elsewhere or a thing that loomed is the
 shot's to put right, and gets one, at most `--retakes` a pass, the shots that show least first. A blink, a missing
 material or a lit region is the mod's, and filming again won't change it. Where the checkers are, so is what looms.
+
+`magician session film` does this while the game still has the take up: it looks, films the retakes once
+(`film/again.txt`), looks at those, and only then gives the game back. A retake that is no better is left at that, with both films
+kept. With `--retakes 0` the films are looked at after the game has closed, and the lines to film are in `film/retakes.txt`.
 
 **Two films of one take.** A take plays back the same every time, so two films of the same shot of it can be held against
 each other: with a mod and without, or before a change and after. `compare` sets both clocks by the picture, again after

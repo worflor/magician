@@ -349,7 +349,8 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                     let note = b.unbound_note();
                     let note = if note.is_empty() { String::new() } else { format!("; {note}") };
                     let beside = build.as_ref().zip(game_path).zip(effective.as_ref()).and_then(|((v, g), e)| crate::proofs::beside_text(&b, v, e, g));
-                    let note = note + &beside.map(|t| format!("; {t}")).unwrap_or_default();
+                    let clear = beside.as_ref().and_then(|_| crate::proofs::way_clear(&l, build.as_ref()?, &files, &paks, game_path?, m.hero().as_deref(), effective.as_ref()?));
+                    let note = [beside, clear].into_iter().flatten().fold(note, |n, t| format!("{n}; {t}"));
                     let bad = if l.problems.is_empty() { String::new() } else { format!("; {} line(s) of {} do not read", l.problems.len(), crate::proofs::FILE) };
                     let fix = "the in-game pass, looked at, then magician prove --evidence <its folder>";
                     match (&build, b.last()) {

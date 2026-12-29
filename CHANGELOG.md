@@ -7,6 +7,24 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.1.**
 
+- **A release says what it lost.** A pak built without one of its `--with` folders lints clean and grades fine, and nobody
+  noticed that a coat had no cloth any more until somebody watched it. `release` now holds the new pak against the
+  one it replaces and names what it has fewer of: files, meshes, cloth, face shapes, hitboxes. `session up --pak` says the
+  same before it launches the game, and `magician diff a.vpk b.vpk --gone` for any two.
+- **A bad shot is filmed again while the game is still open.** `session film` used to leave the films for `down` to look at, so
+  each retake cost another launch. It now looks at them right away and films the bad ones once more from a better place
+  (`--retakes N`, 3 unless you say; 0 for none).
+- **A mod that is in the way of a proof is named with what to do about it.** When taking `pak10` out would make the proof
+  count again, `check` and `doctor` say so, and `check` gives that as the next step ahead of another pass in game.
+- **A film that won't fit on the drive is refused before it starts.** `session film` works out what a list of shots needs, and
+  `session up` wants 1 GB free. A drive that filled up used to cut the last film short, and the run said it was filmed.
+- **A film that was cut off is filmed again, and the others are still looked at.** One film that couldn't be read made
+  `camera seen` give up on all of them.
+- **A hero in the forecast stands the way they do in the game.** They were held in the first frame of one idle, looking level.
+  Somebody who looks 30 degrees down is bent well forward, and a camera placed on the side of their face found their ear. The take
+  says where they look, so everybody is now bent to it with the hero's own aim clips, and a shot has to work through the whole of
+  their idle and of the one they fall into when left alone.
+- **A film from the right place is no longer called wrong** when the picture has a lot of level lines in it. It used to be filmed again for nothing.
 - **A shot no longer needs a camera.** Say what it is of (`dash beat=dash dur=4 see=upper from=front`) and Magician puts a
   still camera where it can be seen, back far enough for everywhere the hero goes.
 - **`session film` films from the places it finds.** It used to say that a typed camera was behind a wall and film the wall.

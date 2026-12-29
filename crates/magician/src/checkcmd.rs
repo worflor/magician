@@ -288,11 +288,13 @@ pub fn cmd_check(args: &[String]) -> R {
         Err(e) => (Vec::new(), Some(e)),
     };
     let ledger = proofs::Ledger::for_toml(&ctx.toml)?;
-    let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), Some(&game.path), ctx.hero().as_deref()));
+    let own: Vec<PathBuf> = paks.iter().map(|p| p.path.clone()).collect();
+    let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&own, Some(&game.path), ctx.hero().as_deref()));
     let binding = proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_ref().and_then(|r| r.as_ref().ok()).map(|e| e.digest.as_str()));
     let mut reprove = !binding.holds(&build);
     let unbound = binding.unbound_note();
     let mut proof_lines: Vec<String> = Vec::new();
+    let mut clear = None;
     if let Some(e) = &unreadable {
         proof_lines.push(format!("its installed files do not read as installed ({e}): no proof can hold them"));
     }
@@ -300,7 +302,13 @@ pub fn cmd_check(args: &[String]) -> R {
         proof_lines.extend(proofs::differences(&ledger, &build, &bytes));
         match &effective {
             Some(Err(e)) => proof_lines.push(format!("could not resolve the effective mounted resources: {e}")),
-            Some(Ok(e)) => proof_lines.extend(proofs::beside_text(&binding, &build, e, &game.path)),
+            Some(Ok(e)) => {
+                if let Some(why) = proofs::beside_text(&binding, &build, e, &game.path) {
+                    proof_lines.push(why);
+                    clear = proofs::way_clear(&ledger, &build, &bytes, &own, &game.path, ctx.hero().as_deref(), e);
+                    proof_lines.extend(clear.clone());
+                }
+            }
             None => {}
         }
     }
@@ -458,12 +466,14 @@ pub fn cmd_check(args: &[String]) -> R {
         };
         let rule = first_error.filter(|_| lint_broke).map(|c| format!("`magician rules {c}`")).unwrap_or_else(|| "`magician rules <code>`".into());
         next.push(format!("fix what is BROKEN above{}; {lists}, and {rule} says what a rule costs in game", if lint_broke { " (the errors row is what the game will not load or play)" } else { "" }));
-    } else if reprove && never_proven {
+    } else if reprove && never_proven && clear.is_none() {
         // A first look at a mod: lint is as far as the files go, and a mod author may want no more than that.
         next.push(format!(
             "nothing in its files breaks the mod{}. That is as far as lint can see: if it is what you wanted to know, you can stop here, and RE-PROVE says only that nobody has seen the mod in game on {build} yet. To prove it: {pass}",
             if warned { format!(", and its warnings are what a player might notice (`{}` lists them)", if light { "magician lint" } else { "magician lint --deep" }) } else { String::new() },
         ));
+    } else if let Some(clear) = clear.filter(|_| reprove) {
+        next.push(format!("{clear}. To prove it as the game is now instead: on build {build}, {pass}"));
     } else if reprove {
         let quiet_patch = items.iter().any(|i| i.what == "drift" && i.state == "ok");
         next.push(format!("{}on build {build}, {pass}", if quiet_patch { "nothing under it changed since its last proven build, so a quick look: " } else { "" }));

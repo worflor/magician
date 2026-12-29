@@ -21,6 +21,7 @@ prints the path, or exits 2 with the reason on stderr. Standard library only.
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 
 
@@ -329,6 +330,20 @@ def reference():
     else:
         base = _env("XDG_DATA_HOME") or os.path.join(_env("HOME") or "", ".local", "share")
     return os.path.join(base, "magician", "reference")
+
+
+def short_of_room(folder, need):
+    """What is wrong when the drive `folder` is on has less than `need` bytes free, else None. The folder need not exist yet."""
+    here = os.path.abspath(folder)
+    while not os.path.isdir(here) and os.path.dirname(here) != here:
+        here = os.path.dirname(here)
+    try:
+        free = shutil.disk_usage(here).free
+    except OSError:
+        return None
+    if free >= need:
+        return None
+    return f"{os.path.splitdrive(here)[0] or here} has {free / 1e9:.1f} GB free and this needs about {need / 1e9:.1f} GB"
 
 
 def work(*parts):
