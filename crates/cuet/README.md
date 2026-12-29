@@ -1,6 +1,6 @@
 # Cue-T
 
-Cue-T is a real-time directorial collaboration model built for high action competitive game broadcasts. Each tick it takes where everybody is and gives back a camera: where it stands, where it points, and whether the shot has to cut. It only knows what has already happened, so a recording plays to it just as a match would.
+Cue-T is a real-time directorial collaboration model built for high-action competitive game broadcasts. Each tick it takes where everybody is and gives back a camera: where it stands, where it points, and whether the shot has to cut. It only knows what has already happened, so a recording plays to it just as a match would.
 
 A person stays in charge of it. A producer can say what the coverage is for, lean on the aim or take it outright, and hand it back when they're done.
 

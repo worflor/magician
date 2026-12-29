@@ -114,9 +114,14 @@ pub fn quoted(text: &str) -> Vec<String> {
 /// The block of a top-level key in a decompiled vdata/KV3 file (`\t<key> =` up to the next
 /// top-level key).
 pub fn top_level_block<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\n\t{key} =");
-    let start = text.find(&needle)? + 1;
-    let body = &text[start + needle.len() - 1..];
+    let start = text.find(&format!("\n\t{key} ="))? + 1;
+    Some(block_at(text, start, key))
+}
+
+/// The block whose key line, `\t<key> =`, starts at `start`.
+fn block_at<'a>(text: &'a str, start: usize, key: &str) -> &'a str {
+    let head = key.len() + "\t =".len();
+    let body = &text[start + head..];
     let mut end = body.len();
     let mut off = 0;
     for line in body.split_inclusive('\n') {
@@ -126,7 +131,43 @@ pub fn top_level_block<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         }
         off += line.len();
     }
-    Some(&text[start..start + (needle.len() - 1) + end])
+    &text[start..start + head + end]
+}
+
+/// Every top-level key of a decompiled vdata/KV3 file and where its block starts, found in one read of the text: for a
+/// caller with thousands of names to look up in a file of many megabytes. Answers as `top_level_block` does.
+struct Blocks<'a> {
+    text: &'a str,
+    starts: HashMap<&'a str, usize>,
+}
+
+impl<'a> Blocks<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut starts = HashMap::new();
+        for (i, _) in text.match_indices("\n\t") {
+            let line = text[i + 2..].split('\n').next().unwrap_or_default();
+            if let Some(end) = line.find(" =") {
+                starts.entry(&line[..end]).or_insert(i + 1);
+            }
+        }
+        Blocks { text, starts }
+    }
+
+    fn start(&self, key: &str) -> Option<usize> {
+        // a name with these in it is no key of a line, and is looked for as it stands
+        if key.contains(" =") || key.contains('\n') {
+            return self.text.find(&format!("\n\t{key} =")).map(|i| i + 1);
+        }
+        self.starts.get(key).copied()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.start(key).is_some()
+    }
+
+    fn get(&self, key: &str) -> Option<&'a str> {
+        self.start(key).map(|s| block_at(self.text, s, key))
+    }
 }
 
 /// Whole-word token match: `lash` matches `lash_flog`, `heroes_wip/lash/` and `lash_v2`, but not
@@ -281,6 +322,7 @@ fn hero_block_art(s: &str, owned: bool) -> bool {
 pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
     let heroes = src.text("scripts/heroes.vdata_c")?;
     let abilities = src.text("scripts/abilities.vdata_c")?;
+    let abilities = Blocks::new(&abilities);
     let loc_path = src.game.join("citadel/resource/localization/citadel_gc_hero_names/citadel_gc_hero_names_english.txt");
     let loc = std::fs::read_to_string(&loc_path).unwrap_or_default();
     let (key, display) = resolve_hero(&heroes, &loc, arg).ok_or_else(|| format!("no hero '{arg}' in heroes.vdata"))?;
@@ -319,7 +361,7 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
             if let Some((slot, val)) = rest.split_once('=') {
                 let v = quoted(val);
                 if let Some(ab) = v.first() {
-                    if abilities.contains(&format!("\n\t{ab} =")) {
+                    if abilities.has(ab) {
                         fp.abilities.push((slot.trim().to_string(), ab.clone()));
                     }
                 }
@@ -356,7 +398,7 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
         let mut visited = BTreeSet::new();
         while let Some(ability) = pending.pop_front() {
             if !visited.insert(ability.clone()) { continue; }
-            let Some(ab_block) = top_level_block(&abilities, &ability) else { continue; };
+            let Some(ab_block) = abilities.get(&ability) else { continue; };
             for s in quoted(ab_block) {
                 if s.ends_with(".vpcf") {
                     add(&mut items, Cat::AbilityVfx, &group, compiled(&s));
@@ -364,7 +406,7 @@ pub fn build(src: &Sources, arg: &str) -> Result<Footprint, String> {
                     add(&mut items, Cat::Model, &group, compiled(&s));
                 } else if s.starts_with("file://{images}/") {
                     add(&mut items, Cat::UiArt, &group, compiled(&s));
-                } else if top_level_block(&abilities, &s).is_some() {
+                } else if abilities.has(&s) {
                     pending.push_back(s);
                 } else if s.contains('.') && !s.contains('/') && !s.contains(' ') && s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                     event_group.insert(s.clone(), group.clone());
@@ -601,6 +643,17 @@ mod tests {
         assert!(a.contains("models/a/a.vmdl"));
         assert!(!a.contains("hero_b"));
         assert_eq!(quoted(a), vec!["models/a/a.vmdl"]);
+    }
+
+    #[test]
+    fn the_index_answers_as_the_search_does() {
+        let text = "\tfirst = 1\n{\n\thero_a = \n\t{\n\t\tdeep = \"hero_b\"\n\t}\n\thero_b = \n\t{\n\t\tx = \"y\"\n\t}\n\thero_a = \n\t{\n\t}\n\todd = a = b\n\tspaced  = 1\n}";
+        let index = Blocks::new(text);
+        for key in ["hero_a", "hero_b", "deep", "\tdeep", "first", "odd", "odd = a", "spaced", "spaced ", "hero_", "ero_a", "", "}", "hero_a = \n\t{", "nobody"] {
+            assert_eq!(index.get(key), top_level_block(text, key), "{key:?}");
+            assert_eq!(index.has(key), top_level_block(text, key).is_some(), "{key:?}");
+        }
+        assert!(index.get("hero_a").unwrap().contains("deep"), "the first of two");
     }
 
     #[test]

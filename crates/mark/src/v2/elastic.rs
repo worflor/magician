@@ -1,5 +1,5 @@
 //! Tier-3e: Non-Rigid Elastic / Liquify Flow-Field Recovery via Associative Ornstein-Uhlenbeck
-//! Markov-Field Smoothing (ported from Luma's `spatial_field.py` closed-form Gaussian interval join).
+//! Markov-Field Smoothing (ported from Luma's closed-form Gaussian interval join).
 //!
 //! Recovers smooth non-rigid warps (Photoshop Liquify, StirMark random bending, UV stretching) up to
 //! `±24 px` where global `PGL(3, R)` projective/affine/radial models break down:
@@ -24,7 +24,7 @@ const LOCAL_FFT: usize = 64;
 /// Grid resolution (`6 × 6` overlapping tiles across the texture).
 const GRID_N: usize = 6;
 
-/// Exact 1D Gaussian / Ornstein-Uhlenbeck Markov-Field interval (`luma/spatial_field.py`).
+/// Exact 1D Gaussian / Ornstein-Uhlenbeck Markov-Field interval.
 /// Represents a left-endpoint likelihood `(precision, info)` plus linear-Gaussian transition
 /// `x_r ~ N(slope * x_l + offset, variance)`.
 #[derive(Debug, Clone, Copy)]
@@ -74,7 +74,7 @@ impl OuInterval {
         }
     }
 
-    /// Closed-form associative Gaussian elimination of the shared boundary variable (`luma/spatial_field.py`).
+    /// Closed-form associative Gaussian elimination of the shared boundary variable.
     #[inline]
     fn join(l: Self, r: Self) -> Self {
         let d = (1.0 + l.variance * r.precision).max(1e-12);
@@ -106,7 +106,7 @@ impl OuInterval {
     }
 }
 
-/// Exact two-pass $O(N)$ Associative Ornstein-Uhlenbeck 1D smoother (`bank()` from `luma/spatial_field.py`).
+/// Exact two-pass $O(N)$ Associative Ornstein-Uhlenbeck 1D smoother.
 /// Returns `(posterior_mean, posterior_precision)` at every site, with weak zero-mean prior `prior_p`.
 fn ou_smooth_1d(vals: &[f64], precs: &[f64], ell: f64, prior_p: f64) -> (Vec<f64>, Vec<f64>) {
     let n = vals.len();

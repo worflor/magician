@@ -1385,10 +1385,26 @@ fn init_takes_a_download_into_a_folder_of_its_own_and_diff_proves_a_copy() {
     vpk::write(&part, &[("models/heroes/x/x_fx.vpcf_c".to_string(), b"fx".to_vec())]).unwrap();
     let (wb, pb) = (std::fs::read(&whole).unwrap(), std::fs::read(&part).unwrap());
     std::fs::write(downloads.join("Cool X Skin v2.zip"), stored_zip(&[("Cool X Skin/Cool X Skin.vpk", &wb), ("Cool X Skin/particles only.vpk", &pb), ("Cool X Skin/README.txt", b"thanks")])).unwrap();
-    // a folder with only a download in it says how to take the paks out
-    let o = magician_in(&d, &downloads, &["init"]);
+    // the one download in a folder is that folder's mod, and `check` finds it there
+    let own = d.join("cool x");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::copy(downloads.join("Cool X Skin v2.zip"), own.join("Cool X Skin v2.zip")).unwrap();
+    let o = magician_in(&d, &own, &["init"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let toml = std::fs::read_to_string(own.join("mod.toml")).unwrap();
+    assert!(toml.contains("slug = \"cool-x\"") && toml.contains("paks = [\"Cool X Skin.vpk\"]"), "{toml}");
+    assert_eq!(std::fs::read(own.join("Cool X Skin.vpk")).unwrap(), wb);
+    let mut left: Vec<String> = std::fs::read_dir(&own).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["Cool X Skin v2.zip", "Cool X Skin.vpk", "mod.toml"]);
+    // which of two it is of, it asks
+    std::fs::copy(downloads.join("Cool X Skin v2.zip"), own.join("other.zip")).unwrap();
+    for f in ["Cool X Skin.vpk", "mod.toml"] {
+        std::fs::remove_file(own.join(f)).unwrap();
+    }
+    let o = magician_in(&d, &own, &["init"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
-    assert!(text(&o).contains("magician init \"Cool X Skin v2.zip\""), "{}", text(&o));
+    assert!(text(&o).contains("magician init \"Cool X Skin v2.zip\" \"other.zip\""), "{}", text(&o));
     let o = magician_in(&d, &downloads, &["init", "Cool X Skin v2.zip"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     let m = downloads.join("cool-x-skin-v2");

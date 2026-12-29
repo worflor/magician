@@ -11,7 +11,7 @@ magician                           # "no pak yet", and the command that builds t
 magician release --out pak10_dir.vpk
 ```
 
-If you have a pak and nothing else, `magician init` writes the `mod.toml`, taking the hero from the files the pak replaces; given a download (`magician init "Cool Skin.zip"`), it first takes the paks out of it into a folder of their own, each copy proven the same bytes. Either way, every command run in that folder (or below it) knows the mod, its paks, its hero and its allowances, and says on stderr what it used:
+If you have a pak and nothing else, `magician init` writes the `mod.toml`, taking the hero from the files the pak replaces; given a download (`magician init "Cool Skin.zip"`), it first takes the paks out of it into a folder of their own, each copy proven the same bytes. If that download is alone in a folder, a bare `magician init` there takes them out beside it. Either way, every command run in that folder (or below it) knows the mod, its paks, its hero and its allowances, and says on stderr what it used:
 
 ```
 cd my-lash-skin                    # holds pak33_dir.vpk

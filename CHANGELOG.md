@@ -3,10 +3,15 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
-## Unreleased
+## 0.15.0 (2026-12-29)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.1.**
 
+- **`check`, `grade` and `footprint` take about two seconds, not twenty.** To find out which files are a hero's, every name in each of
+  their abilities was looked for from the top of the game's whole abilities file. That file is read through once now, and the
+  answers are the same.
+- **`magician init` takes the download in a folder.** With one zip there and no pak, it used to say how to ask. Now it takes the
+  paks out beside it, so `init` and then `check` work on a mod as it was downloaded.
 - **A release says what it lost.** A pak built without one of its `--with` folders lints clean and grades fine, and nobody
   noticed that a coat had no cloth any more until somebody watched it. `release` now holds the new pak against the
   one it replaces and names what it has fewer of: files, meshes, cloth, face shapes, hitboxes. `session up --pak` says the

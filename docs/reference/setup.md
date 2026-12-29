@@ -32,7 +32,7 @@ Magician finds Deadlock through Steam's own library list. Everything it derives 
 | Wine and its prefix, for Valve's compiler on Linux | | `MAGICIAN_WINE`, `WINEPREFIX` | `wine`, `wine_prefix` | `wine` on PATH; `magician/wine` in the data folder |
 | Source 2 Viewer CLI | `--vrf` | `MAGICIAN_VRF` | `vrf` | `Source2Viewer-CLI` on PATH |
 | The mods `patchday` checks | `--mod` (each one) | `MAGICIAN_MODS` | `mods` | the nearest folder, from the working one upward, with mods one or two levels below it |
-| Policy ([above](judging.md#policy)) | `--policy` | `MAGICIAN_POLICY` | `policy` | the built-in defaults |
+| Policy ([judging](judging.md#policy)) | `--policy` | `MAGICIAN_POLICY` | `policy` | the built-in defaults |
 | Days a session's raw frames stay | | `MAGICIAN_KEEP_DAYS` | `keep_days` | `3` (`never` keeps them) |
 | Game lock | | `MAGICIAN_GAME_LOCK` | `game_lock` | `<reference>/work/ingame-game.lock` |
 | Headless servers' folders and logs, on the game's own drive | | `MAGICIAN_HEADLESS` | `headless` | `<reference>/work/headless` |
@@ -81,7 +81,7 @@ Magician is the same program on Windows and Linux. Deadlock is a Windows game th
 | `build`, `release` | proven | proven under Wine, which runs Valve's compiler: Maid Lash's addon compiles to the same bytes as on Windows in 550 of its 551 files, and the one left differs between any two compiles |
 | The in-game harness and the film kit: `session`, `reprove`, `cinema/` | proven | the harness has launched the game, typed into it, captured it and closed it on Fedora 44, under Proton. No mod has been proven there yet, and `cinema/` has met only a test window |
 
-The harness has met the game on one Linux machine: Fedora 44, Flatpak Steam and Proton. On build 6965 its own check (`python ingame/prove_harness.py`: launch, seat, console, capture, stop) passed there with an Nvidia card, driven by Understudy, which adds its own Steam and display setup. Earlier tries on build 6891 ended in graphics driver faults, on an Intel card and on the open Nouveau driver. A full pass with a mod in it hasn't been proven on Linux yet. On another Linux desktop or a Steam Deck, run that check first; it writes a report. Steam and the harness must be on the same display, and a sandboxed Steam needs libXRes for the harness to tell which process owns the game's window.
+The harness has met the game on one Linux machine: Fedora 44, Flatpak Steam and Proton. On build 6965 its own check (`python ingame/prove_harness.py`: launch, seat, console, capture, stop) passed there with an Nvidia card, run by a script that sets up Steam and the display first. Earlier tries on build 6891 ended in graphics driver faults, on an Intel card and on the open Nouveau driver. A full pass with a mod in it hasn't been proven on Linux yet. On another Linux desktop or a Steam Deck, run that check first; it writes a report. Steam and the harness must be on the same display, and a sandboxed Steam needs libXRes for the harness to tell which process owns the game's window.
 
 ## Staying current
 

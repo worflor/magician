@@ -301,6 +301,8 @@ pub fn cmd_init(args: &[String]) -> R {
         [p] if Path::new(p.as_str()).is_dir() => Some(PathBuf::from(p.as_str())),
         _ => None,
     };
+    // One download in a folder of its own is that folder's mod: its paks come out beside it, where `check` looks.
+    let mut in_place = false;
     let sources: Vec<PathBuf> = if addon_dir.is_some() {
         Vec::new()
     } else if pos.is_empty() {
@@ -308,20 +310,23 @@ pub fn cmd_init(args: &[String]) -> R {
         if v.is_empty() {
             let mut downloads: Vec<String> = std::fs::read_dir(&cwd).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| archive::is_archive(p)).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
             downloads.sort();
-            return Err(Stop::Usage(if downloads.is_empty() {
-                format!("no pak here to describe ({} has no .vpk): `magician init <pak or archive>` or `magician init <addon folder>`", cwd.display())
-            } else {
+            if downloads.is_empty() {
+                return Err(Stop::Usage(format!("no pak here to describe ({} has no .vpk): `magician init <pak or archive>` or `magician init <addon folder>`", cwd.display())));
+            }
+            if downloads.len() > 1 {
                 // every download here, as one mod: the files of one release page usually sit together
                 let all: Vec<String> = downloads.iter().map(|d| format!("\"{d}\"")).collect();
-                format!(
-                    "no pak here, but {} here: `magician init {}` takes the paks out of {} into a folder of their own, as one mod (name one mod's downloads at a time when they are several mods)",
+                return Err(Stop::Usage(format!(
+                    "no pak here, but {} here: `magician init {}` takes the paks out of them into a folder of their own, as one mod (name one mod's downloads at a time when they are several mods)",
                     downloads.join(", "),
-                    all.join(" "),
-                    if downloads.len() == 1 { "it" } else { "them" }
-                )
-            }));
+                    all.join(" ")
+                )));
+            }
+            in_place = true;
+            vec![cwd.join(&downloads[0])]
+        } else {
+            v
         }
-        v
     } else {
         for p in &pos {
             if !Path::new(p.as_str()).is_file() {
@@ -335,6 +340,7 @@ pub fn cmd_init(args: &[String]) -> R {
     let copying = flag(args, "--out").is_some() || !archives.is_empty();
     let out_dir = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| match (&addon_dir, archives.first(), sources.first()) {
         (Some(a), _, _) => a.clone(),
+        _ if in_place => cwd.clone(),
         (None, Some(a), _) => {
             let stem = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // only the archive's own ending goes: `x_1.0.5.zip` and `x_1.0.6.zip` are two downloads

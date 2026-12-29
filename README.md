@@ -70,7 +70,7 @@ Filming a test falls apart if there's a wall between the camera and the hero. Gi
 
 I tried it on an old shot of Lash on his grapple, one I'd already filmed. From the recording alone, it said a brick wall fills the picture from 4.1 to 4.5 seconds. In my footage, it does.
 
-`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. And `magician camera live` hands the camera to [Cue-T](crates/cuet/README.md), a real-time directorial collaboration model built for high action competitive game broadcasts. It works only from what has already happened, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. [The camera](docs/reference/camera.md) has a page of its own.
+`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. And `magician camera live` hands the camera to [Cue-T](crates/cuet/README.md), a real-time directorial collaboration model built for high-action competitive game broadcasts. It works only from what has already happened, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. [The camera](docs/reference/camera.md) has a page of its own.
 
 ## Fair play
 

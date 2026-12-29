@@ -117,8 +117,9 @@ Start here:
                                                 is described where it lies, its mod.toml beside it; with --out it is
                                                 copied into that folder instead. The paks in a download (.zip; .7z and
                                                 .rar through bsdtar) are taken out into --out, else a new folder named
-                                                for the download. Each copy is proven the same bytes; a pak whose every
-                                                file another ships byte for byte is left out
+                                                for the download; with nothing named, the one download in this folder
+                                                is its mod and its paks come out here. Each copy is proven the same
+                                                bytes; a pak whose every file another ships byte for byte is left out
   magician check [<folder> | <mod.toml> | --mod <mod.toml>] [--light] [--verbose] [--baseline FILE] [--json]
                                                 the mod's one verdict on the installed build: its paks linted and graded
                                                 together, drift since its last proven build, its scene patches; exit 1

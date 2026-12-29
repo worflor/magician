@@ -546,7 +546,7 @@ impl DirectorialModeBank {
 ///    - When competing cameras are both clear (`v > 0`), the clarity deficit vanishes so minor
 ///      visibility noise never hijacks specialized editorial modes.
 /// 2. **Level 2 — Per-Mode Editorial Weights + Semantic Autogenic Unity (`au_g`) Symplectic Attention**
-///    (from `worflor/luma`): radial coherence `j = u*du + w*dw` and trade-off wedge `k = u*dw - w*du`
+///    (from Luma): radial coherence `j = u*du + w*dw` and trade-off wedge `k = u*dw - w*du`
 ///    saturated by `y / sqrt(1 + y^2)` across 8 psychologically coupled directorial pairs.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -956,7 +956,7 @@ impl Default for CueTWeights {
     }
 }
 
-/// Exact sRGB -> Linear -> OKLab using Luma's `color.py` LMS and LAB matrices.
+/// Exact sRGB -> Linear -> OKLab using Luma's LMS and LAB matrices.
 #[inline]
 pub fn srgb_to_linear_channel(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);

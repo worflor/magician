@@ -317,10 +317,10 @@ moment, down to 1 to 24% of it, and one still pose can't know that. A take from 
 
 ## Where it is weakest
 
-- **Poses.** Everybody stands in one pose. A cast, a slide or a run moves a hand or a coat by as much as a limb's length, so
-  a small target in a hand is forecast to within that. The matte measures it. Real bone positions from
-  [`magician headless`](headless.md) would close the gap: what is needed is each hero's bones in the world at a
-  tick of a recorded take.
+- **Poses in a recording.** A recording says where everybody stood and looked, not how they were posed, so they stand in
+  their own idles, bent to where they look, unless the shot names a clip. A cast, a slide or a run moves a hand or a coat
+  by as much as a limb's length, so a small target in a hand is forecast to within that. The matte measures it. A take
+  from [the game's server](headless.md#a-run-as-a-take) has the game's own pose and no such gap.
 - **What flies.** Cards, bolts and smoke aren't forecast. `see = "ahead 30 160"` keeps the air they fly through in
   the picture.
 - **Doors and breakables** are where the map file has them, whatever the match did to them.
