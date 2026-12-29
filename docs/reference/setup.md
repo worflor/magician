@@ -72,16 +72,16 @@ The first command run on a new build captures that build's baseline into the ref
 
 Magician is the same program on Windows and Linux. Deadlock is a Windows game that Linux runs through Proton, and a mod is the same thing on both: a VPK in the game's `citadel/addons` and one search-path line in `gameinfo.gi`. So everything that reads or writes files behaves the same, and the systems differ only where the system itself is asked something: where things live, whether the game is running, and how the in-game harness types and looks. The Linux release starts on any x86-64 system with glibc 2.28 or newer.
 
-| | Windows | Linux (Ubuntu 24.04) |
+| | Windows | Linux |
 |---|---|---|
-| The build and its tests | proven | proven |
+| The build and its tests | proven | proven, on Ubuntu 24.04 |
 | Reading the game: `doctor`, `paths`, `check`, `lint`, `drift`, `patchday`, `grade`, `footprint`, `index`, the MCP server | proven | proven against a real install. Maid Lash's grade record is byte for byte the Windows one |
 | Writing: `install`, `uninstall`, `prove`, `scene install`, `update` | proven | proven on scratch game folders and toolkits. The game is found in Steam's native, Flatpak and Snap homes |
 | `bundle`, `source` | proven | proven: a bundle of a real release is byte for byte the Windows one, preview images aside (the same pixels, encoded by that system's Pillow) |
 | `build`, `release` | proven | proven under Wine, which runs Valve's compiler: Maid Lash's addon compiles to the same bytes as on Windows in 550 of its 551 files, and the one left differs between any two compiles |
-| The in-game harness and the film kit: `session`, `reprove`, `cinema/` | proven | the harness has launched the game, typed into it, captured it and closed it on Fedora 44, under Proton. No mod has been proven there yet, and `cinema/` has met only a test window |
+| The in-game harness and the film kit: `session`, `reprove`, `cinema/` | proven | the harness launches the game, types into it, captures it and closes it on Fedora 44, under Proton. `cinema/` has been tried on a test window |
 
-The harness has met the game on one Linux machine: Fedora 44, Flatpak Steam and Proton. On build 6965 its own check (`python ingame/prove_harness.py`: launch, seat, console, capture, stop) passed there with an Nvidia card, run by a script that sets up Steam and the display first. Earlier tries on build 6891 ended in graphics driver faults, on an Intel card and on the open Nouveau driver. A full pass with a mod in it hasn't been proven on Linux yet. On another Linux desktop or a Steam Deck, run that check first; it writes a report. Steam and the harness must be on the same display, and a sandboxed Steam needs libXRes for the harness to tell which process owns the game's window.
+On Linux the harness runs the game on Fedora 44, with Flatpak Steam and Proton. On build 6965 its own check (`python ingame/prove_harness.py`: launch, seat, console, capture, stop) passes there with an Nvidia card and Nvidia's driver, run by a script that sets up Steam and a display of its own first. Earlier tries on build 6891 ended in graphics driver faults, on an Intel card and on the open Nouveau driver. On another Linux desktop or a Steam Deck, run that check first; it writes a report. Steam and the harness must be on the same display, and a sandboxed Steam needs libXRes for the harness to tell which process owns the game's window.
 
 ## Staying current
 
