@@ -1,12 +1,12 @@
 # Magician
 
-> A command-line toolchain for Deadlock mods. It builds them, checks them against the game installed on this machine, and says what changed under each one after a Valve update. No window and no prompts. It carries none of Valve's files. MIT licensed.
+> A command-line compiler for Deadlock mods. It builds them, checks them against the game installed on this machine, and says what changed under each one after a Valve update. No window and no prompts. It carries none of Valve's files. MIT licensed.
 
 A Deadlock mod is a .vpk file (a pak) that takes the place of some of the game's files. Only the machine it is installed on shows it.
 
 ## Install
 
-Needs Deadlock from Steam, on Windows 10 or 11 or 64-bit Linux. Building a mod also needs Valve's CSDK 13, grading one needs the Source 2 Viewer CLI, and the in-game passes need Python 3.11 or newer and a desktop.
+Needs Deadlock from Steam, on Windows 10 or 11 or 64-bit Linux. Building a mod also needs Valve's CSDK 13, and the in-game passes need Python 3.11 or newer and a desktop.
 
 Download the latest release, unpack it anywhere and put the folder on PATH:
 https://github.com/worflor/magician/releases/latest

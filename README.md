@@ -26,11 +26,11 @@ I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.
 </tr>
 </table>
 
-I've kept them all alive with it since November, through 28 releases and 15 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
+I've kept them all alive with it since November, through 34 releases and 16 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
 
 The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
 
-I also break my own mods on purpose. [Deadlock mod specimens](https://github.com/worflor/deadlock-mod-specimens) is 277 labelled cases made from those releases on build 6950, free for anyone testing a mod manager or a tool of their own.
+I also break my own mods on purpose. [Deadlock mod specimens](https://github.com/worflor/deadlock-mod-specimens) is 284 labelled cases made from those releases on build 6965, free for anyone testing a mod manager or a tool of their own.
 
 Other people's mods get the same checks. I ran Magician over 75 of the most downloaded on GameBanana, 10.2 GB in 121 paks, and it got through all of them without a crash. It also raised some false alarms, and [the write-up](docs/research/rule-calibration-6871.md#the-community-corpus) lists them with their fixes.
 

@@ -7,6 +7,8 @@
 use std::path::Path;
 use std::process::Command;
 
+include!("../version_info.rs");
+
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -29,4 +31,5 @@ fn main() {
     println!("cargo:rustc-env=MAGICIAN_GIT_DATE={date}");
     let time = git(&root, &["show", "-s", "--format=%ct", "HEAD"]).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=MAGICIAN_GIT_TIME={time}");
+    version_info("magician", "Magician, a compiler for Deadlock mods");
 }

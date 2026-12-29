@@ -1,38 +1,46 @@
-# `magician-cuet` (`Cue-T`)
+# Cue-T
 
-**Cue-T** is a zero-allocation, zero-dependency Rust **real-time directorial collaboration model for competitive game broadcasts and replay analysis**.
+Cue-T is a real-time directorial collaboration model built for high action competitive game broadcasts. Each tick it takes where everybody is and gives back a camera: where it stands, where it points, and whether the shot has to cut. It only knows what has already happened, so a recording plays to it just as a match would.
 
-## Contract & Guarantees
-- **No heap allocation** in a step (`tests/no_alloc.rs` counts 10,000 of them).
-- **Zero external dependencies** and `#![forbid(unsafe_code)]`.
-- **Compact fixed footprint**: `AuHierarchyHead` = `408 B` struct (`94` active `f32` / `376 B` active wedge-`k` weights; pure `f32::sqrt`, no `exp()`/`tanh()`), `DirectorialModeBank` = `320 B`, full `CueT` runtime state = `5,504 B` (`5.38 KiB`).
-- **Graceful degradation**: Non-finite (`NaN`/`Inf`) inputs (`dt`, `hero_pos`, `hero_vel`, `human_override`, `aim_override`, `bg_srgb`, `fov_override_deg`) are sanitized at entry and never poison internal state.
+A person stays in charge of it. A producer can say what the coverage is for, lean on the aim or take it outright, and hand it back when they're done.
 
-## Camera behaviour
+```
+magician camera live all --actor Lash --take match.dem --tick 42000 --dur 8
+```
+
+That runs it over a recording, against the real map, and writes the camera out as a scene to film. [The camera](../../docs/reference/camera.md#a-live-camera) has the rest of the command.
+
+## How the camera behaves
+
 - Candidate angles stand round the hero. An angle is kept for 1.5 s while it still sees them, with its shoulder side.
-- An aim drawn to an opponent turns the camera, not its place, and never so far that the hero leaves the picture. Only an
-  opponent within 1,200 units counts. A person's aim lock goes anywhere.
+- An aim drawn to an opponent turns the camera, not its place, and never so far that the hero leaves the picture. Only an opponent within 1,200 units counts. A person's aim lock goes anywhere.
 - The speed cap is on the camera's own movement: it goes with the hero however fast they are.
 - No box bounds the camera unless the caller gives one (`Corridor`).
 
-## Coordinate System & Units
-- **World axes**: Right-handed **Z-up** (Source 2 convention; units match host world units, e.g., Hammer units).
-- **Camera output (`CameraPoseSource2` / `StepOutput`)**:
-  - `yaw_deg`: counter-clockwise from `+X` (degrees).
-  - `pitch_deg`: **down-positive**, clamped to `[-89°, 89°]` (matches `crates/sight/src/lens.rs::Camera` and `spec_goto x y z pitch yaw`).
-  - `roll_deg`: horizon-locked `0.0`.
-  - `fov_deg`: vertical field of view in degrees (`73.74°` base matching Source 2 `HALF_HEIGHT = 0.75`).
-- **Canonical 16-feature vector (`BT_FEATURE_NAMES`, `extract_view_features`)**:
-  - Index `0` (`pitch_norm`) is in `[-1, 1]` with **negative = looking down / elevated** and **positive = looking up / low-angle**.
-  - Indices `1..=15` (`action_fill`, `headroom_ok`, `heroes_in_frame`, `face_visibility`, `opp_clear_vis`, `bg_clutter`, `fg_parallax`, `warmth_contrast`, `vfx_beam_read`, `subj_sep`, `tangent_clean`, `rim_light_score`, `rule_of_thirds`, `lead_not_short`, `depth_separation`) are normalized to `[0, 1]`.
+## Working with it
 
-## Collaborative Controls
-- **Editorial intention (`DirectorialMode`)**: `Universal`, `IndividualSkill`, `TacticalMacro`, `CinematicDrama`, `ContinuityClarity`.
-- **Human aim authority (`AimMode`)**: `Auto`, `SoftBias(t)`, or `HardLock` onto `aim_override: Option<Vec3>`, with smooth monotonic exponential handback (`aim_handback_tau`).
-- **Production signals**: `cut_recommended` / `cut_reason` (`None | Forced | Teleport | Occlusion`), `secondary_target_idx`, `secondary_score_ratio`, and `split_fight_alert` for Picture-in-Picture (PiP) workflows.
-- **Lifecycle**: Call `reset()` on map change / round restart and `snap_to_pose(pos, look_at)` on replay seek / hard cuts.
+- **What the shot is for** (`DirectorialMode`): `Universal`, `IndividualSkill`, `TacticalMacro`, `CinematicDrama` or `ContinuityClarity`.
+- **Who has the aim** (`AimMode`): `Auto`, `SoftBias(t)`, or `HardLock` onto `aim_override`. Letting go eases back over `aim_handback_tau`.
+- **What it tells the desk**: `cut_recommended` and `cut_reason` (`Forced`, `Teleport` or `Occlusion`), the second fight worth a picture-in-picture (`secondary_target_idx`, `secondary_score_ratio`, `split_fight_alert`).
+- **When the shot jumps**: `reset()` on a map change or a new round, `snap_to_pose(pos, look_at)` on a replay seek or a hard cut.
 
-## Integration Example (`crates/sight::live::LiveDirector`)
+## What it promises
+
+- A step allocates nothing (`tests/no_alloc.rs` counts 10,000 of them). There are no dependencies and no unsafe code.
+- The whole director is 5,504 bytes. Its judgement of an angle is 94 numbers, 376 bytes of that.
+- An input that isn't a number (`NaN`, infinity) is dropped on the way in and never reaches its state.
+
+## Units
+
+- The world is right-handed and Z-up, in Source 2 units.
+- `yaw_deg` runs counter-clockwise from `+X`. `pitch_deg` is positive looking down, held to 89 degrees either way, as `spec_goto x y z pitch yaw` and `crates/sight/src/lens.rs` have it. `roll_deg` is always 0.
+- `fov_deg` is the vertical field of view. 73.74 degrees is the game's own.
+- An angle is scored on 16 features (`BT_FEATURE_NAMES`, `extract_view_features`). `pitch_norm` runs from -1 to 1 and is negative looking down, the other way round from `pitch_deg`. The other fifteen run from 0 to 1.
+
+## From Rust
+
+`sight::live::LiveDirector` steps it against a map:
+
 ```rust,ignore
 use sight::live::{cuet, LiveDirector};
 

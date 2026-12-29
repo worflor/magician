@@ -1,6 +1,6 @@
 [package]
 name = "magician-cuet"
-description = "Cue-T: zero-allocation, broadcast-safe camera director (Engram AR(2) + CQLF/slew stability, harmonic + dual-CVD Luma-T color re-ranker, C1+Hermite receding-horizon QP, exact cylinder/AABB segment-SDF barrier, and 64 B distilled Bradley-Terry taste)"
+description = "Cue-T: a real-time directorial collaboration model for high action competitive game broadcasts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

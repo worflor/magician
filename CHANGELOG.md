@@ -3,6 +3,16 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## 0.13.1 (2026-12-28)
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.0.**
+
+- **Windows can tell what the programs are.** `magician.exe` and the headless host had no name, author or version in their
+  Properties, and Defender twice took a fresh local build for a threat on a guess. They now say all three.
+  [Setting up a machine](docs/reference/setup.md#what-each-part-needs) says what to do if it happens to a build of yours.
+- [The showcase](docs/SHOWCASE.md) prints both skins as they are today, on build 6965, and [Cue-T's page](crates/cuet/README.md)
+  starts with what it does.
+
 ## 0.13.0 (2026-12-28)
 
 **Judgement changed in the lint rules (M183 and M184 are new, and M182 also weighs a sound as an ear does), in the grading
@@ -343,7 +353,7 @@ animation and text.
   JSON. Zips are taken as they came, two variants in one download are judged as two mods, and what a mod says about itself
   isn't read. What no rule can read is undecided, never a pass, and so is a file lying beside the paks that a player
   could copy in by hand. Every reason starts with one plain sentence for the player who sent the mod
-  ([Judging other people's mods](docs/reference/judging.md#judging-other-peoples-mods)).
+  (Judging other people's mods, in judging.md).
 - **New: your own rules in a policy.** `[accept]` says which kinds of file a mod may ship, for which heroes, how large, which
   paths are off limits, and which warnings refuse it; `[gate] proof = false` is for judging mods nobody has proven.
   `magician policy --template` writes a file to start from. By default everything is taken: the rules are yours.

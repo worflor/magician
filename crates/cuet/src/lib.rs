@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-//! Cue-T v0.8 — Zero-Allocation Hard-Realtime Camera Engine
-//! Complete unified pipeline:
+//! Cue-T, a real-time directorial collaboration model for high action competitive game broadcasts: one step a tick, with
+//! no allocation. The stages of a step:
 //!   1. Salience scoring (16 fixed-arena entities)
-//!   2. Engram AR(2) predictor with sheared non-diagonal CQLF P_cone45 + bounded slew (eps <= 0.05/tick)
+//!   2. AR(2) predictor with sheared non-diagonal CQLF P_cone45 + bounded slew (eps <= 0.05/tick)
 //!   3. Parametron 180° antipode phase latch
 //!   4. Weight-space policy framing + anticipatory horizon-aware QP pillar glide (k = 0..KNOTS)
 //!   5. Human override blending with exponential decay
@@ -871,7 +871,7 @@ pub struct CueTWeights {
     pub w_vel: f32,
     pub w_vis: f32,
     pub w_priority: f32,
-    // Engram AR(2) coefficients (per axis) + CQLF P_cone45 stability & bounded slew bound
+    // AR(2) coefficients (per axis) + CQLF P_cone45 stability & bounded slew bound
     pub ar1: [f32; 3],
     pub ar2: [f32; 3],
     pub ar_rho_max: f32,
@@ -2682,7 +2682,7 @@ impl CueT {
             }
         }
 
-        // Stage 2: Mean-Centered Unit-DC-Gain Engram AR(2) Predictor (uses hero_vel_ring, preserves weights.ar1/ar2)
+        // Stage 2: Mean-Centered Unit-DC-Gain AR(2) Predictor (uses hero_vel_ring, preserves weights.ar1/ar2)
         self.push_hero_vel(hero_vel);
         let v_mean = self.mean_hero_vel();
         let mut pred_vel = Vec3::zero();

@@ -2,7 +2,7 @@
 
 For contribution, attribution and submission policy, see [CONTRIBUTING.md](../CONTRIBUTING.md). This is the existing technical reference and maintenance runbook, separate from that policy.
 
-Magician is a headless toolchain for creating, validating, and maintaining Deadlock mods through automation, scripts, and autonomous agents. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](../README.md) says what it is and how to start using it; this guide covers the existing implementation, development environment, verification, and releases.
+Magician is a compiler for Deadlock mods with no window of its own, made to be run by scripts and autonomous agents as much as by hand. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](../README.md) says what it is and how to start using it; this guide covers the existing implementation, development environment, verification, and releases.
 
 ## What you need
 
@@ -98,6 +98,7 @@ crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit cod
                   check), scene.rs (scene patches), patchday.rs and patchcmd.rs (eras, the rig and engine sidecars,
                   drift verdicts, prove), proofs.rs (the proof ledger: which bytes were proven on which build, and the
                   one "is it proven here" question), gamefiles.rs, meshcmd.rs, clothcmd.rs, markcmd.rs, jsonout.rs
+  version_info.rs what Windows shows for the programs in Properties, included by their build scripts
 mcp/              MCP server: the CLI as JSON tools for agents, Python stdlib only; no install or launch tool
 skills/           the Agent Skills: using-magician (driving the CLI on a mod), moving-to-magician (bringing a mod under it)
 ingame/           retail-game driver, Python stdlib: mod_session.py is the one driver of a mod's session and reprove.py
@@ -207,7 +208,7 @@ A release is its asset per platform (`magician-windows-x64.zip`, `magician-linux
 
 1. Make the commit to release on `main`, with the change's entry in [CHANGELOG.md](../CHANGELOG.md) under a heading named for the version. Say in that entry whether the lint rules, the grading rubric or the built-in policy changed: that is what `update --check` tells a user, and `magician update --describe` (the `rubric`, `policy`, `lint_rules` and `lint_fingerprint` lines) shows what the build says. Bump `version` in the workspace `Cargo.toml` when the release is a new version; two commits of one version are told apart by their commit times (`time` in `VERSION`), two of one day included.
 2. Prove the files locally, into a scratch folder: `tools/make-release.ps1 -Out <scratch>` (on Linux, `pwsh tools/make-release.ps1 -Out <scratch>`; each system builds its own asset). It builds the release executable (into `CARGO_TARGET_DIR` when set), writes `VERSION` from the built program, packs the tracked toolkit files, and writes `SHA256SUMS`. It refuses a tree with local changes and a program that was not built from HEAD, and uploads nothing. Then try it as a user would, on a scratch copy of a toolkit folder: `magician update --check --source <scratch>`, and an `update` into the copy.
-3. Tag the commit `vX.Y.Z` and push the tag. `.github/workflows/release.yml` runs the same script on Windows and Linux runners (`-Tag` refuses a tag that is not `v` and the program's version), gathers the assets, writes one `SHA256SUMS` over them and attaches the files to the release. Nobody uploads by hand. Look at the release's files before telling anyone: download them, check `SHA256SUMS`, and run `update --check` from the unpacked archive.
+3. Tag the commit `vX.Y.Z` and push the tag. `.github/workflows/release.yml` runs the same script on Windows and Linux runners (`-Tag` refuses a tag that is not `v` and the program's version), gathers the assets, writes one `SHA256SUMS` over them and attaches the files to the release. Nobody uploads by hand. Look at the release's files before telling anyone: download them, check `SHA256SUMS`, scan the Windows zip with Defender (`MpCmdRun.exe -Scan -ScanType 3 -File <zip> -DisableRemediation`), and run `update --check` from the unpacked archive.
 4. `releases/latest/download` is the default update source, so the repository's latest published release is what every `update --check` sees. A draft or a pre-release is not "latest".
 
 ## Rules for changes

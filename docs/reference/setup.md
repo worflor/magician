@@ -7,7 +7,7 @@ What each part of Magician needs, where it looks for things, what runs on which 
 | You want to | You need |
 |---|---|
 | Inspect a pak (`ls`, `diff`, `refs`, `dump`, `kv`, `textures`, `verify`), prove an expression (`expr`) | nothing else |
-| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `install`, `scene`, `new` | Deadlock installed (`check` grades too when the viewer below is there) |
+| `init`, `check`, lint, mesh and cloth reports, `pack` (it lints what it packs), `witness`, `corpus`, drift, `patchday`, `install`, `scene`, `new` | Deadlock installed |
 | `index` | Deadlock |
 | `footprint`, `grade` | Deadlock. Magician reads the game's data files itself and keeps them per build in the reference folder |
 | `build`, `release`, `sign` | Valve's CSDK 13, the community-distributed build that carries `resourcecompiler.exe` (setup notes in [docs/reference/engine.md](engine.md#the-compiler-csdk-13)); on Linux, Wine to run it |
@@ -16,6 +16,8 @@ What each part of Magician needs, where it looks for things, what runs on which 
 | Offline visual QA (`qa/`, `harness/`) | Blender 5.2 and the Source 2 Viewer CLI; some scripts use Pillow, numpy and scipy |
 | `camera check`, `camera find`, `camera cover`, `camera live` | Deadlock, and a Python venv with [Boon](https://pypi.org/project/boon-deadlock/), which reads the recording: `python -m venv <folder>`, `<folder>\Scripts\pip install boon-deadlock` (`<folder>/bin/pip` on Linux), then `cinema_venv = <folder>` in the config file. `doctor` says when it is there. `camera seen` and `camera compare` also need ffmpeg |
 | The film kit (`cinema/`) | the same, ffmpeg and the CSDK; see its README |
+
+Windows Defender now and then takes a program built minutes ago for a threat, on a guess (the name it gives ends in `!ml`). If a `magician.exe` you built is gone, Windows Security's protection history lists it and can restore it. [The release](https://github.com/worflor/magician/releases/latest) is the same program, and is scanned before anybody is told about it.
 
 ## Where it finds things
 
