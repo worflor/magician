@@ -403,6 +403,12 @@ def same_as_filmed(st):
     say("CHANGED BY OTHERS while the game was starting (none of this mod's): " + said)
 
 
+def forget_filmed(out):
+    """A new pass in a folder an earlier one used: what that one filmed is not what this one will."""
+    if os.path.exists(os.path.join(out, "filmed.tsv")):
+        os.remove(os.path.join(out, "filmed.tsv"))
+
+
 def hold_filmed(st):
     """What this pass filmed, kept in its folder (filmed.tsv) while the paks are still in, so a proof can be recorded once
     somebody has looked, wherever the paks are by then. It is no proof, and never the reason a session fails."""
@@ -577,6 +583,7 @@ def _up(st, o, mod):
         save(st)
         raise Stop(5, "a game this session did not start is running (stop it first, or wait for its holder)")
     st["installed_before"] = install_status()
+    forget_filmed(st["out"])
     with open(os.path.join(st["out"], "installed_before.txt"), "w", encoding="utf-8") as f:
         f.write(st["installed_before"])
     rows = status_rows(st["installed_before"])
@@ -1434,6 +1441,7 @@ def join(o):
           "stale": [] if vanilla else [{"pak": p, "crc": c, "installed": h} for p, c, h in not_installed(mod["paks"], rows, mod["owners"])]}
     if vanilla:
         st["vanilla"] = True
+    forget_filmed(out)
     with open(os.path.join(out, "installed_before.txt"), "w", encoding="utf-8") as f:
         f.write(st["installed_before"] or "")
     ours(st)

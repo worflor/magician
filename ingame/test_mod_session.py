@@ -624,6 +624,9 @@ class InstallAndRestore(unittest.TestCase):
         write(kept, text.replace(row[6], "0" * 64))
         with self.assertRaisesRegex(S.Stop, "magician prove failed"):
             reprove.accept(self.st["out"])
+        S.forget_filmed(self.st["out"])     # another pass in this folder
+        with self.assertRaisesRegex(S.Stop, "not the ones this pass filmed"):
+            reprove.accept(self.st["out"])
 
     def test_a_hand_back_leaves_the_game_of_another_session_of_the_same_mod(self):
         self.st.update(holder="drill", held=True)

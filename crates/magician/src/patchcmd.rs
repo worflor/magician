@@ -805,15 +805,17 @@ pub fn cmd_prove(args: &[String]) -> R {
         Some(proofs::effective_for_paths(&pak_paths, game.as_deref().ok(), ctx.hero().as_deref())?)
     } else { None };
     // a release copy of the very paks a pass filmed was seen with what that pass loaded
-    let effective: Option<String> = looked.as_ref().map(|e| e.digest.clone()).or_else(|| filmed.as_ref().filter(|f| f.holds(&files)).map(|f| f.effective.clone()));
+    let effective: Option<String> = looked.as_ref().map(|e| e.digest.clone()).or_else(|| filmed.as_ref().filter(|f| f.build == build && f.holds(&files)).map(|f| f.effective.clone()));
     let history = ledger.artifact_history(&files);
     if let Some(from) = proven_before(&history, &build).cloned() {
         if let Some(f) = held {
             // the paks may be gone: what they were compared with was asked while they were in
             drift_json = f.drift_from(&from);
-            if drift_json.is_none() {
-                drift_note = Some(format!("not compared with {from}, the build these bytes were proven on before: that proof was recorded after this pass"));
-            }
+            let why = match &drift_json {
+                None => Some("that proof was recorded after this pass"),
+                Some(d) => d.contains("\"state\":\"unknown\"").then_some("it could not be when the pass ended"),
+            };
+            drift_note = why.map(|w| format!("not compared with {from}, the build these bytes were proven on before: {w}"));
         }
     }
     if let Some(from) = proven_before(&history, &build).filter(|_| held.is_none()).cloned() {

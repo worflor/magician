@@ -2270,6 +2270,10 @@ fn a_proof_can_be_recorded_after_the_paks_are_out() {
     std::fs::remove_file(d.join("proofs.tsv")).unwrap();
     let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &copy.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
     assert!(o.status.success() && std::fs::read_to_string(d.join("proofs.tsv")).unwrap().contains(c[9]), "{}", text(&o));
+    // on the build the pass was filmed on, and no other
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &copy.to_string_lossy(), "--evidence", &ps, "--build", "6861", "--date", "2026-11-21"]);
+    let rows = std::fs::read_to_string(d.join("proofs.tsv")).unwrap();
+    assert!(o.status.success() && rows.lines().any(|l| l.starts_with("6861\t") && l.split('\t').count() == 9), "{rows}");
     // paks the pass did not film are said to be others
     let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &pak.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
     assert!(text(&o).contains("filmed other files than the ones named here"), "{}", text(&o));

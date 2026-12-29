@@ -76,7 +76,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | Command | Schema | What it holds |
 |---|---|---|
 | `help`, `help <command>` | `magician.help/1` | `exit_codes[]`, and per command its `usage`, `purpose`, `options[]`, `exit_codes`, `help` text |
-| `check` | `magician.check/1` | `verdict`, `label`, `steps[]`, the grade record, `next[]` |
+| `check` | `magician.check/1` | `verdict`, `label`, `steps[]` (the proof step's `others[]` are the paks in its way), the grade record, `next[]` |
 | `doctor` | `magician.doctor/1` | `checks[]`, `failing`, `todo` |
 | `lint` | `magician.lint/1` | `vpk`, `build`, `depth`, `counts`, `findings[]`, `stale_allowances[]` |
 | `grade` | `magician.grade/3` | the grade record |
