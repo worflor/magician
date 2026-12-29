@@ -1104,7 +1104,7 @@ pub fn embed_spatial_carrier(
     let seed = rounding_seed(k_tex);
     let mut out = rgba.to_vec();
     par::rows(&mut out, w * 4, |y, row| {
-        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let i = y * w + x;
             let g = mask[i];
             if g == 0.0 {
