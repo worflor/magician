@@ -3,6 +3,14 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## 0.14.1 (2026-12-29)
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.0.**
+
+- **The Linux download starts on any Linux since 2018 again.** From 0.13.0 on it needed glibc 2.43, which most systems
+  don't have, and stopped with "version `GLIBC_2.43' not found". It is now built against glibc 2.28, whatever the machine
+  that builds it runs.
+
 ## 0.14.0 (2026-12-29)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.2.**

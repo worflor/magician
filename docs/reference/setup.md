@@ -70,7 +70,7 @@ The first command run on a new build captures that build's baseline into the ref
 
 ## Platforms
 
-Magician is the same program on Windows and Linux. Deadlock is a Windows game that Linux runs through Proton, and a mod is the same thing on both: a VPK in the game's `citadel/addons` and one search-path line in `gameinfo.gi`. So everything that reads or writes files behaves the same, and the systems differ only where the system itself is asked something: where things live, whether the game is running, and how the in-game harness types and looks.
+Magician is the same program on Windows and Linux. Deadlock is a Windows game that Linux runs through Proton, and a mod is the same thing on both: a VPK in the game's `citadel/addons` and one search-path line in `gameinfo.gi`. So everything that reads or writes files behaves the same, and the systems differ only where the system itself is asked something: where things live, whether the game is running, and how the in-game harness types and looks. The Linux release starts on any x86-64 system with glibc 2.28 or newer.
 
 | | Windows | Linux (Ubuntu 24.04) |
 |---|---|---|
