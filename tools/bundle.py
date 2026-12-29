@@ -47,6 +47,11 @@ script file ships. The old key `bundle_magician` is read and left out with a not
 The player's README is the mod's own (`readme`): it says which pak number to use, what the mod conflicts with and how
 to install by hand, which is what Divine asks of a readme.
 
+choice {id, label, of [mod slugs], default}: mods a player picks one of, as four colours of one skin (mod-source.md, "One
+listing, several versions of the mod"). They are never installed together, so they may share a path and a pak name. With
+every mod naming its `zip` (a plain name ending in .zip), each zip is a download of its own: the bundle folder holds a
+folder for each, all with the same readme, changelog and previews, and the facts list them as `zips` in place of `zip`.
+
 --zip writes <zip>.zip beside the bundle folder: one top-level folder named like the zip, files in sorted order with
 the spec's date, so the same inputs give the same zip. With a `divine` block it refuses a zip over Divine's 300 MB.
 The newest earlier release of the mod is looked for beside it (by its .release.json, else by the zip's name with an
@@ -57,7 +62,7 @@ Checks before it writes anything: the spec has every key it needs, each name is 
 and every source exists; no path lives in two paks unless listed in `allowed_overlap`; no compiled file is
 byte-identical to Valve's file at the same path (crc against pak01_dir.vpk), so a Valve file can never ride along;
 no mod has a lint error (its paks as one, by its own magician.allow), so nothing ships that `magician install` refuses;
-no two paks share a name; nothing goes in that a release zip does not take. The bundle is built in a new folder
+no two paks that can be installed together share a name; nothing goes in that a release zip does not take. The bundle is built in a new folder
 beside `out` and swapped in when it is complete. What it put there is recorded beside it (<out>.made.json), and an
 existing `out` is replaced only when it is empty, or all it holds is in that record, unchanged: anything else is named
 and nothing is touched. The two checks against the installed game, Valve's files and lint, are what --no-valve-check
@@ -259,6 +264,24 @@ def zip_name(spec):
     return spec.get("zip") or f"{spec['slug']}-{spec.get('release') or spec['version']}"
 
 
+def downloads(spec):
+    """The release's zips, in the mods' order: [(its base name, its folder in the bundle, its mods)]. One, at the top of the
+    bundle, unless the mods name theirs."""
+    mods = sorted(spec["mods"], key=lambda m: m["order"])
+    if not any(m.get("zip") for m in mods):
+        return [(zip_name(spec), "", mods)]
+    of = {}
+    for m in mods:
+        of.setdefault(m["zip"], []).append(m)
+    return [(z[:-4], z[:-4], ms) for z, ms in of.items()]
+
+
+def together(spec, a, b):
+    """Whether a player can have both mods installed: not when they are two of a choice."""
+    either = (spec.get("choice") or {}).get("of", [])
+    return not (a != b and a in either and b in either)
+
+
 def walk(folder):
     """Every file under `folder`, as sorted forward-slash paths relative to it."""
     return sorted(os.path.relpath(os.path.join(dp, f), folder).replace(os.sep, "/") for dp, _, fs in os.walk(folder) for f in fs)
@@ -426,6 +449,16 @@ def check_spec(spec, base, args, target="dmm"):
         names = [f.get("name") for f in m["files"] if isinstance(f, dict)]
         if len(names) != len(m["files"]) or not all(plain_name(n) for n in names) or len(set(names)) != len(names) or not all(isinstance(f.get("src"), str) for f in m["files"]):
             sys.exit(f"mod {m['slug']}: every file needs a plain, unique name and a src")
+    source.read_choice(spec, "the spec")
+    zips = [m.get("zip") for m in spec["mods"]]
+    if any(zips):
+        for m in spec["mods"]:
+            if not plain_name(m.get("zip")) or not m["zip"].lower().endswith(".zip") or len(m["zip"]) < 5:
+                sys.exit(f"mod {m['slug']}: zip is the plain name of the download it is in, ending in .zip; once one mod says it, all do")
+        if len({z.lower() for z in zips}) != len(set(zips)):
+            sys.exit("two zips have one name but for capitals, which Windows takes for one file")
+        if target == "divine" and len(set(zips)) > 1:
+            sys.exit(f"Divine Skins gets one zip, and this release is {len(set(zips))}: give it a spec of its own")
     for sc in spec.get("scenes", []):
         if not isinstance(sc, dict) or not isinstance(sc.get("src"), str) or not os.path.isfile(os.path.join(resolve(base, sc["src"]), "scene-patch.txt")):
             sys.exit(f"each scene needs a src: a scene patch folder (scene-patch.txt and files/): {sc!r}")
@@ -704,9 +737,10 @@ def main():
     owner, allowed = {}, set(spec.get("allowed_overlap", []))
     for (slug, name), files in lists.items():
         for p in files:
-            if p in owner and p not in allowed:
-                sys.exit(f"{p} is in both {owner[p]} and {slug}/{name}")
-            owner.setdefault(p, f"{slug}/{name}")
+            had = next((o for o in owner.get(p, []) if together(spec, o[0], slug)), None)
+            if had and p not in allowed:
+                sys.exit(f"{p} is in both {'/'.join(had)} and {slug}/{name}")
+            owner.setdefault(p, []).append((slug, name))
     if "--no-valve-check" not in args:
         valve = listing(exe, GAME_PAK)
         for (slug, name), files in lists.items():
@@ -733,21 +767,27 @@ def main():
         sys.exit("nsfw must be true or false")
     mods = sorted(spec["mods"], key=lambda m: m["order"])
     paks = [(m, f) for m in mods for f in m["files"]]
-    if len({f["name"].lower() for _, f in paks}) != len(paks):
-        sys.exit("two paks share a name: in the release zip they sit side by side at the top")
+    zips = downloads(spec)
+    folder_of = {m["slug"]: folder for _, folder, ms in zips for m in ms}
+    for i, (m, f) in enumerate(paks):
+        for n, g in paks[:i]:
+            if f["name"].lower() == g["name"].lower() and (folder_of[m["slug"]] == folder_of[n["slug"]] or together(spec, m["slug"], n["slug"])):
+                sys.exit(f"two paks share a name, {f['name']}: a player who has both would have them side by side in one folder")
     if not all(f["name"].lower().endswith(".vpk") for _, f in paks):
         sys.exit("a mod's files are paks (.vpk): the release zip carries nothing else of the mod")
     for p in spec.get("previews", []):
         if not p["out"].lower().endswith(IMAGE_EXT):
             sys.exit(f"preview {p['out']}: an image ({', '.join(IMAGE_EXT)})")
-    name = zip_name(spec)
+    name, several = zip_name(spec), len(zips) > 1
 
     # Built beside `out` and swapped in when complete, so a failure leaves the last good bundle where it was.
     final = out
     components = []
     with building(final) as out:
+        for _, folder, _ in zips:
+            os.makedirs(os.path.join(out, folder), exist_ok=True)
         for m, f in paks:
-            dst = os.path.join(out, f["name"])
+            dst = os.path.join(out, folder_of[m["slug"]], f["name"])
             shutil.copyfile(f["_src"], dst)
             crc = zlib.crc32(open(dst, "rb").read()) & 0xFFFFFFFF
             components.append({"id": m["slug"], "name": m["name"], "description": m["description"], "order": m["order"],
@@ -756,32 +796,40 @@ def main():
             for k in ("category", "hero", "gamebanana_id"):
                 if m.get(k) is not None:
                     components[-1][k] = m[k]
-            print(f"  {f['name']}  {os.path.getsize(dst) / 1e6:.1f} MB  crc32 {crc:08x}  {len(lists[(m['slug'], f['name'])])} files")
+            if several:
+                components[-1]["zip"] = m["zip"]
+            print(f"  {folder_of[m['slug']] + '/' if several else ''}{f['name']}  {os.path.getsize(dst) / 1e6:.1f} MB  crc32 {crc:08x}  {len(lists[(m['slug'], f['name'])])} files")
+        # What every zip holds is made once, in the first, and copied into the others.
+        top, own = os.path.join(out, zips[0][1]), {f["name"] for m, f in paks if folder_of[m["slug"]] == zips[0][1]}
         if spec.get("previews"):
             from PIL import Image
-            os.makedirs(os.path.join(out, "previews"))
+            os.makedirs(os.path.join(top, "previews"))
             for p in spec["previews"]:
                 im = Image.open(resolve(base, p["src"])).convert("RGB")
                 if p.get("crop"):
                     im = im.crop(tuple(p["crop"]))
                 jpg = p["out"].lower().endswith((".jpg", ".jpeg"))
-                im.save(os.path.join(out, "previews", p["out"]), optimize=True, **({"quality": 90} if jpg else {}))
+                im.save(os.path.join(top, "previews", p["out"]), optimize=True, **({"quality": 90} if jpg else {}))
                 print("  preview", p["out"], im.size)
-        scenes = build_scenes(spec, base, out)
+        scenes = build_scenes(spec, base, top)
         if spec.get("readme"):
             md = put_in(open(resolve(base, spec["readme"]), encoding="utf-8").read(), spec, spec["readme"])
             if scenes:
                 import scene_block
                 about = " ".join(sc["about"].strip() for sc in spec["scenes"])
                 md = md.rstrip("\n") + "\n\n" + scene_block.readme_section(scenes, about)
-            with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+            with open(os.path.join(top, "README.md"), "w", encoding="utf-8", newline="\n") as f:
                 f.write(md)
             # Windows opens .txt on a double-click; .md asks which app to use.
-            with open(os.path.join(out, "README.txt"), "w", encoding="utf-8", newline="") as f:
+            with open(os.path.join(top, "README.txt"), "w", encoding="utf-8", newline="") as f:
                 f.write(plain_text(md))
         if spec.get("changelog"):
-            shutil.copyfile(resolve(base, spec["changelog"]), os.path.join(out, "CHANGELOG.md"))
-        bad = [r for r in walk(out) if not allowed_member(r)]
+            shutil.copyfile(resolve(base, spec["changelog"]), os.path.join(top, "CHANGELOG.md"))
+        for rel in [r for r in walk(top) if r not in own]:
+            for _, folder, _ in zips[1:]:
+                os.makedirs(os.path.dirname(os.path.join(out, folder, rel)), exist_ok=True)
+                shutil.copyfile(os.path.join(top, rel), os.path.join(out, folder, rel))
+        bad = [r for _, folder, _ in zips for r in walk(os.path.join(out, folder)) if not allowed_member(r)]
         if bad:
             sys.exit(f"the release would carry {bad[0]}, which a release zip does not take")
         swap_in(out, final)
@@ -801,30 +849,51 @@ def main():
         import scene_block
         release["scenes"] = [{"hero": h, "sha256": sha} for h, _ours, sha in scenes]
         release["scene_data"] = scene_block.DATA_NAME
+    if spec.get("choice"):
+        release["choice"] = spec["choice"]
     if "--zip" in args:
         stamp = tuple(map(int, spec["date"].split("-"))) + (12, 0, 0) if spec.get("date") else (1980, 1, 1, 0, 0, 0)
-        dst = os.path.join(os.path.dirname(out), name + ".zip")
-        with zipfile.ZipFile(dst + ".tmp", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-            for rel in walk(out):
-                info = zipfile.ZipInfo(f"{name}/{rel}", date_time=stamp)
-                info.compress_type = zipfile.ZIP_DEFLATED
-                setattr(info, "compress_level" if hasattr(info, "compress_level") else "_compresslevel", 9)  # renamed in 3.13
-                info.external_attr = 0o100644 << 16
-                with open(os.path.join(out, rel), "rb") as src, z.open(info, "w") as w:
-                    shutil.copyfileobj(src, w, 1 << 20)
-        size = os.path.getsize(dst + ".tmp")
-        if isinstance(spec.get("divine"), dict) and size > DIVINE_MAX_ZIP:
-            os.remove(dst + ".tmp")
-            sys.exit(f"{name}.zip would be {size / 1e6:.1f} MB; Divine takes 300 MB at most, and this spec has a divine block")
-        os.replace(dst + ".tmp", dst)
-        release["zip"] = {"name": name + ".zip", "sha256": sha256(dst), "size": size}
-        print(f"zip -> {dst} ({size / 1e6:.1f} MB)")
+        most = DIVINE_MAX_ZIP if isinstance(spec.get("divine"), dict) else None
+        made = [write_zip(os.path.join(out, folder), os.path.join(os.path.dirname(out), zname + ".zip"), stamp, most)
+                for zname, folder, _ in zips]
+        if several:
+            release["zips"] = [{"component": ms[0]["slug"], **z} for z, (_, _, ms) in zip(made, zips)]
+        else:
+            release["zip"] = made[0]
     side = os.path.join(os.path.dirname(out), name + ".release.json")
     with open(side, "w", encoding="utf-8", newline="\n") as f:
         json.dump(release, f, indent=2, ensure_ascii=False)
         f.write("\n")
     print("release facts ->", side)
-    what_changed(exe, os.path.dirname(out), name, release, [f["_src"] for _, f in paks])
+    new = []
+    for zname, folder, ms in zips:
+        mine = [(c, f["_src"]) for c, (m, f) in zip(components, paks) if folder_of[m["slug"]] == folder]
+        if not what_changed(exe, os.path.dirname(out), zname, dict(release, components=[c for c, _ in mine]), [src for _, src in mine]):
+            new.append(", ".join(m["name"] for m in ms))
+    if len(new) == len(zips):
+        print(f"no earlier release of {spec['slug']} beside it, so nothing to compare with")
+    elif new:
+        print(f"new in this release: {'; '.join(new)}")
+
+
+def write_zip(folder, dst, stamp, most=None):
+    """`folder` as the zip `dst`, in one top-level folder named like it, and what the facts say of it."""
+    name = os.path.basename(dst)
+    with zipfile.ZipFile(dst + ".tmp", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for rel in walk(folder):
+            info = zipfile.ZipInfo(f"{name[:-4]}/{rel}", date_time=stamp)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            setattr(info, "compress_level" if hasattr(info, "compress_level") else "_compresslevel", 9)  # renamed in 3.13
+            info.external_attr = 0o100644 << 16
+            with open(os.path.join(folder, rel), "rb") as src, z.open(info, "w") as w:
+                shutil.copyfileobj(src, w, 1 << 20)
+    size = os.path.getsize(dst + ".tmp")
+    if most and size > most:
+        os.remove(dst + ".tmp")
+        sys.exit(f"{name} would be {size / 1e6:.1f} MB; Divine takes 300 MB at most, and this spec has a divine block")
+    os.replace(dst + ".tmp", dst)
+    print(f"zip -> {dst} ({size / 1e6:.1f} MB)")
+    return {"name": name, "sha256": sha256(dst), "size": size}
 
 
 def number(release):
@@ -849,9 +918,13 @@ def last_release(folder, name, release):
             try:
                 with open(path, encoding="utf-8") as fh:
                     d = json.load(fh)
-                old, zpath = number(d["release"]), os.path.join(folder, d["zip"]["name"])
+                ids = {c["id"] for c in release["components"]}      # of several zips, the one that held these
+                was = d["zip"] if "zip" in d else next((z for z in d["zips"] if z["component"] in ids), None)
+                if was is None:
+                    continue
+                old, zpath = number(d["release"]), os.path.join(folder, was["name"])
                 if d["slug"] == release["slug"] and old and os.path.isfile(zpath):
-                    found[old] = (d["release"], zpath, {c["id"]: c["pak"] for c in d["components"]})
+                    found[old] = (d["release"], zpath, {c["id"]: c["pak"] for c in d["components"] if c.get("zip", was["name"]) == was["name"]})
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     earlier = [v for v in found if v < ours]
@@ -872,14 +945,13 @@ def kind_of(path):
 
 def what_changed(exe, folder, name, release, srcs):
     """Say what differs from the mod's last release: printed by kind, and every file with what differs in it in
-    <name>.changes.txt. Nothing here can fail a bundle that is already built."""
+    <name>.changes.txt. False when there is none beside it. Nothing here can fail a bundle that is already built."""
     record = os.path.join(folder, name + ".changes.txt")
     if os.path.isfile(record):
         os.remove(record)
     last = last_release(folder, name, release)
     if not last:
-        print(f"no earlier release of {release['slug']} beside it, so nothing to compare with")
-        return
+        return False
     said, zpath, by_id = last
     print(f"since {said} ({os.path.basename(zpath)}):")
     full = [f"{release['name']} {release['release']} against {said} ({os.path.basename(zpath)})", ""]
@@ -895,7 +967,7 @@ def what_changed(exe, folder, name, release, srcs):
                             shutil.copyfileobj(r, w, 1 << 20)
         except (OSError, zipfile.BadZipFile) as e:
             print(f"  {zpath} can't be read: {e}")
-            return
+            return True
         kept = set()
         for comp, src in zip(release["components"], srcs):
             was = (by_id or {}).get(comp["id"], "").rsplit("/", 1)[-1] or comp["pak"]
@@ -921,6 +993,7 @@ def what_changed(exe, folder, name, release, srcs):
     with open(record, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(full).rstrip("\n") + "\n")
     print("  every file ->", record)
+    return True
 
 
 def said_or(r, e):

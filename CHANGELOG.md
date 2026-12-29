@@ -28,6 +28,13 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   refused ([release.md](docs/reference/release.md)).
 - **A bundle ends with what changed since the last release:** the models, clips, materials, textures, sounds and effects
   that are different, new or gone, with every file in `<zip>.changes.txt`.
+- **One listing can offer several versions of a mod.** A skin in four colours is one listing with a choice in it. The
+  `bundle.json` says which of its mods a player picks one of, `bundle --zip` writes a zip for each, and a mod source asks
+  for the version in Deadlock Mod Manager and on the mod's page, so nobody downloads the other three. Each version is
+  proven by itself ([mod-source.md](docs/reference/mod-source.md#one-listing-several-versions-of-the-mod)).
+- **`session film` finds the stage its shots belong to.** After a pass with more than one `.stage`, it timed every shot by
+  the last one, and stopped with a traceback when a shot named a beat of another. It uses the newest stage that has the
+  shots' beats, and names the beats when none has.
 
 ## 0.13.2 (2026-12-28)
 

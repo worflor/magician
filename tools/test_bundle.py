@@ -380,6 +380,84 @@ class Bundle(unittest.TestCase):
             os.remove(os.path.join(self.d, f))
         self.assertIn("since 1.0.0 (test-1.0.0.zip)", self.run_bundle(self.spec(release="1.1.0"), "--zip").stdout)
 
+    def two_colours(self, **over):
+        """A release a player picks one version of, each in a zip of its own."""
+        mods = []
+        for n, (slug, inside) in enumerate((("red", b"red"), ("blue", b"blue"))):
+            pak = os.path.join(self.d, slug + ".vpk")
+            scene_install.write_vpk(pak, {"particles/x.vpcf_c": inside})
+            mods.append({"slug": slug, "name": slug.title(), "description": "d", "order": n, "zip": f"test-{slug}-{{release}}.zip",
+                         "files": [{"name": "pak10_dir.vpk", "src": pak}]})
+        return self.spec(**{"mods": mods, "choice": {"id": "colour", "label": "Colour", "of": ["red", "blue"], "default": "red"}, **over})
+
+    def test_versions_a_player_picks_one_of_get_a_zip_each(self):
+        r = self.run_bundle(self.two_colours(), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        f = self.facts()
+        self.assertEqual([(z["component"], z["name"]) for z in f["zips"]], [("red", "test-red-1.0.0.zip"), ("blue", "test-blue-1.0.0.zip")])
+        self.assertNotIn("zip", f)
+        self.assertEqual(f["choice"]["default"], "red")
+        self.assertEqual([(c["id"], c["zip"], c["pak"]) for c in f["components"]],
+                         [("red", "test-red-1.0.0.zip", "pak10_dir.vpk"), ("blue", "test-blue-1.0.0.zip", "pak10_dir.vpk")])
+        inside = {}
+        for z in f["zips"]:
+            path, top = os.path.join(self.d, z["name"]), z["name"][:-4]
+            self.assertEqual((hashlib.sha256(self.bytes(path)).hexdigest(), os.path.getsize(path)), (z["sha256"], z["size"]))
+            with zipfile.ZipFile(path) as x:
+                inside[z["component"]] = {n.removeprefix(top + "/"): x.read(n) for n in x.namelist()}
+                self.assertTrue(all(n.startswith(top + "/") for n in x.namelist()))
+        paks = {k: v.pop("pak10_dir.vpk") for k, v in inside.items()}
+        self.assertEqual(sorted(inside["red"]), ["CHANGELOG.md", "README.md", "README.txt", "previews/01-shot.png"])
+        self.assertEqual(inside["red"], inside["blue"], "the words and the pictures are the release's")
+        self.assertEqual({k: hashlib.sha256(v).hexdigest() for k, v in paks.items()}, {c["id"]: c["sha256"] for c in f["components"]})
+        again = [self.bytes(os.path.join(self.d, z["name"])) for z in f["zips"]]
+        self.assertEqual(self.run_bundle(self.two_colours(), "--zip").returncode, 0)
+        self.assertEqual([self.bytes(os.path.join(self.d, z["name"])) for z in f["zips"]], again)
+
+        # each is compared with the same version of the last release, and a version that is new is said to be
+        green = os.path.join(self.d, "green.vpk")
+        scene_install.write_vpk(green, {"particles/x.vpcf_c": b"green"})
+        spec = self.two_colours(release="1.0.1")
+        spec["mods"].append(dict(spec["mods"][1], slug="green", name="Green", order=2, zip="test-green-{release}.zip", files=[{"name": "pak10_dir.vpk", "src": green}]))
+        spec["choice"]["of"].append("green")
+        scene_install.write_vpk(spec["mods"][1]["files"][0]["src"], {"particles/x.vpcf_c": b"navy"})
+        r = self.run_bundle(spec, "--zip")
+        out = r.stdout.replace("\r", "")
+        self.assertIn("since 1.0.0 (test-red-1.0.0.zip):\n  pak10_dir.vpk: nothing changed", out)
+        self.assertIn("since 1.0.0 (test-blue-1.0.0.zip):\n  pak10_dir.vpk: 1 different", out)
+        self.assertIn("different particles/x.vpcf_c", self.text(self.d, "test-blue-1.0.1.changes.txt"))
+        self.assertIn("new in this release: Green", out)
+
+    def test_what_can_be_installed_together_still_has_to_fit_together(self):
+        good = self.two_colours()
+        plain = [{k: v for k, v in m.items() if k != "zip"} for m in good["mods"]]
+        voice = {"slug": "voice", "name": "Voice", "description": "v", "order": 2, "optional": True, "zip": "test-voice.zip",
+                 "files": [{"name": "pak10_dir.vpk", "src": self.pak}]}
+        elsewhere = os.path.join(self.d, "voice.vpk")
+        scene_install.write_vpk(elsewhere, {"sounds/v.vsnd_c": b"hi"})
+        for over, says in (
+                ({"choice": None}, "particles/x.vpcf_c is in both red/pak10_dir.vpk and blue/pak10_dir.vpk"),
+                ({"mods": plain}, "two paks share a name, pak10_dir.vpk"),
+                ({"mods": good["mods"] + [voice]}, "particles/x.vpcf_c is in both red/pak10_dir.vpk and voice/pak10_dir.vpk"),
+                ({"mods": good["mods"] + [dict(voice, files=[{"name": "pak10_dir.vpk", "src": elsewhere}])]}, "two paks share a name"),
+                ({"mods": [good["mods"][0], plain[1]]}, "mod blue: zip is the plain name"),
+                ({"mods": [good["mods"][0], dict(good["mods"][1], zip="../blue.zip")]}, "mod blue: zip is the plain name"),
+                ({"mods": [good["mods"][0], dict(good["mods"][1], zip="TEST-red-1.0.0.zip")]}, "one name but for capitals"),
+                ({"choice": dict(good["choice"], default="green")}, "choice default must be one of red, blue")):
+            r = self.run_bundle(self.two_colours(**over), "--zip")
+            self.assertNotEqual(r.returncode, 0, says)
+            self.assertIn(says, r.stderr)
+            self.assertFalse(os.path.exists(self.out), says)
+        # an extra beside the choice, under its own number, is one more download
+        r = self.run_bundle(self.two_colours(mods=good["mods"] + [dict(voice, files=[{"name": "pak11_dir.vpk", "src": elsewhere}])]), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([z["name"] for z in self.facts()["zips"]], ["test-red-1.0.0.zip", "test-blue-1.0.0.zip", "test-voice.zip"])
+        # and versions under different pak numbers can share one zip
+        plain[1]["files"] = [dict(plain[1]["files"][0], name="pak11_dir.vpk")]
+        r = self.run_bundle(self.two_colours(mods=plain), "--zip")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.facts()["zip"]["name"], self.facts()["choice"]["of"]), ("test-1.0.0.zip", ["red", "blue"]))
+
     def divine_spec(self, **over):
         from PIL import Image
         for name, size in (("wide.png", (2560, 1440)), ("tall.png", (1000, 1800)), ("big.png", (3840, 2160))):

@@ -17,6 +17,10 @@ it, a player can copy its paks by hand, and Divine Skins takes it as the upload.
 Nothing else goes in: no JSON, no checksum file, no script, installer or program, no archive. `bundle.py` refuses to
 write anything else, the store's `check` fails a release zip that holds more, and so does `source.py`.
 
+A mod a player picks one version of, such as a skin in four colours, is one release of several zips, each made like this
+one with the same readme, changelog and pictures: the spec's `choice` names the versions and each mod says its `zip`
+([One listing, several versions of the mod](mod-source.md#one-listing-several-versions-of-the-mod)).
+
 The readme has to describe that zip. `bundle.py` refuses one that still sends the player to the old folder layout
 (`mod-interchange.json`, `mod.config.json`, `SHA256SUMS`, DMM's Open export file, a pak under `files/NNNN-.../`), names
 a `pakNN_dir.vpk` the release does not carry, a Deadlock build other than the spec's `game_build` or a Version other
