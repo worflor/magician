@@ -2043,3 +2043,138 @@ fn signing_does_not_depend_on_the_number_of_threads() {
     assert_eq!(run("1"), run("7"));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The RGBA8888 texture a compiler makes of a PNG.
+fn compiled(png: &Path) -> Vec<u8> {
+    let (w, h, px, _) = mark::png::read(&std::fs::read(png).unwrap()).unwrap();
+    let mut t = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(w as u16, h as u16, 4))]);
+    t.extend_from_slice(&px);
+    t
+}
+
+/// A compiled model of a few triangles; `far` moves one corner.
+fn small_model(far: f32) -> Vec<u8> {
+    use mesh::synth::{model, SynthDraw, SynthMesh, SynthModel};
+    let positions = vec![[0.0, 0.0, 0.0], [9.0, 1.0, 0.0], [2.0, 14.0, 3.0], [far, 2.0, 21.0], [5.0, 30.0, 11.0], [17.0, 8.0, 4.0]];
+    let n = positions.len();
+    let draw = SynthDraw {
+        material: "materials/hero.vmat".into(),
+        positions,
+        normals: vec![[0.0, 0.0, 1.0]; n],
+        uvs: vec![[0.5, 0.5]; n],
+        joints: vec![[0; 4]; n],
+        weights: vec![[1.0, 0.0, 0.0, 0.0]; n],
+        tris: vec![[0, 1, 2], [0, 2, 3], [2, 4, 3], [1, 5, 3], [5, 4, 2]],
+    };
+    model(&SynthModel { name: "hero".into(), meshes: vec![SynthMesh { name: "body".into(), lod_mask: 1, draws: vec![draw], bones: vec![("root".into(), [0.0; 3])], no_uv: false }], skeleton: vec![("root".into(), -1, [0.0; 3])], raw: true, ..Default::default() })
+}
+
+/// `[mark] sign` in a mod.toml: `release` signs the sources before it compiles them and names each one it wrote, is
+/// refused before anything runs without the secret, and never packages unsigned textures as signed ones. It also binds
+/// the models of the pak it wrote, and `verify` tells an old binding from a good one.
+#[test]
+fn a_release_signs_its_sources_and_binds_its_models_or_is_refused() {
+    let d = scratch("release-signs");
+    let game = fake_install(&d, "6864", b"valve clip").to_string_lossy().into_owned();
+    let csdk = d.join("csdk");
+    let src = csdk.join("content").join("citadel_addons").join("a");
+    let built = csdk.join("game").join("citadel_addons").join("a");
+    let bin = csdk.join("game").join("bin").join("win64");
+    for dir in [src.join("materials"), src.join("models"), src.join("particles"), built.join("materials"), built.join("models"), bin.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let png = src.join("materials").join("hero_color.png");
+    std::fs::write(&png, painted(0)).unwrap();
+    std::fs::write(src.join("materials").join("hero.vmat"), "Layer0\n{\n\tshader \"hero.vfx\"\n\tTextureColor \"materials/hero_color.png\"\n}\n").unwrap();
+    std::fs::write(src.join("models").join("hero.vmdl"), "<!-- kv3 -->\n{ }\n").unwrap();
+    std::fs::write(built.join("materials").join("hero.vmat_c"), resource::synth(&["materials/hero_color_png_12345678.vtex"])).unwrap();
+    std::fs::write(built.join("models").join("hero.vmdl_c"), small_model(3.0)).unwrap();
+    // a source the compiler can't read stops a real compile before resourcecompiler.exe would be run
+    let bom = src.join("particles").join("x.vpcf");
+    std::fs::write(&bom, "\u{feff}<!-- kv3 -->\n{ }\n").unwrap();
+    std::fs::write(bin.join("resourcecompiler.exe"), b"never run").unwrap();
+    let out = d.join("mod");
+    std::fs::create_dir_all(&out).unwrap();
+    let toml = out.join("mod.toml");
+    let says = |sign: &str| std::fs::write(&toml, format!("[mod]\nslug = \"hero-skin\"\nauthor = \"Jane Example\"\n[mark]\n{sign}\n")).unwrap();
+    let pak = out.join("pak10_dir.vpk");
+    let run = |args: &[&str], secret: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_magician"));
+        c.args(args).current_dir(&out).env_remove("MAGICIAN_POLICY").env_remove("MAGICIAN_MARK_SECRET").env("MAGICIAN_REFERENCE", d.join("reference")).env("MAGICIAN_CONFIG", d.join("config.txt"));
+        if let Some(s) = secret {
+            c.env("MAGICIAN_MARK_SECRET", s);
+        }
+        c.output().unwrap()
+    };
+    let release = |extra: &[&str], secret: Option<&str>| {
+        let (c, p, t) = (csdk.to_string_lossy(), pak.to_string_lossy(), toml.to_string_lossy());
+        let mut a = vec!["release", "a", "--hero", "hero_lash", "--csdk", &c, "--out", &p, "--game", &game, "--mod", &t];
+        a.extend(extra);
+        run(&a, secret)
+    };
+    let plain = std::fs::read(&png).unwrap();
+
+    // it has to be signed and there is no secret: refused, and nothing was touched
+    says("sign = true");
+    let o = release(&[], None);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("MAGICIAN_MARK_SECRET is not set") && text(&o).contains("Nothing was compiled"), "{}", text(&o));
+    // what was compiled from unsigned sources is not packaged as a signed release
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("its sources were never signed"), "{}", text(&o));
+    assert_eq!(std::fs::read(&png).unwrap(), plain);
+    assert!(!pak.exists());
+
+    // with it, the sources are signed before the compiler is reached, and each file written is named
+    let o = release(&[], Some("one secret"));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("written: materials/hero_color.png") && text(&o).contains("byte-order mark"), "{}", text(&o));
+    let signed = std::fs::read(&png).unwrap();
+    assert_ne!(signed, plain);
+    let manifest = std::fs::read(src.join("magician.signed")).unwrap();
+    assert!(String::from_utf8_lossy(&manifest).contains("| mod hero_skin ("), "signed under the mod's slug");
+    // and signing them again changes no file, so the compile that follows finds nothing new
+    let o = release(&[], Some("one secret"));
+    assert!(text(&o).contains("0 of 1 colour source(s) signed before this compile, 1 already signed"), "{}", text(&o));
+    assert_eq!((std::fs::read(&png).unwrap(), std::fs::read(src.join("magician.signed")).unwrap()), (signed, manifest));
+    std::fs::remove_file(&bom).unwrap();
+
+    // the pak's own models are bound beside it, and the check after packaging sees the mark
+    let texture = built.join("materials").join("hero_color_png_12345678.vtex_c");
+    std::fs::write(&texture, compiled(&png)).unwrap();
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert!(text(&o).contains("model bindings: 1 recorded") && text(&o).contains("signed: 1/1 colour textures"), "{}", text(&o));
+    let bindings = std::fs::read_to_string(out.join("magician.signed")).unwrap();
+    assert!(bindings.contains("# mesh\tmodels/hero.vmdl_c\t") && bindings.contains("\tpak10_dir.vpk"), "{bindings}");
+    let v = run(&["verify", &pak.to_string_lossy()], Some("one secret"));
+    assert!(text(&v).contains("mesh binding models/hero.vmdl_c: verified SE(3)"), "{}", text(&v));
+    // no secret in anything it wrote
+    assert!(!bindings.contains("one secret") && !String::from_utf8_lossy(&std::fs::read(src.join("magician.signed")).unwrap()).contains("one secret"));
+
+    // a pak built since with another model, its bindings not recorded again: verify says which it is
+    let entries = vec![("materials/hero_color.vtex_c".to_string(), compiled(&png)), ("models/hero.vmdl_c".to_string(), small_model(90.0)), ("models/new.vmdl_c".to_string(), small_model(3.0))];
+    vpk::write(&pak, &entries).unwrap();
+    let v = run(&["verify", &pak.to_string_lossy()], Some("one secret"));
+    assert!(text(&v).contains("models/hero.vmdl_c: MISMATCH") && text(&v).contains("not the model it was recorded from"), "{}", text(&v));
+    assert!(text(&v).contains("none on record for 1 model(s) of this pak: models/new.vmdl_c"), "{}", text(&v));
+
+    // a texture compiled before its source was signed is no signed release: no pak is written
+    let mut old = resource::synth_with(&[], &[(*b"DATA", resource::texture::synth_header(256, 256, 4))]);
+    old.extend_from_slice(&mark::png::read(&plain).unwrap().2);
+    std::fs::write(&texture, old).unwrap();
+    std::fs::remove_file(&pak).unwrap();
+    let o = release(&["--no-compile"], Some("one secret"));
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("don't carry the mark their sources do") && !pak.exists(), "{}", text(&o));
+
+    // nothing said in the mod.toml: it releases, and the sources that lost their mark and the bindings that would be an
+    // earlier pak's are both named
+    says("# nothing");
+    std::fs::write(&png, painted(9)).unwrap();
+    std::fs::write(built.join("models").join("hero.vmdl_c"), small_model(90.0)).unwrap();
+    let o = release(&["--no-compile"], None);
+    assert!(text(&o).contains("1 source(s) changed since signing"), "{}", text(&o));
+    assert!(text(&o).contains("model bindings: not recorded, because MAGICIAN_MARK_SECRET is not set. 1 in "), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}

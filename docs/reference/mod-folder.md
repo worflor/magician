@@ -55,6 +55,8 @@ skeleton = "models/heroes_wip/lash/lash.vnmskel"
 builds = [6864]                     # the summary `magician prove` keeps; the proofs themselves are in proofs.tsv
 [rights]
 state = "cleared"                   # unreviewed | cleared | denied: a person's call
+[mark]
+sign = true                         # `release` signs the textures first (mark.md); "public" for the public mark alone
 [ingame]
 pass = ["lash_angles", "lash_motion"]   # the scenarios an in-game pass of this mod runs
 [regions]                           # optional: names for parts of the hero, for `magician camera` (camera.md)

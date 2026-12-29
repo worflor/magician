@@ -1,7 +1,9 @@
 //! `magician sign` and `magician verify`: the maker's mark (crates/mark) on an addon's colour sources and in
-//! compiled VPKs, plus the report lines `build` and `release` print.
+//! compiled VPKs, plus the signing a `release` does itself (`[mark] sign` in mod.toml) and the report lines `build` and
+//! `release` print.
 
 use mark::addon::{self, Skip, Status, TexResult};
+use crate::cli::Stop;
 use crate::modctx::{self, ModCtx};
 use mark::scheme::{self, Key};
 use mark::v2::{
@@ -143,29 +145,70 @@ struct MeshBindingRecord {
     path: String,
     helper_mask: u128,
     mod_id_26: u32,
+    /// FNV-64 of the compiled model it was recorded from; None in a manifest from before it was kept.
+    model: Option<u64>,
+    /// The pak a release recorded it from.
+    pak: Option<String>,
 }
 
-/// Parse `# mesh\t<relpath>\t<helper_mask_hex>\t<mod_id_26_hex>` lines from a `magician.signed` manifest.
+const MESH_LINE: &str = "# mesh\t";
+
+impl MeshBindingRecord {
+    fn line(&self) -> String {
+        let mut l = format!("{MESH_LINE}{}\t{:032x}\t{:07x}", self.path, self.helper_mask, self.mod_id_26);
+        if let Some(h) = self.model {
+            l += &format!("\t{h:016x}");
+        }
+        if let Some(pak) = &self.pak {
+            l += &format!("\t{pak}");
+        }
+        l
+    }
+}
+
+/// The `# mesh` lines of a `magician.signed` manifest: `# mesh\t<path>\t<helper mask>\t<mod26>`, then the model's
+/// FNV-64 and the pak's name when they were kept, tab-separated.
 fn parse_mesh_bindings(manifest_text: &str) -> Vec<MeshBindingRecord> {
     let mut out = Vec::new();
     for line in manifest_text.lines() {
-        let Some(rest) = line.strip_prefix("# mesh\t") else { continue };
-        let parts: Vec<&str> = rest.split('\t').collect();
+        let Some(rest) = line.strip_prefix(MESH_LINE) else { continue };
+        let parts: Vec<&str> = rest.split('\t').map(str::trim).collect();
         if parts.len() < 3 {
             continue;
         }
-        let Ok(helper_mask) = u128::from_str_radix(parts[1].trim(), 16) else { continue };
-        let Ok(mod_id_val) = u32::from_str_radix(parts[2].trim(), 16) else { continue };
+        let Ok(helper_mask) = u128::from_str_radix(parts[1], 16) else { continue };
+        let Ok(mod_id_val) = u32::from_str_radix(parts[2], 16) else { continue };
         out.push(MeshBindingRecord {
-            path: parts[0].trim().to_string(),
+            path: parts[0].to_string(),
             helper_mask,
             mod_id_26: mod_id_val,
+            model: parts.get(3).and_then(|h| u64::from_str_radix(h, 16).ok()),
+            pak: parts.get(4).map(|s| s.to_string()),
         });
     }
     out
 }
 
-/// Recursively locate `.vmdl_c` files under `dir` and compute SE(3) Plücker binding lines for `magician.signed`.
+/// The SE(3) Plücker binding of each compiled model that has a mesh.
+fn bind_models<'a>(models: impl Iterator<Item = (String, std::borrow::Cow<'a, [u8]>)>, k_author: &[u8; v2::KEY_LEN], mod_name: &str) -> Vec<MeshBindingRecord> {
+    let mid = mod_id_26(mod_name);
+    let Ok(mac24) = payload_mac24(k_author, mid, "mesh", 0) else { return Vec::new(); };
+    let msg50 = ((mid as u64) << 24) | (mac24 as u64);
+    let cw = Ebch128_50::global().encode_bits(msg50) & ((1u128 << 127) - 1);
+    let mut records = Vec::new();
+    for (path, bytes) in models {
+        let Some((verts, tris)) = extract_vmdl_geometry(&bytes) else { continue };
+        let obs = mesh_se3_plucker_bits(&verts, &tris);
+        if obs == 0 {
+            continue;
+        }
+        records.push(MeshBindingRecord { path, helper_mask: cw ^ obs, mod_id_26: mid, model: Some(addon::fnv64(&bytes)), pak: None });
+    }
+    records
+}
+
+/// The bindings of every `.vmdl_c` under a folder, for its `magician.signed`: a folder of models taken out of a pak. A
+/// mod's own addon holds sources, so its models are bound by `release`, from the pak.
 fn collect_vmdl_bindings(root: &Path, k_author: &[u8; v2::KEY_LEN], mod_name: &str) -> Vec<MeshBindingRecord> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -181,26 +224,11 @@ fn collect_vmdl_bindings(root: &Path, k_author: &[u8; v2::KEY_LEN], mod_name: &s
     let mut files = Vec::new();
     walk(root, &mut files);
     files.sort();
-    let mid = mod_id_26(mod_name);
-    let Ok(mac24) = payload_mac24(k_author, mid, "mesh", 0) else { return Vec::new(); };
-    let msg50 = ((mid as u64) << 24) | (mac24 as u64);
-    let cw = Ebch128_50::global().encode_bits(msg50) & ((1u128 << 127) - 1);
-    let mut records = Vec::new();
-    for f in files {
-        let Ok(bytes) = std::fs::read(&f) else { continue };
-        let Some((verts, tris)) = extract_vmdl_geometry(&bytes) else { continue };
-        let obs = mesh_se3_plucker_bits(&verts, &tris);
-        if obs == 0 {
-            continue;
-        }
-        let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        records.push(MeshBindingRecord {
-            path: rel,
-            helper_mask: cw ^ obs,
-            mod_id_26: mid,
-        });
-    }
-    records
+    let models = files.iter().filter_map(|f| {
+        let bytes = std::fs::read(f).ok()?;
+        Some((f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/"), bytes.into()))
+    });
+    bind_models(models, k_author, mod_name)
 }
 
 /// What the mod is called in the mark, when `--mod` doesn't say: the slug of the mod.toml at or above the addon
@@ -312,7 +340,7 @@ pub fn cmd_sign(args: &[String]) -> R {
     }
     if !o.dry_run {
         let bindings = v2_key.as_ref().map(|k| collect_vmdl_bindings(&root, k, &o.mod_name)).unwrap_or_default();
-        let lines: Vec<String> = bindings.iter().map(|b| format!("# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26)).collect();
+        let lines: Vec<String> = bindings.iter().map(MeshBindingRecord::line).collect();
         let m = addon::write_manifest(&root, &entries, &o, &key_name, &lines)?;
         if !lines.is_empty() {
             outln!("mesh bindings -> {} SE(3) Plücker record(s) in {}", lines.len(), m.display());
@@ -370,6 +398,210 @@ fn without_a_mark(entries: &[addon::Entry]) -> Vec<String> {
         lines.push(format!("{kept} answer(s) are the last signing's, for the same art and maps (--force works them out again)"));
     }
     lines
+}
+
+/// How a mod.toml asks `release` to sign (`[mark] sign`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ask {
+    Unsaid,
+    Never,
+    /// The public mark alone, which needs no secret.
+    Public,
+    /// Both marks: `sign = true`.
+    Both,
+}
+
+pub fn asked(toml: &str) -> Ask {
+    match grade::toml::read(toml).get("mark", "sign").map(|e| &e.value) {
+        Some(grade::toml::Value::Truth(true)) => Ask::Both,
+        Some(grade::toml::Value::Truth(false)) => Ask::Never,
+        Some(grade::toml::Value::Text(t)) if t == "public" => Ask::Public,
+        _ => Ask::Unsaid,
+    }
+}
+
+/// The signing of a release: what the mod.toml asks for, under the mod's name.
+pub struct ReleaseSigning {
+    pub ask: Ask,
+    key_name: Option<String>,
+    slug: Option<String>,
+}
+
+/// What a release's signing did to one addon's sources.
+#[derive(Default)]
+pub struct SignedNow {
+    pub written: Vec<String>,
+    pub lines: Vec<String>,
+}
+
+impl ReleaseSigning {
+    /// Read before anything is compiled: a release that has to be signed and can't be stops here.
+    pub fn of(toml: Option<&str>) -> Result<ReleaseSigning, Stop> {
+        let t = toml.unwrap_or_default();
+        let ask = asked(t);
+        if ask == Ask::Both && v2_author_key().is_none() {
+            return Err(Stop::Refused(format!(
+                "the mod.toml has every release signed ([mark] sign = true), and {} is not set, so the keyed mark can't go on. Set it and run the release again, or write sign = \"public\" for the public mark alone. Nothing was compiled",
+                mark::SECRET_ENV
+            )));
+        }
+        Ok(ReleaseSigning { ask, key_name: key_in_toml(t).map(|(k, _)| k), slug: grade::manifest::string(t, "mod", "slug").map(|s| s.replace('-', "_")) })
+    }
+
+    pub fn signs(&self) -> bool {
+        matches!(self.ask, Ask::Both | Ask::Public)
+    }
+
+    /// The mod's name in the mark: its slug, else the addon's.
+    fn mod_name(&self, addon: &str) -> String {
+        self.slug.clone().unwrap_or_else(|| addon.to_string())
+    }
+
+    /// Sign an addon's sources in place, as `magician sign` does, and name every file written. `own` is the release's
+    /// own addon; one that comes `--with` it keeps the name it was signed under.
+    pub fn sign(&self, addon: &str, root: &Path, own: bool) -> Result<SignedNow, Stop> {
+        if !self.signs() {
+            return Ok(SignedNow::default());
+        }
+        let before = addon::manifest_key(root);
+        let key_name = self.key_name.clone().or(before.as_ref().map(|b| b.0.clone())).ok_or_else(|| Stop::Refused(format!("{addon}: [mark] sign has the release signed, and there is {NO_KEY}")))?;
+        let o = addon::SignOptions {
+            key: Key::new(&key_name),
+            secret: secret_key().filter(|_| self.ask == Ask::Both),
+            mod_name: before.map(|b| b.1).filter(|_| !own).unwrap_or_else(|| self.mod_name(addon)),
+            day: scheme::today(),
+            dry_run: false,
+            force: false,
+            target_rms: scheme::TARGET_RMS,
+            v2_author_key: v2_author_key().filter(|_| self.ask == Ask::Both),
+            v2_profile: MarkProfile::Stealth,
+        };
+        say!("{addon}: signing its colour sources as {}, key {key_name} ([mark] sign in the mod.toml)", o.mod_name);
+        let started = std::time::Instant::now();
+        let entries = addon::sign_addon(root, &o, |e| {
+            if e.status == Status::Signed || e.skip == Some(Skip::File) {
+                say!("  {}", sign_row(e));
+            }
+        })
+        .map_err(|e| Stop::Broken(format!("{addon}: {e}")))?;
+        addon::write_manifest(root, &entries, &o, &key_name, &[])?;
+        let written: Vec<String> = entries.iter().filter(|e| e.status == Status::Signed).map(|e| e.path.clone()).collect();
+        let already = entries.iter().filter(|e| e.status == Status::Already).count();
+        let mut lines = vec![format!(
+            "{addon}: {} of {} colour source(s) signed before this compile, {already} already signed, {} without a mark ({:.1}s)",
+            written.len(),
+            entries.len(),
+            entries.len() - already - written.len(),
+            started.elapsed().as_secs_f64()
+        )];
+        lines.extend(written.iter().map(|p| format!("  written: {p}")));
+        lines.extend(without_a_mark(&entries).into_iter().map(|l| format!("  {l}")));
+        lines.extend(entries.iter().filter(|e| e.skip == Some(Skip::File)).map(|e| format!("  {}: {}", e.path, e.note)));
+        for l in &lines {
+            say!("{l}");
+        }
+        Ok(SignedNow { written, lines })
+    }
+
+    /// `--no-compile` packages what was compiled before, so its sources can't be signed now: they have to be already.
+    pub fn check_compiled(&self, addon: &str, root: &Path) -> Result<(), Stop> {
+        if !self.signs() {
+            return Ok(());
+        }
+        let c = addon::check_sources(root);
+        let keyed = std::fs::read_to_string(root.join(addon::MANIFEST)).is_ok_and(|t| t.lines().any(|l| l.starts_with("# key ") && l.contains("| engine v2")));
+        let stale: Vec<String> = c.changed.iter().chain(&c.new).cloned().collect();
+        let why = if !c.manifest {
+            format!("its sources were never signed (no {})", addon::MANIFEST)
+        } else if !stale.is_empty() {
+            format!("{} of its sources changed or came since it was signed: {}", stale.len(), some(&stale))
+        } else if self.ask == Ask::Both && !keyed {
+            "its sources carry the public mark alone".to_string()
+        } else {
+            return Ok(());
+        };
+        Err(Stop::Refused(format!("{addon}: the mod.toml has every release signed ([mark] sign), and {why}. --no-compile packages what was compiled from them: run the release without it, which signs them first")))
+    }
+
+    /// The package of a release that signs, once its textures were looked at. One the compiler blurred past reading is
+    /// in the report; textures that don't carry the mark at all, or that `--no-compile` took from before the signing,
+    /// stop the release.
+    pub fn signed(&self, m: Marked, compile: bool) -> Result<Marked, Stop> {
+        if m.missing.is_empty() || (compile && m.carry > 0) {
+            return Ok(m);
+        }
+        let why = if compile { "" } else { ". --no-compile packages what was compiled before they were signed: run the release without it" };
+        Err(Stop::Broken(format!("{} compiled texture(s) don't carry the mark their sources do, so this would not be a signed release: {}{why}. No pak was written", m.missing.len(), some(&m.missing))))
+    }
+
+    /// What a release says at its end when nothing in the mod.toml speaks of signing, and the mod was signed once:
+    /// its sources that have lost their mark or never had one.
+    pub fn left_unsigned(&self, addon: &str, roots: &[PathBuf]) -> Option<String> {
+        if self.ask != Ask::Unsaid {
+            return None;
+        }
+        let left: Vec<String> = roots.iter().map(|r| addon::check_sources(r)).filter(|c| c.manifest).flat_map(|c| c.changed.into_iter().chain(c.new)).collect();
+        (!left.is_empty()).then(|| format!(
+            "this mod was signed, and {} of the sources in this pak are not: {}. Run `magician sign {addon}` and release again. With sign = true under [mark] in the mod.toml, every release signs them itself",
+            left.len(),
+            some(&left)
+        ))
+    }
+}
+
+/// The first few of a list, and how many more there are.
+fn some(list: &[String]) -> String {
+    let shown = list.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+    if list.len() > 6 { format!("{shown} and {} more", list.len() - 6) } else { shown }
+}
+
+/// Bind the models of the pak a release just wrote, in the `magician.signed` beside it, where `verify` looks: made from
+/// the pak's own bytes, so they are never another build's. The records of other paks beside it stay. Without the secret
+/// none can be made, and it says so when the ones there are for other models than these.
+pub fn bind_release(out: &Path, files: &[(String, Vec<u8>)], signing: &ReleaseSigning, addon: &str, roots: &[PathBuf]) -> Result<Vec<String>, String> {
+    let at = out.with_file_name(addon::MANIFEST);
+    let old = std::fs::read_to_string(&at).unwrap_or_default();
+    let kept = parse_mesh_bindings(&old);
+    let models: Vec<&(String, Vec<u8>)> = files.iter().filter(|(p, _)| p.ends_with(".vmdl_c")).collect();
+    let named = |r: &MeshBindingRecord| models.iter().find(|(p, _)| p.eq_ignore_ascii_case(&r.path));
+    let signs = match signing.ask {
+        Ask::Both => true,
+        Ask::Unsaid => !kept.is_empty() || roots.iter().any(|r| r.join(addon::MANIFEST).is_file()),
+        Ask::Public | Ask::Never => false,
+    };
+    if models.is_empty() || !signs {
+        return Ok(Vec::new());
+    }
+    let Some(k_author) = v2_author_key() else {
+        let stale = kept.iter().filter(|r| named(r).is_some_and(|(_, b)| r.model != Some(addon::fnv64(b)))).count();
+        return Ok(if stale == 0 { Vec::new() } else { vec![format!("model bindings: not recorded, because {} is not set. {stale} in {} are from an earlier pak: release again with it set", mark::SECRET_ENV, at.display())] });
+    };
+    let pak = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut all: Vec<MeshBindingRecord> = kept.into_iter().filter(|r| r.pak.as_ref() != Some(&pak) && named(r).is_none()).collect();
+    let mut ours = bind_models(models.iter().map(|(p, b)| (p.clone(), b.as_slice().into())), &k_author, &signing.mod_name(addon));
+    let n = ours.len();
+    ours.iter_mut().for_each(|r| r.pak = Some(pak.clone()));
+    all.append(&mut ours);
+    all.sort_by(|a, b| (&a.path, &a.pak).cmp(&(&b.path, &b.pak)));
+    // an addon's own manifest keeps its table; any other is written for the bindings alone
+    let mut t = String::new();
+    if old.lines().any(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        for l in old.lines().filter(|l| !l.starts_with(MESH_LINE)) {
+            t += l;
+            t.push('\n');
+        }
+    } else {
+        t += "# The binding of each model in the pak(s) beside this file. Written by `magician release`; read by `magician verify`.\n";
+        t += "# path, helper mask, mod26, fnv64 of the compiled model, pak. Do not hand-edit.\n";
+    }
+    for r in &all {
+        t += &r.line();
+        t.push('\n');
+    }
+    if t != old {
+        std::fs::write(&at, t).map_err(|e| format!("{}: {e}", at.display()))?;
+    }
+    Ok(vec![format!("model bindings: {n} recorded from this pak's own models in {}", at.display())])
 }
 
 struct Verified {
@@ -768,6 +1000,7 @@ pub fn cmd_verify(args: &[String]) -> R {
     let mut mesh_binding_rows: Vec<String> = Vec::new();
     if let Some(ref k_author) = v2_key {
         let mesh_recs = find_mesh_bindings_for_vpk(&vpath, ctx.as_ref());
+        let mut bound: std::collections::BTreeSet<String> = Default::default();
         for rec in &mesh_recs {
             let vpk_entry = v.find(&rec.path).or_else(|| {
                 v.entries.iter().find(|e| e.path.eq_ignore_ascii_case(&rec.path))
@@ -779,22 +1012,37 @@ pub fn cmd_verify(args: &[String]) -> R {
             let msg50 = ((rec.mod_id_26 as u64) << 24) | (mac24 as u64);
             let errs = mesh_binding_hamming_errors(msg50, rec.helper_mask, &verts, &tris);
             let ok = errs <= MESH_BINDING_MAX_HAMMING;
+            let same = rec.model.map(|h| h == addon::fnv64(&bytes));
             say!(
-                "mesh binding {}: {} ({errs}/127 Hamming errors, mod {} {:07x})",
+                "mesh binding {}: {} ({errs}/127 Hamming errors, mod {} {:07x}){}",
                 entry.path,
                 if ok { "verified SE(3)" } else { "MISMATCH" },
                 mod_name_of_v2(rec.mod_id_26, &extra),
-                rec.mod_id_26
+                rec.mod_id_26,
+                match same {
+                    Some(true) if !ok => ": the model it was recorded from, under another key",
+                    Some(false) if !ok => ": not the model it was recorded from. If this pak was built since, release it again to record its own",
+                    None if !ok => ": recorded before Magician kept which model it was from. Release the pak again to record its own",
+                    _ => "",
+                }
             );
+            bound.insert(entry.path.clone());
             if json {
                 mesh_binding_rows.push(
                     crate::jsonout::Obj::new()
                         .str("path", &entry.path)
                         .bool("verified", ok)
+                        .raw("same_model", same.map_or("null".into(), |s| s.to_string()))
                         .int("hamming_errors", errs as i64)
                         .str("mod_id_26", &format!("{:07x}", rec.mod_id_26))
                         .build(),
                 );
+            }
+        }
+        if !mesh_recs.is_empty() {
+            let without: Vec<String> = v.entries.iter().filter(|e| e.path.ends_with(".vmdl_c") && !bound.contains(&e.path) && v.read(e).is_ok_and(|b| extract_vmdl_geometry(&b).is_some())).map(|e| e.path.clone()).collect();
+            if !without.is_empty() {
+                say!("mesh binding: none on record for {} model(s) of this pak: {}", without.len(), some(&without));
             }
         }
     }
@@ -842,10 +1090,21 @@ fn why_unsigned(status: &str) -> String {
     }
 }
 
-/// Lines for `build` and `release`: are the sources still signed, and does the package carry the mark?
+/// The mark in a package.
+#[derive(Default)]
+pub struct Marked {
+    pub lines: Vec<String>,
+    /// Compiled textures that carry it.
+    pub carry: usize,
+    /// Compiled textures without the mark their sources carry.
+    pub missing: Vec<String>,
+}
+
+/// For `build` and `release`: are the sources still signed, and does the package carry the mark?
 /// `files` are the packaged compiled files; `roots` the addons' content folders (with their manifests).
-pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String> {
-    let mut lines = Vec::new();
+pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Marked {
+    let mut out = Marked::default();
+    let lines = &mut out.lines;
     // colour sources by lowercase path; a .vtex maps to its input; manifest status per source
     let mut sources: BTreeMap<String, String> = BTreeMap::new();
     let mut status: BTreeMap<String, String> = BTreeMap::new();
@@ -885,14 +1144,14 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
         Ok(ctx) => ctx,
         Err(why) => {
             lines.push(format!("signed: not checked ({why})"));
-            return lines;
+            return out;
         }
     };
     let key_name = match signed_with.as_ref().map(|(k, _)| k.clone()).or_else(|| ctx.as_ref().and_then(|c| key_in_toml(&c.text)).map(|(k, _)| k)) {
         Some(k) => k,
         None => {
             lines.push(format!("signed: not checked ({NO_KEY}; then `magician sign <addon>` after the generators)"));
-            return lines;
+            return out;
         }
     };
     let mut names = known_mods(ctx.as_ref(), &[]);
@@ -912,6 +1171,7 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
     } else {
         String::new()
     };
+    out.carry = n;
     lines.push(format!(
         "signed: {n}/{m} colour textures, combined {} (z {zp:.1} over {} signed texture(s)){v2_note}{}",
         p_text(lp),
@@ -933,6 +1193,9 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
         }
         let s = src_of.get(&r.path).cloned().unwrap_or_default();
         let st = status.get(&s).cloned().unwrap_or_else(|| "not in the manifest".into());
+        if st == "signed" || st == "already" {
+            out.missing.push(r.path.clone());
+        }
         let reason = why_unsigned(&st);
         let z = r.v2.as_ref().map(|a| format!(" v2 z_par {:.1}", a.z_par))
             .or_else(|| r.found.as_ref().map(|f| format!(" z {:.1}", f.z)))
@@ -943,7 +1206,7 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
         let shown: Vec<&str> = list.iter().take(6).map(String::as_str).collect();
         lines.push(format!("  unsigned {} ({}): {}{}", list.len(), reason, shown.join(", "), if list.len() > 6 { ", ..." } else { "" }));
     }
-    lines
+    out
 }
 
 #[cfg(test)]
@@ -990,6 +1253,44 @@ mod tests {
         assert_eq!(recs[0].path, "models/heroes/lash.vmdl_c");
         assert_eq!(recs[0].helper_mask, 0xcafe);
         assert_eq!(recs[0].mod_id_26, 0x0123456);
+        assert_eq!((recs[0].model, recs[0].pak.as_deref()), (None, None), "a line from before the model was kept");
+        let kept = MeshBindingRecord { model: Some(0xbeef), pak: Some("pak10_dir.vpk".into()), ..recs[0].clone() };
+        assert_eq!(parse_mesh_bindings(&kept.line()), vec![kept.clone()]);
+        assert_eq!(parse_mesh_bindings(&recs[0].line()), recs);
+    }
+
+    #[test]
+    fn a_mod_toml_says_how_a_release_signs() {
+        assert_eq!(asked("[mod]\nslug = \"x\"\n"), Ask::Unsaid);
+        assert_eq!(asked("[mark]\nkey = \"Jane\"\nsign = true # every release\n"), Ask::Both);
+        assert_eq!(asked("[mark]\nsign = \"public\"\n"), Ask::Public);
+        assert_eq!(asked("[mark]\nsign = false\n"), Ask::Never);
+    }
+
+    #[test]
+    fn a_release_ends_by_naming_what_lost_its_mark() {
+        let d = std::env::temp_dir().join(format!("magician-mark-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("materials")).unwrap();
+        std::fs::write(d.join("materials").join("a_color.png"), b"regenerated").unwrap();
+        let roots = [d.clone()];
+        let asks = |ask: Ask| ReleaseSigning { ask, key_name: None, slug: None }.left_unsigned("my_skin", &roots);
+        assert_eq!(asks(Ask::Unsaid), None, "a mod nobody signed is nobody's concern");
+        std::fs::write(d.join(addon::MANIFEST), "# key Jane (public identity) | mod my_skin (0000) | date 2026-12-01\nmaterials/a_color.png\tsigned\t00000000000000aa\t8x8\n").unwrap();
+        let note = asks(Ask::Unsaid).unwrap();
+        assert!(note.contains("1 of the sources") && note.contains("materials/a_color.png") && note.contains("magician sign my_skin"), "{note}");
+        assert_eq!(asks(Ask::Never), None, "sign = false is an answer");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_release_that_signs_stops_on_a_package_without_the_mark() {
+        let s = ReleaseSigning { ask: Ask::Both, key_name: None, slug: None };
+        let m = |carry: usize, missing: &[&str]| Marked { lines: vec![], carry, missing: missing.iter().map(|s| s.to_string()).collect() };
+        assert!(s.signed(m(3, &[]), true).is_ok() && s.signed(m(0, &[]), true).is_ok(), "nothing in it can carry one");
+        assert!(s.signed(m(3, &["a.vtex_c"]), true).is_ok(), "one the compiler blurred is in the report");
+        assert!(matches!(s.signed(m(0, &["a.vtex_c"]), true), Err(Stop::Broken(t)) if t.contains("a.vtex_c") && t.contains("No pak was written")));
+        assert!(matches!(s.signed(m(3, &["a.vtex_c"]), false), Err(Stop::Broken(t)) if t.contains("--no-compile")));
     }
 
     #[test]

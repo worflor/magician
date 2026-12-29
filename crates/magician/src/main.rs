@@ -347,7 +347,12 @@ Every other command:
   magician release <addon> --hero <hero> [--with <addon>]... [--out FILE] [--scene-root DIR]... [--mod <mod.toml>]
                 [--no-compile] [--force-compile] [--no-wait] [--lock-timeout SECS] [--baseline FILE] [--timings] [--json]
                                                 one VPK from every department, lint (allow file), grade, and a
-                                                release-report.txt beside it (with the grade record, grade.json); --json
+                                                release-report.txt beside it (with the grade record, grade.json); with
+                                                sign = true under [mark] in the mod.toml it signs each addon's colour
+                                                sources before compiling them, naming every file it writes, and is
+                                                refused when MAGICIAN_MARK_SECRET is not set (sign = \"public\": the public
+                                                mark alone, no secret needed); the binding of each model it packed goes
+                                                in the magician.signed beside the pak, for verify; --json
                                                 prints the release as one document (magician.release/1); each addon
                                                 compiles and waits for its build lock as in build (its compiler from
                                                 its own .magician-compiler), and the lint and the grade judge against
@@ -3000,6 +3005,7 @@ fn lock_options(args: &[String]) -> Result<lock::Options, String> {
 struct Built {
     package: build::Package,
     content: PathBuf,
+    signed: markcmd::SignedNow,
 }
 
 /// Why an addon's sources can't be found: the CSDK is not where it was said to be, or it has no such addon.
@@ -3015,7 +3021,9 @@ pub(crate) fn no_addon(csdk: &Path, addon: &str) -> String {
 /// Compile one CSDK addon (unless `--no-compile`) and choose what ships. See `build.rs` for the rules.
 /// `explicit_bin` is `--bin`, honoured only for a single-addon build: a release compiles several addons, and each
 /// gets its own compiler from its `.magician-compiler` marker or from its clips (build::choose_bin).
-fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Option<&str>, facts: &mut build::Facts) -> Result<Built, Stop> {
+/// `sign` is a release's signing, with whether this is the release's own addon: under the addon's lock, before its
+/// sources are read.
+fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Option<&str>, sign: Option<(&markcmd::ReleaseSigning, bool)>, facts: &mut build::Facts) -> Result<Built, Stop> {
     paths::addon_name(addon)?;
     let csdk = paths::csdk(flag(args, "--csdk"))?.path;
     let content = csdk.join("content").join("citadel_addons").join(addon);
@@ -3030,6 +3038,11 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
         &lock_options(args)?,
         &mut |m| say!("{addon}: {m}"),
     )?;
+    let signed = match sign {
+        Some((s, own)) if compile => s.sign(addon, &content, own)?,
+        Some((s, _)) => s.check_compiled(addon, &content).map(|()| markcmd::SignedNow::default())?,
+        None => markcmd::SignedNow::default(),
+    };
     let mut rels = Vec::new();
     build::rel_files(&content, &content, &mut rels).map_err(|e| format!("{}: {e}", content.display()))?;
     let marker = std::fs::read_to_string(content.join(build::COMPILER_MARKER))
@@ -3235,7 +3248,7 @@ fn compile_addon(addon: &str, args: &[String], compile: bool, explicit_bin: Opti
                 .extend(gone.into_iter().map(|(p, _)| p));
         }
     }
-    Ok(Built { package, content })
+    Ok(Built { package, content, signed })
 }
 
 /// The path prefixes in an addon's `magician.exclude`, lowercased with forward slashes.
@@ -3269,7 +3282,7 @@ fn cmd_build(args: &[String]) -> R {
     let t = std::time::Instant::now();
     let mut facts = build::Facts::default();
     let document = |facts: &build::Facts| jsonout::Obj::new().str("schema", "magician.build/1").str("toolchain", &cli::version()).str("addon", addon).raw("compile", facts.json());
-    let b = match compile_addon(addon, args, compile, flag(args, "--bin").as_deref(), &mut facts) {
+    let b = match compile_addon(addon, args, compile, flag(args, "--bin").as_deref(), None, &mut facts) {
         Ok(b) => b,
         // a source that doesn't compile is this command's own finding: the document carries the compiler's lines
         Err(Stop::Broken(why)) if json_mode() && facts.failed() => {
@@ -3291,7 +3304,7 @@ fn cmd_build(args: &[String]) -> R {
     vpk::write(&out, &files).map_err(|e| e.to_string())?;
     let t_write = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    let mark = markcmd::mark_report(&files, std::slice::from_ref(&b.content));
+    let mark = markcmd::mark_report(&files, std::slice::from_ref(&b.content)).lines;
     for l in &mark {
         say!("{l}");
     }
@@ -3330,7 +3343,9 @@ fn cmd_release(args: &[String]) -> R {
     // The lint and the grade run as their own processes with this policy: a policy that does not read stops the
     // release here, before anything is compiled.
     load_policy(args)?;
-    let claimed = flag(args, "--mod").map(|m| manifest::open(&manifest::at(m))).transpose()?.map(|t| grade::manifest::proven(&t)).unwrap_or_default();
+    let toml = flag(args, "--mod").map(|m| manifest::open(&manifest::at(m))).transpose()?;
+    let claimed = toml.as_deref().map(grade::manifest::proven).unwrap_or_default();
+    let signing = markcmd::ReleaseSigning::of(toml.as_deref())?;
     let compile = !args.iter().any(|a| a == "--no-compile");
     let out = flag(args, "--out")
         .map(PathBuf::from)
@@ -3340,14 +3355,19 @@ fn cmd_release(args: &[String]) -> R {
     let timings = args.iter().any(|a| a == "--timings");
     let mut phases: Vec<(&str, f64)> = Vec::new();
     let mut lap = std::time::Instant::now();
-    let main = compile_addon(&addon, args, compile, None, &mut build::Facts::default())?;
+    let main = compile_addon(&addon, args, compile, None, Some((&signing, true)), &mut build::Facts::default())?;
     let content = main.content.clone();
     let mut addons = vec![(addon.clone(), main)];
     for w in flags(args, "--with") {
-        let b = compile_addon(&w, args, compile, None, &mut build::Facts::default())?;
+        let b = compile_addon(&w, args, compile, None, Some((&signing, false)), &mut build::Facts::default())?;
         addons.push((w, b));
     }
     let roots: Vec<PathBuf> = addons.iter().map(|(_, b)| b.content.clone()).collect();
+    let mut signed = markcmd::SignedNow::default();
+    for (_, b) in &mut addons {
+        signed.lines.append(&mut b.signed.lines);
+        signed.written.append(&mut b.signed.written);
+    }
     for (name, b) in addons {
         for (path, data) in b.package.files {
             if let Some((_, from)) = all.get(&path) {
@@ -3362,6 +3382,12 @@ fn cmd_release(args: &[String]) -> R {
     phases.push(("compile + package", lap.elapsed().as_secs_f64()));
     lap = std::time::Instant::now();
     let files: Vec<(String, Vec<u8>)> = all.iter().map(|(p, (d, _))| (p.clone(), d.clone())).collect();
+    // A release that has to be signed is looked at before there is a pak to ship.
+    let looked = if signing.signs() { Some(signing.signed(markcmd::mark_report(&files, &roots), compile)?) } else { None };
+    if looked.is_some() {
+        phases.push(("maker's mark, before the pak", lap.elapsed().as_secs_f64()));
+        lap = std::time::Instant::now();
+    }
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
@@ -3447,8 +3473,10 @@ fn cmd_release(args: &[String]) -> R {
     });
     line(String::new());
     line("## Maker's mark".into());
-    for l in markcmd::mark_report(&files, &roots) {
-        line(l);
+    let mark = looked.unwrap_or_else(|| markcmd::mark_report(&files, &roots));
+    let bound = markcmd::bind_release(&out, &files, &signing, &addon, &roots)?;
+    for l in signed.lines.iter().chain(&mark.lines).chain(&bound) {
+        line(l.clone());
     }
     phases.push(("maker's mark", lap.elapsed().as_secs_f64()));
     let (lint_ok, lint_out) = lint_job.join().map_err(|_| "the lint thread panicked".to_string())??;
@@ -3519,6 +3547,10 @@ fn cmd_release(args: &[String]) -> R {
             .raw("departments", jsonout::arr(dept.iter().map(|(d, (n, b))| jsonout::Obj::new().str("name", d).int("files", *n as i64).int("bytes", *b as i64).build())))
             .raw("left_out", jsonout::arr(left.iter().map(|(why, l)| jsonout::Obj::new().str("why", why).int("count", l.len() as i64).build())))
             .bool("lint_ok", lint_ok)
+            .bool("signs", signing.signs())
+            .strs("signed_now", &signed.written)
+            .strs("mark_missing", &mark.missing)
+            .strs("mark", &mark.lines.iter().chain(&bound).cloned().collect::<Vec<_>>())
             .raw("lint", raw(&lint_json))
             .raw("grade", raw(&grade_json))
             .str("report", &rp.display().to_string())
@@ -3527,6 +3559,10 @@ fn cmd_release(args: &[String]) -> R {
     }
     if timings {
         say!("release timings: {}", phases.iter().map(|(n, t)| format!("{n} {t:.2} s")).collect::<Vec<_>>().join(", "));
+    }
+    // Last, so nothing stands between it and whoever reads the end of a release.
+    if let Some(note) = signing.left_unsigned(&addon, &roots) {
+        errln!("magician: {note}");
     }
     Ok(if lint_ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
