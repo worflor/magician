@@ -10,6 +10,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 - **`magician sign` marks glass.** It kept away from every see-through pixel, when only the edges need the room, so a
   material that is see-through all over went unsigned. Evenly see-through art now takes both marks, and its edges keep the
   margin they had.
+- **The line for the game moves at once.** On Windows, a session that got the seat could stay first in line, and hold up
+  whoever was next for as long as a minute.
 
 ## 0.13.1 (2026-12-28)
 

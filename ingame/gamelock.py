@@ -274,10 +274,7 @@ def _join(path, holder, what, alive=None):
     for p, t in line(path):
         if t["holder"] == holder and not taker_alive(t, alive):
             since = t["since"]
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+            _remove(p)
             break
     mine = os.path.join(path + ".queue", f"{os.getpid()}-{time.time_ns()}.json")
     ticket = {"holder": holder, "what": what, "since": since, **_taker()}
@@ -308,10 +305,7 @@ def acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_
         return got
     finally:
         if got:   # a wait that ran out leaves its ticket: the place is kept for the same holder's next try
-            try:
-                os.remove(mine)
-            except OSError:
-                pass
+            _remove(mine)
 
 
 def _acquire(holder, what="", wait=0.0, launching=False, path=None, running=game_running,

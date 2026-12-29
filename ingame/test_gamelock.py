@@ -127,6 +127,24 @@ class Lock(unittest.TestCase):
         self.assertEqual(got, ["first", "second", "third"])
         self.assertEqual(g.line(self.path), [], "nobody is left in the line")
 
+    def test_a_ticket_somebody_is_reading_still_leaves_the_line(self):
+        # 2026-12-29: Windows won't delete a file another waiter has open; the ticket of whoever had the seat stayed first
+        # in line, and everybody behind it waited a minute for nothing
+        remove, refused = os.remove, []
+
+        def busy(path, *a, **kw):
+            if str(path).endswith(".json") and len(refused) < 3:
+                refused.append(path)
+                raise PermissionError(13, "in use by another process", path)
+            return remove(path, *a, **kw)
+        g.os.remove = busy
+        try:
+            self.assertTrue(self.take("first", wait=5))
+        finally:
+            g.os.remove = remove
+        self.assertEqual(len(refused), 3)
+        self.assertEqual(g.line(self.path), [], "the one with the seat is not in the line")
+
     def test_a_seat_being_refreshed_never_looks_free(self):
         # 2026-12-25: a launch rewrites its lock every few seconds; a waiter read it half written and took the seat
         self.assertTrue(self.take("launcher", running=False, launching=True))
