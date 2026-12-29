@@ -82,6 +82,8 @@ pub struct Freshness {
     pub last_proven: Option<u64>,
     pub target: u64,
     pub unbound: Vec<u64>,
+    /// Those of `unbound` that a proof holds these very bytes on, seen with other files around them than now.
+    pub beside: Vec<u64>,
 }
 
 fn builds(v: &[String]) -> Vec<u64> {
@@ -99,14 +101,12 @@ impl Freshness {
     pub fn bound(proven: &[String], unbound: &[String], target: &str) -> Freshness {
         let p = builds(proven);
         let u: Vec<u64> = builds(unbound).into_iter().filter(|b| !p.contains(b)).collect();
-        Freshness { last_proven: p.last().copied(), proven: p, target: target.parse().unwrap_or(0), unbound: u }
+        Freshness { last_proven: p.last().copied(), proven: p, target: target.parse().unwrap_or(0), unbound: u, beside: Vec::new() }
     }
     fn unbound_note(&self) -> String {
-        if self.unbound.is_empty() {
-            String::new()
-        } else {
-            format!("; {} claimed for other bytes or never recorded", self.unbound.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", "))
-        }
+        let of = |v: Vec<String>, why: &str| if v.is_empty() { String::new() } else { format!("; {} {why}", v.join(", ")) };
+        let split = |beside: bool| self.unbound.iter().filter(|b| self.beside.contains(b) == beside).map(|b| b.to_string()).collect();
+        of(split(true), "proven for these bytes with other files around them than now") + &of(split(false), "claimed for other bytes or never recorded")
     }
     pub fn current(&self) -> bool {
         self.proven.contains(&self.target)
@@ -237,6 +237,7 @@ pub fn build(i: Inputs) -> Record {
     if !i.freshness.current() {
         blockers.push(match i.freshness.last_proven {
             Some(b) => format!("freshness: not proven on {} (last proven on {b}{})", i.freshness.target, i.freshness.unbound_note()),
+            None if !i.freshness.beside.is_empty() => format!("freshness: not proven on {} ({})", i.freshness.target, i.freshness.unbound_note().trim_start_matches("; ")),
             None => format!("freshness: not proven on {} (no proven build on record for these bytes{})", i.freshness.target, i.freshness.unbound_note()),
         });
     }
@@ -789,6 +790,15 @@ mod tests {
         c.findings = vec![finding("M144", "could not be read (M124)"), finding("M030", "needs 'x'")];
         c.target = "6865";
         c.run(|r| assert_eq!(r.label, "Costume (look, effects, sound) · broken · fair play not checked · stale(6864)"));
+    }
+
+    #[test]
+    fn a_proof_of_these_bytes_seen_with_other_files_is_said_as_that() {
+        let mut f = Freshness { beside: vec![6965], ..Freshness::bound(&["6950".into()], &["6965".into(), "6913".into()], "6965") };
+        assert_eq!(f.unbound_note(), "; 6965 proven for these bytes with other files around them than now; 6913 claimed for other bytes or never recorded");
+        assert!(!f.current(), "and it does not count");
+        f.beside.clear();
+        assert_eq!(f.unbound_note(), "; 6913, 6965 claimed for other bytes or never recorded");
     }
 
     #[test]

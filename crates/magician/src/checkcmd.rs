@@ -289,7 +289,7 @@ pub fn cmd_check(args: &[String]) -> R {
     };
     let ledger = proofs::Ledger::for_toml(&ctx.toml)?;
     let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), Some(&game.path), ctx.hero().as_deref()));
-    let binding = proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_ref().and_then(|r| r.as_deref().ok()));
+    let binding = proofs::Binding::for_effective(&ledger, &ctx.proven(), &bytes, effective.as_ref().and_then(|r| r.as_ref().ok()).map(|e| e.digest.as_str()));
     let mut reprove = !binding.holds(&build);
     let unbound = binding.unbound_note();
     let mut proof_lines: Vec<String> = Vec::new();
@@ -298,10 +298,10 @@ pub fn cmd_check(args: &[String]) -> R {
     }
     if reprove {
         proof_lines.extend(proofs::differences(&ledger, &build, &bytes));
-        if let Some(Err(e)) = &effective {
-            proof_lines.push(format!("could not resolve the effective mounted resources: {e}"));
-        } else if ledger.has_effective() && ledger.proofs().iter().any(|p| p.build == build && p.complete && p.holds_files(&bytes)) {
-            proof_lines.push("the effective resource digest differs from the recorded pass".into());
+        match &effective {
+            Some(Err(e)) => proof_lines.push(format!("could not resolve the effective mounted resources: {e}")),
+            Some(Ok(e)) => proof_lines.extend(proofs::beside_text(&binding, &build, e, &game.path)),
+            None => {}
         }
     }
     proof_lines.extend(ledger.problems.iter().map(|p| format!("{}: {p} (the line counts for nothing)", proofs::FILE)));
@@ -323,7 +323,8 @@ pub fn cmd_check(args: &[String]) -> R {
             .strs("proven", &binding.bound)
             .strs("unbound", &binding.unbound())
             .strs("notes", &proof_lines)
-            .opt_str("effective_sha256", effective.as_ref().and_then(|r| r.as_deref().ok()))
+            .opt_str("effective_sha256", effective.as_ref().and_then(|r| r.as_ref().ok()).map(|e| e.digest.as_str()))
+            .raw("others", effective.as_ref().and_then(|r| r.as_ref().ok()).map_or_else(|| "[]".into(), |e| proofs::others_json(&e.others, &game.path)))
             .raw("files", jsonout::arr(bytes.iter().map(|f| jsonout::Obj::new().str("owner", &f.owner).str("file", &f.file).str("crc", &f.crc).str("sha256", &f.sha256).build())))
             .build(),
     });

@@ -2178,3 +2178,52 @@ fn a_release_signs_its_sources_and_binds_its_models_or_is_refused() {
     assert!(text(&o).contains("model bindings: not recorded, because MAGICIAN_MARK_SECRET is not set. 1 in "), "{}", text(&o));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Another mod's pak in the way of a proof is named, with the files it wins and gives, wherever the proof is asked for.
+#[test]
+fn a_proof_seen_beside_other_files_names_the_pak_in_its_way() {
+    let d = scratch("proof-beside");
+    let game = fake_rig_install(&d, "6865", &["pelvis", "head"], b"valve clip").to_string_lossy().into_owned();
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    // a clip, and a model that names Valve's skeleton
+    let addons = PathBuf::from(&game).join("citadel/addons");
+    let ours = addons.join("pak10_dir.vpk");
+    let model = resource::synth_with(&["models/heroes/x/x.vnmskel"], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_name = \"ours\" m_vecNmSkeletonRefs = [ \"models/heroes/x/x.vnmskel\" ] }").unwrap()))]);
+    vpk::write(&ours, &[(CLIP.to_string(), kv3_file("{ m_name = \"ours\" }")), (MODEL.to_string(), model)]).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&ours).unwrap());
+    std::fs::write(addons.join(".magician-installed.tsv"), format!("pak10_dir.vpk\t{crc:08x}\tmod_a\n")).unwrap();
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-20"]).status.code(), Some(0));
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(0), "{doc}");
+
+    // another mod below it takes its clip, and the skeleton its model names
+    let theirs = addons.join("pak05_dir.vpk");
+    vpk::write(&theirs, &[(CLIP.to_string(), kv3_file("{ m_name = \"theirs\" }")), (SKEL.to_string(), kv3_file("{ m_boneIDs = [ \"pelvis\", \"head\" ] }"))]).unwrap();
+    let mine = std::fs::read_to_string(addons.join(".magician-installed.tsv")).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&theirs).unwrap());
+    std::fs::write(addons.join(".magician-installed.tsv"), format!("pak05_dir.vpk\t{crc:08x}\tmod_b\n{mine}")).unwrap();
+    let way = format!("pak05_dir.vpk (mod_b) wins 1 of its files ({CLIP}) and holds 1 other file(s) it loads ({SKEL})");
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(4), "{doc}");
+    assert!(doc.contains(&format!("what the game loads for these bytes is not what the pass on 6865 saw: {way}")), "{doc}");
+    assert!(doc.contains(&format!("\"others\":[{{\"pak\":\"pak05_dir.vpk\",\"owner\":\"mod_b\",\"wins\":[\"{CLIP}\"],\"gives\":[\"{SKEL}\"]}}]")), "{doc}");
+    let o = magician(&d, &["patchday", "--game", &game, "--mod", &ts]);
+    let out = text(&o);
+    assert!(out.contains(&way) && out.contains("6865 (these bytes, with other files around them than now)") && !out.contains("claimed for other bytes"), "{out}");
+    assert!(out.contains("its passes on 6865 saw other files than the game loads for it now"), "{out}");
+    // a proof made with it there says so, and is lost again when it goes
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-21"]);
+    assert!(o.status.success() && text(&o).contains(&format!("note: seen while {way}")), "{}", text(&o));
+    assert_eq!(check_doc(&d, &ts, &game).0, Some(0));
+    std::fs::remove_file(d.join("proofs.tsv")).unwrap();
+    assert!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-21"]).status.success());
+    std::fs::remove_file(&theirs).unwrap();
+    std::fs::write(addons.join(".magician-installed.tsv"), mine).unwrap();
+    let (code, doc) = check_doc(&d, &ts, &game);
+    assert_eq!(code, Some(4), "{doc}");
+    assert!(doc.contains("no other installed pak has a file in it now, so the pass was seen with one that is gone since"), "{doc}");
+    let _ = std::fs::remove_dir_all(&d);
+}

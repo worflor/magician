@@ -345,9 +345,11 @@ pub fn checks(args: &[String]) -> Vec<Check> {
                 (Ok(l), Ok(files)) => {
                     let paks: Vec<_> = m.paks(game_path).unwrap_or_default().into_iter().map(|p| p.path).collect();
                     let effective = l.has_effective().then(|| crate::proofs::effective_for_paths(&paks, game_path, m.hero().as_deref()).ok()).flatten();
-                    let b = crate::proofs::Binding::for_effective(&l, &m.proven(), &files, effective.as_deref());
+                    let b = crate::proofs::Binding::for_effective(&l, &m.proven(), &files, effective.as_ref().map(|e| e.digest.as_str()));
                     let note = b.unbound_note();
                     let note = if note.is_empty() { String::new() } else { format!("; {note}") };
+                    let beside = build.as_ref().zip(game_path).zip(effective.as_ref()).and_then(|((v, g), e)| crate::proofs::beside_text(&b, v, e, g));
+                    let note = note + &beside.map(|t| format!("; {t}")).unwrap_or_default();
                     let bad = if l.problems.is_empty() { String::new() } else { format!("; {} line(s) of {} do not read", l.problems.len(), crate::proofs::FILE) };
                     let fix = "the in-game pass, looked at, then magician prove --evidence <its folder>";
                     match (&build, b.last()) {

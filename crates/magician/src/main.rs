@@ -2913,8 +2913,8 @@ pub(crate) fn grade_run(args: &[String]) -> Result<GradeOut, Stop> {
             let ids = paks.iter().map(|path| proofs::named(path, &ctx.owner_for(path, Some(&game))?))
                 .collect::<Result<Vec<_>, _>>()?;
             let effective = ledger.has_effective().then(|| proofs::effective_for_paths(&paks, Some(&game), Some(&hero))).transpose()?;
-            let b = proofs::Binding::for_effective(&ledger, &grade::manifest::proven(t), &ids, effective.as_deref());
-            grade::record::Freshness::bound(&b.bound, &b.unbound(), &target)
+            let b = proofs::Binding::for_effective(&ledger, &grade::manifest::proven(t), &ids, effective.as_ref().map(|e| e.digest.as_str()));
+            grade::record::Freshness { beside: b.beside.iter().filter_map(|v| v.parse().ok()).collect(), ..grade::record::Freshness::bound(&b.bound, &b.unbound(), &target) }
         }
         None => grade::record::Freshness::new(&[], &target),
     };

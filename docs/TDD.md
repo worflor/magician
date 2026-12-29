@@ -70,7 +70,7 @@ A command that is not told which mod it is for takes the nearest `mod.toml` at o
 
 Grade, lint, drift and rehearsal use the same lower-slot-first resource view. The view retains the provider for each path and archive-level diagnostics. Drift reports each changed stock dependency with the files that reference it. A lost skeleton name needs a verified consumer contract before it can make the mod broken.
 
-Installed proofs record the complete set of companion archives and a digest of winning resource bytes reachable from the mod's paths. A slot change keeps a proof when the same effective resources still win. Legacy rows remain readable and use the original mount order they identify.
+Installed proofs record the complete set of companion archives and a digest of winning resource bytes reachable from the mod's paths. A slot change keeps a proof when the same effective resources still win. Another mod's pak among them is found on the same walk (`resources::Other`: the files of the mod's it wins with other bytes, and the ones it holds that the mod's files name) and named wherever the proof no longer counts. Legacy rows remain readable and use the original mount order they identify.
 
 The first time a command needs the installed build's baseline and the reference folder has none, it captures it (with the rig sidecar) as `magician baseline` would, and says so on stderr; but only when the game is this machine's own, found through Steam or named in the config file. A game named by `--game` or `DEADLOCK_GAME` is often a drill's copy, and its build number must not seed the real reference folder.
 

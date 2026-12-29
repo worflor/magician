@@ -45,6 +45,8 @@ struct Manifest {
     /// The mod's files as installed, when every one the ledger holds for it reads as installed.
     files: Option<Vec<proofs::FileId>>,
     binding: proofs::Binding,
+    /// What the game loads for them, when the ledger says what its passes loaded.
+    effective: Option<crate::resources::Effective>,
 }
 
 /// The files the install ledger holds for `owners`, with their bytes' sha256, when every one of them reads as the ledger
@@ -357,8 +359,8 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 let paks: Vec<_> = files.as_deref().unwrap_or_default().iter().map(|f| ip.addons().join(&f.file)).collect();
                 proofs::effective_for_paths(&paks, Some(&game), grade::manifest::string(&text, "mod", "hero").as_deref()).ok()
             }).flatten();
-            let binding = proofs::Binding::for_effective(&proof_ledger, &claimed, files.as_deref().unwrap_or_default(), effective.as_deref());
-            Some(Manifest { owners, claimed, ledger: proof_ledger, files, binding, slug, text, path })
+            let binding = proofs::Binding::for_effective(&proof_ledger, &claimed, files.as_deref().unwrap_or_default(), effective.as_ref().map(|e| e.digest.as_str()));
+            Some(Manifest { owners, claimed, ledger: proof_ledger, files, binding, effective, slug, text, path })
         })
         .collect();
 
@@ -418,6 +420,10 @@ pub fn cmd_patchday(args: &[String]) -> R {
                             }
                             None => (e, None),
                         },
+                        (e, Some(_)) if !m.binding.beside.is_empty() => {
+                            let why = format!("its passes on {} saw other files than the game loads for it now; compared from {e}", m.binding.beside.join(", "));
+                            (e, Some(why))
+                        }
                         other => other,
                     },
                     None if others.contains(&r.name) => (previous.clone(), None),
@@ -554,6 +560,9 @@ pub fn cmd_patchday(args: &[String]) -> R {
             for d in proofs::differences(&m.ledger, &installed, files) {
                 say!("    {d}");
             }
+            if let Some(why) = m.effective.as_ref().and_then(|e| proofs::beside_text(&m.binding, &installed, e, &game)) {
+                say!("    {why}");
+            }
         }
         for p in &m.ledger.problems {
             say!("    {}: {p} (the line counts for nothing)", proofs::FILE);
@@ -641,6 +650,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
                 .strs("proven", &m.binding.bound)
                 .strs("claimed", &m.claimed)
                 .strs("unbound", &m.binding.unbound())
+                .raw("others", m.effective.as_ref().map_or_else(|| "[]".into(), |e| proofs::others_json(&e.others, &game)))
                 .str("proofs", &m.path.with_file_name(proofs::FILE).display().to_string())
                 .strs("proof_problems", &m.ledger.problems)
                 .bool("proven_on_installed", here)
@@ -798,7 +808,7 @@ pub fn cmd_prove(args: &[String]) -> R {
     // The summary first, so a mod.toml it cannot be written into refuses before anything changes.
     let summary = patchday::add_proven(&text, &build)?;
     let before = ledger.text();
-    let id = ledger.add_effective(&build, &date, &files, evidence.as_ref().map(|(p, s)| (p.as_str(), s.as_deref())), effective.as_deref()).map_err(Stop::Refused)?;
+    let id = ledger.add_effective(&build, &date, &files, evidence.as_ref().map(|(p, s)| (p.as_str(), s.as_deref())), effective.as_ref().map(|e| e.digest.as_str())).map_err(Stop::Refused)?;
     let lpath = ctx.toml.with_file_name(proofs::FILE);
     let fresh = ledger.text() != before;
     if fresh {
@@ -808,7 +818,7 @@ pub fn cmd_prove(args: &[String]) -> R {
         install::write_atomic(&ctx.toml, summary.as_bytes()).map_err(|e| format!("{}: {e}", ctx.toml.display()))?;
     }
     let claimed = patchday::proven_builds(&summary);
-    let binding = proofs::Binding::for_effective(&ledger, &claimed, &files, effective.as_deref());
+    let binding = proofs::Binding::for_effective(&ledger, &claimed, &files, effective.as_ref().map(|e| e.digest.as_str()));
     say!("{}: proof {id} of build {build} ({date}) {} {}", ctx.label(), if fresh { "recorded in" } else { "was already in" }, lpath.display());
     for f in &files {
         say!("  {:<20} {:<32} crc {}  sha256 {}", f.owner, f.file, f.crc, f.sha256);
@@ -816,6 +826,11 @@ pub fn cmd_prove(args: &[String]) -> R {
     if named.is_empty() {
         for o in ctx.owners().iter().filter(|o| !files.iter().any(|f| install::same_mod(&f.owner, o))) {
             say!("  note: nothing is installed for {o}, so this proof says nothing about its files");
+        }
+    }
+    if let Ok(g) = &game {
+        for o in effective.iter().flat_map(|e| proofs::others_text(&e.others, g)) {
+            say!("  note: seen while {o}");
         }
     }
     match &evidence {
@@ -844,7 +859,7 @@ pub fn cmd_prove(args: &[String]) -> R {
             .raw("files", jsonout::arr(rows))
             .opt_str("evidence", evidence.as_ref().map(|(p, _)| p.as_str()))
             .opt_str("evidence_sha256", evidence.as_ref().and_then(|(_, s)| s.as_deref()))
-            .opt_str("effective_sha256", effective.as_deref())
+            .opt_str("effective_sha256", effective.as_ref().map(|e| e.digest.as_str()))
             .strs("proven", &binding.bound)
             .strs("unbound", &binding.unbound())
             .raw("drift", drift_json.unwrap_or_else(|| "null".into()))

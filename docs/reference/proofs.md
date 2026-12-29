@@ -20,6 +20,8 @@ magician prove mod.toml --build 6865 --date 2026-11-24 --evidence <file>  a pass
 magician prove mod.toml --build 6864 --pak <release copy>/pak10_dir.vpk    bytes that are no longer installed
 ```
 
+A proof of installed files also holds a digest of everything the game loaded for them. When another mod's pak wins one of those files, or the pak that did is gone, the proof stops counting for the build, and `check`, `patchday` and `doctor` name that pak, its owner and the files.
+
 The ledger is plain text, one row per file per proof, sorted, and deterministic:
 
 ```
