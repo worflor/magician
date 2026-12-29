@@ -3,6 +3,32 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## 0.14.0 (2026-12-29)
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.2.**
+
+- **A release can sign for you.** With `sign = true` under `[mark]` in the `mod.toml`, `magician release` puts your mark
+  into every addon's colour sources before it compiles them, and names each file it writes. Without
+  `MAGICIAN_MARK_SECRET` it is refused before anything is compiled. `sign = "public"` needs no secret. A mod that was
+  signed once and says neither is told at the end of a release which sources have lost their mark
+  ([mark.md](docs/reference/mark.md)).
+- **Signing is five to eleven times as fast, and signing again takes seconds.** A skin with 55 colour sources took
+  nearly ten minutes and takes 51 seconds, then 4 when nothing has changed. Every byte it writes is what 0.13.2 wrote.
+- **`sign` says why a texture has no mark:** the mark keeps off it on purpose, there is too little in it to hold one, or
+  the file needs fixing. The second gives the numbers, so a limit of the mark no longer reads as a fault in your art.
+- **A release records which models it shipped.** Their bindings go in a `magician.signed` beside the pak, made from the
+  pak itself, and `verify` says whether a mismatch is the model they were recorded from or a changed one.
+- **A pass can be proven after its paks are out.** `session qa --restore` took the pak out before anybody could look, so
+  recording the proof meant installing it again. The session now keeps what the pass filmed, and `reprove accept`
+  records that. Somebody still has to look first ([proofs.md](docs/reference/proofs.md#a-proof-belongs-to-bytes)).
+- **`check` names the mod in the way of a proof.** When another installed pak wins some of a mod's files, `check`,
+  `patchday` and `doctor` say which pak, whose it is and which files. They said only that a digest differed.
+- **A bundle says its build and version once.** `{game_build}`, `{release}`, `{version}` and `{date}` in the readme, a
+  warning or a page description are put in from the `bundle.json`, and a text that names another Deadlock build is
+  refused ([release.md](docs/reference/release.md)).
+- **A bundle ends with what changed since the last release:** the models, clips, materials, textures, sounds and effects
+  that are different, new or gone, with every file in `<zip>.changes.txt`.
+
 ## 0.13.2 (2026-12-28)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.1.**
