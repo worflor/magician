@@ -2227,3 +2227,87 @@ fn a_proof_seen_beside_other_files_names_the_pak_in_its_way() {
     assert!(doc.contains("no other installed pak has a file in it now, so the pass was seen with one that is gone since"), "{doc}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// What a pass filmed is held while its paks are in, and a proof with that pass as its evidence is of those files.
+#[test]
+fn a_proof_can_be_recorded_after_the_paks_are_out() {
+    let d = scratch("proof-held");
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    let game = fake_rig_install(&d, "6865", &["pelvis"], b"valve clip").to_string_lossy().into_owned();
+    let pass = d.join("pass");
+    std::fs::create_dir_all(&pass).unwrap();
+    std::fs::write(pass.join("index.md"), "# pass\n").unwrap();
+    let ps = pass.to_string_lossy().into_owned();
+    let pak = PathBuf::from(&game).join("citadel/addons/pak10_dir.vpk");
+    let copy = d.join("copy").join("pak10_dir.vpk");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::copy(&pak, &copy).unwrap();
+
+    // held, and nothing recorded
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps, "--build", "6865"]);
+    assert!(o.status.success() && text(&o).contains("held in"), "{}", text(&o));
+    assert!(!d.join("proofs.tsv").exists() && std::fs::read_to_string(&toml).unwrap().contains("builds = []"));
+    let held = std::fs::read_to_string(pass.join("filmed.tsv")).unwrap();
+    assert!(held.starts_with("# magician filmed/1") && held.contains("It is no proof"), "{held}");
+    // on another build, or with no folder to hold it in, it is refused
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps, "--build", "6864"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--hold"]).status.code(), Some(2));
+
+    // the paks go out and another build of the mod goes in: the proof is of what the pass filmed
+    let filmed = sha256_hex(&std::fs::read(&copy).unwrap());
+    vpk::write(&pak, &[(CLIP.to_string(), b"another build".to_vec())]).unwrap();
+    let crc = vpk::crc32(&std::fs::read(&pak).unwrap());
+    std::fs::write(pak.with_file_name(".magician-installed.tsv"), format!("pak10_dir.vpk\t{crc:08x}\tmod_a\n")).unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(o.status.success() && text(&o).contains("these are the files that pass filmed"), "{}", text(&o));
+    let row = std::fs::read_to_string(d.join("proofs.tsv")).unwrap().lines().last().unwrap().to_string();
+    let c: Vec<&str> = row.split('\t').collect();
+    assert!(c.len() == 10 && c[6] == filmed && c[8] == sha256_hex(b"# pass\n"), "{row}");
+    // naming the same paks from elsewhere is the same proof, with what the game loaded for them
+    std::fs::remove_file(d.join("proofs.tsv")).unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &copy.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(o.status.success() && std::fs::read_to_string(d.join("proofs.tsv")).unwrap().contains(c[9]), "{}", text(&o));
+    // paks the pass did not film are said to be others
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--pak", &pak.to_string_lossy(), "--evidence", &ps, "--date", "2026-11-21"]);
+    assert!(text(&o).contains("filmed other files than the ones named here"), "{}", text(&o));
+
+    // another build named, another mod's pass and a record that was edited are refused, with nothing written
+    let before = std::fs::read_to_string(d.join("proofs.tsv")).unwrap();
+    let refused = |args: &[&str], why: &str| {
+        let o = magician(&d, &[&["prove", &ts, "--game", &game, "--evidence", &ps], args].concat());
+        assert!(o.status.code() == Some(3) && text(&o).contains(why), "{}", text(&o));
+        assert_eq!(std::fs::read_to_string(d.join("proofs.tsv")).unwrap(), before);
+    };
+    refused(&["--build", "6864"], "filmed on build 6865, not 6864");
+    std::fs::write(pass.join("filmed.tsv"), held.replace("mod_a", "mod_b")).unwrap();
+    refused(&[], "another mod");
+    std::fs::write(pass.join("filmed.tsv"), held.replace(&filmed, &"0".repeat(64))).unwrap();
+    refused(&[], "not as a pass wrote it");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A contract the bytes lost is refused while the paks are in, so no pass of them holds anything to prove later.
+#[test]
+fn a_held_pass_answers_for_the_drift_as_a_proof_does() {
+    let d = scratch("proof-held-drift");
+    let toml = d.join("mod.toml");
+    let ts = toml.to_string_lossy().into_owned();
+    std::fs::write(&toml, "[mod]\nslug = \"mod-a\"\n[proven]\nbuilds = []\n").unwrap();
+    let game = fake_rig_install(&d, "6864", &["pelvis"], b"valve clip v1").to_string_lossy().into_owned();
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    assert_eq!(magician(&d, &["prove", &ts, "--game", &game, "--date", "2026-11-20"]).status.code(), Some(0));
+    fake_rig_install(&d, "6865", &["pelvis"], b"valve clip v2");
+    assert_eq!(magician(&d, &["baseline", "--game", &game]).status.code(), Some(0));
+    let ps = d.join("pass").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&ps).unwrap();
+    assert!(magician(&d, &["prove", &ts, "--game", &game, "--hold", "--evidence", &ps]).status.success());
+    let addons = PathBuf::from(&game).join("citadel/addons");
+    std::fs::remove_file(addons.join("pak10_dir.vpk")).unwrap();
+    std::fs::write(addons.join(".magician-installed.tsv"), "").unwrap();
+    let o = magician(&d, &["prove", &ts, "--game", &game, "--evidence", &ps, "--json"]);
+    assert!(o.status.success() && text(&o).contains("\"drift\":{\"from\":\"6864\",\"to\":\"6865\",\"state\":\"re-prove\",\"changed\":1,\"rig\":0}"), "{}", text(&o));
+    let _ = std::fs::remove_dir_all(&d);
+}

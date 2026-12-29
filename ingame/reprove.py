@@ -235,8 +235,19 @@ def report(build, results, stamp):
     return "\n".join(out)
 
 
+def held_files(pdir):
+    """What the pass kept of the files it filmed, {(file, crc, owner)}, or None: `magician prove` reads the rest."""
+    try:
+        with open(os.path.join(pdir, "filmed.tsv"), encoding="utf-8") as f:
+            rows = [line.rstrip("\r\n").split("\t") for line in f if line[:1].isdigit()]
+    except FileNotFoundError:
+        return None
+    return {(r[4], r[5], r[3]) for r in rows if len(r) > 5}
+
+
 def accept(pdir):
-    """Record a pass someone has looked at: `magician prove` for its mod, and a note in the pass folder."""
+    """Record a pass someone has looked at: `magician prove` for its mod, and a note in the pass folder. The pass may
+    have taken its paks out as it ended (`session qa --restore`): what it filmed is in its filmed.tsv."""
     pdir = os.path.abspath(pdir)
     st = S.load(pdir)
     if not st.get("mod") or not os.path.isfile(st["mod"]):
@@ -249,11 +260,16 @@ def accept(pdir):
     build = st.get("build") or gamepaths.build()
     if build != gamepaths.build():
         raise S.Stop(1, f"the pass was filmed on build {build}; the installed game is {gamepaths.build()}: film it again")
-    now = {(n, c, o) for n, c, o, _ in S.status_rows(S.install_status()) if o in st.get("owners", [])}
     filmed = st.get("installed_filmed") or st.get("installed_before", "")    # older passes: up installed nothing
     then = {(n, c, o) for n, c, o, _ in S.status_rows(filmed) if o in st.get("owners", [])}
-    if now != then:
-        raise S.Stop(1, "the mod's installed paks are not the ones this pass filmed: " + ", ".join(sorted(f"{n} {c}" for n, c, _ in now ^ then)))
+    held = held_files(pdir)
+    if held is None:    # nothing kept as the pass ended: the proof is of what is installed, so that must be what it filmed
+        now = {(n, c, o) for n, c, o, _ in S.status_rows(S.install_status()) if o in st.get("owners", [])}
+        if now != then:
+            raise S.Stop(1, "the mod's installed paks are not the ones this pass filmed: " + ", ".join(sorted(f"{n} {c}" for n, c, _ in now ^ then))
+                         + (f" ({st['held_error']})" if st.get("held_error") else ""))
+    elif held != then:
+        raise S.Stop(1, "filmed.tsv is not of the paks this pass filmed: " + ", ".join(sorted(f"{n} {c}" for n, c, _ in held ^ then)))
     if not os.path.isfile(os.path.join(pdir, "index.md")):    # a session stopped before its summary: the proof names it
         log = os.path.isfile(os.path.join(pdir, "console_full.log"))
         S.write_index(st, S.qa_findings(st) if log else [])
@@ -263,7 +279,7 @@ def accept(pdir):
         raise S.Stop(1, "magician prove failed")
     with open(os.path.join(pdir, MARK), "w", encoding="utf-8", newline="\n") as f:
         f.write(f"build {build}\n" + (f"check quick\n" if st.get("check") == "quick" else "")
-                + "".join(f"{n} {c} {o}\n" for n, c, o in sorted(now)))
+                + "".join(f"{n} {c} {o}\n" for n, c, o in sorted(then)))
     say(f"accepted: {st['slug']} on build {build}" + (" (the short check)" if st.get("check") == "quick" else "") + f", from {pdir}")
     return 0
 

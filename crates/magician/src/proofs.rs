@@ -484,6 +484,65 @@ pub fn effective_for_paths(paks: &[PathBuf], game: Option<&Path>, hero: Option<&
     crate::resources::effective(&inputs, &mounted, anchor, &stock_refs)
 }
 
+/// What a pass filmed, kept in its folder for the proof somebody may record once it has been looked at.
+pub const FILMED: &str = "filmed.tsv";
+
+/// The files a pass filmed and what the game loaded for them, as a proof holds them: written by `prove --hold` while
+/// they are installed, read by a `prove --evidence` that may come after they were taken out. It is no proof.
+///
+/// Its rows are a ledger's, so a file that was cut short or edited no longer adds up to its own id and is refused.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filmed {
+    pub build: String,
+    pub files: Vec<FileId>,
+    pub effective: String,
+    /// The drift from the last build these bytes were proven on, as `prove --json` says it, when there was one.
+    pub drift: Option<String>,
+}
+
+impl Filmed {
+    pub fn write(&self, dir: &Path, label: &str) -> Result<PathBuf, String> {
+        let mut l = Ledger::default();
+        l.add_effective(&self.build, &mark::scheme::date_text(mark::scheme::today()), &self.files, None, Some(&self.effective))?;
+        let mut s = format!("# magician filmed/1: what the game loaded for {label} in this pass, kept by `magician prove --hold`. It is no proof: `magician prove --evidence` records one, once somebody has looked at the pass\n");
+        if let Some(d) = &self.drift {
+            s += &format!("# drift\t{d}\n");
+        }
+        s += l.text().split_once('\n').map_or("", |(_, rows)| rows);
+        let path = dir.join(FILMED);
+        crate::install::write_atomic(&path, s.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    /// The one in a pass folder; `None` when the pass kept none.
+    pub fn read(dir: &Path) -> Result<Option<Filmed>, String> {
+        let path = dir.join(FILMED);
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let l = Ledger::parse(&text);
+        let mut proofs = l.proofs();
+        match (l.problems.is_empty() && proofs.len() == 1 && proofs[0].complete).then(|| proofs.remove(0)) {
+            Some(Proof { build, files, effective: Some(effective), .. }) => {
+                let drift = text.lines().find_map(|x| x.strip_prefix("# drift\t")).map(|d| d.trim_end().to_string());
+                Ok(Some(Filmed { build, files, effective, drift }))
+            }
+            _ => Err(format!("{} is not as a pass wrote it, so what the pass filmed is not known; film it again", path.display())),
+        }
+    }
+
+    pub fn holds(&self, files: &[FileId]) -> bool {
+        !files.is_empty() && mount_order(&self.files) == mount_order(files)
+    }
+
+    /// The drift that was asked for when the pass ended, if it was from `build`.
+    pub fn drift_from(&self, build: &str) -> Option<String> {
+        self.drift.clone().filter(|d| d.starts_with(&format!("{{\"from\":\"{build}\"")))
+    }
+}
+
 /// Why the files a proof of `build` holds are not `files`: which of `files` it lacks, by owner, and what the proof has
 /// for that owner instead. Empty when one proof of the build holds them all, or there is no proof of the build at all.
 pub fn differences(ledger: &Ledger, build: &str, files: &[FileId]) -> Vec<String> {

@@ -386,16 +386,18 @@ Every other command:
                                                 The mods: each --mod, else every mod under MAGICIAN_MODS (or
                                                 `mods =`), else the nearest folder, from the working one upward, with
                                                 mod.toml files one or two levels below it
-  magician prove <mod.toml> [--evidence DIR] [--build <build>] [--date YYYY-MM-DD] [--pak FILE]... [--json]
+  magician prove <mod.toml> [--evidence DIR] [--hold] [--build <build>] [--date YYYY-MM-DD] [--pak FILE]... [--json]
                                                 after the in-game pass was looked at: record a proof of the mod's bytes in
                                                 proofs.tsv beside the mod.toml (the build, the date, every file the install
                                                 ledger holds for its owners with crc and sha256, or the files --pak names,
                                                 and the pass folder with its index.md's sha256), and the build in
                                                 [proven] builds; refused when nothing is installed for it or what is
-                                                installed is not what the ledger installed. Proven anywhere means a proof
-                                                holds the bytes judged: a rebuilt pak is unproven, and a build [proven]
-                                                lists without one counts for nothing (said as \"claimed for other bytes or
-                                                never recorded\")
+                                                installed is not what the ledger installed. A session keeps what its pass
+                                                filmed in the pass folder (--hold, which records no proof), and a proof
+                                                with that folder as its evidence is of those files, installed or not.
+                                                Proven anywhere means a proof holds the bytes judged: a rebuilt pak is
+                                                unproven, and a build [proven] lists without one counts for nothing (said
+                                                as \"claimed for other bytes or never recorded\")
   magician paths [--mod mod.toml] [--json]      where the game, reference folder, CSDK, Source 2 Viewer CLI, game lock,
                                                 cache and config file resolved to, and why (tab-separated); for the mod
                                                 (--mod, or the one of this folder) its hero, paks, addon, allowance files
@@ -841,7 +843,7 @@ const COMMANDS: &[&str] = &[
 /// Options that take no value. Every other `--option` takes the argument after it, so `positional` skips that one.
 const SWITCHES: &[&str] = &[
     "--labels", "--replace", "--deep", "--light", "--gate", "--timings", "--capture", "--verify-engine", "--all", "--force", "--status", "--no-compile", "--force-compile", "--no-wait",
-    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh", "--legacy-v1", "--forensic",
+    "--ignore-game", "--dry-run", "--summary", "--list", "--shapes", "--no-png", "--verbose", "--check", "--describe", "--updates", "--hitboxes", "--realtime", "--stay", "--fresh", "--legacy-v1", "--forensic", "--hold",
 ];
 
 /// The arguments that are not options or option values. A switch (`--deep`) takes no value, so `lint --deep x.vpk`
