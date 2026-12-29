@@ -3196,7 +3196,7 @@ impl CueT {
             cand_acc = cand_acc.sub(away.scale(cand_acc.dot(away).min(0.0)));
         }
 
-        // Stage 10: Layer 3 Hard Safety Barrier (Slew-Bounded First, Honest FallbackTier Always!)
+        // Stage 10: Layer 3 Hard Safety Barrier (slew-bounded first, FallbackTier always reported)
         let mut tier = FallbackTier::None;
         let mut infeasible_escape = false;
 
@@ -3249,7 +3249,7 @@ impl CueT {
                     if Self::point_ok_with(probe, input.corridor, &mut clearance)
                         && Self::hero_sightline_with(probe, hero_eye, hero_torso, &mut clearance) >= 0.0
                     {
-                        // Slew-cap the pull if intermediate point is also clear; otherwise report PullAlongRay honestly
+                        // Slew-cap the pull if intermediate point is also clear; otherwise report PullAlongRay
                         let step_pull = self.cam_pos.add(probe.sub(self.cam_pos).clamp_mag(max_step * 2.0));
                         if Self::point_ok_with(step_pull, input.corridor, &mut clearance)
                             && Self::hero_sightline_with(step_pull, hero_eye, hero_torso, &mut clearance) >= 0.0

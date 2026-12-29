@@ -25,7 +25,7 @@ and the upload form's own checks, read on 2026-11-27.
   the page may not send players elsewhere for the mod.
 - **Content labels:** 18+ or not, and the AI question: per part (Art, Models, Sound, Voice, Code, Text, Mod page) one
   of No AI, AI helped, Partly AI-made, Mostly AI-made, and the tools from Divine's list when a part is partly or
-  mostly AI-made. Players see the answers on the page. Honest answers are allowed; undisclosed use is corrected by
+  mostly AI-made. Players see the answers on the page. Every answer is allowed; undisclosed use is corrected by
   the moderators and, repeated, can cost the account.
 - **Updates** are releases of the same mod in the Creator Panel: a version number (32 characters at most, no `<` or
   `>`, not used before) and a changelog of 1 to 30 lines, each tagged Added, Fixed, Changed, Removed or Improved.
@@ -48,7 +48,7 @@ A `divine` block in `bundle.json`. The full key list is at the top of `tools/bun
   "gallery": [{"src": "D:/shots/hero.jpg", "kind": "game"}, {"src": "../proof/four-sides.png", "crop": [1240, 22, 1860, 1080], "kind": "game", "out": "back"}],
   "short": "One line.",
   "description": "DIVINE.md",
-  "ai": {"art": "mostly", "models": "mostly", "sound": "mostly", "code": "mostly", "page": "mostly", "tools": ["claude"],
+  "ai": {"<part>": "none | helped | partly | mostly", "tools": ["<an id from Divine's list>"],
          "notes": ["what each answer rests on, for whoever fills the form"]}
 }
 ```

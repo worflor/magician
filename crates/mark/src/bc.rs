@@ -2,7 +2,7 @@
 //! without the compiler, and a compiled-texture container to decode them with, so the round trip goes
 //! through the same decoder (`resource::pixels`) that reads a shipped VPK.
 //!
-//! The encoders are honest, not optimal: principal-axis endpoints, nearest-palette indices and one
+//! The encoders are simple: principal-axis endpoints, nearest-palette indices and one
 //! least-squares refit (BC1/BC3); BC7 uses mode 6 only (one subset, 7-bit RGBA endpoints with p-bits,
 //! 16 levels). The real compiler's encoders are better, so these are the harsher test.
 

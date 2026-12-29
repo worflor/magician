@@ -66,10 +66,10 @@ Red-teaming RC10's periodic `16×16` macro-tiling (`T = 128/64/32`) uncovered a 
 | `ribbon_rouge_color` (`128×512`, `P=8`) | `1/T` FFT-comb zero | FAILED | **SURVIVED (`6.05`)** |
 | `ribbon_rouge_color` (`128×512`, `P=8`) | Self-fold mod `64` (`α=1.0`) | **BREACHED (`31.76 dB`)** | **SURVIVED (`6.05`)** |
 
-### Remaining Real-World Boundaries (From 448-Cell Signal & Geometric Breaker Matrix)
-- **Hero `P=16` (`1024²` / `512²`):** Rock-solid through `BC1`, `BC3`, `BC7`, `JPEG Q75–Q20`, `blur σ=1–3`, `0.5× / 0.35× / 0.25×` downscale (`100%` pass down to `26 dB`), `noise σ=10–30`, `gamma 0.7/1.5`, `sat 0.3×`, `hue +45°`, `5×5` Wiener, `1/T` FFT-comb, and self-folding.
-- **Honest open gaps if full geometric/tiny-sprite hardening is needed later:**
-  1. **Continuous rotation (`>= 2°`) and permanent non-round-trip rescaling (`0.98× / 1.02×`):** Current Rust `sync.rs` covers `D4` + arbitrary translation/crops, not continuous angle/scale (requires adding a log-polar Fourier-Mellin front-end).
+### Operating Range at This Revision (From 448-Cell Signal & Geometric Breaker Matrix)
+- **Hero `P=16` (`1024²` / `512²`):** Survives `BC1`, `BC3`, `BC7`, `JPEG Q75–Q20`, `blur σ=1–3`, `0.5× / 0.35× / 0.25×` downscale (`100%` pass down to `26 dB`), `noise σ=10–30`, `gamma 0.7/1.5`, `sat 0.3×`, `hue +45°`, `5×5` Wiener, `1/T` FFT-comb, and self-folding.
+- **Outside this revision's range (continuous rotation and scale are covered by later revisions, below):**
+  1. **Continuous rotation (`>= 2°`) and permanent non-round-trip rescaling (`0.98× / 1.02×`):** `sync.rs` at this revision covers `D4` + arbitrary translation/crops; continuous angle and scale take a log-polar Fourier-Mellin front-end.
   2. **Extreme highlight clipping (`1.2× + 15` on near-white `lace_doily_color`):** Clipped `(255, 255, 255)` regions have zero variance and carry no pixels.
   3. **Tiny `P=4` sprites (`48×192`, `128²`) under `JPEG Q50` / `0.5×` downscale / BC7 Mode-6 high-alpha-variance blocks (`feather_plume_seq0`):** Physical Nyquist limit of a `4 px` carrier.
 
@@ -198,8 +198,8 @@ Compiled `magician-mark` (`--release`, `#![forbid(unsafe_code)]`, zero third-par
 
 ### Final RC27 Workspace & Subsystem Verification (`2895ba3`)
 - **Tests & lints:** `44/44` unit tests (including `rc26_luma_ou_elastic_liquify_and_safety`) + `3/3` fuzz tests (`8,000` cases) + full 13-crate `cargo clippy --workspace --all-targets -- -D warnings` PASS.
-- **Unkillable Frontier Verified (`MarkProfile::Stealth`, `PSNR = 42.18–44.16 dB`):**
+- **Verified Survival (`MarkProfile::Stealth`, `PSNR = 42.18–44.16 dB`):**
   - Non-rigid Liquify / elastic bending up to **`20 px` (`1024²`)** and **`24 px` (`512²`)** via Tier-3e Luma-OU flow.
   - Compound geometric warps: `Dual UV-repack` (both halves independently shifted + rotated `+8°/-12°`, `PSNR = 9.1 dB`), `12% shear + BC7`, `8%–12% keystone`, `barrel/pincushion k1 = ±0.12`, `scale 0.65× + rot 27° + BC7`, `scale 1.45× + rot 37° + BC7`, `rot 23° + 60% center crop + BC7`, `1/16`-area `512×512` UV-island crops of `2048×2048` `loops_cat_color.png`.
   - Extreme signal / codec attacks: `0.25× → 4×` (2 full mip drops) + BC7, `BC1 (DXT1 4bpp)`, `Gaussian σ = 3.0–3.5`, `4-bit posterization (& 0xF0)`, `NLM h = 25 + BC7`, white-box FFT mid-band notch `[0.06..0.25]` (90% attenuation), `gamma = 0.45 / 2.20`, `grayscale`, `R↔B channel swap`.
-- **Honest Physical Limits:** Extreme `Liquify 16–20 px` on sparse/low-texture `512²` (`milk_spill_512`), `Liquify >= 24 px` on `1024²`, white-box wideband FFT notch `[0.025..0.25]` (`PSNR = 20.0 dB`, destroys image detail), and `>= 50%` solid/noise repainting on `Super2` textures remain near the information-theoretic floor of `PSNR >= 42 dB` invisible watermarking.
+- **Edge of the Range:** Extreme `Liquify 16–20 px` on sparse/low-texture `512²` (`milk_spill_512`), `Liquify >= 24 px` on `1024²`, white-box wideband FFT notch `[0.025..0.25]` (`PSNR = 20.0 dB`, destroys image detail), and `>= 50%` solid/noise repainting on `Super2` textures remain near the information-theoretic floor of `PSNR >= 42 dB` invisible watermarking.

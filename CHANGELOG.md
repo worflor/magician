@@ -8,9 +8,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 Lint rules (114), rubric (3.6.0) and built-in policy as in 0.15.0.
 
 - **A light lint no longer calls an M183 allowance unused.** That rule only runs deep, and the list of those had left it out.
-- **The docs caught up with the program.** Grading has needed no Source 2 Viewer since 0.13, a mod's `mod.toml` is read as TOML, Linux is
-  a working platform, and the pages say so now. `magician rubric` names the Weapon kind, and `magician help` says what
-  `specimens` does.
+- **Docs brought up to date:** grading without Source 2 Viewer, `mod.toml` as full TOML, and Linux as a platform.
+- **`magician rubric` names the Weapon kind**, and `magician help` describes `specimens` correctly.
 
 ## 0.15.0 (2026-12-29)
 
