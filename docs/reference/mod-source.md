@@ -32,9 +32,10 @@ A small JSON file beside, not inside, the folder it writes:
 
 `source_id` is permanent: with the descriptor's origin it is the source's identity in every player's DMM. `base_url`
 is where the folder is served (`--base-url` overrides it). Each mod is a `bundle.json` with the zip `magician bundle --zip`
-wrote (`zip`, or `bundle_dir` and the zip is found beside it). `sections` are README sections copied into the
+wrote (`zip`, or `bundle_dir` and the zip is found beside it; `zips`, a list, for a
+[release of several downloads](#one-listing-several-versions-of-the-mod)). `sections` are README sections copied into the
 listing's description (default none); `preselect` ticks optional mods by default; `pictures`
-(`[{image, made, edited}]`) are the listing's own pictures, shown on its page and in DMM in place of the bundle's
+(`[{image, made, edited, of}]`) are the listing's own pictures, shown on its page and in DMM in place of the bundle's
 previews, so new pictures need no new release and DMM offers no update for them. A picture is a JPEG, a PNG, or an
 animated WebP (at most 2 MiB and 1920 px), which is served as itself beside a JPEG of its first frame: DMM and the
 pages play it, and link previews and people who asked their system for less motion get the still. Optional keys:
@@ -83,6 +84,33 @@ its own choice with `minSelections: 0`, unticked unless `preselect` names it.
 Separate `.vpk` downloads were the other way. They would let a player who skips the voice box skip its bytes, but
 the paks are three times the size of the zip (Maid Lash's is 111 MB, its zip 46 MB), one of them is over GitHub's
 100 MB file limit, and the zip would still have to be hosted for the scene. The zip wins on every count that matters.
+
+### One listing, several versions of the mod
+
+A skin that comes in four colours is one mod to a player, so it is one listing, with the colour as a choice inside it.
+The bundle says so in its `choice`, and each alternative is one of the bundle's mods:
+
+```json
+"choice": {"id": "colour", "label": "Colour", "of": ["red", "blue"], "default": "red"},
+"mods": [
+  {"slug": "red", "name": "Red", "description": "As first cut.", "order": 0, "zip": "skin-red-1.0.0.zip",
+   "files": [{"name": "pak10_dir.vpk", "src": "red/pak10_dir.vpk"}]},
+  {"slug": "blue", "name": "Blue", "description": "The late edition.", "order": 1, "zip": "skin-blue-1.0.0.zip",
+   "files": [{"name": "pak10_dir.vpk", "src": "blue/pak10_dir.vpk"}]}
+]
+```
+
+- **In DMM** the choice is one group with exactly one selection. DMM opens its picker on install, titled with the
+  `label`, with the default already picked, and downloads only what the pick needs.
+- **On the mod's page** the same choice is a picker above the Install button. The button's link names the download of
+  the version picked, so DMM installs it without asking a second time, and the plain download link follows the pick too.
+  With no script running, the button leads to DMM's own picker.
+- **The downloads.** With each alternative in a zip of its own (the entry's `zips`, and each mod's `zip`), a player
+  downloads the version they picked. Alternatives can also share one zip under different pak names; then everybody
+  downloads all of them, and DMM always asks.
+- A picture in the listing's `pictures` can be `of` one alternative: the page shows it while that one is picked. DMM's
+  gallery has no such link, so there it is a picture like the others.
+- An optional pak beside the choice stays a choice of its own.
 
 A source can't run installation scripts, and a release zip carries none: a hero-page scene ships inside the pak as
 far as a pak can take it ([release.md](release.md)). When the spec also lists `scenes` (the full scene, with the
@@ -202,6 +230,9 @@ Read from DMM's code at commit `7634a34` (December 2026).
   mod's page and in the directory. The first is also the wide banner of the mod's page, cropped hard top and bottom,
   so lead with a picture that survives a letterbox. Listings appear in catalog order; there is no sorting, featuring
   or hero filter for a source.
+- DMM keeps every listing with its pictures in one saved copy, at most 64 MiB with the pictures as text (a third larger
+  than their files). A refresh that would pass it fails, and players keep seeing the last store that fit. The tool adds
+  it up and refuses a tree over it.
 - The description is Markdown (GitHub flavour) with links; images and HTML in it are dropped. No video, donation
   links, author pages, download counts, likes or comments: those are GameBanana's.
 - An update is any change of release id or `contentRevision`. DMM looks every five minutes while it is open, for

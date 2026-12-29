@@ -25,7 +25,8 @@ on any static host (GitHub Pages is the worked case):
 Source spec (JSON): source_id (permanent; never reuse it), name, base_url (where the tree is served, https, e.g.
 https://example.github.io/skins/; --base-url overrides it, so it is the one value to change), out (or --out),
 mods [{bundle (a bundle.json), zip (the zip bundle.py --zip wrote) or bundle_dir (the bundle folder; the zip is found
-beside it as bundle.py names it), id (the listing id, default the bundle's slug), sections (README sections copied
+beside it as bundle.py names it) or zips (a list, when the release is several downloads: each mod of the bundle then
+says which one holds it, `zip`, by file name), id (the listing id, default the bundle's slug), sections (README sections copied
 into the description, default none), preselect (optional mods ticked by default, default none),
 homepage (the mod's page, default the landing page's entry), mod_toml (default the mod.toml beside the bundle's
 folder: the builds its proof ledger, proofs.tsv beside it, proves the zip's own paks on are said in the listing, so a
@@ -44,10 +45,11 @@ Mods page), "video" that it is a video of it, and the pages' structured data say
 are also a Videos section of the description. A bundle preview's made and edited (bundle.py) put a quiet badge on the
 picture saying how it was made ("In game", "Blender render"), so a player can tell the skin as it looks in their game
 from a staged picture; the description says it in one sentence for DMM, which shows pictures without badges.
-pictures [{image, made, edited}] (per mod): the listing's own pictures (JPEG, PNG, or an animated WebP, which DMM
+pictures [{image, made, edited, of}] (per mod): the listing's own pictures (JPEG, PNG, or an animated WebP, which DMM
 and the pages play; the pages show its first frame to people who asked for less motion, and link previews use it too),
 shown on its page and in DMM in place of the bundle's previews, which stay in the zip and remain served at their original URLs. Changing listing pictures needs no new release and
-DMM offers no update for it.
+DMM offers no update for it. `of` names one alternative of the bundle's choice: the page shows that picture while it is
+the one picked.
 authors {name: url}: an author's own site, for an author as bundle.json names them; the mod's page links it.
 page {title, intro, css, head, header, footer, front}: the pages' own look. css is a stylesheet appended to the built-in
 one (which is written on variables: --bg, --ink, --muted, --line, --accent, --font, --width ...), head, header and
@@ -71,7 +73,10 @@ From each bundle: one listing. Title, author, hero (hero_id), contentType (conte
 must be given), the release (release, date) and its changelog (the CHANGELOG.md section for that release, as plain
 text) come from bundle.json and the zip. The zip is the one artifact, with its size and sha256; the plan is
 "components": each mod of the bundle is a component naming its VPK inside the zip, in load order, the required ones
-always installed, each optional one its own choice (minSelections 0). A release zip (bundle.py) holds only the paks
+always installed, each optional one its own choice (minSelections 0). A bundle's `choice` {id, label, of [mod slugs],
+default} says its player picks exactly one of those mods (a colour, say): one group with one selection, in one listing.
+With each alternative in a zip of its own (`zips`), a player downloads the one they picked, and the page's picker makes
+the Install button name it, so DMM installs it without asking again; without a script, DMM asks. A release zip (bundle.py) holds only the paks
 at its top, README, CHANGELOG and previews, so the spec names each mod's pak: `pak` (a path under the zip's top
 folder, with `sha256` and `size` to check it against, as the store records them) or its files' names. A zip from
 before the release went plain, with its paks under files/ and a mod-interchange.json, is read from that file. The contentRevision is a hash of the artifact's
@@ -95,6 +100,7 @@ import clihelp  # noqa: E402
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MANIFEST = ".dmm-source-files"
 MAX_MEDIA = 2 * 1024 * 1024          # DMM's limit per image response
+MAX_STORE = 64 * 1024 * 1024         # DMM's limit for a whole source: every listing and its pictures, held as text
 MEDIA_TARGET = 1024 * 1024           # what we aim for: four images per listing are fetched on every refresh
 MAX_ICON = 128 * 1024
 PAGES_FILE_LIMIT = 100 * 1024 * 1024  # GitHub refuses a pushed file over 100 MiB; it warns over 50 MiB
@@ -271,6 +277,58 @@ def plain_member(rel):
     return d == "previews" and "/" not in f and f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
 
 
+def open_zip(path, lid, spec_path):
+    """A release zip, opened, with the one folder everything in it is under."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        die(f"{lid}: no zip at {path} (python tools/bundle.py {spec_path} --zip)")
+    name = os.path.basename(path)
+    if not plain_name(name) or not name.endswith(".zip"):
+        die(f"{lid}: {name!r} must be a plain file name ending in lowercase .zip")
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+    tops = {n.split("/", 1)[0] for n in names}
+    if len(tops) != 1:
+        die(f"{path}: not a bundle zip (one top-level folder expected, found {len(tops)})")
+    return {"path": path, "name": name, "z": z, "names": names, "top": tops.pop(), "id": None}
+
+
+def read_choice(spec, where):
+    """The bundle's one pick-one choice as {id, label, of, default}, with `of` empty when it has none."""
+    c = spec.get("choice")
+    if c is None:
+        return {"id": None, "label": None, "of": [], "default": None}
+    slugs = [m["slug"] for m in spec["mods"]]
+    if not isinstance(c, dict) or set(c) != {"id", "label", "of", "default"}:
+        die(f"{where}: choice is {{id, label, of, default}}")
+    if not isinstance(c["id"], str) or not safe_id(c["id"]):
+        die(f"{where}: choice id {c['id']!r} must be lowercase letters, digits and hyphens")
+    if not isinstance(c["label"], str) or not c["label"].strip():
+        die(f"{where}: choice label must be the word a player reads over the options, e.g. \"Colour\"")
+    if not isinstance(c["of"], list) or len(c["of"]) < 2 or len(set(map(str, c["of"]))) != len(c["of"]):
+        die(f"{where}: choice of must list two mods or more, each once")
+    stray = [s for s in c["of"] if s not in slugs]
+    if stray:
+        die(f"{where}: choice of names {stray[0]!r}, which is not one of its mods")
+    if c["default"] not in c["of"]:
+        die(f"{where}: choice default must be one of {', '.join(c['of'])}")
+    return c
+
+
+def picks(b):
+    """The alternatives of a bundle's choice, in the plan's order: each one's mod, the zip that holds it, and whether a
+    link that names that zip leaves DMM nothing to ask (the zip holds that alternative and no other, nor an extra)."""
+    out = []
+    for c in b["components"]:
+        if c["id"] not in b["choice"]["of"]:
+            continue
+        aid = c["files"][0]["artifactId"]
+        shared = {o["id"] for o in b["components"] if any(f["artifactId"] == aid for f in o["files"])}
+        out.append({"id": c["id"], "label": c["label"], "zip": next(x for x in b["zips"] if x["id"] == aid),
+                    "direct": shared - set(b["required"]) == {c["id"]}})
+    return out
+
+
 def read_bundle(entry, base, taxonomy):
     """One bundle.json and its zip: everything a listing needs, checked against each other."""
     if not isinstance(entry, dict) or not isinstance(entry.get("bundle"), str):
@@ -304,39 +362,39 @@ def read_bundle(entry, base, taxonomy):
         die(f"{lid}: badge must be a short plain label (up to 24 letters, digits, spaces, . ' -), e.g. \"early\"")
     check_links(entry.get("links", []), lid)
 
-    if entry.get("zip"):
-        zpath = resolve(base, entry["zip"])
+    given = [k for k in ("zip", "zips", "bundle_dir") if entry.get(k)]
+    if entry.get("zips"):
+        if len(given) > 1 or not isinstance(entry["zips"], list) or not all(isinstance(p, str) and p for p in entry["zips"]):
+            die(f"{lid}: zips is the list of the release's downloads, in place of zip and bundle_dir")
+        zpaths = [resolve(base, p) for p in entry["zips"]]
+    elif entry.get("zip"):
+        zpaths = [resolve(base, entry["zip"])]
     elif entry.get("bundle_dir"):
         bdir = resolve(base, entry["bundle_dir"])
-        zpath = os.path.join(os.path.dirname(os.path.abspath(bdir)), (spec.get("zip") or f"{spec['slug']}-{spec['release']}") + ".zip")
+        zpaths = [os.path.join(os.path.dirname(os.path.abspath(bdir)), (spec.get("zip") or f"{spec['slug']}-{spec['release']}") + ".zip")]
     else:
-        die(f"{lid}: give zip (the release zip) or bundle_dir (the bundle folder the zip was written beside)")
-    zpath = os.path.abspath(zpath)
-    if not os.path.isfile(zpath):
-        die(f"{lid}: no zip at {zpath} (python tools/bundle.py {spec_path} --zip)")
-    zname = os.path.basename(zpath)
-    if not plain_name(zname) or not zname.endswith(".zip"):
-        die(f"{lid}: {zname!r} must be a plain file name ending in lowercase .zip")
+        die(f"{lid}: give zip (the release zip), zips (its several downloads) or bundle_dir (the bundle folder the zip was "
+            "written beside)")
+    zips = [open_zip(p, lid, spec_path) for p in zpaths]
+    several = len(zips) > 1
+    if len({x["name"].lower() for x in zips}) != len(zips):
+        die(f"{lid}: two of its zips share a file name")
 
-    z = zipfile.ZipFile(zpath)
-    names = set(z.namelist())
-    tops = {n.split("/", 1)[0] for n in names}
-    if len(tops) != 1:
-        die(f"{zpath}: not a bundle zip (one top-level folder expected, found {len(tops)})")
-    top = tops.pop()
-
-    def member(rel, what):
-        if f"{top}/{rel}" not in names:
-            die(f"{zpath}: no {top}/{rel} ({what})")
-        return z.read(f"{top}/{rel}")
+    def member(x, rel, what):
+        if f"{x['top']}/{rel}" not in x["names"]:
+            die(f"{x['path']}: no {x['top']}/{rel} ({what})")
+        return x["z"].read(f"{x['top']}/{rel}")
 
     # A zip from before the release went plain says what it holds in its mod-interchange.json; a plain one (paks,
     # readme, changelog, previews) says nothing of itself, and its paks are the spec's: each mod's `pak`, a path under
     # the zip's top folder (what the store records), else its files' names, which bundle.py puts at the top.
-    legacy = f"{top}/mod-interchange.json" in names
+    legacy = [x for x in zips if f"{x['top']}/mod-interchange.json" in x["names"]]
+    if legacy and several:
+        die(f"{legacy[0]['path']}: a release of several downloads is plain zips, and this one is from before those")
     mods = sorted(spec["mods"], key=lambda m: m["order"])
     if legacy:
-        inter = json.loads(member("mod-interchange.json", "a bundle.py zip carries its mod-interchange.json"))
+        zpath = legacy[0]["path"]
+        inter = json.loads(member(legacy[0], "mod-interchange.json", "a bundle.py zip carries its mod-interchange.json"))
         built = (inter.get("mods") or [{}])[0].get("extensions", {}).get("magician", {}).get("release")
         if built != spec["release"]:
             die(f"{zpath} is release {built!r}, {spec_path} says {spec['release']!r}: rebuild the zip with bundle.py --zip")
@@ -344,15 +402,32 @@ def read_bundle(entry, base, taxonomy):
         if len(imods) != len(mods):
             die(f"{zpath} holds {len(imods)} mod(s), {spec_path} has {len(mods)}: rebuild the zip")
     else:
-        bad = sorted(n[len(top) + 1:] for n in names if not n.endswith("/") and not plain_member(n[len(top) + 1:]))
-        if bad:
-            die(f"{zpath}: a release zip holds paks, README, CHANGELOG and previews only, not {bad[0]}")
+        for x in zips:
+            inside = [n[len(x["top"]) + 1:] for n in x["names"] if not n.endswith("/")]
+            bad = sorted(n for n in inside if not plain_member(n))
+            if bad:
+                die(f"{x['path']}: a release zip holds paks, README, CHANGELOG and previews only, not {bad[0]}")
     components, required, groups = [], [], []
     pak_shas = []
+    choice = read_choice(spec, spec_path)
+    if choice["of"]:
+        # First in the plan, so it is the first thing DMM's picker asks.
+        groups.append({"id": choice["id"], "label": choice["label"], "minSelections": 1, "maxSelections": 1,
+                       "componentIds": [m["slug"] for m in mods if m["slug"] in choice["of"]],
+                       "defaultComponentIds": [choice["default"]]})
     preselect = entry.get("preselect", [])
     for m in mods:
         if not safe_id(m["slug"]):
             die(f"{spec_path}: mod slug {m['slug']!r} must be lowercase letters, digits and hyphens (a component id)")
+        x = zips[0]
+        if several:
+            x = next((x for x in zips if x["name"] == m.get("zip")), None)
+            if x is None:
+                die(f"{spec_path}: mod {m['slug']!r} must say which of the release's zips holds it: zip, one of "
+                    f"{', '.join(x['name'] for x in zips)}")
+        zpath, z, top, names = x["path"], x["z"], x["top"], x["names"]
+        # One zip keeps the id it has always had, so its revision does not move; several are named by what they hold.
+        x["id"] = x["id"] or (m["slug"] if several else "release-zip")
         if legacy:
             im = imods.get((m["order"], m["name"]))
             if im is None:
@@ -377,36 +452,56 @@ def read_bundle(entry, base, taxonomy):
             if (want_sha is not None and h.hexdigest() != want_sha) or (want_size is not None and z.getinfo(data).file_size != want_size):
                 die(f"{zpath}: {data} does not match the sha256 and size in {said}")
             if data.lower().endswith(".vpk"):
-                pak_shas.append((path, h.hexdigest()))
-            files.append({"artifactId": "release-zip", "path": data})
+                pak_shas.append((m["slug"], (path, h.hexdigest())))
+            files.append({"artifactId": x["id"], "path": data})
         components.append({"id": m["slug"], "label": m["name"], "files": files})
-        if m.get("optional"):
+        if m["slug"] in choice["of"]:
+            if m.get("optional"):
+                die(f"{spec_path}: mod {m['slug']!r} is one of the choice {choice['id']!r}, so it can't be optional too")
+        elif m.get("optional"):
             groups.append({"id": f"optional-{m['slug']}", "label": m["name"], "minSelections": 0, "maxSelections": 1,
                            "componentIds": [m["slug"]], "defaultComponentIds": [m["slug"]] if m["slug"] in preselect else []})
         else:
             required.append(m["slug"])
-    if not required:
+    if not required and not choice["of"]:
         die(f"{spec_path}: every mod is optional; a listing needs one that is always installed")
-    unknown = set(preselect) - {g["componentIds"][0] for g in groups}
+    idle = [x["name"] for x in zips if not x["id"]]
+    if idle:
+        die(f"{spec_path}: no mod is in {idle[0]}")
+    unknown = set(preselect) - {g["componentIds"][0] for g in groups if g["minSelections"] == 0}
     if unknown:
         die(f"{lid}: preselect names {sorted(unknown)}, which are not optional mods of the bundle")
 
-    readme = member("README.md", "the player readme").decode("utf-8") if f"{top}/README.md" in names else ""
-    changelog = member("CHANGELOG.md", "the changelog").decode("utf-8") if f"{top}/CHANGELOG.md" in names else ""
+    # The words and previews are the release's, the same in every zip: they are read from the one a player gets unasked.
+    main = next((x for x in zips if x["id"] == choice["default"]), zips[0])
+    top, names = main["top"], main["names"]
+    readme = member(main, "README.md", "the player readme").decode("utf-8") if f"{top}/README.md" in names else ""
+    changelog = member(main, "CHANGELOG.md", "the changelog").decode("utf-8") if f"{top}/CHANGELOG.md" in names else ""
     previews, made = [], []
     for p in spec.get("previews", []):
-        previews.append((p["out"], member(f"previews/{p['out']}", "a preview bundle.json lists")))
+        previews.append((p["out"], member(main, f"previews/{p['out']}", "a preview bundle.json lists")))
         made.append(made_of(p, f"{spec_path}: preview {p['out']}"))
-    legacy_previews = []
+    legacy_previews, shows = [], [None] * len(previews)
     if "pictures" in entry:
         legacy_previews = previews
         previews, made = listing_pictures(entry["pictures"], base, lid)
-    return {"id": lid, "spec": spec, "spec_path": spec_path, "zip": zpath, "zip_name": zname, "top": top, "made": made,
-            "size": os.path.getsize(zpath), "sha256": sha256_file(zpath), "readme": readme, "changelog": changelog,
+        shows = [p.get("of") for p in entry["pictures"]]
+        stray = [s for s in shows if s is not None and s not in choice["of"]]
+        if stray:
+            die(f"{lid}: a picture is of {stray[0]!r}, which is not one of the bundle's choice")
+    # A player has one alternative at a time, so each is proven by itself, with whatever comes beside it, and the release
+    # is proven on the builds that all of them are.
+    installs = [[pak for slug, pak in pak_shas if slug == one or slug not in choice["of"]] for one in choice["of"] or [None]]
+    seen = [set(proven_builds(entry, base, sbase, paks, [sc["hero"] for sc in spec.get("scenes", [])])) for paks in installs]
+    for x in zips:
+        x.pop("z").close()
+        x["size"], x["sha256"] = os.path.getsize(x["path"]), sha256_file(x["path"])
+    return {"id": lid, "spec": spec, "spec_path": spec_path, "zips": zips, "main": main, "choice": choice, "made": made,
+            "shows": shows, "readme": readme, "changelog": changelog,
             "previews": previews, "legacy_previews": legacy_previews,
             "components": components, "required": required, "groups": groups,
             "scenes": [sc["hero"] for sc in spec.get("scenes", [])], "entry": entry,
-            "proven": proven_builds(entry, base, sbase, pak_shas, [sc["hero"] for sc in spec.get("scenes", [])]),
+            "proven": sorted(set.intersection(*seen)),
             "page": open(resolve(base, entry["page"]), encoding="utf-8").read() if entry.get("page") else None}
 
 
@@ -700,9 +795,21 @@ def description(b, download_url, zip_note, pictures=DMM_PICTURES):
         # The mod's own page copy is the description; the readme's intro is written for the folder.
         lead = re.sub(r"\A#+ [^\n]*\n+", "", page_markdown(b["page"], b["entry"].get("page_drop", ["Install"])))
     out = [with_tagline(lead, b["entry"].get("tagline")), "", "## What you install", ""]
-    optional = {g["componentIds"][0]: g for g in b["groups"]}
+    optional = {g["componentIds"][0]: g for g in b["groups"] if g["minSelections"] == 0}
     by_slug = {m["slug"]: m for m in spec["mods"]}
+    choice = b["choice"]
+    if choice["of"]:
+        out += [f"{choice['label']}, pick one:", ""]
+        for c in b["components"]:
+            if c["id"] in choice["of"]:
+                first = " (picked unless you choose another)" if c["id"] == choice["default"] else ""
+                out.append(f"- **{c['label']}**{first}{'' if c['label'][-1:] in '.!?' and not first else '.'} "
+                           f"{by_slug[c['id']]['description']}")
+        if len(b["components"]) > len(choice["of"]):
+            out += ["", "With it:", ""]
     for c in b["components"]:
+        if c["id"] in choice["of"]:
+            continue
         d = by_slug[c["id"]]["description"]
         if c["id"] in optional:
             d = re.sub(r"^optional\.\s*", "", d, flags=re.I)
@@ -714,7 +821,7 @@ def description(b, download_url, zip_note, pictures=DMM_PICTURES):
         out += ["", "## The full hero-page scene (optional)", "",
                 f"The skin dresses {spec['hero']}'s hero page by itself. The full scene also brings the page's own "
                 f"lighting, which a mod can't ship as a file the game loads. To add it, download the zip "
-                f"([{b['zip_name']}]({download_url}), {zip_note}), unzip it and follow \"The full hero-page scene\" in its "
+                f"([{b['main']['name']}]({download_url}), {zip_note}), unzip it and follow \"The full hero-page scene\" in its "
                 "README: you paste a short block into Windows PowerShell, and it builds the scene from your own game "
                 "files. Turning the mod off in DMM leaves the scene in place; the README's second block removes it."]
     for name in b["entry"].get("sections", []):
@@ -780,6 +887,7 @@ def check_tree(tree, base_url, descriptor):
         if cat not in tree.files:
             die(f"internal: {rel}'s catalog {cat} is not in the tree")
     page = doc("catalog.json")
+    held = 0
     for item in page["items"]:
         rel = local(url("catalog.json", item["detailUrl"], "api"))
         listing = doc(rel)
@@ -789,6 +897,10 @@ def check_tree(tree, base_url, descriptor):
             r = local(url(rel, im, "media"))
             if r in tree.files and len(tree.files[r]) > MAX_MEDIA:
                 die(f"{r} is over DMM's 2 MiB image limit")
+        held += len(tree.files[rel]) + sum(4 * ((len(tree.files[r]) + 2) // 3) for r in (local(url(rel, im, "media")) for im in listing["images"][:DMM_PICTURES]) if r in tree.files)
+        if held > MAX_STORE:
+            die(f"the listings up to {listing['id']} come to {held / 2**20:.1f} MiB in DMM, over its {MAX_STORE >> 20} MiB for a whole source: "
+                "it would keep showing players the last store that fit. Encode the pictures smaller, or list fewer")
         if len(listing["description"].encode()) > 512 * 1024 or len(listing["tags"]) > 100 or len(listing["images"]) > 32:
             die(f"{rel}: description, tags or images over DMM's limits")
         if listing["availability"] != "available":
@@ -888,7 +1000,8 @@ def main():
     bundles = [read_bundle(e, base, taxonomy) for e in src["mods"]]
     if len({b["id"] for b in bundles}) != len(bundles):
         die("two mods share a listing id")
-    if len({b["zip_name"].lower() for b in bundles}) != len(bundles):
+    zip_names = [x["name"].lower() for b in bundles for x in b["zips"]]
+    if len(set(zip_names)) != len(zip_names):
         die("two mods share a zip name; their downloads would collide")
 
     tree = Tree(out)
@@ -908,31 +1021,28 @@ def main():
     for b in bundles:
         spec = b["spec"]
         dl_base = folder_url(dl_template.replace("{id}", b["id"]).replace("{version}", spec["release"]), "downloads_url")
-        dl_url = dl_base + urllib.parse.quote(b["zip_name"])
-        downloads.add(origin(dl_url))
-        if urllib.parse.urlsplit(dl_url).hostname == "github.com" and "/releases/download/" in dl_url:
-            if GITHUB_RELEASE_REDIRECT not in downloads:
-                notes.append(f"GitHub release downloads redirect to {GITHUB_RELEASE_REDIRECT}: declared as a download origin")
-            downloads.add(GITHUB_RELEASE_REDIRECT)
-        hosted = dl_url.startswith(base_url)
+        for x in b["zips"]:
+            x["url"] = dl_base + urllib.parse.quote(x["name"])
+            downloads.add(origin(x["url"]))
+            if urllib.parse.urlsplit(x["url"]).hostname == "github.com" and "/releases/download/" in x["url"]:
+                if GITHUB_RELEASE_REDIRECT not in downloads:
+                    notes.append(f"GitHub release downloads redirect to {GITHUB_RELEASE_REDIRECT}: declared as a download origin")
+                downloads.add(GITHUB_RELEASE_REDIRECT)
+            x["rel"] = urllib.parse.unquote(x["url"][len(base_url):]) if x["url"].startswith(base_url) else None
+            if x["rel"]:
+                if x["size"] > PAGES_FILE_LIMIT:
+                    die(f"{x['name']} is {x['size'] / 2**20:.0f} MiB: over GitHub's 100 MiB file limit for a Pages "
+                        "repository; host downloads elsewhere (downloads_url) or make the zip smaller")
+                if x["size"] > 50 * 2**20:
+                    notes.append(f"{x['name']} is {x['size'] / 2**20:.1f} MiB: git warns over 50 MiB and takes it")
+                tree.copy(x["rel"], x["path"], x["sha256"])
+            else:
+                uploads.append((x["path"], x["url"]))
+        dl_url, page_dl = b["main"]["url"], b["main"]["rel"] or b["main"]["url"]
         mrel = f"mods/{b['id']}.json"
-        if hosted:
-            zrel = urllib.parse.unquote(dl_url[len(base_url):])
-            if b["size"] > PAGES_FILE_LIMIT:
-                die(f"{b['zip_name']} is {b['size'] / 2**20:.0f} MiB: over GitHub's 100 MiB file limit for a Pages "
-                    "repository; host downloads elsewhere (downloads_url) or make the zip smaller")
-            if b["size"] > 50 * 2**20:
-                notes.append(f"{b['zip_name']} is {b['size'] / 2**20:.1f} MiB: git warns over 50 MiB and takes it")
-            tree.copy(zrel, b["zip"], b["sha256"])
-            art_url_for = lambda doc_rel, zrel=zrel: rel_url(doc_rel, zrel)
-            page_dl = zrel
-        else:
-            uploads.append((b["zip"], dl_url))
-            art_url_for = lambda doc_rel, dl_url=dl_url: dl_url
-            page_dl = dl_url
 
         images, image_rels = [], []
-        b["download_url"], b["image_sizes"] = dl_url, {}
+        b["image_sizes"] = {}
         # Keep the bundle previews addressable when a listing switches to a curated gallery.
         listed_previews = [(name, data, True) for name, data in b["previews"]]
         legacy_previews = [(name, data, False) for name, data in b["legacy_previews"]]
@@ -955,23 +1065,23 @@ def main():
                     "it must be served from it")
             media.add(origin(target))
 
-        artifact = {"id": "release-zip", "filename": b["zip_name"], "format": "zip",
-                    "download": {"url": None}, "size": b["size"], "hashes": {"sha256": b["sha256"]}}
+        artifacts = [{"id": x["id"], "filename": x["name"], "format": "zip", "download": {"url": None}, "size": x["size"],
+                      "hashes": {"sha256": x["sha256"]}} for x in b["zips"]]
         installation = {"mode": "components", "components": b["components"],
                         "requiredComponents": b["required"], "choiceGroups": b["groups"]}
-        rev = revision([artifact], installation)
+        rev = revision(artifacts, installation)
         published = published_of(spec)
         notes_text = changelog_section(b["changelog"], spec["release"]) if b["changelog"] else None
         if b["changelog"] and notes_text is None:
             die(f"{b['id']}: CHANGELOG.md has no '## {spec['release']}' section")
 
         def release_doc(doc_rel):
-            a = dict(artifact, download={"url": art_url_for(doc_rel)})
             r = {"id": f"{spec['release']}-{rev[:8]}", "contentRevision": rev, "version": spec["release"],
                  "publishedAt": published}
             if notes_text:
                 r["changelog"] = notes_text
-            r["artifacts"] = [a]
+            r["artifacts"] = [dict(a, download={"url": rel_url(doc_rel, x["rel"]) if x["rel"] else x["url"]})
+                              for a, x in zip(artifacts, b["zips"])]
             r["installation"] = installation
             return r
 
@@ -994,7 +1104,7 @@ def main():
             history = history[:1] + sorted(history[1:], key=lambda r: (r.get("publishedAt") or "", r["id"]), reverse=True)
         tree.json(hrel, {"items": history, "nextCursor": None})
 
-        dl_note = f"{b['size'] / 1e6:.0f} MB"
+        dl_note = f"{b['main']['size'] / 1e6:.0f} MB"
         hero_name = taxonomy["heroes"][spec["hero_id"]] if taxonomy else spec["hero"]
         listing = {
             "id": b["id"], "title": spec["name"], "availability": "available", "isNsfw": spec["nsfw"],
@@ -1191,7 +1301,8 @@ def main():
 
     for b, l, dl_url, _, _, _ in entries:
         r = l["release"]
-        print(f"  {b['id']}: {r['version']} ({r['id']}), {b['size'] / 1e6:.1f} MB, "
+        sizes = " + ".join(f"{x['size'] / 1e6:.1f}" for x in b["zips"])
+        print(f"  {b['id']}: {r['version']} ({r['id']}), {sizes} MB, "
               f"{len(r['installation']['components'])} component(s), {len(l['images'])} image(s)")
     for rel in sorted(kept):
         print("kept", rel, "(an earlier release's download; --prune removes it)")
@@ -1256,6 +1367,15 @@ a.card-title:hover { text-decoration: underline; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn .dim { font-weight: 400; opacity: 0.7; }
+.pick { display: flex; flex-wrap: wrap; gap: 0.5rem; border: 0; margin: 1rem 0 0; padding: 0; min-width: 0; }
+.pick[hidden] { display: none; }
+.pick legend { padding: 0; margin: 0 0 0.4rem; font-size: 0.9rem; color: var(--muted); }
+.pick label { position: relative; cursor: pointer; }
+.pick input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.pick span { display: block; padding: 0.45rem 0.9rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.pick input:checked + span { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.thumbs a[hidden] { display: none; }
 .add-source { margin: 1.75rem 0 0; }
 .add-btn { min-height: 3.25rem; padding: 0.7rem 1.4rem 0.7rem 1.1rem; gap: 0.6em; font-size: 1.05rem; font-weight: 700;
   letter-spacing: -0.005em; }
@@ -1337,6 +1457,32 @@ document.querySelectorAll('.gallery').forEach(function (g) {
       g.querySelectorAll('.thumbs a').forEach(function (b) { b.setAttribute('aria-current', b === a ? 'true' : 'false'); });
     });
   });
+});
+"""
+
+# The picker over the buttons: the pick is what Install and Download point at, which pictures the gallery holds, and
+# the page's address, so a link to one alternative opens on it.
+PICK_JS = """
+document.querySelectorAll('.pick').forEach(function (box) {
+  var root = document.documentElement, actions = box.nextElementSibling, inputs = Array.from(box.querySelectorAll('input'));
+  var install = actions.querySelector('.primary'), zip = actions.querySelector('[download]'), size = zip.querySelector('.dim');
+  function show(input, turn) {
+    var id = input.value;
+    input.checked = true;
+    install.href = input.getAttribute('data-install'); zip.href = input.getAttribute('data-zip');
+    size.textContent = input.getAttribute('data-size');
+    root.setAttribute('data-pick', id);
+    var thumbs = Array.from(document.querySelectorAll('.thumbs a')), of = function (a) { return a.getAttribute('data-of'); };
+    thumbs.forEach(function (a) { a.hidden = !!of(a) && of(a) !== id; });
+    var own = thumbs.filter(function (a) { return of(a) === id; })[0];
+    if (own && turn) own.click();
+    document.dispatchEvent(new CustomEvent('pick', { detail: { id: id, asked: turn } }));
+  }
+  function named() { return inputs.filter(function (i) { return '#' + i.value === location.hash; })[0]; }
+  box.addEventListener('change', function (ev) { show(ev.target, true); history.replaceState(null, '', '#' + ev.target.value); });
+  addEventListener('hashchange', function () { if (named()) show(named(), true); });
+  box.hidden = false;
+  show(named() || inputs.filter(function (i) { return i.checked; })[0], !!named());
 });
 """
 
@@ -1634,7 +1780,24 @@ def buttons(src, desc_url, b, l, dl_href):
     e = html.escape
     install = dmm_link("install", url=desc_url, source=src["source_id"], listing=l["id"])
     return (f'<a class="btn primary" href="{e(install)}">Install with Deadlock Mod Manager</a>'
-            f'<a class="btn" href="{e(dl_href)}" download>Download zip <span class="dim">{b["size"] / 1e6:.0f} MB</span></a>')
+            f'<a class="btn" href="{e(dl_href)}" download>Download zip <span class="dim">{b["main"]["size"] / 1e6:.0f} MB</span></a>')
+
+
+def picker(src, desc_url, b, l, root):
+    """The page's own pick-one, over the buttons: it points Install at the zip of the one picked, so DMM installs it
+    without asking, and Download at the same zip. Hidden until its script runs: without one, Install opens DMM's own
+    picker and every zip is listed under The files. The pick is in the address (#red), on <html data-pick> for a
+    theme to dress the page by, and in a `pick` event."""
+    e, c = html.escape, b["choice"]
+    if not c["of"]:
+        return ""
+    rows = []
+    for p in picks(b):
+        to = dict(url=desc_url, source=src["source_id"], listing=l["id"], **({"artifact": p["zip"]["id"]} if p["direct"] else {}))
+        rows.append(f'<label><input type="radio" name="{e(c["id"])}" value="{e(p["id"])}"{" checked" if p["id"] == c["default"] else ""} '
+                    f'data-install="{e(dmm_link("install", **to))}" data-zip="{e(root + p["zip"]["rel"] if p["zip"]["rel"] else p["zip"]["url"])}" '
+                    f'data-size="{p["zip"]["size"] / 1e6:.0f} MB"><span>{e(p["label"])}</span></label>')
+    return f'<fieldset class="pick" hidden><legend>{e(c["label"])}</legend>{"".join(rows)}</fieldset>\n'
 
 
 def add_source_block(page, desc_url, dmm, note=None, root=""):
@@ -1748,8 +1911,9 @@ def landing(src, base_url, desc_url, entries, icon_rel, theme, upcoming):
                  ("Deadlock Mod Manager catalog", "catalog.json"), ld)
 
 
-def gallery_html(name, srcs, made):
-    """A page's pictures: the first big with its badge, the rest as thumbnails the gallery script swaps in."""
+def gallery_html(name, srcs, made, shows=()):
+    """A page's pictures: the first big with its badge, the rest as thumbnails the gallery script swaps in. `shows`
+    says which alternative each is of, for the picker to turn to."""
     if not srcs:
         return ""
     e = html.escape
@@ -1758,7 +1922,8 @@ def gallery_html(name, srcs, made):
                      if made[i] else "")
     # A moving picture's thumbnail is its still: the row stays calm and light, and the stage plays the one picked.
     still = lambda r: f' data-still="{e(still_src(r))}"' if still_src(r) != r else ""
-    thumbs = "".join(f'<a href="{e(r)}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}{still(r)}>'
+    of = lambda i: f' data-of="{e(shows[i])}"' if i < len(shows) and shows[i] else ""
+    thumbs = "".join(f'<a href="{e(r)}" aria-current="{"true" if i == 0 else "false"}"{tip(i)}{still(r)}{of(i)}>'
                      f'<img src="{e(still_src(r))}" alt="{e(alt(i))}" loading="lazy"></a>' for i, r in enumerate(srcs))
     main = f'<img src="{e(srcs[0])}" alt="{e(alt(0))}">'
     if any(still_src(r) != r for r in srcs):
@@ -1792,7 +1957,7 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
     spec, root = b["spec"], "../"
     up = lambda rel: rel if re.match(r"https?://", rel) else root + rel
     title = (src.get("page") or {}).get("title") or src["name"]
-    gallery = gallery_html(spec["name"], [up(r) for r in image_rels], b["made"])
+    gallery = gallery_html(spec["name"], [up(r) for r in image_rels], b["made"], b["shows"])
     links = links_html(b["entry"].get("links", []))
     tagline = tagline_html(b["entry"].get("tagline"))
     author = author_html(src, spec["author"])
@@ -1801,19 +1966,25 @@ def mod_page(src, base_url, desc_url, entry, icon_rel, theme):
         build = f" &middot; proven on Deadlock build {e(str(b['proven'][-1]))}"
     rels = []
     for r in history:
-        a = r["artifacts"][0]
-        href = urllib.parse.urljoin(base_url + f"mods/{l['id']}/releases.json", a["download"]["url"])
-        if href.startswith(base_url):
-            href = root + href[len(base_url):]
+        got = []
+        for a in r["artifacts"]:
+            href = urllib.parse.urljoin(base_url + f"mods/{l['id']}/releases.json", a["download"]["url"])
+            if href.startswith(base_url):
+                href = root + href[len(base_url):]
+            got.append(f'<a class="meta" href="{e(href)}" download>{e(a["filename"])}</a>')
         rels.append(f'<li><p class="rel-head"><strong>{e(r["version"])}</strong> <span class="meta">{e(long_date(r.get("publishedAt")))}</span> '
-                    f'<a class="meta" href="{e(href)}" download>{e(a["filename"])}</a></p>{changelog_html(r.get("changelog"))}</li>')
+                    f'{" ".join(got)}</p>{changelog_html(r.get("changelog"))}</li>')
+    the_file = "The files" if len(b["zips"]) > 1 else "The file"
+    facts = "\n  ".join(f"""<dt>Download</dt><dd>{f'<a href="{e(up(x["rel"] or x["url"]))}" download>{e(x["name"])}</a>' if len(b["zips"]) > 1 else e(x["name"])}, {x['size'] / 1e6:.1f} MB</dd>
+  <dt>SHA-256</dt><dd><code>{e(x['sha256'])}</code></dd>""" for x in b["zips"])
+    pick = picker(src, desc_url, b, l, root)
     body = f"""<nav class="crumb" aria-label="Breadcrumb"><a href="{root}">&larr; {e(title)}</a></nav>
 <header class="top">
   <h1 class="page-title">{e(spec['name'])}</h1>
   {tagline}
   <p class="meta">{e(hero_name)} &middot; by {author} &middot; version {e(spec['release'])}{badge_html(b)} &middot; {e(long_date(spec['date']))}{build}</p>
 </header>
-<p class="actions">{buttons(src, desc_url, b, l, up(dl_url))}{links}</p>
+{pick}<p class="actions">{buttons(src, desc_url, b, l, up(dl_url))}{links}</p>
 <p class="small">One click needs a Deadlock Mod Manager with mod sources (<strong>Settings &gt; Mods &gt; Mod sources</strong>).
 Without it, download the zip: its README has the steps, by hand or by import.</p>
 {gallery}
@@ -1825,10 +1996,9 @@ Without it, download the zip: its README has the steps, by hand or by import.</p
   <ol class="releases" reversed>{''.join(rels)}</ol>
 </section>
 <section class="sec" aria-labelledby="file">
-  <div class="sec-head"><h2 class="sec-title" id="file">The file</h2></div>
-  <dl class="facts"><dt>Download</dt><dd>{e(b['zip_name'])}, {b['size'] / 1e6:.1f} MB</dd>
-  <dt>SHA-256</dt><dd><code>{e(b['sha256'])}</code></dd></dl>
-</section>"""
+  <div class="sec-head"><h2 class="sec-title" id="file">{the_file}</h2></div>
+  <dl class="facts">{facts}</dl>
+</section>{f"<script>{PICK_JS}</script>" if pick else ""}"""
     og = base_url + still_src(image_rels[0]) if image_rels else None
     ld = mod_ld(src, base_url, desc_url, entry)
     return shell(f"{spec['name']} | {title}", plain_text(blurb_of(b)), f"{base_url}{l['id']}/", og, root, body, theme,
@@ -1929,10 +2099,11 @@ def mod_ld(src, base_url, desc_url, entry):
                  datePublished=min(r.get("publishedAt") or published_of(spec) for r in history)[:10],
                  dateModified=spec["date"], isAccessibleForFree=True)
     app = ld["@graph"][0]
-    app["downloadUrl"] = b["download_url"]
-    app["fileSize"] = f"{b['size'] / 1e6:.1f} MB"
-    app["encoding"] = {"@type": "MediaObject", "name": b["zip_name"], "contentUrl": b["download_url"],
-                       "encodingFormat": "application/zip", "contentSize": app["fileSize"], "sha256": b["sha256"]}
+    app["downloadUrl"] = b["main"]["url"]
+    app["fileSize"] = f"{b['main']['size'] / 1e6:.1f} MB"
+    files = [{"@type": "MediaObject", "name": x["name"], "contentUrl": x["url"], "encodingFormat": "application/zip",
+              "contentSize": f"{x['size'] / 1e6:.1f} MB", "sha256": x["sha256"]} for x in b["zips"]]
+    app["encoding"] = files if len(files) > 1 else files[0]
     app["installUrl"] = dmm_link("install", url=desc_url, source=src["source_id"], listing=l["id"])
     if l["release"].get("changelog"):
         app["releaseNotes"] = l["release"]["changelog"]

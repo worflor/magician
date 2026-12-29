@@ -173,6 +173,27 @@ class Films(unittest.TestCase):
             self.film({"look.py": 0, "replay.py": 0})
         self.assertEqual(typed, ["tv_stoprecord"], "a finished take is left alone")
 
+    def test_the_shots_are_timed_by_the_stage_that_has_their_beats(self):
+        marks = []
+        for stage, beats in (("faces", ("fire", "nap")), ("nap", ("nap", "toss"))):
+            marks.append(os.path.join(self.d, stage, "marks.tsv"))
+            os.makedirs(os.path.dirname(marks[-1]))
+            with open(marks[-1], "w", encoding="utf-8") as f:
+                f.write("".join(f"{n}.0\t{b}\t5.00\n" for n, b in enumerate(beats)))
+        S.save(dict(self.st, marks=marks[1], stages=marks))
+
+        def shots(*beats):
+            with open(self.shots, "w", encoding="utf-8") as f:
+                f.write("".join(f"s{n} beat={b} at=0 pos=0,0,0\n" for n, b in enumerate(beats)))
+            ran, _ = self.film({"look.py": 0, "replay.py": 0})
+            return ran[1][5]
+        self.assertEqual(shots("fire"), marks[0], "the newest stage has no such beat")
+        self.assertEqual(shots("nap"), marks[1], "both do: the newest")
+        with self.assertRaises(S.Stop) as c:
+            shots("fire", "jump")
+        self.assertIn("jump", str(c.exception))
+        self.assertIn("faces: fire, nap; nap: nap, toss", str(c.exception))
+
     def test_a_vanilla_pass_is_not_dressed_in_the_mod(self):
         S.save(dict(self.st, vanilla=True, pak=None))
         ran, _ = self.film({"look.py": 0, "replay.py": 0})

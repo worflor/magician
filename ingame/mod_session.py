@@ -888,6 +888,7 @@ def run(o, items):
         st["runs"].append({"item": path, "name": n, "rc": rc})
         if path.endswith(".stage"):
             st["marks"] = os.path.join(d, "marks.tsv")
+            st["stages"] = [m for m in st.get("stages", []) if m != st["marks"]] + [st["marks"]]
         save(st)
         if rc == 3:
             raise Stop(9, f"{n}: the game refused this holder (see run_{n}.log)")
@@ -993,6 +994,28 @@ def finish(st, take, patience=20.0):
     time.sleep(1.0)
 
 
+def marks_for(shots, st):
+    """The marks a film's shots are timed by: the newest stage of the session that has every beat they name."""
+    sys.path.insert(0, os.path.join(TOOLKIT, "cinema"))
+    import replay
+    try:
+        with open(shots, encoding="utf-8") as f:
+            named = {k["beat"] for _, k, _ in replay.read_shots(f.read()) if "beat" in k and "tick" not in k}
+    except (OSError, ValueError):
+        return st.get("marks")      # replay.py says what is wrong with them
+    has, stages = {}, [m for m in st.get("stages") or [st.get("marks")] if m and os.path.isfile(m)]
+    for m in stages:
+        with open(m, encoding="utf-8") as f:
+            has[m] = set(replay.read_marks(f.read()))
+    for m in reversed(stages):
+        if named <= has[m]:
+            return m
+    if stages:
+        raise Stop(2, f"{os.path.basename(shots)}: no stage of this session has the beat(s) {', '.join(sorted(named - has[stages[-1]]))}. "
+                   + "; ".join(f"{os.path.basename(os.path.dirname(m))}: {', '.join(sorted(has[m]))}" for m in stages))
+    return st.get("marks")
+
+
 def film(o, shots):
     st = load(o["out"])
     os.environ["MAGICIAN_GAME_HOLDER"] = st["holder"]
@@ -1001,7 +1024,7 @@ def film(o, shots):
     if not take:
         raise Stop(2, "no take: give --take (this session recorded none)")
     finish(st, take)
-    marks = o.get("marks") or st.get("marks") or os.path.join(st["out"], "marks.tsv")
+    marks = o.get("marks") or marks_for(shots, st) or os.path.join(st["out"], "marks.tsv")
     actor = o.get("actor") or hero_display(st["hero"])
     if not o.get("no-check"):
         # said, never refused: a shot can be of something the forecast doesn't know

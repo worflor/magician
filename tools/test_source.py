@@ -6,7 +6,8 @@ examples/mod-source/check.mjs (and node on the PATH) it also runs DMM's own chec
 
     python -I tools/test_source.py
 """
-import hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, urllib.parse, zipfile
+import contextlib, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, urllib.parse, zipfile
+from unittest import mock
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 CHECK = os.environ.get("DMM_SOURCE_CHECK")
@@ -534,6 +535,15 @@ class Source(unittest.TestCase):
         self.assertFalse(source.animated_webp(still.getvalue()))
         self.assertFalse(source.animated_webp(png("red")))
 
+    def test_a_store_dmm_would_not_hold_is_refused(self):
+        spec = self.source(self.bundle())
+        self.ok(spec)
+        with mock.patch.object(sys, "argv", ["source.py", spec]), mock.patch.object(source, "MAX_STORE", 500), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as refused:
+                source.main()
+        self.assertIn("for a whole source", str(refused.exception.code))
+
     def test_a_see_through_icon_keeps_its_corners_as_a_png(self):
         if not Image:
             self.skipTest("needs Pillow")
@@ -952,6 +962,147 @@ class Source(unittest.TestCase):
             self.assertIn(why, r.stderr)
         r = self.run_source(self.source(z, authors={"me": "ftp://me.example.org/"}))
         self.assertNotEqual(r.returncode, 0)
+
+    COLOURS = {"green": b"green pak bytes", "red": b"red pak bytes", "blue": b"blue pak bytes"}
+
+    def colours(self, extra=None, one_zip=False, **choice):
+        """A bundle whose player picks one of three colours, each in a zip of its own (or all in one), and its source."""
+        mods = [{"slug": c, "name": c.title(), "description": f"In {c}.", "order": i, "pak": "pak10_dir.vpk",
+                 "zip": f"TestSkin_1.0.0_{c}.zip", "files": [{"name": "pak10_dir.vpk", "src": "x"}]}
+                for i, c in enumerate(self.COLOURS)] + (extra or [])
+        paks = dict(self.COLOURS, sheath=b"sheath pak bytes")
+        self.bundle(plain=True, mods=mods, previews=[],
+                    choice=dict({"id": "colour", "label": "Colour", "of": list(self.COLOURS), "default": "green"}, **choice))
+        if one_zip:
+            for m in mods:
+                m["pak"], m["zip"] = f"pak1{m['order']}_dir.vpk", "TestSkin_1.0.0.zip"
+            self.edit_bundle(lambda b: b.update(mods=mods))
+        zips = {}
+        for m in mods:
+            zips.setdefault(m["zip"], []).append((m["pak"], paks[m["slug"]]))
+        for name, held in zips.items():
+            with zipfile.ZipFile(os.path.join(self.d, name), "w") as z:
+                for rel, data in held + [("README.md", b"# Test Skin\n\nIntro.\n"),
+                                         ("CHANGELOG.md", b"# Changelog\n\n## 1.0.0\n\n- New.\n")]:
+                    z.writestr(zipfile.ZipInfo(f"{name[:-4]}/{rel}", date_time=(2026, 11, 22, 12, 0, 0)), data)
+        entry = {"bundle": "package/bundle.json", "zips": [os.path.join(self.d, n) for n in zips]}
+        return self.source(None, mods=[entry])
+
+    def edit_bundle(self, change):
+        p = os.path.join(self.d, "package", "bundle.json")
+        with open(p, encoding="utf-8") as f:
+            spec = json.load(f)
+        change(spec)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(spec, f)
+
+    def test_a_choice_is_one_listing_with_a_pick_one_group_and_a_download_each(self):
+        self.ok(self.colours())
+        release = self.doc("mods", "test-skin.json")["release"]
+        self.assertEqual([(a["id"], a["filename"]) for a in release["artifacts"]],
+                         [(c, f"TestSkin_1.0.0_{c}.zip") for c in self.COLOURS])
+        for a, data in zip(release["artifacts"], self.COLOURS):
+            self.assertEqual(a["download"]["url"], f"../files/TestSkin_1.0.0_{data}.zip")
+            self.assertTrue(os.path.isfile(os.path.join(self.out, "files", a["filename"])))
+        plan = release["installation"]
+        self.assertEqual(plan["requiredComponents"], [])
+        self.assertEqual(plan["choiceGroups"], [{"id": "colour", "label": "Colour", "minSelections": 1, "maxSelections": 1,
+                                                 "componentIds": list(self.COLOURS), "defaultComponentIds": ["green"]}])
+        self.assertEqual([c["files"] for c in plan["components"]],
+                         [[{"artifactId": c, "path": f"TestSkin_1.0.0_{c}/pak10_dir.vpk"}] for c in self.COLOURS])
+        said = self.doc("mods", "test-skin.json")["description"]
+        self.assertIn("Colour, pick one:", said)
+        self.assertIn("- **Green** (picked unless you choose another). In green.", said)
+        self.assertIn("- **Red**. In red.", said)
+        self.assertEqual(len(self.doc("catalog.json")["items"]), 1)
+        if CHECK:
+            r = subprocess.run(["node", CHECK, self.out], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_choice_is_proven_where_each_of_its_alternatives_is(self):
+        # They share a pak number, so no proof ever holds two of them: each has its own.
+        spec = self.colours()
+        with open(os.path.join(self.d, "mod.toml"), "w", encoding="utf-8") as f:
+            f.write('[mod]\nslug = "test-skin"\n')
+        each = [("6965", [("test_skin", data)]) for data in self.COLOURS.values()]
+        self.proofs(*each, ("6964", [("test_skin", self.COLOURS["green"])]))
+        self.ok(spec)
+        said = self.doc("mods", "test-skin.json")["description"]
+        self.assertIn("Proven in game on build 6965.", said)
+        self.assertNotIn("6964", said, "one colour of three was proven there")
+        self.proofs(*each[1:])
+        self.ok(spec)
+        self.assertNotIn("Proven in game", self.doc("mods", "test-skin.json")["description"])
+
+    def test_the_page_picks_and_its_install_link_names_the_download_picked(self):
+        self.ok(self.colours())
+        page = self.text("test-skin", "index.html")
+        self.assertIn('<fieldset class="pick" hidden><legend>Colour</legend>', page)
+        for c in self.COLOURS:
+            self.assertIn(f"&amp;listing=test-skin&amp;artifact={c}", page)
+            self.assertIn(f'data-zip="../files/TestSkin_1.0.0_{c}.zip"', page)
+            self.assertIn(f'<a href="../files/TestSkin_1.0.0_{c}.zip" download>', page)
+        # Without the script nothing is picked: Install names no download, so DMM asks.
+        self.assertRegex(page, r'<a class="btn primary" href="[^"]*&amp;listing=test-skin">')
+        self.assertIn(">The files</h2>", page)
+        files = self.ld("test-skin", "index.html")[0][0]["@graph"][0]["encoding"]
+        self.assertEqual([f["name"] for f in files], [f"TestSkin_1.0.0_{c}.zip" for c in self.COLOURS])
+
+    def test_alternatives_that_share_a_zip_leave_the_question_to_dmm(self):
+        self.ok(self.colours(one_zip=True))
+        page = self.text("test-skin", "index.html")
+        self.assertIn('<fieldset class="pick" hidden>', page)
+        self.assertNotIn("artifact=", page)
+        self.assertEqual([a["id"] for a in self.doc("mods", "test-skin.json")["release"]["artifacts"]], ["release-zip"])
+
+    def test_an_extra_beside_a_choice_is_its_own_download_and_its_own_group(self):
+        sheath = {"slug": "sheath", "name": "Sheath", "description": "Optional. A sheath.", "order": 3, "optional": True,
+                  "pak": "pak13_dir.vpk", "zip": "TestSkin_1.0.0_sheath.zip", "files": [{"name": "pak13_dir.vpk", "src": "x"}]}
+        self.ok(self.colours(extra=[sheath]))
+        listing = self.doc("mods", "test-skin.json")
+        self.assertEqual([(g["id"], g["minSelections"]) for g in listing["release"]["installation"]["choiceGroups"]],
+                         [("colour", 1), ("optional-sheath", 0)])
+        self.assertIn("With it:\n\n- **Sheath** (optional, choose it when you install). A sheath.", listing["description"])
+
+    def test_the_default_pick_is_part_of_what_gets_installed(self):
+        """DMM holds a release to its plan, defaults included: another default is another revision."""
+        self.ok(self.colours())
+        before = self.doc("mods", "test-skin.json")["release"]["contentRevision"]
+        self.ok(self.colours(default="red"))
+        self.assertNotEqual(self.doc("mods", "test-skin.json")["release"]["contentRevision"], before)
+
+    def test_a_choice_that_does_not_add_up_is_refused(self):
+        for choice, said in (({"of": ["green"]}, "two mods or more"), ({"of": ["green", "teal"]}, "'teal'"),
+                             ({"default": "teal"}, "default must be one of"), ({"label": " "}, "label"),
+                             ({"id": "Colour"}, "lowercase")):
+            r = self.run_source(self.colours(**choice))
+            self.assertNotEqual(r.returncode, 0, choice)
+            self.assertIn(said, r.stderr, choice)
+        spec = self.colours()
+        self.edit_bundle(lambda b: b["mods"][1].update(optional=True))
+        self.assertIn("can't be optional too", self.run_source(spec).stderr)
+        self.edit_bundle(lambda b: b["mods"][1].update(optional=False, zip="elsewhere.zip"))
+        self.assertIn("which of the release's zips holds it", self.run_source(spec).stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    @unittest.skipUnless(Image, "needs Pillow")
+    def test_a_picture_can_belong_to_one_alternative(self):
+        p = self.colours()
+        with open(p, encoding="utf-8") as f:
+            src = json.load(f)
+        for n in ("01-all.png", "02-red.png"):
+            with open(os.path.join(self.d, n), "wb") as f:
+                f.write(png("red"))
+        src["mods"][0]["pictures"] = [{"image": "01-all.png"}, {"image": "02-red.png", "of": "red"}]
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(src, f)
+        self.ok(p)
+        page = self.text("test-skin", "index.html")
+        self.assertEqual(re.findall(r'data-of="(\w+)"', page), ["red"])
+        src["mods"][0]["pictures"][1]["of"] = "teal"
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(src, f)
+        self.assertIn("'teal', which is not one of the bundle's choice", self.run_source(p).stderr)
 
     def test_a_mod_dropped_from_the_spec_takes_its_files_with_it(self):
         z = self.bundle()
