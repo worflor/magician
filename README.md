@@ -26,7 +26,7 @@ I'm woflo. These seven are mine, and they're free in **[my store](https://woflo.
 </tr>
 </table>
 
-I've kept them all alive with it since November, through 34 releases and 16 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
+I've kept them all alive with it since November, through 35 releases and 16 builds of Deadlock, with minimal headache:) [The showcase](docs/SHOWCASE.md) prints Magician's own report on two of them, warnings included.
 
 The store plugs into Deadlock Mod Manager, so players add it once and get updates there. Its [catalog](https://github.com/worflor/deadlock-skins) lists the exact files I proved and the build I proved them on. A spare Linux machine watches Steam for new builds and checks every release against those proofs, using a tool of mine called Understudy that isn't public yet.
 
