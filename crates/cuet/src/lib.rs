@@ -37,7 +37,7 @@ pub const MAX_OBSTACLES: usize = 8;
 pub const ROOM: f32 = 12.0; // Camera clearance radius (u); 2 * ROOM = 24.0 u
 pub const SIGHTLINE_CLEAR_MIN: f32 = 6.0; // Min SDF margin from obstacle surface to camera-to-hero ray (u)
 pub const ANTICIPATE_CLEAR_MIN: f32 = 14.0; // Look-ahead SDF margin for anticipatory QP knot pre-bias (u)
-pub const HERO_TORSO_HEIGHT: f32 = 30.0;
+pub const HERO_TORSO_HEIGHT: f32 = 30.0; // Mid-torso height for dual-ray sightline clearance (u)
 pub const HERO_EYE_HEIGHT_DEFAULT: f32 = 64.0;
 pub const DEFAULT_CUT_DIST_THRESHOLD: f32 = 250.0;
 pub const SPLIT_FIGHT_MIN_RATIO: f32 = 0.72;
@@ -54,7 +54,11 @@ pub const CANDIDATE_MIN_HOLD_S: f32 = 1.5;
 /// The furthest an automatic look turns from the hero (radians, about 18 degrees): beyond it they leave the picture.
 /// A person who has taken the aim may look anywhere.
 pub const HERO_FRAME_RAD: f32 = 0.32;
-const CORRIDOR_OPEN: f32 = 1.0e7; // Mid-torso height for dual-ray sightline clearance (u)
+/// The game's own vertical field of view, in degrees. A film can crop it and never widen it.
+pub const BASE_FOV_DEG: f32 = 73.74;
+/// How much of the picture's height a hero's feet and crown are kept inside.
+pub const BODY_FRAME: f32 = 0.92;
+const CORRIDOR_OPEN: f32 = 1.0e7;
 pub const BT_FEAT_DIM: usize = 16;
 pub const BT_MLP_HIDDEN: usize = 7;
 
@@ -1960,12 +1964,37 @@ pub enum CutReason {
     Occlusion = 3,
 }
 
+/// What of a hero is to be in the picture: from `low` to `high` above their feet, and `reach` out from the middle of them
+/// to any side, in units.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Frame {
+    pub low: f32,
+    pub high: f32,
+    pub reach: f32,
+    /// The camera stands far enough off for all of it. Without, it stands where it is told and is only aimed.
+    pub whole: bool,
+}
+
+impl Frame {
+    fn sane(self) -> Frame {
+        let all = [self.low, self.high, self.reach];
+        if all.iter().any(|v| !v.is_finite()) || self.high <= self.low {
+            return Frame::default();
+        }
+        Frame { low: self.low.clamp(-100.0, 400.0), high: self.high.clamp(-100.0, 400.0), reach: self.reach.clamp(0.0, 150.0), whole: self.whole }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct StepInput {
     pub hero_pos: Vec3,
     pub hero_vel: Vec3,
     pub hero_forward: Vec3,
     pub hero_eye_height: f32,
+    /// What of the hero is kept in the picture. All zeros when nobody knows, and then only the eye height is gone by.
+    pub frame: Frame,
+    /// The side the hero is watched from, in degrees left of the way they face: 180 is behind them, 0 in front.
+    pub watch_from_deg: f32,
     pub human_override: Vec3,
     pub override_active: bool,
     pub bg_srgb: [f32; 3],
@@ -1998,6 +2027,8 @@ impl Default for StepInput {
             hero_vel: Vec3::zero(),
             hero_forward: Vec3::new(1.0, 0.0, 0.0),
             hero_eye_height: HERO_EYE_HEIGHT_DEFAULT,
+            frame: Frame::default(),
+            watch_from_deg: 180.0,
             human_override: Vec3::zero(),
             override_active: false,
             bg_srgb: [0.22, 0.25, 0.30],
@@ -2617,6 +2648,14 @@ impl CueT {
         } else {
             Vec3::new(1.0, 0.0, 0.0)
         };
+        let frame = input.frame.sane();
+        // the way the camera looks at the hero from the side it was asked to keep to: along with them, from behind
+        let ahead = if input.watch_from_deg.is_finite() && input.watch_from_deg != 180.0 {
+            let (s, c) = (input.watch_from_deg - 180.0).to_radians().sin_cos();
+            Vec3::new(fwd.x * c - fwd.y * s, fwd.x * s + fwd.y * c, 0.0).normalize_or(fwd)
+        } else {
+            fwd
+        };
         let bg_srgb = [
             if input.bg_srgb[0].is_finite() { input.bg_srgb[0].clamp(0.0, 1.0) } else { 0.35 },
             if input.bg_srgb[1].is_finite() { input.bg_srgb[1].clamp(0.0, 1.0) } else { 0.35 },
@@ -2738,14 +2777,14 @@ impl CueT {
         let latch_free = self.tick == 0 || cut_reason != CutReason::None || (self.candidate_hold_ticks as f32) * dt >= CANDIDATE_MIN_HOLD_S;
         let before = self.latch_sign;
         let to_target = primary_pos.sub(hero_eye).normalize_or(fwd);
-        let cos_antipode = fwd.dot(to_target);
+        let cos_antipode = ahead.dot(to_target);
         if cos_antipode < -0.92 {
-            let side_cross = fwd.x * to_target.y - fwd.y * to_target.x;
+            let side_cross = ahead.x * to_target.y - ahead.y * to_target.x;
             if side_cross.abs() > 0.05 {
                 self.latch_sign = if side_cross >= 0.0 { 1.0 } else { -1.0 };
             }
         } else if cos_antipode > -0.65 {
-            let side_cross = fwd.x * to_target.y - fwd.y * to_target.x;
+            let side_cross = ahead.x * to_target.y - ahead.y * to_target.x;
             if side_cross.abs() > 0.25 {
                 self.latch_sign = if side_cross >= 0.0 { 1.0 } else { -1.0 };
             }
@@ -2756,7 +2795,7 @@ impl CueT {
         }
 
         // Stage 5: Collaborative Aim Resolution (Auto + SoftBias / HardLock + Smooth Exponential Handback)
-        let right = Vec3::new(-fwd.y, fwd.x, 0.0).normalize_or(Vec3::new(0.0, 1.0, 0.0));
+        let right = Vec3::new(-ahead.y, ahead.x, 0.0).normalize_or(Vec3::new(0.0, 1.0, 0.0));
         // lead by the way they have been going, not by this instant: a hero strafing to and fro is going nowhere
         let lead_pos = hero_eye.add(v_mean.scale(self.weights.lead_time));
         // how much the runner-up is part of this fight: 1 near the hero, 0 across the map
@@ -2811,20 +2850,24 @@ impl CueT {
             self.active_fov_deg += (target_fov - self.active_fov_deg) * fov_alpha;
         }
 
+        // how far off all of what is shown fits the picture, whatever height it is seen from
+        let half_view = 0.5 * target_fov.min(BASE_FOV_DEG).to_radians() * BODY_FRAME;
+        let stand_off = if frame.whole { frame.reach + 0.5 * (frame.high - frame.low) / half_view.tan() } else { 0.0 };
+
         // Stage 6: Connected Taste & Editorial Mode Candidate Selection (`select_best_angle_luma_t`)
-        let back_dir = fwd.scale(-1.0);
+        let back_dir = ahead.scale(-1.0);
         let d0 = self.weights.follow_dist.max(45.0);
         let h0 = self.weights.follow_height;
         let sgn = self.latch_sign;
 
         // 6 diverse, clean framing candidates round the hero (stack-allocated, zero heap). They stand round the hero and
         // not round the look-at point: an aim drawn to an opponent, or locked by a person, turns the camera without moving it.
-        let cand_positions: [Vec3; 6] = [
+        let mut cand_positions: [Vec3; 6] = [
             // 0: Nominal follow (latch side 3/4)
             lead_pos.add(back_dir.scale(d0)).add(right.scale(sgn * 18.0)).add(Vec3::new(0.0, 0.0, h0)),
             // 1: Opposite-shoulder 3/4 (rescues flank/obstacle occlusion)
             lead_pos.add(back_dir.scale(d0)).add(right.scale(-sgn * 32.0)).add(Vec3::new(0.0, 0.0, h0 + 6.0)),
-            // 2: Intimate skill / close 3/4 front-quarter (high action_fill, high face_visibility)
+            // 2: Intimate skill / close 3/4 (high action_fill)
             lead_pos.add(back_dir.scale(d0 * 0.72)).add(right.scale(sgn * 46.0)).add(Vec3::new(0.0, 0.0, h0 * 0.35)),
             // 3: Elevated tactical macro Fly Cam (high pitch down, wide heroes_in_frame & subj_sep)
             lead_pos.add(back_dir.scale(d0 * 1.45)).add(right.scale(sgn * 28.0)).add(Vec3::new(0.0, 0.0, h0 + 92.0)),
@@ -2833,6 +2876,14 @@ impl CueT {
             // 5: Calm neutral-horizon continuity broadcast read (clean headroom, clear beam read)
             lead_pos.add(back_dir.scale(d0 * 1.18)).add(right.scale(sgn * 22.0)).add(Vec3::new(0.0, 0.0, h0 + 34.0)),
         ];
+
+        for c in &mut cand_positions {
+            let out = Vec3::new(c.x - lead_pos.x, c.y - lead_pos.y, 0.0);
+            let far = out.norm();
+            if far > 1.0 && far < stand_off {
+                *c = c.add(out.scale(stand_off / far - 1.0));
+            }
+        }
 
         let opp_opt = if has_primary && in_fight > 0.0 { Some(primary_pos) } else { None };
         let heroes_vis_ratio = ((1 + active_entities) as f32 / 6.0).clamp(0.2, 1.0);
@@ -3135,6 +3186,15 @@ impl CueT {
         if delta.norm() > max_step {
             cand_pos = carried.add(delta.clamp_mag(max_step));
         }
+        // a hero who stops dead is not run into: the camera halts where they still fit the picture
+        let out = Vec3::new(cand_pos.x - hero_pos.x, cand_pos.y - hero_pos.y, 0.0);
+        let far = out.norm();
+        if cut_reason == CutReason::None && far > 1.0 && far < stand_off {
+            let away = out.scale(1.0 / far);
+            cand_pos = cand_pos.add(away.scale((stand_off - far).min(max_step)));
+            cand_vel = cand_vel.sub(away.scale(cand_vel.dot(away).min(0.0)));
+            cand_acc = cand_acc.sub(away.scale(cand_acc.dot(away).min(0.0)));
+        }
 
         // Stage 10: Layer 3 Hard Safety Barrier (Slew-Bounded First, Honest FallbackTier Always!)
         let mut tier = FallbackTier::None;
@@ -3282,6 +3342,21 @@ impl CueT {
         let most = HERO_FRAME_RAD + self.aim_blend * core::f32::consts::PI;
         if turned > most {
             self.look_at = middle.lerp(self.look_at, most / turned);
+        }
+        // nor is it held so high or low that a part of them leaves it. An aim somebody has taken goes anywhere
+        if frame.high > frame.low {
+            let far = |p: Vec3| (p.x - cand_pos.x).hypot(p.y - cand_pos.y).max(1.0);
+            // what sticks out toward the camera is lower or higher in the picture than the middle of them is
+            let (near, back) = ((far(hero_pos) - frame.reach).max(8.0), far(hero_pos) + frame.reach);
+            let up = |z: f32, d: f32| (hero_pos.z + z - cand_pos.z).atan2(d);
+            let half = 0.5 * self.active_fov_deg.min(BASE_FOV_DEG).to_radians() * BODY_FRAME;
+            let low = up(frame.low, near).min(up(frame.low, back));
+            let high = up(frame.high, near).max(up(frame.high, back));
+            let now = (self.look_at.z - cand_pos.z).atan2(far(self.look_at));
+            // what is taller than the picture has its middle in the middle of it
+            let kept = if high - half <= low + half { now.clamp(high - half, low + half) } else { 0.5 * (low + high) };
+            let tilt = now + (kept - now) * (1.0 - self.aim_blend);
+            self.look_at.z = cand_pos.z + far(self.look_at) * tilt.clamp(-1.5, 1.5).tan();
         }
 
         let final_sl = Self::hero_sightline_with(cand_pos, hero_eye, hero_torso, &mut clearance);

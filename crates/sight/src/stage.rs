@@ -90,6 +90,8 @@ pub struct Stage {
     pub two_sided: Vec<bool>,
     /// What stops a camera.
     pub walls: Bvh,
+    /// What stops a hero: the same without what only a camera meets, and with the walls nobody but a player runs into.
+    pub stops: Bvh,
     /// The parts of the map that were read: nothing is known outside them.
     pub bounds: Vec<Aabb>,
     /// What could not be read, never silent.
@@ -113,6 +115,7 @@ impl Stage {
             material: vec![0; n],
             materials: vec!["the set".into()],
             two_sided: vec![true],
+            stops: Bvh::new(walls.clone()),
             walls: Bvh::new(walls),
             bounds: vec![Aabb { min: [-1e6; 3], max: [1e6; 3] }],
             notes: Vec::new(),
@@ -285,19 +288,19 @@ pub fn load(map: &str, read: Read, keep: &[Aabb]) -> Result<Stage, String> {
             Err(e) => notes.push(e),
         }
     }
-    let walls = match read(&format!("{base}/world_physics.vmdl_c")).and_then(|b| resource::kv3_block(&b, b"PHYS")).and_then(Result::ok) {
-        Some(p) => collision(&p, keep),
+    let (walls, stops) = match read(&format!("{base}/world_physics.vmdl_c")).and_then(|b| resource::kv3_block(&b, b"PHYS")).and_then(Result::ok) {
+        Some(p) => (collision(&p, keep, &["solid", "Citadel_BlockCamera", "window"]), collision(&p, keep, &["solid", "window", "playerclip", "player"])),
         None => {
             notes.push(format!("{base}/world_physics.vmdl_c can't be read: a camera may be told to stand in a wall"));
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
-    Ok(Stage { map: map.into(), seen: Bvh::new(tris), material, materials, two_sided, walls: Bvh::new(walls), bounds: keep.to_vec(), notes })
+    Ok(Stage { map: map.into(), seen: Bvh::new(tris), material, materials, two_sided, walls: Bvh::new(walls), stops: Bvh::new(stops), bounds: keep.to_vec(), notes })
 }
 
-/// The triangles that stop a camera: the collision meshes and hulls whose layer is solid or made for cameras. A clip
-/// brush for players or troopers stops neither the eye nor the camera.
-fn collision(phys: &Value, keep: &[Aabb]) -> Vec<[V3; 3]> {
+/// The triangles of the collision meshes and hulls on any of these layers. What stops a camera is solid or made for
+/// cameras: a clip brush for players or troopers stops neither the eye nor the camera, and does stop a hero.
+fn collision(phys: &Value, keep: &[Aabb], on: &[&str]) -> Vec<[V3; 3]> {
     let layers: Vec<bool> = phys
         .get("m_collisionAttributes")
         .map(Value::as_array)
@@ -307,7 +310,7 @@ fn collision(phys: &Value, keep: &[Aabb]) -> Vec<[V3; 3]> {
             let names: Vec<&str> = a.get("m_InteractAsStrings").map(Value::as_array).unwrap_or(&[]).iter().filter_map(Value::as_str).collect();
             let has = |w: &str| names.iter().any(|n| n.eq_ignore_ascii_case(w));
             let group = a.get("m_CollisionGroupString").and_then(Value::as_str).unwrap_or("");
-            has("solid") || has("Citadel_BlockCamera") || has("window") || names.is_empty() && group.eq_ignore_ascii_case("default")
+            on.iter().any(|w| has(w)) || names.is_empty() && group.eq_ignore_ascii_case("default")
         })
         .collect();
     let stops = |s: &Value| {
@@ -515,8 +518,8 @@ pub(crate) mod tests {
     fn a_camera_is_stopped_by_what_is_solid_and_not_by_a_player_clip() {
         let f = map();
         let s = load("town", &|p| f.get(p).cloned(), &[all()]).unwrap();
-        // one floor triangle and the hull's six faces, two triangles each
-        assert_eq!(s.walls.tris.len(), 13);
+        // one floor triangle and the hull's six faces, two triangles each; the clip stops a hero
+        assert_eq!((s.walls.tris.len(), s.stops.tris.len()), (13, 14));
         let down = s.walls.ray([5.0, 5.0, 100.0], [0.0, 0.0, -1.0], 0.0, 1e3, &|_| true).unwrap();
         assert!((down.t - 90.0).abs() < 1e-6 && down.facing > 0.0, "the hull's top, facing out: {down:?}");
     }

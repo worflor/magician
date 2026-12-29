@@ -11,6 +11,7 @@
 //! | `see` | how much of a target shows, who hides it, what looms in front |
 //! | `taste` | whether it is a good picture, by what people chose in a study and the common rules |
 //! | `plan` | a whole shot looked at, and the places or the move that would do better |
+//! | `home` | where on a map a hero should stand, so that there are places to film them from |
 //! | `live` | causal live camera director backed by `cuet` and real `Stage` geometry |
 //! | `film` | what a film shows, measured on its frames and held against the forecast |
 //!
@@ -22,6 +23,7 @@
 pub mod body;
 pub mod change;
 pub mod film;
+pub mod home;
 pub mod lens;
 pub mod live;
 pub mod plan;

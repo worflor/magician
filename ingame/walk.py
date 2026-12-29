@@ -420,6 +420,34 @@ def first_hit(steps, vols, speed, dash):
     return None
 
 
+def travels(path, text, hero=None):
+    """Where a plan's keys take the hero, at a sprint: for each time they are set down and then move, the places they go
+    through as [ahead, left, up] of where they were set down and the way they faced. A path whose direction isn't known
+    is left out from there on."""
+    _, sprint, dash = speeds(hero)
+    out = []
+
+    class Traveller(Walker):
+        def place(self, pos, line):
+            self.start, self.faced = pos, None
+            out.append([])
+            super().place(pos, line)
+
+        def move(self, to, seconds):
+            super().move(to, seconds)
+            if seconds == 0.0 and to == (self.start[0], self.start[1]):
+                return      # set down: the way they face is typed after it
+            if self.faced is None:
+                self.faced = self.yaw or 0.0
+            dx, dy, a = to[0] - self.start[0], to[1] - self.start[1], math.radians(self.faced)
+            out[-1].append([dx * math.cos(a) + dy * math.sin(a), dy * math.cos(a) - dx * math.sin(a), 0.0])
+
+    w = Traveller([], sprint, dash)
+    for _, _, act in steps_of(path, text):
+        act(w)
+    return [[[round(v, 1) + 0.0 for v in p] for p in path] for path in out if any(math.hypot(p[0], p[1]) > 1 for p in path)]
+
+
 def problem(path, map_name, hero=None):
     """Why this scenario must not run, or None. A plan that doesn't parse is left to takes.py to refuse."""
     try:

@@ -18,7 +18,7 @@ import overlay  # noqa: E402
 W, H = 960, 540   # half of 1080p: positions scale with the height
 
 
-def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0, chat=False, glow=False):
+def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0, chat=False, glow=False, coat=False):
     """BGRA rows: a flat background, optionally the pause banner's title and a menu's ESC BACK hint (as 6909 draws
     them, scaled to the frame), and a moving speck when `noise` is set."""
     s = H / 1080.0
@@ -40,6 +40,10 @@ def frame(bg=(30, 60, 110), banner=False, hint=False, cap=(95, 94, 102), noise=0
                 X, Y = (x - W / 2) / s, y / s
                 if 360 <= Y <= 400 and -150 <= X <= 150:
                     c = (255, 239, 215) if abs(X) <= 60 else (250, 180, 110)
+            if coat:   # something cream with ink lines in it, just under the title's row, one corner of it in the row
+                X, Y = (x - W / 2) / s, y / s
+                if (400 <= Y <= 465 and -60 <= X <= 60) or (394 <= Y <= 398 and -4 <= X <= 4):
+                    c = (255, 239, 215) if int(X) % 16 < 12 else (12, 10, 12)
             if chat:   # the chat input: a dark band at the bottom centre, "To (PARTY):" in white at its left
                 X, Y = (x - W / 2) / s + 960, y / s
                 if 785 <= X <= 1135 and 848 <= Y <= 880:
@@ -74,6 +78,8 @@ class Pictures(unittest.TestCase):
         self.assertEqual(len(self.look(frame(banner=True, hint=True))), 2)
         # a flash as cream as the banner, in its place, is not the banner: its cream fades into glow, not a dark box
         self.assertEqual(self.look(frame(glow=True)), [], "a muzzle flash is not the pause banner")
+        # nor is a cream coat with inked seams that only just reaches the title's row
+        self.assertEqual(self.look(frame(coat=True)), [], "a few crisp cream pixels are not a title")
         # the chat input an Enter that missed the console opens (6909): every key after it is typed into chat
         self.assertIn("chat input", self.look(frame(bg=(121, 183, 239), chat=True))[0])
         self.assertEqual(self.look(frame(bg=(31, 50, 68))), [], "a dark scene is not a chat line")

@@ -174,6 +174,22 @@ impl LiveDirector {
         );
     }
 
+    /// Cut to where the camera would be had the hero stood here for a while: `input`, with nobody moving, played until
+    /// it has come to rest. A shot that opens on a place somebody typed spends its first two seconds leaving it.
+    pub fn cut_to(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) {
+        let still = cuet::StepInput { hero_vel: cuet::Vec3::new(0.0, 0.0, 0.0), dt: 1.0 / 32.0, ..*input };
+        let mut calm = 0;
+        for _ in 0..SETTLES {
+            let from = self.cuet.cam_pos;
+            let (_, out) = self.step_among(stage, bodies, &still);
+            calm = if out.cam_pos.sub(from).norm() < 0.05 && out.cut_reason == cuet::CutReason::None { calm + 1 } else { 0 };
+            // at rest for longer than an angle is held: what is still to be chosen has been
+            if calm as f32 / 32.0 > cuet::CANDIDATE_MIN_HOLD_S {
+                break;
+            }
+        }
+    }
+
     /// Current Source 2 `sight::lens::Camera`.
     #[inline]
     pub fn camera(&self) -> Camera {
@@ -217,6 +233,8 @@ impl LiveDirector {
 
 /// Ticks a second the director is stepped at.
 const RATE: f64 = 64.0;
+/// The most steps a cut takes to come to rest: six seconds of a hero who stands still.
+const SETTLES: usize = 192;
 /// The room another body takes: a hero, or about one.
 const BODY_TALL: f32 = 80.0;
 const BODY_ROUND: f32 = 18.0;
@@ -253,12 +271,41 @@ fn point(p: V3) -> cuet::Vec3 {
     cuet::Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)
 }
 
-/// The camera a live director has at each moment, from what had happened by then: `t` the moments' seconds, `cast`
-/// where everyone stood at each (the subject first) and `eye` how high the subject's eyes are. Between two moments
+/// Who a live camera is of, and how they are to be shown.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted {
+    pub mode: cuet::DirectorialMode,
+    /// How high the subject's eyes are.
+    pub eye: f64,
+    /// What of them is shown: from how high above their feet to how high, and how far out from the middle of them.
+    pub low: f64,
+    pub high: f64,
+    pub reach: f64,
+    /// The side they are watched from, degrees left of the way they face.
+    pub from: f64,
+    /// How far off the camera stands, when somebody has said how large they want them.
+    pub far: Option<f64>,
+}
+
+impl Wanted {
+    /// From behind, as a player sees them.
+    pub fn behind(mode: cuet::DirectorialMode, eye: f64, tall: f64, reach: f64) -> Wanted {
+        Wanted { mode, eye, low: 0.0, high: tall, reach, from: 180.0, far: None }
+    }
+}
+
+/// The camera a live director has at each moment, from what had happened by then: `t` the moments' seconds and `cast`
+/// where everyone stood at each (the subject first). Between two moments
 /// everyone goes on at the pace of the last two, never reading ahead, and the director is stepped [`RATE`] times a
 /// second against the map. The other heroes are the ones in the fight.
-pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], mode: cuet::DirectorialMode, eye: f64) -> Vec<Camera> {
+pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], want: &Wanted) -> Vec<Camera> {
     let mut director = LiveDirector::new();
+    if let Some(far) = want.far {
+        let w = &mut director.cuet.weights;
+        w.follow_height *= far as f32 / w.follow_dist;
+        w.follow_dist = far as f32;
+    }
+    let eye = want.eye;
     let mut out: Vec<Camera> = Vec::with_capacity(t.len());
     let mut done = 0u64;
     for k in 0..t.len() {
@@ -297,18 +344,24 @@ pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], mode: cuet::
                 hero_vel: point(pace),
                 hero_forward: point(facing),
                 hero_eye_height: eye as f32,
+                frame: cuet::Frame { low: want.low as f32, high: want.high as f32, reach: want.reach as f32, whole: want.far.is_none() },
+                watch_from_deg: want.from as f32,
                 dt: (1.0 / RATE) as f32,
-                mode,
+                mode: want.mode,
                 ..Default::default()
             };
-            // a cut: the camera starts behind the subject, not gliding there through whatever is between
-            let behind = [feet[0] - facing[0] * 110.0, feet[1] - facing[1] * 110.0, feet[2] + eye + 36.0];
+            // a cut: the camera starts on the side it watches from, not gliding there through whatever is between
+            let (side, w) = ((me.yaw + want.from).to_radians(), director.cuet.weights);
+            let (d, h) = (f64::from(w.follow_dist), f64::from(w.follow_height));
+            let start = [feet[0] + side.cos() * d, feet[1] + side.sin() * d, feet[2] + eye + h];
             let head = [feet[0], feet[1], feet[2] + eye];
             if out.is_empty() && from == 0 && now <= t[0] {
-                director.snap_to_pose(behind, head);
+                director.snap_to_pose(start, head);
+                director.cut_to(stage, &bodies, &input);
             }
             if director.step_among(stage, &bodies, &input).1.cut_reason == cuet::CutReason::Teleport {
-                director.snap_to_pose(behind, head);
+                director.snap_to_pose(start, head);
+                director.cut_to(stage, &bodies, &input);
                 director.step_among(stage, &bodies, &input);
             }
         }
@@ -333,7 +386,7 @@ mod tests {
         let stage = Stage::bare(0.0);
         let (t, cast) = run(24, |k| [k as f64 * 37.0, 0.0, 0.0]);
         let (_, turned) = run(24, |k| if k < 12 { [k as f64 * 37.0, 0.0, 0.0] } else { [11.0 * 37.0, (k - 11) as f64 * 37.0, 0.0] });
-        let of = |c: &[Vec<Option<Mark>>]| follow(&stage, &t, c, cuet::DirectorialMode::Universal, 64.0);
+        let of = |c: &[Vec<Option<Mark>>]| follow(&stage, &t, c, &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0));
         let (a, b) = (of(&cast), of(&turned));
         assert_eq!(a.len(), 24);
         assert!((0..12).all(|k| a[k].pos == b[k].pos && a[k].yaw == b[k].yaw), "what came later moved an earlier camera");
@@ -346,8 +399,58 @@ mod tests {
     #[test]
     fn somebody_put_elsewhere_is_cut_to() {
         let (t, cast) = run(16, |k| if k < 8 { [0.0; 3] } else { [5000.0, -3000.0, 200.0] });
-        let cameras = follow(&Stage::bare(0.0), &t, &cast, cuet::DirectorialMode::Universal, 64.0);
+        let cameras = follow(&Stage::bare(0.0), &t, &cast, &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0));
         assert!(geom::v3::dist(cameras[8].pos, [5000.0, -3000.0, 260.0]) < 300.0, "{:?}", cameras[8]);
+    }
+
+    /// Short or tall, near or far, and from the first moment: feet and crown are in the picture.
+    #[test]
+    fn a_hero_of_any_size_is_whole_in_the_picture() {
+        use cuet::DirectorialMode as M;
+        for mode in [M::Universal, M::IndividualSkill, M::TacticalMacro, M::CinematicDrama, M::ContinuityClarity] {
+            for (eye, tall, reach) in [(34.0, 58.0, 20.0), (45.0, 82.0, 34.0), (64.0, 80.0, 16.0), (90.0, 130.0, 45.0)] {
+                // stands for a second, then runs, then stands
+                let (t, cast) = run(32, |k| [(k.clamp(8, 20) - 8) as f64 * 37.0, 0.0, 0.0]);
+                for (k, c) in follow(&Stage::bare(0.0), &t, &cast, &Wanted::behind(mode, eye, tall, reach)).iter().enumerate() {
+                    let feet = cast[k][0].unwrap().feet;
+                    // while they stand, all of them; as they run past, the length of them
+                    let round = if (8..=22).contains(&k) { 0.0 } else { reach };
+                    for (z, a) in [0.0, tall].into_iter().flat_map(|z| (0..8).map(move |a| (z, f64::from(a) * 45.0f64.to_radians()))) {
+                        let at = c.eye(16.0 / 9.0).project([feet[0] + a.cos() * round, feet[1] + a.sin() * round, feet[2] + z]);
+                        assert!(at.is_some_and(|(x, y, _)| x.abs() <= 1.0 && y.abs() <= 1.0), "{mode:?}, {tall} tall, moment {k}: {z} above the feet is at {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nobody moves, so neither does the camera: it opens where it means to be.
+    #[test]
+    fn a_shot_opens_at_rest() {
+        let (t, cast) = run(16, |_| [40.0, -10.0, 0.0]);
+        for from in [180.0, 0.0, 90.0] {
+            let c = follow(&Stage::bare(0.0), &t, &cast, &Wanted { from, ..Wanted::behind(cuet::DirectorialMode::Universal, 45.0, 70.0, 20.0) });
+            let gone = c.iter().map(|x| geom::v3::dist(x.pos, c[0].pos)).fold(0.0, f64::max);
+            assert!(gone < 2.0, "from {from}: it went {gone:.1} units though nobody moved");
+        }
+    }
+
+    /// The side and the size somebody asks for are the ones they get.
+    #[test]
+    fn a_live_camera_keeps_to_the_side_and_the_size_asked_for() {
+        let (t, cast) = run(24, |k| [k as f64 * 12.0, 0.0, 0.0]);
+        let of = |from: f64, far: Option<f64>| follow(&Stage::bare(0.0), &t, &cast, &Wanted { from, far, ..Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0) });
+        for from in [0.0, 90.0, -90.0, 180.0] {
+            for (k, c) in of(from, None).iter().enumerate() {
+                let feet = cast[k][0].unwrap().feet;
+                let side = (c.pos[1] - feet[1]).atan2(c.pos[0] - feet[0]).to_degrees();
+                let off = (side - from + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(off.abs() < 50.0, "asked for {from}, moment {k} is from {side:.0}");
+            }
+        }
+        let far = |c: &[Camera]| geom::v3::dist(c[0].pos, [0.0, 0.0, 64.0]);
+        let (near, wide) = (far(&of(180.0, Some(75.0))), far(&of(180.0, Some(220.0))));
+        assert!(near < 130.0 && wide > 1.8 * near, "{near:.0} and {wide:.0}");
     }
 
     fn quad(a: V3, b: V3, c: V3, d: V3) -> [[V3; 3]; 2] {

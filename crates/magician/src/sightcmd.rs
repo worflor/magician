@@ -4,11 +4,12 @@
 
 use crate::cli::Stop;
 use crate::gamefiles::GameFiles;
-use geom::v3::{dist, dot, sub, Aabb};
+use geom::v3::{dist, dot, sub, Aabb, V3};
 use grade::json::{self, Obj};
 use mesh::glb::{parse_json, Json};
 use sight::body::{self, Body, Mark, Skin};
 use sight::film::{self, Clock, Close, Dark, Flaw, Pass, Placed, Reel};
+use sight::home::{self, Home};
 use sight::lens::Camera;
 use sight::live::{self, cuet::DirectorialMode};
 use sight::plan::{self, At, Found, Review, Subject, Wish};
@@ -110,6 +111,43 @@ struct Question {
     ffmpeg: String,
     cast: Vec<Member>,
     shots: Vec<Shot>,
+    /// Where the first of the cast should stand, when that is what is asked.
+    home: Option<Errand>,
+}
+
+/// A place wanted for a hero, near one somebody named.
+struct Errand {
+    near: V3,
+    yaw: f64,
+    within: f64,
+    /// The size of the pictures that will be taken there, against the usual one.
+    scale: f64,
+    count: usize,
+    paths: Vec<Vec<V3>>,
+}
+
+fn errand(j: &Json) -> Result<Errand, String> {
+    let [x, y, z, yaw] = *j.get("near").map(nums).unwrap_or_default().first_chunk().ok_or("a home's near is [x, y, z, yaw]")?;
+    let n = |k: &str, d: f64, lo: f64, hi: f64| j.get(k).and_then(Json::num).filter(|v| v.is_finite()).unwrap_or(d).clamp(lo, hi);
+    let point = |p: &Json| nums(p).first_chunk::<3>().copied().ok_or("a home's path is a list of [ahead, left, up]");
+    Ok(Errand {
+        near: [x, y, z],
+        yaw,
+        within: n("within", 800.0, 50.0, 3000.0),
+        scale: n("scale", 1.0, 0.1, 10.0),
+        count: n("count", 3.0, 1.0, 12.0) as usize,
+        paths: at(j, "paths").iter().map(|p| p.arr().iter().map(point).collect()).collect::<Result<_, _>>()?,
+    })
+}
+
+/// The part of the map a home is looked for in: as far as the hero may be moved, and everything seen from there.
+fn estate(e: &Errand) -> Aabb {
+    let far = e.paths.iter().flatten().map(|p| p[0].hypot(p[1])).fold(REACH, f64::max) + e.within;
+    Aabb { min: [e.near[0] - far, e.near[1] - far, e.near[2] - REACH], max: [e.near[0] + far, e.near[1] + far, e.near[2] + REACH] }
+}
+
+fn home_json(h: &Home) -> String {
+    Obj::new().raw("at", vec(&h.feet)).num("yaw", r(h.yaw, 1)).num("open", r(h.open, 4)).num("front", r(h.front, 4)).num("along", r(h.along, 4)).num("room", r(h.room, 0)).bool("fits", h.fits).build()
 }
 
 fn question(text: &str) -> Result<Question, String> {
@@ -211,13 +249,14 @@ fn question(text: &str) -> Result<Question, String> {
                 from: pair("from", d.from),
                 up: pair("up", d.up),
                 count: s.get("count").and_then(Json::num).map_or(d.count, |n| n.clamp(1.0, 12.0) as usize),
-                moves: d.moves,
+                moves: d.moves && !matches!(s.get("still"), Some(Json::Bool(true))),
             },
             name,
             moments: m,
         });
     }
-    if shots.is_empty() {
+    let home = j.get("home").map(errand).transpose()?;
+    if shots.is_empty() && home.is_none() {
         return Err("the question has no shots".into());
     }
     Ok(Question {
@@ -227,6 +266,7 @@ fn question(text: &str) -> Result<Question, String> {
         ffmpeg: word(&j, "ffmpeg").unwrap_or("ffmpeg").to_string(),
         cast,
         shots,
+        home,
     })
 }
 
@@ -307,6 +347,20 @@ fn size(t: &Target) -> f64 {
     let b = &t.bounds;
     let (tall, wide) = (b.max[2] - b.min[2], (b.max[0] - b.min[0]).hypot(b.max[1] - b.min[1]));
     (tall * 1.4).max(wide * 0.9).clamp(38.0, 400.0)
+}
+
+/// How far out from the middle of the hero a target reaches, to whichever side: all but the last twentieth of it, so one
+/// long tail or barrel doesn't send the camera across the street.
+fn reach(t: &Target) -> f64 {
+    let mut out: Vec<f64> = t.points.iter().map(|(p, ..)| p[0].hypot(p[1])).collect();
+    out.sort_by(f64::total_cmp);
+    out.get(out.len() * 19 / 20).copied().unwrap_or(16.0)
+}
+
+/// How far apart the two places furthest from each other are that the subject is at.
+fn travels(m: &Moments) -> f64 {
+    let feet: Vec<V3> = m.cast.iter().filter_map(|c| c.first().copied().flatten()).map(|m| m.feet).collect();
+    feet.iter().flat_map(|a| feet.iter().map(|b| dist(*a, *b))).fold(0.0, f64::max)
 }
 
 /// Look for places. A typed shot said which side it wants and how close, so a still place near that comes first; then a
@@ -689,7 +743,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     }
 
     q.shots.iter_mut().for_each(|s| leave_out_the_far(&mut s.moments));
-    let keep: Vec<Aabb> = q.shots.iter().map(|s| ground(&s.moments)).collect();
+    let keep: Vec<Aabb> = q.shots.iter().map(|s| ground(&s.moments)).chain(q.home.as_ref().map(estate)).collect();
     let mut notes = Vec::new();
     let set = match &q.map {
         Some(m) => stage::load(m, &read, &keep)?,
@@ -746,11 +800,26 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     }
     let me = &bodies[which[0].unwrap_or(0)].1;
     let eye = me.face().map_or(64.0, |f| f[2].clamp(30.0, 100.0));
+    let tall = (0..me.count()).map(|i| me.middle(i)[2]).fold(eye, f64::max);
     for s in &mut q.shots {
         if let Some(mode) = s.live {
-            s.moments.cameras = Some(live::follow(&set, &s.moments.t, &s.moments.cast, mode, eye));
+            let t = target(&s.see, me).map_err(|e| format!("shot {}: {e}", s.name))?;
+            let high = s.sized.then(|| s.wish.heights.first().copied().unwrap_or((size(&t) * s.scale).max(30.0)));
+            let mut want = live::Wanted { low: t.bounds.min[2], high: t.bounds.max[2], far: high.map(|h| h / (2.0 * sight::lens::HALF_HEIGHT)), ..live::Wanted::behind(mode, eye, tall, reach(&t)) };
+            // `any` is no side: it follows as a player does
+            if s.from_given && s.wish.from.1 < 180.0 {
+                want.from = s.wish.from.0;
+            }
+            s.moments.cameras = Some(live::follow(&set, &s.moments.t, &s.moments.cast, &want));
         }
     }
+    let homes = q.home.as_ref().map(|e| {
+        // as far off as the largest of the pictures a search tries stands
+        let far = Target::whole("the subject", me).map_or(120.0, |t| size(&t)) * e.scale * 1.4 / (2.0 * sight::lens::HALF_HEIGHT);
+        let need = home::Need { tall, far, paths: e.paths.clone() };
+        let found = home::find(&set, e.near, e.yaw, e.within, &need, e.count);
+        Obj::new().raw("typed", home_json(&home::judge(&set, e.near, e.yaw, &need))).raw("found", json::arr(found.iter().map(home_json))).build()
+    });
     if q.shots.iter().any(|s| s.moments.players.iter().any(Option::is_some)) {
         let looks = |i: usize| q.shots.iter().flat_map(|s| s.moments.players.iter().flatten()).any(|p| p.0 == i);
         let rigs: Vec<Option<Rig>> = q.cast.iter().enumerate().map(|(i, c)| looks(i).then(|| read(&lint::deep::compiled(&c.model)).and_then(|b| Rig::of(&b))).flatten()).collect();
@@ -833,6 +902,11 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         if wish.heights.is_empty() {
             let h = (size(&t) * s.scale).max(30.0);
             wish.heights = vec![h, h * 0.75, h * 1.4];
+            // a camera that has to stand still for somebody who doesn't: the whole of their way, at the last
+            let way = travels(&s.moments);
+            if (!wish.moves || typed.is_some()) && way > h {
+                wish.heights.extend([(way * 0.6 / q.aspect + h).max(h * 2.0), way / q.aspect * 1.15 + h]);
+            }
         }
         let cover = s.cover.then(|| plan::cover(&subject, &ats, &wish));
         let found = match &cover {
@@ -877,7 +951,11 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     // a member whose bones were given all along stood in no clip
     let own = |i: usize| q.shots.iter().all(|s| s.moments.bones.iter().zip(&s.moments.cast).all(|(b, c)| c.get(i).is_none_or(Option::is_none) || b.get(i).is_some_and(Option::is_some)));
     let poses = q.cast.iter().zip(&which).enumerate().filter_map(|(k, (c, &i))| Some(Obj::new().str("name", &c.name).str("model", &c.model).opt_str("clip", bodies[i?].1.pose.as_deref().ok().filter(|_| !own(k))).bool("bones", own(k)).build()));
-    say!("{}", Obj::new().str("schema", SCHEMA).raw("cast", json::arr(poses)).int("set_triangles", set.seen.tris.len() as i64).strs("notes", &notes).raw("shots", json::arr(out)).build());
+    let mut answer = Obj::new().str("schema", SCHEMA).raw("cast", json::arr(poses)).int("set_triangles", set.seen.tris.len() as i64).strs("notes", &notes).raw("shots", json::arr(out));
+    if let Some(h) = homes {
+        answer = answer.raw("home", h);
+    }
+    say!("{}", answer.build());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -961,6 +1039,30 @@ mod tests {
         // one sample without a camera: there is no typed shot to judge
         let q = question(&asked(r#"{"samples": [{"t": 0, "at": [[0, 0, 0, 0]]}]}"#)).unwrap();
         assert!(q.shots[0].moments.cameras.is_none() && q.shots[0].name == "shot 1");
+    }
+
+    #[test]
+    fn a_question_can_be_where_somebody_should_stand() {
+        let of = |home: &str| question(&asked("").replacen(r#""shots": []"#, &format!(r#""shots": [], "home": {home}"#), 1));
+        let q = of(r#"{"near": [100, 200, 8, 45], "count": 99, "paths": [[[0, 0, 0], [900, 1200, 0]], []]}"#).unwrap();
+        let e = q.home.as_ref().unwrap();
+        assert_eq!((e.near, e.yaw, e.within, e.scale, e.count), ([100.0, 200.0, 8.0], 45.0, 800.0, 1.0, 12));
+        assert_eq!(e.paths, [vec![[0.0, 0.0, 0.0], [900.0, 1200.0, 0.0]], vec![]]);
+        // the map is read as far as they may be moved, and from there as far as the plan takes them or a camera sees
+        let b = estate(e);
+        let far = REACH.max(1500.0) + 800.0;
+        assert_eq!((b.min[0], b.max[1]), (100.0 - far, 200.0 + far));
+        for (home, says) in [(r#"{"near": [1, 2, 3]}"#, "near is [x, y, z, yaw]"), (r#"{"near": [1, 2, 3, 4], "paths": [[[1, 2]]]}"#, "[ahead, left, up]")] {
+            let e = of(home).err().unwrap_or_default();
+            assert!(e.contains(says), "{home}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_still_of_somebody_on_the_move_holds_the_whole_way() {
+        let q = |more: &str| question(&asked(&format!(r#"{{"find": true{more}, "samples": [{{"t": 0, "at": [[0, 0, 0, 0]]}}, {{"t": 1, "at": [[300, 400, 0, 0], [9000, 0, 0, 0]]}}, {{"t": 2, "at": [[30, 40, 0, 0]]}}]}}"#))).unwrap().shots.remove(0);
+        assert_eq!(travels(&q("").moments), 500.0, "the subject's own two places furthest apart");
+        assert_eq!((q("").wish.moves, q(r#", "still": true"#).wish.moves, q(r#", "still": false"#).wish.moves), (true, false, true));
     }
 
     #[test]

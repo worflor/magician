@@ -156,6 +156,57 @@ class Films(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("--load", self.film({"look.py": 0, "replay.py": 0})[0][1], "after a failure it isn't known what the game plays")
 
+    def looked(self, line, **o):
+        """film() with a camera check that writes the list it is told to, with `line` in it: (the check, the filming)."""
+        def run(cmd, **_):
+            ran.append(cmd)
+            if "--fix" in cmd:
+                with open(cmd[cmd.index("--fix") + 1], "w", encoding="utf-8") as f:
+                    f.write(line)
+            return SimpleNamespace(returncode=int("# was" in line) if "look.py" in cmd[2] else 0, stdout="", stderr="")
+        ran = []
+        with patch.object(S.subprocess, "run", run), patch.object(S, "ours"), patch.object(S, "marks_for", lambda *_: None):
+            self.assertEqual(S.film(dict({"out": self.d, "take": self.take, "actor": "Haze"}, **o), o.pop("shots", self.shots)), 0)
+        return ran
+
+    def test_a_shot_that_wont_show_it_is_filmed_from_where_it_will(self):
+        used = os.path.join(self.d, "film", "shots.txt")
+        check, filming = self.looked("# was: a beat=x\na beat=x dist=90\n")
+        self.assertEqual((filming[7], "--no-find" in check), (used, False))
+        self.assertEqual([(f["typed"], f["shots"]) for f in S.load(self.d)["filmed"]], [(self.shots, used)], "and it is these cameras the films are held to after")
+        # another list has a file of its own, and the first its own again
+        other = os.path.join(self.d, "other.txt")
+        open(other, "w").close()
+        second = os.path.join(self.d, "film", "shots2.txt")
+        self.assertEqual(self.looked("b beat=x\n", shots=other)[1][7], second)
+        self.assertEqual(self.looked("a beat=x\n")[1][7], used)
+        self.assertEqual(self.looked("b beat=x\n", shots=other)[1][7], second)
+        self.assertEqual(len(S.load(self.d)["filmed"]), 2)
+        # filmed again from the list of cameras used: read before it is written, so it is not its own
+        self.assertNotEqual(self.looked("a beat=x\n", shots=used)[1][7], used)
+        check, filming = self.looked("", **{"as-typed": True})
+        self.assertEqual((filming[7], "--no-find" in check), (self.shots, True))
+
+    def test_a_plan_near_a_spot_is_played_from_the_place_found(self):
+        plan = os.path.join(self.d, "p.stage")
+        for text, moves in (("home near 1 2 3 4 5\n", True), ("home 1 2 3 4 5\n", False)):
+            with open(plan, "w", encoding="utf-8") as f:
+                f.write(text)
+
+            def look(st, verb, args, *_):
+                self.assertEqual((verb, args[:3]), ("home", [plan, "--map", "town"]))
+                with open(args[args.index("--fix") + 1], "w", encoding="utf-8") as f:
+                    f.write("home 9 9 9 4 5\n")
+                return 1, ""
+            with patch.object(S, "look", look):
+                got = S.with_home(plan, dict(self.st, map="town"))
+            self.assertEqual(got, os.path.join(self.d, "p", "p.stage") if moves else plan)
+            os.path.isdir(os.path.join(self.d, "p")) and shutil.rmtree(os.path.join(self.d, "p"))
+        with open(plan, "w", encoding="utf-8") as f:
+            f.write("home near 1 2 3 4 5\n")
+        with patch.object(S, "look", lambda *_: None):
+            self.assertEqual(S.with_home(plan, dict(self.st, map="town")), plan, "where it can't be worked out")
+
     def test_a_take_still_recording_is_stopped_before_it_is_filmed(self):
         typed = []
 
@@ -202,7 +253,6 @@ class Films(unittest.TestCase):
 
     def test_what_the_films_show_is_kept_beside_them(self):
         self.film({"look.py": 0, "replay.py": 0})
-        os.makedirs(os.path.join(self.d, "film"))
         asked = []
 
         def run(cmd, **_):
@@ -724,6 +774,18 @@ class InstallAndRestore(unittest.TestCase):
         self.assertEqual(S.covered(rows, ["example_weapon", "example_skin"], held.__getitem__), [], "a mod's own paks may stack")
         self.assertEqual(S.covered(rows, ["example_skin"], held.__getitem__), [])
         self.assertEqual(S.covered(rows, ["gone"], held.__getitem__), [], "nothing of ours installed, nothing to hide")
+
+    def test_the_mods_own_installed_pak_in_a_lower_slot_hides_a_candidate(self):
+        rows = [("pak14_dir.vpk", "aa", "example_skin", "installed"), ("pak15_dir.vpk", "bb", "example_music", "installed"),
+                ("pak30_dir.vpk", "cc", "example_skin", "installed"), ("pak09_dir.vpk", "dd", "other", "installed")]
+        held = {"pak14_dir.vpk": {"a": "1", "b": "2"}, "pak15_dir.vpk": {"m": "4"}, "pak30_dir.vpk": {"a": "9", "b": "2", "o": "5"},
+                "pak09_dir.vpk": {"o": "6"}}
+        own = ["example_skin", "example_music"]
+        self.assertEqual(S.outranked(rows, own, ["pak30_dir.vpk"], held.__getitem__), [("example_skin", "pak14_dir.vpk", ["a"])],
+                         "the old skin is named, another mod's pak is `covered`'s to name")
+        self.assertEqual(S.outranked(rows, own, ["pak14_dir.vpk"], held.__getitem__), [], "over the old one, nothing hides it")
+        self.assertEqual(S.outranked(rows, own, ["pak14_dir.vpk", "pak30_dir.vpk"], held.__getitem__), [],
+                         "two paks given together may stack")
 
     def test_ls_rows(self):
         text = "2 files\nmaterials/a b.vmat_c\t028eafd5\t6143\r\nmodels/x.vmdl_c\teff3ae2d\t10\n"

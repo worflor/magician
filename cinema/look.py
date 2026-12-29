@@ -12,6 +12,8 @@
                           [--marks ...] [--pictures DIR]
     magician camera matte "<what to see>" --take <take.dem> --out <name_dir.vpk>
     magician camera views <views.json | scenario.txt>... --actor HERO --map NAME
+    magician camera home  <plan.stage | plan.plan | X,Y,Z[,PITCH,YAW]> --actor HERO --map NAME [--within N] [--count N]
+                          [--size WORD] [--fix OUT.stage]
 
     all of them: [--actor NAME] [--mod DIR|mod.toml]... [--pak FILE]... [--clip NAME[@S]] [--see "<what>"] [--size WORD|N]
                [--from front|left|back|right|any] [--name SHOT] [--count N] [--pictures DIR] [--json]
@@ -48,6 +50,13 @@ game is opened. Once one has run, it has kept where the camera and the hero were
 for each (views.json in its folder), and this says which don't show what they are of, and what the whole pass leaves
 out. `magician session` runs it by itself at the end of one. It needs no take, and it is advice: the exit code is 0.
 
+`home` says how good a place to be filmed a hero stands in, and finds better ones near it: level ground, nothing in the
+way of where the plan's keys take them, clear of teleporters and launch pads, and as many sides as can be from which a
+camera sees all of them. They stay on the level they are on, at most --within N units away (800), and turn no more than
+they have to. A spot in a corner has one side, whatever the camera does. Given a plan it reads the first `home` in it, and
+--fix writes the plan with the best place put in. A plan that says `home near X Y Z PITCH YAW` has it done by the session
+that plays it. The exit code is 1 when there is a much better place than the one typed.
+
 What to see (`--see`, or `see=` on a shot line with commas for spaces): `all`, `upper`, `face`; `changed`, what the mod
 drew otherwise than the game (with --mod or --pak); a word of a mesh's or
 material's name (`hat|crown` for either); `bone hand_R 8`, what is within 8 units of a bone; `ahead 30 160`, the air in
@@ -58,7 +67,9 @@ front of the hero that shots and bolts fly through; or a region the mod names in
     mirror  = { see = "mirror_glass", keep = "dark" }      # nothing may light it up: `seen` watches
 
 A shot line may also say how it wants to be found: `size=full|medium|close|N` (N: units from the top of the picture to
-the bottom), `from=front|left|back|right|any`. A line that is found keeps its own beat, anchor and speed.
+the bottom), `from=front|left|back|right|any`; and `clip=NAME[@S]`, the clip they are in by then (S seconds into it), when
+that isn't their standing one: somebody lying down is framed lying down. A line that is found keeps its own beat, anchor and speed. A line that says
+nothing of where the camera is (no `pos`, `bear`, `dist`, `height`, `look` or `off`) leaves it to `check`, which places it.
 
 Exit codes: 0 every shot shows what it is of; 1 one doesn't; 2 usage. The question put to `magician sight`, and its
 answer, are in docs/reference/camera.md.
@@ -77,10 +88,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
 import clihelp  # noqa: E402
 import replay as R  # noqa: E402
 
-FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 50), "back": (180, 50), "right": (-90, 50)}
+# a side is a side: three-quarters round to it is the front, and the prettier picture, so it would win every time
+FROM = {"any": (0, 180), "front": (0, 50), "left": (90, 30), "back": (180, 50), "right": (-90, 30)}
 SIZES = {"full": 1.0, "medium": 0.7, "close": 0.45}
 STEP = 0.2          # seconds between the moments of a shot that are looked at
 LIVE_RATE = 16      # moments a second a live camera is given: it goes on from them 64 times a second itself
+CAMERA = ("pos", "ang", "dist", "bear", "height", "look", "off")    # what on a shot line says where the camera is
 HIDDEN = 0.5        # less of it than this in sight is a moment it is hidden (sight's plan::lines)
 HIDDEN_FOR = 0.15   # hidden for more of a shot than this, it doesn't show it (the same)
 TOGETHER = 3        # shots of one thing before a pass of them is spoken of as one
@@ -197,6 +210,36 @@ def instead(shot, best):
     return s
 
 
+def first_home(text):
+    """(whether it asks to be moved, [x, y, z, pitch, yaw]) of the first spot a plan sets, or None."""
+    for raw in text.splitlines():
+        w = raw.split()
+        if w[:1] == ["home"] and len(w) >= 6:
+            return w[1] == "near", [float(v) for v in w[-5:]]
+    return None
+
+
+def moved_home(text, at, yaw):
+    """A plan with its first spot moved to `at`, facing `yaw`: every `home` that named the same spot goes with it, turned as
+    much, and keeps its own pitch. The old lines stay as comments."""
+    _, old = first_home(text)
+    out = []
+    for raw in text.splitlines():
+        w = raw.split()
+        if w[:1] == ["home"] and len(w) >= 6 and [float(v) for v in w[-5:-2]] == old[:3]:
+            its = float(w[-1])
+            out += ["# was: " + raw.strip(), "home " + " ".join(f"{v:g}" for v in (*(round(a, 1) for a in at), float(w[-2]), round(turn(yaw + its - old[4]), 1)))]
+        else:
+            out.append(raw)
+    return "\n".join(out) + "\n"
+
+
+def standing(h):
+    """What is known of a place for a hero, in words."""
+    return (f"a camera sees all of them from {h['open']:.0%} of the places round it, {h['front']:.0%} of those in front; {h['room']:.0f} units of clear floor"
+            + (f"; {h['along']:.0%} where the plan takes them" if h["along"] < 1 else "") + ("" if h["fits"] else "; they have no room to do what the plan does"))
+
+
 # ---- the take and the question ---------------------------------------------------------------------------------------
 
 class Take:
@@ -262,16 +305,16 @@ class Take:
 
 def ask(take, shots, o):
     """Put shots ({name, see, actor, samples: [(t, tick, cam or None)], ...}) to `magician sight`. Shots of another actor
-    are another question: a question has one subject. The answers come back in the shots' order."""
+    or in another clip are another question: a question has one subject, in one pose. The answers come back in the shots' order."""
     import gamepaths
     answers = {}
-    for who in dict.fromkeys(s["actor"] for s in shots):
+    for who, posed in dict.fromkeys((s["actor"], s.get("clip") or o.get("clip")) for s in shots):
         cast = [who] + [n for n in take.names if n != who]
-        mine = [s for s in shots if s["actor"] == who]
+        mine = [s for s in shots if (s["actor"], s.get("clip") or o.get("clip")) == (who, posed)]
         if isinstance(take, Take):
             for tick in (tick for s in mine for _, tick, _ in s["samples"]):
                 take.there(who, tick)
-        clip, _, at = (o.get("clip") or "").partition("@")
+        clip, _, at = (posed or "").partition("@")
         models = getattr(take.tr, "models", {})
         # a clip somebody names is the pose they want
         held = {} if clip else {(n, tick): b for n in cast for s in mine for _, tick, _ in s["samples"] if (b := take.pose(n, tick))}
@@ -279,7 +322,7 @@ def ask(take, shots, o):
              "cast": [dict(name=n, hero=n.split("#")[0], **({"model": models[n]} if models.get(n) else {}), **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
              "shots": []}
         for s in mine:
-            row = {k: v for k, v in s.items() if k not in ("samples", "actor")}
+            row = {k: v for k, v in s.items() if k not in ("samples", "actor", "clip")}
             row["samples"] = [dict({"t": round(t, 4), "at": [take.place(n, tick) for n in cast]},
                                    **({"bones": [held.get((n, tick)) for n in cast]} if held else {}),
                                    **({"player": dict(cam, who=cast.index(take.actor))} if isinstance(cam, dict) else {"cam": list(cam)} if cam else {}))
@@ -313,7 +356,10 @@ def listed(path, take, o, find):
         if tick > take.tr.total_ticks:
             print(f"note: {name} starts past the take's end: left out", file=sys.stderr)
             continue
-        out.append(shot(name, k, flags, t0, tick, dur, take, o, find, typed=True))
+        placed = bool(o.get("place")) and not any(x in k for x in CAMERA)
+        out.append(shot(name, k, flags, t0, tick, dur, take, o, find or placed, typed=not placed))
+        if placed:
+            out[-1]["ask"]["still"] = True      # a shot list has no moves
     if not out:
         raise LookError(f"{path} has no shots to look at")
     return out
@@ -325,7 +371,7 @@ def shot(name, k, flags, t0, tick, dur, take, o, find, typed):
     hints = {**wish({**({"size": o["size"]} if o.get("size") else {}), **({"from": o["from"]} if o.get("from") else {}), **k})}
     words = k.get("see") or o.get("see") or "all"
     d = dict(name=name, see=target_of(words, o["regions"]), actor=who, find=find, count=whole(o, "count", 1, 1), **hints,
-             samples=[(t, tick + t * R.TICKS, cam) for t in moments(dur)])
+             samples=[(t, tick + t * R.TICKS, cam) for t in moments(dur)], **({"clip": k["clip"]} if "clip" in k else {}))
     return {"ask": d, "line": (name, k, flags), "t0": t0, "tick": tick, "dur": dur, "who": who, "said": words}
 
 
@@ -419,7 +465,8 @@ def together(shots, answers, take, why_not=hides):
     a pass, never a fault of it: a pass of one side can be what was wanted."""
     of, out = {}, []
     for s, a in zip(shots, answers):
-        of.setdefault((s["who"], s["said"]), []).append((s, a))
+        if "typed" in a:
+            of.setdefault((s["who"], s["said"]), []).append((s, a))
     for (who, said), group in of.items():
         n = len(group)
         if n < TOGETHER:
@@ -447,6 +494,15 @@ def report(shots, answers, take, o):
     """Print what was found, shot by shot; the replacement lines by shot name, and how many shots are wrong."""
     better, wrong = {}, 0
     for s, a in zip(shots, answers):
+        if "typed" not in a:        # a line that leaves the camera to this
+            name, best = s["ask"]["name"], next((f for f in a["found"] if not f["moves"]), None)
+            wrong += not best or bool(best["wrong"])
+            if not best:
+                print(f"{name:<14} {s['said']}: nowhere round it can a camera stand and see it")
+                continue
+            print(f"{name:<14} {s['said']}: placed; " + instead(a, best) + "".join("\n    " + w for w in best["wrong"]))
+            better[name] = given(s, best, take, o, "    ")
+            continue
         v = a["typed"]
         print(verdict(dict(a, see=s["said"])))
         for w in v["wrong"]:
@@ -462,6 +518,10 @@ def report(shots, answers, take, o):
             continue
         print("    instead: " + instead(a, best))
         better[s["ask"]["name"]] = given(s, best, take, o, "    ")
+        still = next((f for f in a["found"][1:] if best["moves"] and not f["moves"] and (len(f["wrong"]) < len(v["wrong"]) or f["seen"] >= v["seen"] + 0.1)), None)
+        if still:       # what a shot list can say, and `session film` films
+            print("    or, standing still: " + instead(a, still))
+            better[s["ask"]["name"]] = given(s, still, take, o, "    ")
         for f in a["found"][1:]:
             if f["moves"] and not best["moves"]:
                 print("    or, from the side you asked for: " + instead(a, f))
@@ -512,16 +572,16 @@ def check(a, o):
         raise LookError("check <shots.txt | scene.toml>")
     scene_file = is_scene(a[0])
     take = opened(its_take(a[0], o))
-    shots = shots_of(a[0], take, o)
+    shots = shots_of(a[0], take, dict(o, place=not o.get("no-find")))
     answers = ask(take, [s["ask"] for s in shots], o)
     # only what is wrong is looked for: a search is most of the time
-    bad = [i for i, x in enumerate(answers) if x["typed"]["wrong"]]
+    bad = [i for i, x in enumerate(answers) if x.get("typed", {}).get("wrong")]
     if bad and not o.get("no-find"):
         for i, x in zip(bad, ask(take, [dict(shots[i]["ask"], find=True) for i in bad], o)):
             answers[i] = x
     if o.get("json"):
         print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "together": together(shots, answers, take)}))
-        return 1 if bad else 0
+        return 1 if bad or any("typed" not in x and (not x["found"] or x["found"][0]["wrong"]) for x in answers) else 0
     better, wrong = report(shots, answers, take, o)
     if o.get("fix") and not scene_file:
         with open(a[0], encoding="utf-8") as f:
@@ -937,7 +997,7 @@ def opened(o):
 
 
 VALUES = ("take", "marks", "w0", "fix", "beat", "tick", "at", "dur", "anchor", "scale", "actor", "clip", "see", "size", "from", "name", "count",
-          "pictures", "retakes", "matte", "out", "map", "again", "mode")
+          "pictures", "retakes", "matte", "out", "map", "again", "mode", "within")
 LISTS = ("mod", "pak")
 SWITCHES = ("json", "no-find")
 
@@ -1113,7 +1173,85 @@ def views(a, o):
     return 0
 
 
-VERBS = {"check": check, "find": find, "cover": cover, "live": live, "seen": seen, "compare": compare, "matte": matte, "views": views}
+def key_of(hero):
+    """Venator -> hero_priest; a name the game doesn't have as it is."""
+    import mod_session as M
+    rc, out = M.magician("heroes", "--json")
+    try:
+        table, _ = json.JSONDecoder().raw_decode(out)
+        return next((h["key"] for h in table["heroes"] if hero in (h["key"], h["name"])), hero) if rc == 0 else hero
+    except (ValueError, KeyError, TypeError):
+        return hero
+
+
+def homes(where, o):
+    """(the plan's text or None, the place typed, the places found) for a plan or a typed place."""
+    import gamepaths
+    import walk
+    hero, game_map = o.get("actor"), o.get("map")
+    if not hero or not game_map:
+        raise LookError("home needs --actor HERO and --map NAME")
+    text, paths = None, []
+    if re.fullmatch(r"-?[0-9.]+(,-?[0-9.]+){2,4}", where):
+        v = [float(x) for x in where.split(",")]
+        spot = v[:3] + [v[3] if len(v) > 3 else 0.0, v[4] if len(v) > 4 else 0.0]
+    else:
+        with open(where, encoding="utf-8-sig") as f:
+            text = f.read()
+        got = first_home(text)
+        if not got:
+            raise LookError(f"{where} sets no `home`")
+        spot, paths = got[1], walk.travels(where, text, key_of(hero))
+    if "size" in o and o["size"] not in SIZES:
+        raise LookError(f"--size {o['size']}: one of {', '.join(SIZES)}")
+    want = whole(o, "count", 3, 1)
+    q = {"schema": "magician.sight.question/1", "map": game_map, "paks": o["paks"], "cast": [{"name": hero, "hero": hero}], "shots": [],
+         "home": {"near": [*spot[:3], spot[4]], "within": float(o.get("within") or 800), "paths": paths, "count": want + 4, **({"scale": SIZES[o["size"]]} if o.get("size") in SIZES else {})}}
+    r = subprocess.run([gamepaths.magician(), "sight", "-"], input=json.dumps(q), capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        raise LookError(r.stderr.strip().replace("magician: ", "", 1) or f"magician sight failed ({r.returncode})")
+    a = json.loads(r.stdout)
+    for n in a["notes"]:
+        print("note:", n, file=sys.stderr)
+    # the walk through the plan from there, against the map's teleporters and launch pads
+    vols, (_, sprint, dash) = walk.volumes(game_map), walk.speeds(key_of(hero))
+    kind = where if text else "x.stage"
+    clear = [h for h in a["home"]["found"]
+             if not walk.first_hit(walk.steps_of(kind, moved_home(text, h["at"], h["yaw"]) if text else "home %g %g %g 0 %g" % (*h["at"], h["yaw"])), vols, sprint, dash)]
+    return text, spot, a["home"]["typed"], clear[:want]
+
+
+def better(typed, best):
+    """Whether a found place is worth moving a hero for."""
+    def sides(h):
+        return h["open"] + h["front"] + h["along"]
+    return best["fits"] > typed["fits"] or best["fits"] == typed["fits"] and sides(best) > sides(typed) + 0.2
+
+
+def home(a, o):
+    if len(a) != 1:
+        raise LookError("home <plan.stage | X,Y,Z[,PITCH,YAW]>")
+    text, spot, typed, found = homes(a[0], o)
+    move = bool(found) and better(typed, found[0])
+    if o.get("json"):
+        print(json.dumps({"schema": "magician.camera/1", "typed": typed, "found": found, "better": move}))
+    else:
+        print(f"there: {standing(typed)}")
+        for h in found:
+            print(f"{standing(h)}\n    home {h['at'][0]:g} {h['at'][1]:g} {h['at'][2]:g} {spot[3]:g} {h['yaw']:g}")
+        if not found:
+            print("nowhere near it can they stand")
+        elif not move:
+            print("it is as good a place as any near it")
+    if o.get("fix") and text is not None:
+        with open(o["fix"], "w", encoding="utf-8", newline="\n") as f:
+            f.write(moved_home(text, found[0]["at"], found[0]["yaw"]) if move else text)
+        if not o.get("json"):
+            print(f"written: {o['fix']}")
+    return 1 if move else 0
+
+
+VERBS = {"home": home, "check": check, "find": find, "cover": cover, "live": live, "seen": seen, "compare": compare, "matte": matte, "views": views}
 
 
 def main(argv):

@@ -80,21 +80,23 @@ def _banner(get, s, cx):
     its colour proves nothing; what does is that the glyphs are crisp: nearly every cream pixel of the title row has
     a dark box pixel within a stroke's width beside it. A muzzle flash or a glowing weapon can be just as cream in
     the same place, but its cream fades into bright glow (6909, a crossbow's flash: 0 of 477 cream pixels crisp;
-    the banner 0.99, over a bright shop wall too)."""
+    the banner 0.99, over a bright shop wall too). And the title fills its row: about a tenth of it is glyph. A cream
+    coat with ink outlines under the row leaves a pixel or two in it, crisp every one (6965: 3 of 3)."""
     if _frac(get, s, (720, 360, 1200, 465), _cream, cx=cx) < 0.015:
         return False
     reach = max(2, int(round(8 * s)))
     step = max(1, int(round(2 * s)))
     lum = lambda p: 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
-    n = crisp = 0
+    row = n = crisp = 0
     for y in range(int(360 * s), int(398 * s), step):
         for x in range(int(cx - 240 * s), int(cx + 240 * s), step):
+            row += 1
             if not _cream(*get(x, y)):
                 continue
             n += 1
             if any(lum(get(xx, y)) <= 100 for d in range(1, reach + 1) for xx in (x - d, x + d)):
                 crisp += 1
-    return n > 0 and crisp / n >= 0.6
+    return n >= 0.03 * row and crisp / n >= 0.6
 
 
 def _lums(get, s, box):

@@ -16,8 +16,10 @@ from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "ingame"))
 import look as L  # noqa: E402
 import replay as R  # noqa: E402
+import takes  # noqa: E402
 
 
 class Actor:
@@ -101,6 +103,82 @@ class Lines(unittest.TestCase):
     def test_a_retake_never_takes_a_films_name(self):
         self.assertEqual(L.again("face", {"face"}), "face_2")
         self.assertEqual(L.again("face", {"face", "face_2", "face_3"}), "face_4")
+
+
+PLAN = """# a stage
+home near 100 200 20 30 54
+beat toss 5 : 0.5:e
+home 100 200 20 4 64
+beat dash 4 : 0:+w 1:-w
+home 900 900 0 0 0
+home
+"""
+
+
+class Homes(unittest.TestCase):
+    def test_every_home_on_the_spot_goes_with_it(self):
+        self.assertEqual(L.first_home(PLAN), (True, [100, 200, 20, 30, 54]))
+        self.assertEqual((L.first_home("wait 3\nhome 1 2 3 4 5\n"), L.first_home("wait 3\n")), ((False, [1, 2, 3, 4, 5]), None))
+        out = L.moved_home(PLAN, [300.04, 400, 8], 170)
+        self.assertIn("# was: home near 100 200 20 30 54\nhome 300 400 8 30 170\n", out)
+        self.assertIn("home 300 400 8 4 -180\n", out, "ten degrees round from the first, as it was, and its own pitch")
+        self.assertIn("\nhome 900 900 0 0 0\nhome\n", out, "another spot stays")
+        self.assertEqual([s[0] for s in takes.parse_plan(out, "stage")], [s[0] for s in takes.parse_plan(PLAN, "stage")])
+
+    def ask(self, where, found, vols=(), **o):
+        import walk
+        asked = []
+
+        def run(cmd, input=None, **_):
+            if "heroes" in cmd:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({"heroes": [{"key": "hero_haze", "name": "Haze"}]}), stderr="")
+            asked.append(json.loads(input))
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": [], "home": {"typed": self.place([0, 0, 0], 0.4), "found": found}}), stderr="")
+        said = io.StringIO()
+        with patch("subprocess.run", run), patch.object(walk, "volumes", lambda _: list(vols)), patch.object(walk, "speeds", lambda hero=None: (200.0, 300.0, 400.0)), \
+                contextlib.redirect_stdout(said):
+            rc = L.home([where], dict({"paks": [], "regions": {}, "actor": "Haze", "map": "town"}, **o))
+        return rc, said.getvalue(), asked[0]
+
+    @staticmethod
+    def place(at, open_, fits=True, yaw=0.0):
+        return {"at": at, "yaw": yaw, "open": open_, "front": open_, "along": 1.0, "room": 100, "fits": fits}
+
+    def test_a_better_place_is_said_and_written(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        plan, fix = os.path.join(d, "a.stage"), os.path.join(d, "b.stage")
+        with open(plan, "w", encoding="utf-8") as f:
+            f.write(PLAN)
+        rc, said, q = self.ask(plan, [self.place([300, 400, 8], 1.0, yaw=90.0)], fix=fix)
+        self.assertEqual((rc, q["home"]["near"]), (1, [100, 200, 20, 54]))
+        self.assertEqual([p[-1] for p in q["home"]["paths"]], [[300.0, 0.0, 0.0]], "a second at a sprint, the way they face")
+        self.assertIn("home 300 400 8 30 90", said)
+        with open(fix, encoding="utf-8") as f:
+            self.assertIn("home 300 400 8 30 90\n", f.read())
+        # as good where it is: the plan is written as it was
+        rc, said, _ = self.ask(plan, [self.place([300, 400, 8], 0.45)], fix=fix)
+        self.assertEqual((rc, "as good a place as any" in said), (0, True))
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual(f.read(), PLAN)
+
+    def test_a_place_the_plan_would_walk_into_a_teleporter_from_is_passed_over(self):
+        import walk
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        plan = os.path.join(d, "a.stage")
+        with open(plan, "w", encoding="utf-8") as f:
+            f.write(PLAN)
+        booth = walk.Volume("a teleporter", "trigger_teleport", [500, 400, 0], 0, [-40, -40, -10], [40, 40, 200])
+        rc, said, _ = self.ask(plan, [self.place([300, 400, 8], 1.0), self.place([300, 900, 8], 0.9)], vols=[booth])
+        self.assertEqual((rc, "home 300 900" in said, "home 300 400" in said), (1, True, False), said)
+
+    def test_a_typed_place_needs_a_hero_and_a_map(self):
+        rc, said, q = self.ask("10,20,30,5,90", [])
+        self.assertEqual((rc, q["home"]["near"], "nowhere near it" in said), (0, [10, 20, 30, 90], True))
+        for o in ({"actor": None}, {"map": None}, {"size": "huge"}):
+            with self.assertRaises(L.LookError):
+                self.ask("10,20,30", [], **o)
 
 
 class Server(unittest.TestCase):
@@ -214,7 +292,7 @@ class Words(unittest.TestCase):
                 L.regions({"regions": bad})
 
     def test_how_a_shot_wants_to_be_found(self):
-        self.assertEqual(L.wish({"from": "left", "size": "close"}), {"from": [90, 50], "scale": 0.45})
+        self.assertEqual(L.wish({"from": "left", "size": "close"}), {"from": [90, 30], "scale": 0.45})
         self.assertEqual(L.wish({"size": "80"}), {"tall": [80.0]})
         for bad in ({"from": "above"}, {"size": "big"}):
             with self.assertRaises(L.LookError):
@@ -308,6 +386,8 @@ class Asked(unittest.TestCase):
                     a["found"] = [dict(review(), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, 50, 60, 5, 180]}], picked_over_typed=0.7)]
                 if "film" not in s:
                     a.pop("film", None)
+                if s.get("still") and s["find"]:
+                    a.pop("typed")
                 out.append(a)
             return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": out}), stderr="")
         said = io.StringIO()
@@ -331,6 +411,45 @@ class Asked(unittest.TestCase):
         self.assertEqual((rc, json.loads(said)["shots"][1]["name"]), (1, "bad"), "a script gets the same exit code")
         rc, said = self.go("check", [self.shots], {})
         self.assertEqual((rc, "all good" in said), (0, True))
+
+    def test_a_line_with_no_camera_is_given_one(self):
+        fix = os.path.join(self.d, "fix.txt")
+        rc, said = self.go("check", [self.shots], {}, fix=fix)
+        first = self.asked[0]["shots"]
+        self.assertEqual([(s["find"], s.get("still"), "cam" in s["samples"][0]) for s in first[:2]], [(True, True, False), (False, None, True)])
+        with open(fix, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("# was: good beat=dash dur=1\ngood beat=dash dur=1 bear=h", text)
+        self.assertIn("\nbad beat=dash dur=1 bear=h+90 dist=100\n", text, "a camera somebody typed that shows it stays")
+        self.assertEqual((rc, "good           all: placed; 100% shows" in said), (0, True), said)
+        # nowhere to stand is a shot that won't show it, and its line stays
+        rc, said = self.go("check", [self.shots], {"last": {"found": []}}, fix=fix)
+        self.assertEqual((rc, "last           all: nowhere round it" in said), (1, True), said)
+        # as they are typed: replay.py's own camera is what is judged
+        self.go("check", [self.shots], {}, **{"no-find": True})
+        self.assertTrue(all("cam" in s["samples"][0] and not s["find"] for s in self.asked[-1]["shots"]))
+
+    def test_a_shot_can_say_how_they_are_held_in_it(self):
+        with open(self.shots, "w", encoding="utf-8") as f:
+            f.write("up beat=dash dur=1\ndown beat=dash dur=1 clip=sleep_idle@2.5\nagain beat=dash dur=1\n")
+        fix = os.path.join(self.d, "fix.txt")
+        _, said = self.go("check", [self.shots], {}, fix=fix)
+        self.assertEqual([([s["name"] for s in q["shots"]], q["cast"][0].get("clip"), q["cast"][0].get("clip_at"), q["cast"][1].get("clip")) for q in self.asked],
+                         [(["up", "again"], None, None, None), (["down"], "sleep_idle", 2.5, None)], "a question for each pose")
+        self.assertNotIn("clip", self.asked[1]["shots"][0])
+        self.assertLess(said.index("down "), said.index("again "), "told in the list's own order")
+        with open(fix, encoding="utf-8") as f:
+            self.assertIn("\ndown beat=dash dur=1 clip=sleep_idle@2.5 bear=h", f.read(), "and it goes with the line")
+
+    def test_a_shot_list_gets_a_still_where_a_move_does_better(self):
+        fix = os.path.join(self.d, "fix.txt")
+        place = lambda y, moves, seen, wrong=(): dict(review(seen, wrong), lovely=0.6, moves=moves, path=[{"t": t, "cam": [100, y, 60, 5, 180]} for t in range(1 + moves)])   # noqa: E731
+        bad = {"typed": review(0.2, ["behind a wall", "too far"]), "found": [place(50, True, 0.99), place(-50, False, 0.8, ["it is far"])]}
+        with contextlib.chdir(self.d):
+            _, said = self.go("check", [self.shots], {"bad": bad}, fix=fix)
+        self.assertIn("or, standing still: 80% shows", said)
+        with open(fix, encoding="utf-8") as f:
+            self.assertIn("\nbad beat=dash dur=1 bear=h", f.read().replace("# was: bad", ""))
 
     def test_cover_gives_numbered_stills_and_how_much_they_show(self):
         place = lambda y: dict(review(), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, y, 60, 5, 180]}])   # noqa: E731

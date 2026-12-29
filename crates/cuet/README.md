@@ -12,6 +12,9 @@ That runs it over a recording, against the real map, and writes the camera out a
 
 ## How the camera behaves
 
+- It is told how big its subject is (`StepInput::frame`) and stands back until all of it fits. When a hero who was running
+  stops, the camera stops at that distance too.
+- `watch_from_deg` is the side it watches from: 180 is behind the hero, 0 in front of them.
 - Candidate angles stand round the hero. An angle is kept for 1.5 s while it still sees them, with its shoulder side.
 - An aim drawn to an opponent turns the camera, not its place, and never so far that the hero leaves the picture. Only an opponent within 1,200 units counts. A person's aim lock goes anywhere.
 - The speed cap is on the camera's own movement: it goes with the hero however fast they are.

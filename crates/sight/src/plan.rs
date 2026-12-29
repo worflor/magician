@@ -380,7 +380,8 @@ fn mean_yaw(v: impl Iterator<Item = f64>) -> f64 {
 /// Find places for a shot: still ones first; a move only when no still one keeps the target in sight.
 pub fn find(s: &Subject, at: &[At], w: &Wish) -> Vec<Found> {
     let mut best: Vec<Found> = Vec::new();
-    let worth = |f: &[Found]| f.first().map_or((usize::MAX, 0.0), |f| (f.review.wrong.len(), f.review.seen));
+    // the worst of it, not the average: a dash that ends half out of the picture shows most of them most of the time
+    let worth = |f: &[Found]| f.first().map_or((usize::MAX, 0.0), |f| (f.review.wrong.len(), f.review.worst));
     // a still place of any size before a move
     let still = Wish { moves: false, ..w.clone() };
     for (w, h) in w.heights.iter().map(|h| (&still, h)).chain(w.heights.iter().take(usize::from(w.moves)).map(|h| (w, h))) {
@@ -836,6 +837,24 @@ mod tests {
         // six units off the wall: nothing in the way, and no place for a camera
         assert_ne!(says([54.0, 30.0, 50.0]), "");
         assert!(says([40.0, 900.0, 50.0]).contains("speck"), "{}", says([40.0, 900.0, 50.0]));
+    }
+
+    #[test]
+    fn a_still_of_a_dash_holds_where_it_ends() {
+        let (b, s) = (man(), Stage::bare(0.0));
+        let w = Target::whole("Hero", &b).unwrap();
+        let me = Subject { target: &w, parts: Parts { body: &w, face: None, eyes: None }, aspect: WIDE };
+        // they stand for most of it, then come at the camera, and stop so near that their feet are out of the picture
+        let at: Vec<At> = (0..61)
+            .map(|k| {
+                let u = ((f64::from(k) - 54.0) / 3.0).clamp(0.0, 1.0);
+                At { own: None, t: f64::from(k) * 0.2, moment: Moment { stage: &s, cast: vec![Actor { name: "Hero", body: &b, mark: Mark { feet: [u * 54.0, 0.0, 0.0], yaw: 0.0 } }] } }
+            })
+            .collect();
+        let of = |heights: Vec<f64>| find(&me, &at, &Wish { heights, from: (0.0, 2.0), moves: false, ..Wish::default() }).remove(0).review;
+        let near = of(vec![130.0]);
+        assert!(near.seen > lines::FOUND && near.worst < lines::FOUND && near.wrong.is_empty(), "good most of the time: {} {} {:?}", near.seen, near.worst, near.wrong);
+        assert!(of(vec![130.0, 260.0]).worst >= lines::FOUND, "so a bigger picture is taken, though they are smaller in it");
     }
 
     #[test]

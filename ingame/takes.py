@@ -22,6 +22,9 @@ Plan lines (blank lines and # comments skipped), both kinds:
     wait S
     shot NAME                          one capture.py frame into the out dir
     home [X Y Z PITCH YAW]             back to the home spot (the five numbers set it)
+    home near X Y Z PITCH YAW          a spot near there with room to perform and to film from: `magician session` works
+                                       it out before the plan is played (`magician camera home`). Played without a
+                                       session, it is the spot typed
     cam SIDE|FRONT|BACK|Q3|LOW|HIGH|SIDE_L|TURN_A..D   the inspect orbit set to that angle (off for BACK)
 `.plan` only:
     take NAME FRAMES FPS [full] : EVENT ...
@@ -131,6 +134,10 @@ def _step(line, kind):
         return "wait", _number(w[1])
     if w[0] == "shot" and len(w) == 2:
         return "shot", _name(w[1])
+    if w[:2] == ["home", "near"]:
+        w.pop(1)
+        if len(w) != 6:
+            raise ValueError("home near X Y Z PITCH YAW")
     if w[0] == "home" and len(w) in (1, 6):
         for x in w[1:]:
             try:

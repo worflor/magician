@@ -3,6 +3,29 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## Unreleased
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.1.**
+
+- **A shot no longer needs a camera.** Say what it is of (`dash beat=dash dur=4 see=upper from=front`) and Magician puts a
+  still camera where it can be seen, back far enough for everywhere the hero goes.
+- **`session film` films from the places it finds.** It used to say that a typed camera was behind a wall and film the wall.
+  The list it filmed is `film/shots.txt`, with your own lines kept in it, and `--as-typed` films those.
+- **A shot is judged by its worst moment.** A dash that ended with the hero half out of the picture passed, because most of
+  it was fine. `from=left` and `from=right` now give a side view instead of the front quarter, and `clip=NAME` on a shot
+  line poses the hero as they are by then.
+- **`camera home` finds the hero a better place to stand:** one that can be filmed from more sides, with room for the
+  dashes and runs in the plan. Write `home near X Y Z PITCH YAW` in a plan and a session does it by itself
+  ([camera.md](docs/reference/camera.md#a-place-to-stand)).
+- **The live camera frames the hero it is given.** Cue-T framed everybody as if they were the size of the average hero, so a small one
+  with a long tail was cut off, and it slid into a hero who stopped running. It now stands back until all of them fits, stops when
+  they stop, and takes `--size` and `--from`. A shot opens with the camera at rest.
+- **A session no longer films the old skin in place of the one you gave it.** `session up --pak new.vpk --as pak30_dir.vpk`
+  with the mod already installed in pak14 played the installed one, since the lowest pak number wins, and nothing said
+  so. `up` now refuses before it launches and names the slot to use.
+- **A cream coat is no longer taken for the pause banner.** A pass could end with "FRAMES FAILED" because of two or three
+  sharp cream pixels on a hero standing where "GAME IS PAUSED" is written.
+
 ## 0.14.1 (2026-12-29)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.14.0.**

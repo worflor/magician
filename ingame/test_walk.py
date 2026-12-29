@@ -68,6 +68,12 @@ class Walks(unittest.TestCase):
     def test_a_setpos_inside_a_volume_is_refused(self):
         self.assertIn("puts the hero in", self.why("setpos 1400 -1580 20\n"))
 
+    def test_where_a_plan_goes_is_told_from_where_it_starts(self):
+        text = "home 100 200 0 0 90\nbeat a 3 : 0:+w 1:shift 1.5:-w\nhome 100 200 0 0 90\nbeat b 3 : 0:e\nhome 0 0 0 0 0\nbeat c 2 : 0:+a 1:-a\n"
+        with patch.object(W, "speeds", lambda hero=None: (200.0, 300.0, 400.0)):
+            got = W.travels("x.stage", text)
+        self.assertEqual([p[-1] for p in got], [[850.0, 0.0, 0.0], [0.0, 300.0, 0.0]], "a run and a dash ahead, then a run to the left")
+
     def test_a_scenario_may_say_it_means_it(self):
         walk = START + "+moveright\n@wait 1\n-moveright\n"
         self.assertIsNone(self.why("@newmap dl_hideout\n" + walk))

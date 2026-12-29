@@ -7,7 +7,7 @@ back, cut contact sheets. Standard library only; no Git Bash.
                                 [--size 1920x1080] [--timeout SECS] [--key KEY]
     python -I mod_session.py run    --out DIR <item>... [--no-probe]
     python -I mod_session.py film   --out DIR <shots.txt> [--take FILE.dem] [--marks marks.tsv] [--w0 SECS] [--load]
-                                [--actor NAME] [--fps 30] [--no-check]
+                                [--actor NAME] [--fps 30] [--no-check | --as-typed]
     python -I mod_session.py down   --out DIR
     python -I mod_session.py sheets --out DIR
     python -I mod_session.py index  --out DIR                         index.md again, the log read against vanilla anew
@@ -52,7 +52,8 @@ nothing is installed: what is in the addons folder is what is filmed (listed in 
 mod's own paks ([mod] paks, else the pakNN_dir.vpk beside its mod.toml, as magician reads them) must then be the
 installed bytes: when one is not, `up` refuses before launching (exit 4), because a pass on other bytes proves nothing
 about them. A mod in a lower pak number that holds this mod's files with other bytes hides them, and `up` refuses the
-same way, naming it for `--without`. `--as-installed` films what is installed anyway, and `up` says so.
+same way, naming it for `--without`; so does the mod's own installed pak in a lower slot than the `--pak`, naming that slot
+for `--as`. `--as-installed` films what is installed anyway, and `up` says so.
 
 One game serves several mods when their heroes differ: `join` selects another mod's hero in a game a session holds,
 after putting back what the last pass may have left (bots, slow motion, the camera), and gives it its own pass
@@ -66,13 +67,17 @@ A pass says which of its stills don't show what they are of (`magician camera vi
 `@show` named. `all`, `qa` and `group` say it before the game is launched, for the stills a scenario places with `setpos` and
 `setang` (--no-check skips it), and index.md says it of all of them once they are taken. That is advice, and fails nothing.
 
-`film` first says which of the shots won't show what they are of (`magician camera check`, about ten seconds;
---no-check skips it) and films them all the same, loading the take when the game isn't playing it. Once the game is
+`film` looks before it films (`magician camera check`, about ten seconds): a shot that won't show what it is of is filmed
+from where it will, and one that says no camera is given one. The cameras it used are in film/shots.txt, for filming the
+same again. --as-typed films the typed ones and only says what is wrong; --no-check says nothing. The take is loaded when the game isn't playing it. Once the game is
 closed, `down` holds every film against that forecast (`magician camera seen`): film/seen.txt says what each one
 shows and what is wrong in it, film/retakes.txt has the shots worth filming again, and film/flaws/ the frames to look at.
 
 As a session ends it clears the raw frames of earlier sessions over three days old whose contact sheets are cut, and
 the paks they kept to put back (sweep.py says what goes and what stays). `up --keep-frames` keeps this session's.
+
+A plan whose spot is `home near X Y Z PITCH YAW` is played from a place near there that has room for it and can be filmed from
+(`magician camera home`), worked out before anything is typed; the plan as played is kept beside its frames.
 
 A walk that would take the hero into a teleporter, launch pad or kill volume of the map is refused before anything is
 launched or typed (walk.py: exit 2, the scenario, line and volume named). A map the game loads that no scenario asked
@@ -281,6 +286,13 @@ def covered(rows, owners, files):
             if first[1] not in owners and held[first[0]][path] != crc:
                 hidden.setdefault((first[1], first[0]), []).append(path)
     return [(o, n, sorted(p)) for (o, n), p in sorted(hidden.items())]
+
+
+def outranked(rows, owners, slots, files):
+    """What an installed pak of the mod's own hides of the paks this session put in `slots`: the skin that was there before,
+    in a lower slot than the candidate. As `covered`: a mod's own paks may stack, a candidate under its old self may not."""
+    rows = [(n, c, "" if n in slots else own, state) for n, c, own, state in rows]
+    return [h for h in covered(rows, [""], files) if h[0] in owners]
 
 
 def pak_files(slot):
@@ -602,9 +614,11 @@ def _up(st, o, mod):
         st["without"] = taken
         say("WITHOUT: filming with " + ", ".join(st["without"] or ["nothing"]) + " taken out; put back at down")
     st["paks"], st["vanilla"] = [os.path.abspath(p) for p in o.get("pak") or []], bool(o.get("vanilla"))
+    tried = []                                       # the slots this session's --pak went in
     if st["paks"]:
         for pak, slot, owner in slots_for(st["paks"], o.get("as") or [], rows, st["owner"], st["owners"]):
             install_for(st, pak, slot, holder, bool(o.get("restore")), bool(o.get("force")), owner)
+            tried.append(slot)
     elif o.get("vanilla"):
         uninstall_mod(st, holder, bool(o.get("restore")))
         st["vanilla"] = True
@@ -629,6 +643,13 @@ def _up(st, o, mod):
     if hidden and not o.get("as-installed"):
         raise Stop(4, "this pass would film another mod's files. Take it out for the pass with --restore --without "
                    + ",".join(dict.fromkeys(h[0] for h in hidden)) + ", or pass --as-installed to film the two together on purpose")
+    older = outranked(status_rows(st["installed_filmed"]), st["owners"], tried, pak_files) if tried else []
+    for owner, slot, paths in older:
+        say(f"HIDDEN: {slot} ({owner}), installed before this session, wins {len(paths)} of the --pak's files: {paths[0]}"
+            + (" ..." if len(paths) > 1 else ""))
+    if older and not o.get("as-installed"):
+        raise Stop(4, "this pass would film the mod's installed pak, not the one given. Put it over that one with --as "
+                   + older[0][1] + ", or pass --as-installed to film the two together on purpose")
     extra = [] if o.get("no-tv") or o.get("menu") else list(TV)
     game_map = None if o.get("menu") else (o.get("map") or mod["map"] or "new_player_basics")
     if game_map:
@@ -834,6 +855,25 @@ def with_hero(path, hero, d):
     return out
 
 
+def with_home(path, st):
+    """A plan whose first spot is `home near ...`, with that spot worked out (`magician camera home`) and written in the
+    session's folder; any other as it is. Where none can be found it is played from the spot typed."""
+    if not path.endswith((".plan", ".stage")):
+        return path
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    if not re.search(r"(?m)^[ \t]*home[ \t]+near\b", text):
+        return path
+    d = os.path.join(st["out"], item_name(path))
+    os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, os.path.basename(path))
+    got = look(st, "home", [path, "--map", st.get("map") or "", "--fix", out], None, "", hero_display(st.get("hero")))
+    if got and os.path.isfile(out):
+        return out
+    say(f"{os.path.basename(path)}: no place was worked out, so it is played from the spot typed")
+    return path
+
+
 def run(o, items):
     st = load(o["out"])
     os.environ["MAGICIAN_GAME_HOLDER"] = st["holder"]
@@ -845,6 +885,7 @@ def run(o, items):
         raise Stop(2, f"no scenario, plan or stage {', '.join(map(repr, lost))} (looked in the mod's own folders and "
                       f"{os.path.join(HERE, 'scenarios')}); nothing was run")
     refuse_mistakes(found)
+    found = [with_home(p, st) for p in found]
     refuse_walks(found, st.get("map"), st.get("hero"))
     for it, path in zip(items, found):
         ours(st)
@@ -988,9 +1029,17 @@ def foresee(paths, info, game_map, hero, o):
     """Say, before anything is launched, which stills of these scenarios won't show what they are of. Advice: a still can be of
     something this doesn't know."""
     scenarios = list(dict.fromkeys(p for p in paths if p.endswith(".txt")))
-    if scenarios and hero and game_map and not o.get("no-check"):
+    if hero and game_map and not o.get("no-check"):
         dressed = {"vanilla": o.get("vanilla") or not info.get("toml"), "mod": info.get("toml"), "paks": o.get("pak") or [], "out": os.getcwd()}
-        look(dressed, "views", [*scenarios, "--map", game_map], None, "", hero)
+        if scenarios:
+            look(dressed, "views", [*scenarios, "--map", game_map], None, "", hero)
+        for p in dict.fromkeys(p for p in paths if p.endswith(".stage")):
+            with open(p, encoding="utf-8-sig") as f:
+                spot = re.search(r"(?m)^[ \t]*home[ \t]+([^\s#].*)$", f.read())
+            if spot and not spot.group(1).startswith("near"):       # `home near` is worked out when it is played
+                got = look(dressed, "home", [p, "--map", game_map, "--count", "1"], None, "", hero_display(hero) or hero)
+                if got and got[0] == 1:
+                    say(f"{os.path.basename(p)}: there is a better place to film from near its `home`; `home near {spot.group(1).strip()}` has it used")
 
 
 def recording(take):
@@ -1050,9 +1099,9 @@ def film(o, shots):
     finish(st, take)
     marks = o.get("marks") or marks_for(shots, st) or os.path.join(st["out"], "marks.tsv")
     actor = o.get("actor") or hero_display(st["hero"])
+    typed = shots
     if not o.get("no-check"):
-        # said, never refused: a shot can be of something the forecast doesn't know
-        look(st, "check", [shots, "--no-find"], take, marks, actor, o.get("w0"))
+        shots = lined_up(st, shots, take, marks, actor, o.get("w0"), o.get("as-typed"))
     # a game that isn't playing this take films its map: the first film of a take loads it
     loaded = os.path.normcase(os.path.abspath(take))
     if os.path.exists(watch_file(st)):
@@ -1062,12 +1111,34 @@ def film(o, shots):
     cmd += ["--fps", str(o.get("fps", 30))] + (["--key", st["key"]] if st.get("key") else [])
     rc = subprocess.run(cmd).returncode
     st["loaded"] = None if rc else loaded
-    st["filmed"] = [f for f in st.get("filmed", []) if f["shots"] != shots] + [
-        {"shots": shots, "take": take, "marks": marks, "actor": actor, "w0": str(o.get("w0", "auto"))}]
+    st["filmed"] = [f for f in st.get("filmed", []) if f["shots"] != shots and f.get("typed") != typed] + [
+        {"shots": shots, "typed": typed, "take": take, "marks": marks, "actor": actor, "w0": str(o.get("w0", "auto"))}]
     save(st)
     if rc == 6:
         raise Stop(6, "the demo ended before the film did (see above)")
     return 0 if rc == 0 else 1
+
+
+def lined_up(st, shots, take, marks, actor, w0, as_typed=False):
+    """The shot list to film: the one given, with a camera that shows what the shot is of wherever the typed one won't. It is
+    written to film/shots.txt, one for each list of the session. Never refused: a shot can be of something the forecast
+    doesn't know, and then --as-typed films it."""
+    if as_typed:
+        look(st, "check", [shots, "--no-find"], take, marks, actor, w0)
+        return shots
+    folder = os.path.join(st["out"], "film")
+    os.makedirs(folder, exist_ok=True)
+    mine = {f.get("typed"): f["shots"] for f in st.get("filmed", []) if f["shots"] != f.get("typed")}
+    taken = {os.path.normcase(os.path.abspath(p)) for p in (*mine.values(), shots)}
+    out = mine.get(shots) or next(p for n in range(1, len(taken) + 2) if os.path.normcase(os.path.abspath(p := os.path.join(folder, f"shots{n if n > 1 else ''}.txt"))) not in taken)
+    got = look(st, "check", [shots, "--fix", out], take, marks, actor, w0)
+    if not got or not os.path.isfile(out):
+        return shots
+    with open(out, encoding="utf-8") as f:
+        moved = sum(line.startswith("# was: ") for line in f)
+    if moved:
+        say(f"{moved} of them filmed from where it says instead ({out}); --as-typed films the cameras you typed")
+    return out
 
 
 def look(st, verb, args, take, marks, actor, w0=None):
@@ -1082,8 +1153,8 @@ def look(st, verb, args, take, marks, actor, w0=None):
         return None
     said = r.stdout.rstrip()
     print(said if r.returncode < 2 else f"camera {verb}: {r.stderr.strip()}", flush=True)
-    if verb == "check" and r.returncode == 1:
-        say("some of these shots won't show what they are of (above); `magician camera check` says where to stand instead. Filming them as they are")
+    if verb == "check" and "--no-find" in args and r.returncode == 1:
+        say("some of these shots won't show what they are of (above); without --as-typed they are filmed from where they will")
     return (r.returncode, said) if r.returncode < 2 else None
 
 
@@ -1532,7 +1603,7 @@ def group(o, specs):
 
 VALUED = {"--out", "--mod", "--pak", "--as", "--holder", "--map", "--hero", "--wait", "--size", "--timeout", "--key",
           "--take", "--marks", "--w0", "--actor", "--fps", "--without", "--session", "--mods"}
-FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-check", "--no-probe", "--as-installed",
+FLAGS = {"--vanilla", "--restore", "--force", "--menu", "--no-hero", "--no-tv", "--load", "--no-check", "--as-typed", "--no-probe", "--as-installed",
          "--no-frames", "--quick", "--keep-frames"}
 VERBS = ("up", "run", "film", "down", "sheets", "index", "all", "qa", "where", "join", "group")
 

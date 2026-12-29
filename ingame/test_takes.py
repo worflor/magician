@@ -45,6 +45,12 @@ class Plans(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 T.parse_plan("home 1 2 3 4 5\n" + bad, "live" if not bad.startswith("beat") else "stage")
 
+    def test_a_home_near_a_spot_is_that_spot_until_somebody_finds_a_better_one(self):
+        self.assertEqual(T.parse_plan("home near 1 2 3 4 5\n", "stage"), [("home", ["1", "2", "3", "4", "5"])])
+        for bad in ("home near", "home near 1 2 3"):
+            with self.assertRaises(ValueError):
+                T.parse_plan(bad, "stage")
+
     def test_home_and_cam_need_a_spot_first(self):
         with self.assertRaises(ValueError):
             T.parse_plan("home\n", "live")
