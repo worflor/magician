@@ -33,7 +33,7 @@ pub use binding::{
     mesh_binding_hamming_errors, mesh_se3_plucker_bits, normal_holonomy_chirality,
     normal_holonomy_chirality_encoded, BindingIntegrity, NormalEncoding,
 };
-pub use carrier::{CarrierMode, MarkProfile};
+pub use carrier::{Canvas, CarrierMode, MarkProfile, Room};
 pub use crypto::{
     derive_author_key, derive_texture_key, mod_id_26, pack_mac128, payload_mac24, select_salt,
     KEY_LEN,
@@ -48,7 +48,7 @@ pub use stats::{
 pub use sync::GeoTransform;
 
 use crate::image::Image;
-use crate::v2::carrier::{embed_spatial_carrier_from_oklab, separable_highpass, PooledCells};
+use crate::v2::carrier::{embed_spatial_carrier, separable_highpass, PooledCells};
 use crate::v2::oklab::OklabImage;
 use crate::v2::rst::{
     compute_quadrant_spectra, compute_rst_spectrum, match_aniso_scale, match_rst_pilot_handed,
@@ -180,6 +180,16 @@ pub fn embed(
     k_author: &[u8; KEY_LEN],
     opts: &EmbedOptions,
 ) -> Result<(Image, u8, CarrierMode), String> {
+    embed_on(&mut Canvas::new(img.w, img.h, &img.rgba, opts.guard_mask.as_deref())?, img, k_author, opts)
+}
+
+/// As [`embed`], on a canvas made of `img` and the options' guard mask: for several tries at one picture.
+pub fn embed_on(
+    canvas: &mut Canvas,
+    img: &Image,
+    k_author: &[u8; KEY_LEN],
+    opts: &EmbedOptions,
+) -> Result<(Image, u8, CarrierMode), String> {
     if opts.mod_id > MAX_MOD_ID_26 {
         return Err(format!(
             "mod_id {} exceeds 26-bit limit {MAX_MOD_ID_26}",
@@ -196,10 +206,9 @@ pub fn embed(
         .unwrap_or_else(|| CarrierMode::select_adaptive(img.w, img.h, &img.rgba));
     let k_tex = derive_texture_key(k_author, &opts.role, salt)?;
     let ebch = Ebch128_50::global();
-    let ok = OklabImage::from_rgba8(img.w, img.h, &img.rgba)?;
 
     if opts.skip_if_already_marked {
-        let existing = PooledCells::extract_from_oklab(&ok, &img.rgba, mode, 0, 0);
+        let existing = PooledCells::extract_from_oklab(&canvas.ok, &img.rgba, mode, 0, 0);
         let (llrs, _, _) = existing.extract_llrs_and_pilot(&k_tex);
         if let Some(dec) =
             ebch.decode_osd(&llrs, k_author, &opts.role, salt, Z_PAR_FAST_GATE)
@@ -211,9 +220,17 @@ pub fn embed(
     }
 
     let cw = ebch.encode_payload(k_author, opts.mod_id, &opts.role, salt)?;
-    let out_rgba =
-        embed_spatial_carrier_from_oklab(&ok, &img.rgba, &k_tex, cw, mode, opts.profile, opts.guard_mask.as_deref(), opts.flat_share)?;
+    let out_rgba = embed_spatial_carrier(canvas, &k_tex, cw, mode, opts.profile, opts.flat_share)?;
     Ok((Image::new(img.w, img.h, out_rgba), salt, mode))
+}
+
+/// How strongly `img` holds the very mark [`embed_on`] laid in it with these options, on the scale of the detector's
+/// `z_par`, whether or not the detector can decode it.
+pub fn held(img: &Image, k_author: &[u8; KEY_LEN], opts: &EmbedOptions, salt: u8, mode: CarrierMode) -> Result<f64, String> {
+    let ebch = Ebch128_50::global();
+    let cells = PooledCells::extract(img.w, img.h, &img.rgba, mode)?;
+    let (llrs, _, _) = cells.extract_llrs_and_pilot(&derive_texture_key(k_author, &opts.role, salt)?);
+    Ok(ebch.parity_z(&llrs, ebch.encode_payload(k_author, opts.mod_id, &opts.role, salt)?))
 }
 
 fn fast_detect_mode(
@@ -226,13 +243,13 @@ fn fast_detect_mode(
     extra_penalty: f64,
 ) -> Result<(Option<AttributionResult>, u8, f64, usize), String> {
     let pooled = PooledCells::extract_from_oklab(ok, rgba, mode, 0, 0);
-    let mut salt_scores: Vec<(u8, f64, [f64; 128], usize)> =
-        Vec::with_capacity(SALT_PALETTE_SIZE as usize);
-    for salt in 0..SALT_PALETTE_SIZE {
-        let k_tex = derive_texture_key(k_author, role, salt)?;
-        let (llrs, pilot_z, n_valid) = pooled.extract_llrs_and_pilot(&k_tex);
-        salt_scores.push((salt, pilot_z, llrs, n_valid));
-    }
+    let keys = (0..SALT_PALETTE_SIZE).map(|salt| derive_texture_key(k_author, role, salt)).collect::<Result<Vec<_>, _>>()?;
+    let mut salt_scores: Vec<(u8, f64, [f64; 128], usize)> = pooled
+        .extract_for_keys(&keys)
+        .into_iter()
+        .zip(0..SALT_PALETTE_SIZE)
+        .map(|((llrs, pilot_z, n_valid), salt)| (salt, pilot_z, llrs, n_valid))
+        .collect();
     salt_scores.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     let penalty = (SALT_PALETTE_SIZE as f64).ln() + 3.0f64.ln() + extra_penalty;

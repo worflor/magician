@@ -40,6 +40,21 @@ pub fn decode(path: &str, bytes: &[u8]) -> Result<(Image, Container), String> {
     }
 }
 
+/// The size a PNG, TGA or PSD file says it is, from its first bytes. Nothing is decoded.
+pub fn stated_size(path: &std::path::Path) -> Option<(usize, usize)> {
+    use std::io::Read;
+    let mut b = [0u8; 26];
+    std::fs::File::open(path).ok()?.read_exact(&mut b).ok()?;
+    let be = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    let le = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
+    match ext(&path.to_string_lossy()).as_str() {
+        "png" => Some((be(16), be(20))),
+        "tga" => Some((le(12), le(14))),
+        "psd" => Some((be(18), be(14))),
+        _ => None,
+    }
+}
+
 pub fn encode(img: &Image, c: &Container) -> Result<Vec<u8>, String> {
     match c {
         Container::Png(m) => Ok(png::write(img.w, img.h, &img.rgba, png::fit_color_type(m.color_type, &img.rgba), &m.ancillary)),

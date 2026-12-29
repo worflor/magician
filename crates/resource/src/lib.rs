@@ -19,6 +19,7 @@ pub mod lz4;
 pub mod expression;
 pub mod material;
 pub mod mp3;
+pub mod par;
 pub mod zstd;
 pub mod pixels;
 pub mod snapshot;

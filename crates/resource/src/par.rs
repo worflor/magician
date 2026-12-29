@@ -1,4 +1,4 @@
-//! Scoped-thread fan-out for the rule families: the same results as a sequential loop, in the same order.
+//! Scoped-thread fan-out for the lint rules and the maker's mark: the same results as a sequential loop, in the same order.
 //!
 //! One budget of threads for the whole process: `map` and `join` take workers from it and run on the caller's own
 //! thread when it is spent, so nested fan-outs (models side by side, each model's census groups, each group's
@@ -6,6 +6,7 @@
 //! lint that must share the machine with a running game.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// The cap from `MAGICIAN_THREADS`, when it names one.
 fn asked(value: Option<&str>) -> Option<usize> {
@@ -87,6 +88,25 @@ pub fn map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
     all.into_iter().map(|(_, r)| r).collect()
 }
 
+/// Fill `data`, a picture of rows `width` long, a row at a time over threads: `f` is given the row's number and the row.
+pub fn rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    if width == 0 || data.is_empty() {
+        return;
+    }
+    // a few runs of rows per thread, so an uneven picture still shares out
+    let per = (data.len() / width).div_ceil(threads() * 4).max(1);
+    let runs: Vec<Mutex<(usize, &mut [T])>> = data.chunks_mut(per * width).enumerate().map(|(i, run)| Mutex::new((i * per, run))).collect();
+    map(&runs, |run| {
+        // each run is taken once; a lock only fails after another thread panicked, which `map` passes on
+        if let Ok(mut held) = run.lock() {
+            let first = held.0;
+            for (k, row) in held.1.chunks_mut(width).enumerate() {
+                f(first + k, row);
+            }
+        }
+    });
+}
+
 /// Run two closures at once (one on a new thread, when the budget has one) and return both results.
 pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
     let Some(w) = Worker::take() else {
@@ -119,6 +139,20 @@ mod tests {
         assert_eq!(out, want);
         assert!(map::<u32, u32>(&[], |&i| i).is_empty());
         assert_eq!(map(&[5u32], |&i| i + 1), vec![6]);
+    }
+
+    #[test]
+    fn rows_are_each_filled_once_with_their_own_number() {
+        for (w, h) in [(1usize, 1usize), (3, 1), (5, 97), (64, 1000)] {
+            let mut px = vec![0usize; w * h];
+            rows(&mut px, w, |y, row| {
+                assert_eq!(row.len(), w);
+                row.iter_mut().enumerate().for_each(|(x, v)| *v += y * w + x + 1);
+            });
+            assert!(px.iter().enumerate().all(|(i, v)| *v == i + 1), "{w}x{h}");
+        }
+        rows(&mut [] as &mut [u8], 4, |_, _| panic!("no rows"));
+        rows(&mut [1u8], 0, |_, _| panic!("no width"));
     }
 
     #[test]

@@ -410,32 +410,27 @@ pub fn weights(rgba: &[u8], w: usize, h: usize, g: Grid, mask_alpha: bool) -> Op
 fn box_mean(v: &[f64], valid: &[bool], gx: usize, gy: usize, k: usize) -> Vec<f64> {
     let mut out = vec![0f64; v.len()];
     // separable: rows then columns, carrying sums and counts
-    let mut rs = vec![0f64; v.len()];
-    let mut rc = vec![0f64; v.len()];
-    for y in 0..gy {
-        for x in 0..gx {
-            let (mut s, mut c) = (0.0, 0.0);
+    let mut across = vec![(0f64, 0f64); v.len()];
+    resource::par::rows(&mut across, gx, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
             for xx in x.saturating_sub(k)..(x + k + 1).min(gx) {
                 let j = y * gx + xx;
                 if valid[j] {
-                    s += v[j];
-                    c += 1.0;
+                    *o = (o.0 + v[j], o.1 + 1.0);
                 }
             }
-            rs[y * gx + x] = s;
-            rc[y * gx + x] = c;
         }
-    }
-    for y in 0..gy {
-        for x in 0..gx {
+    });
+    resource::par::rows(&mut out, gx, |y, row| {
+        for (x, o) in row.iter_mut().enumerate() {
             let (mut s, mut c) = (0.0, 0.0);
             for yy in y.saturating_sub(k)..(y + k + 1).min(gy) {
-                s += rs[yy * gx + x];
-                c += rc[yy * gx + x];
+                let a = across[yy * gx + x];
+                (s, c) = (s + a.0, c + a.1);
             }
-            out[y * gx + x] = if c > 0.0 { s / c } else { 0.0 };
+            *o = if c > 0.0 { s / c } else { 0.0 };
         }
-    }
+    });
     out
 }
 
@@ -475,27 +470,35 @@ fn residuals(mean: &[f64], valid: &[bool], gx: usize, gy: usize) -> Vec<Option<f
     let mut ata = [[0f64; 6]; 6];
     let mut atb = [0f64; 6];
     let mut fitted = 0usize;
-    for cy in 0..gy as i32 {
-        for cx in 0..gx as i32 {
-            let Some(i) = at(cx, cy) else { continue };
-            let Some(f) = features(cx, cy) else { continue };
+    // some rows of windows at a time: worked out over threads, added up in order
+    let mut windows: Vec<Option<[f64; 6]>> = vec![None; gx * gy.min(64)];
+    for y0 in (0..gy).step_by(64) {
+        let some = &mut windows[..gx * (gy - y0).min(64)];
+        resource::par::rows(some, gx, |y, row| {
+            for (x, o) in row.iter_mut().enumerate() {
+                *o = at(x as i32, (y0 + y) as i32).and_then(|_| features(x as i32, (y0 + y) as i32));
+            }
+        });
+        for (f, m) in some.iter().zip(&mean[y0 * gx..]).filter_map(|(f, m)| f.map(|f| (f, m))) {
             for a in 0..6 {
                 for b in 0..6 {
                     ata[a][b] += f[a] * f[b];
                 }
-                atb[a] += f[a] * mean[i];
+                atb[a] += f[a] * m;
             }
             fitted += 1;
         }
     }
     let coef = if fitted >= 256 { solve6(ata, atb) } else { None };
     let mut out = vec![None; n];
-    for cy in 0..gy as i32 {
-        for cx in 0..gx as i32 {
+    resource::par::rows(&mut out, gx, |cy, row| {
+        let cy = cy as i32;
+        for (cx, o) in row.iter_mut().enumerate() {
+            let cx = cx as i32;
             let Some(i) = at(cx, cy) else { continue };
             if let (Some(c), Some(f)) = (coef, features(cx, cy)) {
                 let pred: f64 = (0..6).map(|k| c[k] * f[k]).sum();
-                out[i] = Some(mean[i] - pred);
+                *o = Some(mean[i] - pred);
                 continue;
             }
             let (mut s, mut k) = (0.0, 0);
@@ -510,10 +513,10 @@ fn residuals(mean: &[f64], valid: &[bool], gx: usize, gy: usize) -> Vec<Option<f
                 }
             }
             if k >= 3 {
-                out[i] = Some(mean[i] - s / k as f64);
+                *o = Some(mean[i] - s / k as f64);
             }
         }
-    }
+    });
     out
 }
 
@@ -687,17 +690,16 @@ pub fn detect(rgba: &[u8], w: usize, h: usize, key: Key, secret: Option<Key>) ->
     let tries = (cands.len() * variants.len()).max(1) as f64;
     let mut best: Option<(f64, i32, Weights)> = None;
     let mut canonical = None;
-    for (k, g) in cands {
-        for &mask in variants {
-            let Some(wt) = weights(rgba, w, h, g, mask) else { continue };
-            let (s, v) = presence(key, &wt);
-            let z = if v > 0.0 { s / v.sqrt() } else { 0.0 };
-            if k == 0 && mask == canonical_mask {
-                canonical = Some(wt.clone());
-            }
-            if best.as_ref().is_none_or(|b| z > b.0) {
-                best = Some((z, k, wt));
-            }
+    let jobs: Vec<(i32, Grid, bool)> = cands.iter().flat_map(|&(k, g)| variants.iter().map(move |&mask| (k, g, mask))).collect();
+    let tried = resource::par::map(&jobs, |&(_, g, mask)| weights(rgba, w, h, g, mask).map(|wt| (presence(key, &wt), wt)));
+    for ((k, _, mask), one) in jobs.into_iter().zip(tried) {
+        let Some(((s, v), wt)) = one else { continue };
+        let z = if v > 0.0 { s / v.sqrt() } else { 0.0 };
+        if k == 0 && mask == canonical_mask {
+            canonical = Some(wt.clone());
+        }
+        if best.as_ref().is_none_or(|b| z > b.0) {
+            best = Some((z, k, wt));
         }
     }
     let (z, step, wt) = best?;

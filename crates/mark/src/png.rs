@@ -227,13 +227,12 @@ pub fn write(w: usize, h: usize, rgba: &[u8], ct: u8, ancillary: &[([u8; 4], Vec
             _ => d.copy_from_slice(s),
         }
     }
-    let mut raw = Vec::with_capacity(h * (stride + 1));
-    let mut cand = vec![0u8; stride];
-    let mut best = vec![0u8; stride];
-    for y in 0..h {
+    let mut raw = vec![0u8; h * (stride + 1)];
+    resource::par::rows(&mut raw, stride + 1, |y, row| {
+        let mut cand = vec![0u8; stride];
+        let (best_f, best) = row.split_at_mut(1);
         let cur = &px[y * stride..(y + 1) * stride];
         let prev = if y > 0 { Some(&px[(y - 1) * stride..y * stride]) } else { None };
-        let mut best_f = 0u8;
         let mut best_cost = u64::MAX;
         for f in 0..5u8 {
             for x in 0..stride {
@@ -252,13 +251,11 @@ pub fn write(w: usize, h: usize, rgba: &[u8], ct: u8, ancillary: &[([u8; 4], Vec
             let cost: u64 = cand.iter().map(|&b| (b as i8).unsigned_abs() as u64).sum();
             if cost < best_cost {
                 best_cost = cost;
-                best_f = f;
+                best_f[0] = f;
                 best.copy_from_slice(&cand);
             }
         }
-        raw.push(best_f);
-        raw.extend_from_slice(&best);
-    }
+    });
     let mut out = SIG.to_vec();
     let mut chunk = |ty: &[u8; 4], body: &[u8]| {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());

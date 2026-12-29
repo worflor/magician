@@ -1994,3 +1994,52 @@ fn mark_v2_sign_and_verify_cli_round_trip() {
 
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A busy opaque 256x256 picture as a PNG.
+fn painted(seed: usize) -> Vec<u8> {
+    let px: Vec<u8> = (0..256 * 256)
+        .flat_map(|i| {
+            let (x, y) = (i % 256 + seed, i / 256);
+            let n = ((x * 37 + y * 91) ^ (x * y)) & 0xff;
+            [80 + (n % 90) as u8, 70 + ((n * 3) % 90) as u8, 90 + ((n * 7) % 90) as u8, 255]
+        })
+        .collect();
+    mark::png::write(256, 256, &px, 6, &[])
+}
+
+/// Signing writes the same bytes and says the same of every source on one thread as on many, and a second signing
+/// leaves the manifest as it is.
+#[test]
+fn signing_does_not_depend_on_the_number_of_threads() {
+    let d = scratch("sign-threads");
+    let run = |threads: &str| {
+        let addon = d.join(threads).join("addon");
+        let mats = addon.join("materials");
+        std::fs::create_dir_all(&mats).unwrap();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            std::fs::write(mats.join(format!("{name}_color.png")), painted(i * 5)).unwrap();
+            std::fs::write(mats.join(format!("{name}.vmat")), format!("Layer0\n{{\n\tshader \"hero.vfx\"\n\tTextureColor \"materials/{name}_color.png\"\n}}\n")).unwrap();
+        }
+        let sign = || {
+            let o = Command::new(env!("CARGO_BIN_EXE_magician"))
+                .args(["sign", &addon.to_string_lossy(), "--key", "Jane Example", "--mod", "threads", "--date", "2026-12-01"])
+                .current_dir(&d)
+                .env("MAGICIAN_MARK_SECRET", "one secret")
+                .env("MAGICIAN_THREADS", threads)
+                .env("MAGICIAN_CONFIG", d.join("config.txt"))
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+            String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("signed")).map(String::from).collect::<Vec<_>>()
+        };
+        let rows = sign();
+        assert_eq!(rows.len(), 3);
+        let files = || ["materials/a_color.png", "materials/b_color.png", "materials/c_color.png", "magician.signed"].map(|f| std::fs::read(addon.join(f)).unwrap());
+        let first = files();
+        assert!(sign().is_empty());
+        assert_eq!(files(), first, "signing again changed a file");
+        (rows, first)
+    };
+    assert_eq!(run("1"), run("7"));
+    let _ = std::fs::remove_dir_all(&d);
+}

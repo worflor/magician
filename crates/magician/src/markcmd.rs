@@ -1,7 +1,7 @@
 //! `magician sign` and `magician verify`: the maker's mark (crates/mark) on an addon's colour sources and in
 //! compiled VPKs, plus the report lines `build` and `release` print.
 
-use mark::addon::{self, Status, TexResult};
+use mark::addon::{self, Skip, Status, TexResult};
 use crate::modctx::{self, ModCtx};
 use mark::scheme::{self, Key};
 use mark::v2::{
@@ -293,34 +293,7 @@ pub fn cmd_sign(args: &[String]) -> R {
     );
     outln!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  source", "status", "size", "cells", "z", "z_bc1", "z_bc7", "PSNR", "dE", "dEmip");
     let started = std::time::Instant::now();
-    let entries = addon::sign_addon(&root, &o, |e| {
-        if e.status == Status::Skipped {
-            outln!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  {}: {}", "skipped", if e.size.0 > 0 { format!("{}x{}", e.size.0, e.size.1) } else { "-".into() }, if e.cells > 0 { e.cells.to_string() } else { "-".into() }, "-", "-", "-", "-", "-", "-", e.path, e.note);
-        } else if e.status == Status::Already {
-            outln!("{:<8} {:>9} {:>6} {:>6.1} {:>6} {:>6} {:>6} {:>6} {:>6}  {} ({})", "already", format!("{}x{}", e.size.0, e.size.1), e.cells, e.z, "-", "-", "-", "-", "-", e.path, e.note);
-        } else {
-            let mut meta = e.note.clone();
-            if e.engine == "v2" {
-                let mode_str = e.v2_mode.map(carrier_mode_name).unwrap_or("standard");
-                let tag = format!("v2 {mode_str}, lnE {:.1}", e.v2_ln_e);
-                meta = if meta.is_empty() { tag } else { format!("{tag}; {meta}") };
-            }
-            outln!(
-                "{:<8} {:>9} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.3} {:>6.3}  {}{}",
-                "signed",
-                format!("{}x{}", e.size.0, e.size.1),
-                e.cells,
-                e.z,
-                e.z_bc1,
-                e.z_bc7,
-                e.psnr,
-                e.de_mean,
-                e.de_mips,
-                e.path,
-                if meta.is_empty() { String::new() } else { format!(" ({meta})") }
-            );
-        }
-    })?;
+    let entries = addon::sign_addon(&root, &o, |e| outln!("{}", sign_row(e)))?;
     let n = |s: Status| entries.iter().filter(|e| e.status == s).count();
     let signed: Vec<&addon::Entry> = entries.iter().filter(|e| e.status == Status::Signed).collect();
     let worst_psnr = signed.iter().map(|e| e.psnr).fold(f64::INFINITY, f64::min);
@@ -334,22 +307,69 @@ pub fn cmd_sign(args: &[String]) -> R {
         started.elapsed().as_secs_f64(),
         if signed.is_empty() { String::new() } else { format!("; worst PSNR {worst_psnr:.1} dB, worst mean dE2000 {worst_de:.3}") }
     );
+    for l in without_a_mark(&entries) {
+        outln!("  {l}");
+    }
     if !o.dry_run {
-        let m = addon::write_manifest(&root, &entries, &o, &key_name)?;
-        if let Some(ref k_author) = v2_key {
-            let bindings = collect_vmdl_bindings(&root, k_author, &o.mod_name);
-            if !bindings.is_empty() {
-                use std::io::Write;
-                let mut f = std::fs::OpenOptions::new().append(true).open(&m).map_err(|e| format!("{}: {e}", m.display()))?;
-                for b in &bindings {
-                    writeln!(f, "# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26).map_err(|e| format!("{}: {e}", m.display()))?;
-                }
-                outln!("mesh bindings -> {} SE(3) Plücker record(s) appended to {}", bindings.len(), m.display());
-            }
+        let bindings = v2_key.as_ref().map(|k| collect_vmdl_bindings(&root, k, &o.mod_name)).unwrap_or_default();
+        let lines: Vec<String> = bindings.iter().map(|b| format!("# mesh\t{}\t{:032x}\t{:07x}", b.path, b.helper_mask, b.mod_id_26)).collect();
+        let m = addon::write_manifest(&root, &entries, &o, &key_name, &lines)?;
+        if !lines.is_empty() {
+            outln!("mesh bindings -> {} SE(3) Plücker record(s) in {}", lines.len(), m.display());
         }
         outln!("manifest -> {}", m.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// One source of a signing, under `sign`'s headings.
+fn sign_row(e: &addon::Entry) -> String {
+    if e.status == Status::Skipped {
+        return format!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  {}: {}", "skipped", if e.size.0 > 0 { format!("{}x{}", e.size.0, e.size.1) } else { "-".into() }, if e.cells > 0 { e.cells.to_string() } else { "-".into() }, "-", "-", "-", "-", "-", "-", e.path, e.note);
+    }
+    if e.status == Status::Already {
+        return format!("{:<8} {:>9} {:>6} {:>6.1} {:>6} {:>6} {:>6} {:>6} {:>6}  {} ({})", "already", format!("{}x{}", e.size.0, e.size.1), e.cells, e.z, "-", "-", "-", "-", "-", e.path, e.note);
+    }
+    let mut meta = e.note.clone();
+    if e.engine == "v2" {
+        let mode_str = e.v2_mode.map(carrier_mode_name).unwrap_or("standard");
+        let tag = format!("v2 {mode_str}, lnE {:.1}", e.v2_ln_e);
+        meta = if meta.is_empty() { tag } else { format!("{tag}; {meta}") };
+    }
+    format!(
+        "{:<8} {:>9} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.3} {:>6.3}  {}{}",
+        "signed",
+        format!("{}x{}", e.size.0, e.size.1),
+        e.cells,
+        e.z,
+        e.z_bc1,
+        e.z_bc7,
+        e.psnr,
+        e.de_mean,
+        e.de_mips,
+        e.path,
+        if meta.is_empty() { String::new() } else { format!(" ({meta})") }
+    )
+}
+
+/// Under a signing's totals: how many sources have no mark by what stands in its way, and how many of the answers are
+/// the last signing's.
+fn without_a_mark(entries: &[addon::Entry]) -> Vec<String> {
+    let of = |s: Skip| entries.iter().filter(|e| e.status == Status::Skipped && e.skip == Some(s)).count();
+    let kinds: Vec<String> = [(Skip::ByDesign, ""), (Skip::Limit, " (nothing is wrong with the art)"), (Skip::File, " (it cannot be read as it is)")]
+        .iter()
+        .filter(|(s, _)| of(*s) > 0)
+        .map(|(s, what)| format!("{} {}{what}", of(*s), s.words()))
+        .collect();
+    let mut lines = Vec::new();
+    if !kinds.is_empty() {
+        lines.push(format!("skipped: {}", kinds.join(", ")));
+    }
+    let kept = entries.iter().filter(|e| e.remembered).count();
+    if kept > 0 {
+        lines.push(format!("{kept} answer(s) are the last signing's, for the same art and maps (--force works them out again)"));
+    }
+    lines
 }
 
 struct Verified {
@@ -804,6 +824,24 @@ pub fn cmd_verify(args: &[String]) -> R {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Why a texture has no mark, from what the manifest says of its source: one line for every source of a kind. What the
+/// mark can't hold in is told from what it is kept off and from a file at fault, in an older manifest's words too.
+fn why_unsigned(status: &str) -> String {
+    let why = status.strip_prefix("skipped: ").unwrap_or(status);
+    let has = |s: &str| why.contains(s);
+    if status == "signed" || status == "already" {
+        "MISSING: the source is signed but the compiled texture does not carry the mark".to_string()
+    } else if why.starts_with(Skip::File.words()) {
+        status.to_string()
+    } else if let Some(kind) = [("sprite-sheet", "sprite-sheet frames"), ("light cookie", "a light cookie"), ("also used as", "also a non-colour input")].iter().find(|(s, _)| has(s)) {
+        format!("skipped: {}: {}", Skip::ByDesign.words(), kind.1)
+    } else if why.starts_with(Skip::Limit.words()) || has("too small") || has("didn't survive") || has("did not survive") {
+        format!("skipped: {}, nothing is wrong with the art (`magician sign --dry-run` says how much of each can carry it)", Skip::Limit.words())
+    } else {
+        status.to_string()
+    }
+}
+
 /// Lines for `build` and `release`: are the sources still signed, and does the package carry the mark?
 /// `files` are the packaged compiled files; `roots` the addons' content folders (with their manifests).
 pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String> {
@@ -823,7 +861,7 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
                 }
             }
             if let Some(why) = &s.skip {
-                status.insert(s.path.clone(), format!("skipped: {why}"));
+                status.insert(s.path.clone(), format!("skipped: {}: {why}", Skip::ByDesign.words()));
             }
         }
         let c = addon::check_sources(root);
@@ -895,19 +933,7 @@ pub fn mark_report(files: &[(String, Vec<u8>)], roots: &[PathBuf]) -> Vec<String
         }
         let s = src_of.get(&r.path).cloned().unwrap_or_default();
         let st = status.get(&s).cloned().unwrap_or_else(|| "not in the manifest".into());
-        let reason = if st == "signed" || st == "already" {
-            "MISSING: the source is signed but the compiled texture does not carry the mark".to_string()
-        } else if st.contains("too small") {
-            "skipped: too small, or too little opaque area clear of alpha edges".to_string()
-        } else if st.contains("sprite-sheet") {
-            "skipped: sprite-sheet frames".to_string()
-        } else if st.contains("light cookie") {
-            "skipped: light cookie".to_string()
-        } else if st.contains("also used as") {
-            "skipped: also a non-colour input".to_string()
-        } else {
-            st
-        };
+        let reason = why_unsigned(&st);
         let z = r.v2.as_ref().map(|a| format!(" v2 z_par {:.1}", a.z_par))
             .or_else(|| r.found.as_ref().map(|f| format!(" z {:.1}", f.z)))
             .unwrap_or_default();
@@ -964,6 +990,19 @@ mod tests {
         assert_eq!(recs[0].path, "models/heroes/lash.vmdl_c");
         assert_eq!(recs[0].helper_mask, 0xcafe);
         assert_eq!(recs[0].mod_id_26, 0x0123456);
+    }
+
+    #[test]
+    fn a_texture_without_a_mark_is_told_by_its_kind() {
+        let limit = why_unsigned("skipped: limit of the mark: 1024 of its 4096 pixels can carry it (75% clear), 2048 needed");
+        assert!(limit.starts_with("skipped: limit of the mark, nothing is wrong with the art"), "{limit}");
+        for old in ["skipped: 12 markable cells (opaque, clear of alpha edges), 2048 needed: too small to carry the mark", "skipped: the keyed mark didn't survive the texture's compression (z 0.0, after BC7 0.0) in any carrier"] {
+            assert_eq!(why_unsigned(old), limit, "an older manifest's words");
+        }
+        assert_eq!(why_unsigned("skipped: not for the mark: a light cookie (a mask, not paint)"), "skipped: not for the mark: a light cookie");
+        assert_eq!(why_unsigned("skipped: file to fix: the PNG is cut short"), "skipped: file to fix: the PNG is cut short");
+        assert!(why_unsigned("already").starts_with("MISSING"));
+        assert_eq!(why_unsigned("changed since signing"), "changed since signing");
     }
 
     #[test]

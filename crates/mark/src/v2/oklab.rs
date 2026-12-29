@@ -105,20 +105,15 @@ impl OklabImage {
     pub fn from_rgba8(w: usize, h: usize, rgba: &[u8]) -> Result<Self, String> {
         let n = validate_dimensions(w, h, rgba.len())?;
         let lut = srgb_lut();
-        let mut l = vec![0.0; n];
-        let mut a = vec![0.0; n];
-        let mut b = vec![0.0; n];
-        for i in 0..n {
-            let base = i * 4;
-            let (ol, oa, ob) = linear_srgb_to_oklab(
-                lut[rgba[base] as usize],
-                lut[rgba[base + 1] as usize],
-                lut[rgba[base + 2] as usize],
-            );
-            l[i] = ol;
-            a[i] = oa;
-            b[i] = ob;
-        }
+        let mut px = vec![(0.0, 0.0, 0.0); n];
+        resource::par::rows(&mut px, w, |y, row| {
+            for (o, p) in row.iter_mut().zip(rgba[y * w * 4..].as_chunks::<4>().0) {
+                *o = linear_srgb_to_oklab(lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize]);
+            }
+        });
+        let l = px.iter().map(|p| p.0).collect();
+        let a = px.iter().map(|p| p.1).collect();
+        let b = px.iter().map(|p| p.2).collect();
         Ok(Self { w, h, l, a, b })
     }
 }

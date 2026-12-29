@@ -472,7 +472,7 @@ fn signing_is_idempotent_through_the_container() {
     let first: Vec<_> = first.into_iter().filter(|e| e.path.ends_with("cloth_color.png")).collect();
     assert_eq!(first[0].status, crate::addon::Status::Signed);
     let after1 = std::fs::read(mat.join("cloth_color.png")).unwrap();
-    crate::addon::write_manifest(&dir, &first, &o, "example-author").unwrap();
+    crate::addon::write_manifest(&dir, &first, &o, "example-author", &[]).unwrap();
     assert!(crate::addon::check_sources(&dir).changed.is_empty());
     let second = crate::addon::sign_addon(&dir, &o, |_| {}).unwrap();
     let second: Vec<_> = second.into_iter().filter(|e| e.path.ends_with("cloth_color.png")).collect();
@@ -798,3 +798,194 @@ fn a_keyed_mark_is_read_under_a_packed_metalness_alpha() {
     assert_eq!(attr.mod_id, Some(crate::v2::mod_id_26("test_v2_mod")));
 }
 
+fn keyed(secret: &str) -> crate::addon::SignOptions {
+    crate::addon::SignOptions {
+        key: key(),
+        secret: None,
+        mod_name: "test_v2_mod".into(),
+        day: 1000,
+        dry_run: false,
+        force: false,
+        target_rms: scheme::TARGET_RMS,
+        v2_author_key: Some(crate::v2::derive_author_key(secret)),
+        v2_profile: crate::v2::MarkProfile::Stealth,
+    }
+}
+
+/// An addon of a cloth that takes the mark, and a lace no carrier holds in: its translucency map is a fine mesh.
+fn cloth_and_lace(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("magician_mark_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mat = dir.join("materials");
+    std::fs::create_dir_all(&mat).unwrap();
+    let png = |img: &Image| crate::png::write(img.w, img.h, &img.rgba, 2, &[]);
+    std::fs::write(mat.join("cloth_color.png"), png(&synth(Kind::Cloth, 256, 256, 41))).unwrap();
+    std::fs::write(mat.join("lace_color.png"), png(&synth(Kind::Cloth, 256, 256, 42))).unwrap();
+    let mesh = Image::new(256, 256, (0..256 * 256).flat_map(|i| if (i % 256 + i / 256) % 24 < 12 { [0, 0, 0, 255] } else { [255; 4] }).collect());
+    std::fs::write(mat.join("lace_trans.png"), png(&mesh)).unwrap();
+    std::fs::write(mat.join("cloth.vmat"), "\"Layer0\"\n{\n\t\"TextureColor1\"\t\"materials/cloth_color.png\"\n}\n").unwrap();
+    std::fs::write(mat.join("lace.vmat"), "\"Layer0\"\n{\n\t\"TextureColor1\"\t\"materials/lace_color.png\"\n\t\"TextureTranslucency1\"\t\"materials/lace_trans.png\"\n}\n").unwrap();
+    dir
+}
+
+/// Sign it and keep the manifest, as `magician sign` does; the lace's entry.
+fn sign_lace(dir: &std::path::Path, o: &crate::addon::SignOptions) -> crate::addon::Entry {
+    let all = crate::addon::sign_addon(dir, o, |_| {}).unwrap();
+    crate::addon::write_manifest(dir, &all, o, "example-author", &[]).unwrap();
+    all.into_iter().find(|e| e.path.ends_with("lace_color.png")).unwrap()
+}
+
+/// An answer that no carrier holds is kept until something it was reached on changes: the art, its maps, how it is asked
+/// for, or the secret, which the manifest says nothing about.
+#[test]
+fn an_answer_is_remembered_until_anything_behind_it_changes() {
+    let dir = cloth_and_lace("remembered");
+    let lace = dir.join("materials").join("lace_color.png");
+    let first = sign_lace(&dir, &keyed("one secret"));
+    assert_eq!(first.status, crate::addon::Status::Skipped, "{}", first.note);
+    assert_eq!(first.skip, Some(crate::addon::Skip::Limit));
+    assert!(first.settled != 0 && !first.remembered);
+    let again = sign_lace(&dir, &keyed("one secret"));
+    assert!(again.remembered, "the same art again is not worked out twice");
+    assert_eq!((again.note.as_str(), again.size, again.settled), (first.note.as_str(), first.size, first.settled));
+
+    // another secret, which nothing in the manifest gives away: the hash is the same, and only the cloth tells
+    let other = sign_lace(&dir, &keyed("another secret"));
+    assert!(!other.remembered, "another secret's answer was taken for this one's");
+    assert_eq!(other.settled, first.settled, "the secret went into what the manifest keeps");
+    assert!(sign_lace(&dir, &keyed("another secret")).remembered);
+
+    // the map, the mod it is signed for, and --force
+    let mut mesh = std::fs::read(dir.join("materials").join("lace_trans.png")).unwrap();
+    let (w, h, mut px, _) = crate::png::read(&mesh).unwrap();
+    px[0] ^= 255;
+    mesh = crate::png::write(w, h, &px, 2, &[]);
+    std::fs::write(dir.join("materials").join("lace_trans.png"), &mesh).unwrap();
+    assert!(!sign_lace(&dir, &keyed("another secret")).remembered, "its translucency map changed");
+    assert!(sign_lace(&dir, &keyed("another secret")).remembered);
+    let mut renamed = keyed("another secret");
+    renamed.mod_name = "another_mod".into();
+    assert!(!sign_lace(&dir, &renamed).remembered);
+    assert!(sign_lace(&dir, &renamed).remembered);
+    renamed.force = true;
+    assert!(!sign_lace(&dir, &renamed).remembered);
+
+    // the art itself
+    renamed.force = false;
+    sign_lace(&dir, &renamed);
+    std::fs::write(&lace, crate::png::write(256, 256, &synth(Kind::Cloth, 256, 256, 43).rgba, 2, &[])).unwrap();
+    assert!(!sign_lace(&dir, &renamed).remembered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no texture left that still reads as signed with it, nothing shows the secret is the same one.
+#[test]
+fn an_answer_is_not_remembered_when_nothing_shows_the_secret() {
+    let dir = cloth_and_lace("unshown");
+    sign_lace(&dir, &keyed("one secret"));
+    std::fs::write(dir.join("materials").join("cloth_color.png"), crate::png::write(256, 256, &synth(Kind::Cloth, 256, 256, 44).rgba, 2, &[])).unwrap();
+    assert!(!sign_lace(&dir, &keyed("one secret")).remembered);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run that stops on one source has changed none of the others.
+#[test]
+fn a_signing_that_stops_has_written_nothing() {
+    let dir = cloth_and_lace("stopped");
+    let cloth = dir.join("materials").join("cloth_color.png");
+    let before = std::fs::read(&cloth).unwrap();
+    std::fs::write(dir.join("materials").join("lace_trans.png"), b"not a picture").unwrap();
+    let why = crate::addon::sign_addon(&dir, &keyed("one secret"), |_| {}).unwrap_err();
+    assert!(why.contains("lace_trans.png") && why.ends_with("No file was changed"), "{why}");
+    assert_eq!(std::fs::read(&cloth).unwrap(), before);
+    // and one that goes through leaves no file of its own beside the art
+    std::fs::write(dir.join("materials").join("lace_trans.png"), crate::png::write(8, 8, &[255; 256], 2, &[])).unwrap();
+    crate::addon::sign_addon(&dir, &keyed("one secret"), |_| {}).unwrap();
+    assert_ne!(std::fs::read(&cloth).unwrap(), before);
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("materials")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["cloth.vmat", "cloth_color.png", "lace.vmat", "lace_color.png", "lace_trans.png"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reader is told what is in the mark's way: how much of the art can take it, where the rest went, how near it came,
+/// and whether there is anything to fix.
+#[test]
+fn a_source_without_a_mark_says_what_is_in_the_way() {
+    use crate::addon::Skip;
+    let o = keyed("one secret");
+    let sign = |img: &Image| crate::addon::sign_image(img, None, None, None, &o, "a.png", "albedo").1;
+    let art = |f: &dyn Fn(usize, usize) -> [u8; 4]| Image::new(64, 64, (0..4096).flat_map(|i| f(i % 64, i / 64)).collect());
+    // loud noise beside a clear part
+    let clear = sign(&art(&|x, y| { let v = 60 + ((x * 7919 + y * 104_729) % 195) as u8; [v, v, v, if x < 48 { 0 } else { 255 }] }));
+    assert_eq!(clear.skip, Some(Skip::Limit));
+    assert!(clear.note.starts_with("limit of the mark: 1024 of its 4096 pixels can carry it (75% clear); after BC7 the keyed mark reads z "), "{}", clear.note);
+    assert!(clear.note.ends_with(", 5.5 needed"), "{}", clear.note);
+    let dark = sign(&art(&|_, _| [0, 0, 0, 255]));
+    assert_eq!(dark.note, "limit of the mark: none of its 4096 pixels can carry it (100% too dark)");
+
+    // under the public mark alone it is counted in cells
+    let mut public = keyed("unused");
+    public.v2_author_key = None;
+    let small = crate::addon::sign_image(&art(&|x, y| [(x * 3) as u8, (y * 3) as u8, 90, 255]), None, None, None, &public, "a.png", "albedo").1;
+    assert_eq!(small.note, "limit of the mark: 256 of its 256 cells can carry it (opaque, and 32 px clear of any alpha edge), 2048 needed");
+
+    // a file that cannot be read is a fault in the art, and one that isn't colour is neither
+    let dir = cloth_and_lace("why");
+    std::fs::write(dir.join("materials").join("cloth_color.png"), b"not a picture").unwrap();
+    std::fs::write(dir.join("materials").join("spark.vmat"), "\"Layer0\"\n{\n\t\"F_ADDITIVE_BLEND\"\t\"1\"\n\t\"TextureColor\"\t\"materials/lace_color.png\"\n}\n").unwrap();
+    let all = crate::addon::sign_addon(&dir, &o, |_| {}).unwrap();
+    let of = |name: &str| all.iter().find(|e| e.path.ends_with(name)).unwrap();
+    assert_eq!(of("cloth_color.png").skip, Some(Skip::File));
+    assert!(of("cloth_color.png").note.starts_with("file to fix: "), "{}", of("cloth_color.png").note);
+    assert_eq!(of("lace_color.png").skip, Some(Skip::ByDesign));
+    assert!(of("lace_color.png").note.starts_with("not for the mark: "), "{}", of("lace_color.png").note);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every source is in one lot, the big ones first, and a lot is only past the limit when one picture is.
+#[test]
+fn sources_are_signed_in_lots_that_fit() {
+    use crate::addon::{lots, AT_ONCE};
+    let big = 4096 * 4096;
+    let sizes = [(0, 256 * 256), (1, big), (3, big), (4, 2 * AT_ONCE), (6, 1024 * 1024), (7, 0)];
+    let made = lots(&sizes);
+    assert_eq!(made, vec![vec![4], vec![1, 6, 0, 7], vec![3]]);
+    assert!(lots(&[]).is_empty());
+}
+
+/// The score a skipped source is given is the detector's own: the same for a mark it finds, near nothing for another.
+#[test]
+fn how_strongly_a_mark_holds_is_the_detectors_score() {
+    use crate::v2;
+    let k = v2::derive_author_key("one secret");
+    let img = synth(Kind::Cloth, 256, 256, 91);
+    let mode = v2::CarrierMode::RaisedCosine8;
+    let opts = v2::EmbedOptions { carrier_override: Some(mode), ..v2::EmbedOptions::new(v2::mod_id_26("held"), "color", "a.png") };
+    let (out, salt, _) = v2::embed(&img, &k, &opts).unwrap();
+    let found = v2::detect(&out, &k, &v2::DetectOptions::new("color", false)).unwrap().attribution;
+    let z = v2::held(&out, &k, &opts, salt, mode).unwrap();
+    assert!(found.detected && (z - found.z_par).abs() < 1e-9, "held {z}, the detector {}", found.z_par);
+    let unmarked = v2::held(&img, &k, &opts, salt, mode).unwrap();
+    assert!(unmarked < 5.0, "an unmarked picture held {unmarked}");
+}
+
+#[test]
+fn a_pictures_size_is_read_from_its_first_bytes() {
+    let dir = std::env::temp_dir().join(format!("magician_mark_size_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = synth(Kind::Cloth, 40, 24, 5);
+    let mut tga = vec![0u8; 18];
+    (tga[2], tga[12], tga[14], tga[16]) = (2, 40, 24, 32);
+    tga.extend_from_slice(&img.rgba);
+    let mut psd = b"8BPS\0\x01\0\0\0\0\0\0\0\x04\0\0\0\x18\0\0\0\x28\0\x08\0\x03".to_vec();
+    psd.extend_from_slice(&[0; 64]);
+    for (ext, bytes) in [("png", crate::png::write(40, 24, &img.rgba, 2, &[])), ("tga", tga), ("psd", psd)] {
+        let p = dir.join(format!("a.{ext}"));
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(crate::image::stated_size(&p), Some((40, 24)), "{ext}");
+    }
+    std::fs::write(dir.join("short.png"), b"PNG").unwrap();
+    assert_eq!(crate::image::stated_size(&dir.join("short.png")), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

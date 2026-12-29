@@ -26,7 +26,9 @@ magician sign <addon|dir> --legacy-v1
   - `stealth` (default): the lighter of the two. On real skin textures, both marks together measure 41 to 45 dB PSNR, a mean ΔE2000 under 0.8.
   - `fortress`: more strength, for heavy recompression, posterization or aggressive crops.
 - **Idempotency**: Re-running `magician sign` without `--force` detects already-signed textures (requiring matching `mod_id_26` for v2) and skips them without double-embedding.
-- **Manifest (`magician.signed`)**: Records the signing engine, key, mod ID, date, per-texture FNV-64 hash, status, `normal_chirality` (when a paired `TextureNormal` is present), and `# mesh` `SE(3)` Plücker binding records for any `.vmdl_c` models found in the addon.
+- **Manifest (`magician.signed`)**: Records the signing engine, key, mod ID, date, per-texture FNV-64 hash, status, `normal_chirality` (when a paired `TextureNormal` is present), and `# mesh` `SE(3)` Plücker binding records for any `.vmdl_c` models found in the addon. It is left as it is when nothing in it would change.
+- **Sources without a mark** are listed under one of three headings. `not for the mark` is what the mark keeps off (below). `limit of the mark` is art with nothing wrong with it: too little of it is opaque, light enough and clear of alpha edges, or the pattern does not survive its compression, and the line gives the numbers (how many pixels can carry it, where the rest went, the score it reads after BC7 and the score needed). `file to fix` is a source Magician can't read.
+- **Speed**: textures are worked out on every core (`MAGICIAN_THREADS=N` for fewer), with the same result whatever their number. An answer that no carrier holds is kept in the manifest, and taken again while the source, its alpha and normal maps, the settings and Magician's version are the same. The secret is not part of what is kept: a texture that still reads as signed with it shows it is the same one, and without such a texture everything is tried again.
 
 ### Verifying a compiled VPK (`magician verify`)
 
