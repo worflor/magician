@@ -584,6 +584,24 @@ class Asked(unittest.TestCase):
         self.assertAlmostEqual(abs(L.turn(bad["from"][0] - 90)), 100, delta=1)
         self.assertNotIn("film", bad)
 
+    def test_a_shot_nowhere_does_better_for_is_not_filmed_again(self):
+        fix = os.path.join(self.d, "again.txt")
+        same = dict(review(0.6, ["hidden"]), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, 50, 60, 5, 180]}], picked_over_typed=0.5)
+        # the one that shows least has nowhere better to go: the only retake is the other's
+        answers = {"worse": {"typed": review(0.55, ["hidden"]), "found": [same]}, "bad": {"typed": review(0.8, ["hidden"])}}
+        rc, said = self.seen(answers, fix=fix, retakes="1")
+        self.assertEqual((rc, "no place round it does better" in said, "over the budget" in said), (1, True, False), said)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual([ln.split()[0] for ln in f.read().splitlines()], ["bad_2"])
+        os.remove(fix)
+        self.seen({"worse": answers["worse"]}, fix=fix)
+        self.assertFalse(os.path.exists(fix), "nothing to film")
+        # what only the film shows can't be weighed: another place will do, the same one won't
+        s = {"ask": {"samples": [(0.0, 0, [100, 50, 60, 5, 180])]}}
+        loomed = {"typed": review(), "film": film([flaw("looms")])}
+        self.assertFalse(L.worth_filming(s, dict(loomed, found=[same])))
+        self.assertTrue(L.worth_filming(s, dict(loomed, found=[dict(same, path=[{"t": 0, "cam": [160, 50, 60, 5, 180]}])])))
+
     def test_a_count_below_its_lowest_is_refused(self):
         for o in ({"retakes": "-1"}, {"retakes": "two"}):
             with self.assertRaises(L.LookError, msg=o) as e:

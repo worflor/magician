@@ -210,6 +210,11 @@ def instead(shot, best):
     return s
 
 
+def gains(v, best):
+    """Whether a found place is worth going to instead of the one looked at (`v`)."""
+    return len(best["wrong"]) < len(v["wrong"]) or best["seen"] >= v["seen"] + 0.1
+
+
 def first_home(text):
     """(whether it asks to be moved, [x, y, z, pitch, yaw]) of the first spot a plan sets, or None."""
     for raw in text.splitlines():
@@ -513,7 +518,7 @@ def report(shots, answers, take, o):
                 print("    no place round it does better" if "found" in a else "")
             continue
         best = a["found"][0]
-        if len(best["wrong"]) >= len(v["wrong"]) and best["seen"] < v["seen"] + 0.1:
+        if not gains(v, best):
             print("    no place round it does better")
             continue
         print("    instead: " + instead(a, best))
@@ -750,6 +755,16 @@ def as_it_is(a):
     return bool(f.get("ends_early")) or f["camera"] == "elsewhere" or bool(f.get("stuck")) and not a["typed"]["wrong"] and not any(x["kind"] == "looms" for x in f["flaws"])
 
 
+def worth_filming(s, a):
+    """Whether the best place found for a retake is another one than was filmed, and does better. What only the film showed (a
+    thing that loomed, what the matte counted) the forecast can't weigh, so there any other place will do."""
+    best = a["found"][0]
+    if "shown" in a["film"] or any(x["kind"] == "looms" for x in a["film"]["flaws"]):
+        was, now = s["ask"]["samples"][0][2], best["path"][0]["cam"]
+        return math.dist(was[:3], now[:3]) > 4.0 or abs(turn(was[4] - now[4])) > 3.0
+    return gains(a["typed"], best)
+
+
 def kept_dark(answers):
     """For each region that must stay dark, which films could be read for it: most shots don't show it well enough."""
     out, names = [], {d["name"]: None for a in answers for d in a["film"].get("dark", [])}
@@ -818,9 +833,8 @@ def seen(a, o):
     said = [judged(x) for x in answers]
     # the shots that show least come first in the budget
     worst = sorted((i for i, (r, _, _) in enumerate(said) if r), key=lambda i: answers[i]["film"].get("shown", answers[i]["typed"]["seen"]) - len(said[i][0]))
-    go, left = worst[:budget], worst[budget:]
     lines = {}
-    again_asked = [i for i in go if not as_it_is(answers[i])]
+    again_asked = [i for i in worst if not as_it_is(answers[i])] if budget else []
     if again_asked:
         tries = []
         for i in again_asked:
@@ -832,6 +846,9 @@ def seen(a, o):
             tries.append(q)
         for i, x in zip(again_asked, ask(take, tries, dict(o, pictures=None))):
             answers[i]["found"] = x["found"]
+    # one that no place would do better for takes nobody's turn
+    better = [i for i in worst if not budget or as_it_is(answers[i]) or answers[i].get("found") and worth_filming(shots[i], answers[i])]
+    go, left = better[:budget], better[budget:]
     if o.get("json"):
         print(json.dumps({"schema": "magician.camera/1", "take": take.path, "shots": answers, "not_filmed": unfilmed, "together": together(shots, answers, take)}))
         return 1 if any(r or m for r, m, _ in said) else 0
@@ -854,14 +871,14 @@ def seen(a, o):
             elif as_it_is(x):
                 print("    film it again as it is")
                 lines[name] = " ".join([name, *open_line(s)])
-            elif x.get("found"):
+            else:
                 print("    retake: " + instead(x, x["found"][0]))
                 t = dict(s, line=s["line"] and (name, *s["line"][1:]), ask=dict(s["ask"], name=name))
                 lines[name] = given(t, x["found"][0], take, o, "    ")
-            else:
-                print("    no place round it does better")
         elif i in left:
             print(f"    a retake is over the budget (--retakes {budget})")
+        elif r:
+            print("    no place round it does better, so it isn't filmed again: ask for another side (from=) or moment (at=)")
         elif m:
             print("    filming it again won't change that: it is the mod's")
     for w in kept_dark(answers):

@@ -1,5 +1,6 @@
-# Gameplay-camera motion for any hero: run down the sandbox street, then jump. Keys are released before the burst
-# that films the result ends; a key held across an encode keeps running the hero (README, field notes).
+# Gameplay-camera motion for any hero: run down the sandbox street, jump, then hang from a rope and a zipline. Keys are
+# released before the burst that films the result ends; a key held across an encode keeps running the hero (README,
+# field notes).
 sv_cheats 1
 @clean
 setpos 1300 -1450 20;setang 4 54 0
@@ -12,3 +13,21 @@ setpos 1300 -1450 20;setang 4 54 0
 +jump
 @burst jump 12 10
 -jump
+@wait 1
+# Hanging by the hands: up a climb rope, still on it, and along a zipline. Those clips have nothing of the weapon over
+# them, so whatever the hero carries has to be somewhere sensible by itself. With the shops behind the hero the camera is
+# pushed in and shows only a head, so the hero faces them.
+setpos 1664 -394 20;setang 0 270 0
+@wait 0.6
+@down w
+@wait 0.3
+@down space
+@wait 0.3
+@up w+space
+@hold space rope_up 10 10
+@wait 0.6
+@burst rope_hang 6 4
+setpos 1408 -1408 420;setang -10 0 0;+in_zipline
+@burst zipline 14 7
+-in_zipline
+@wait 1

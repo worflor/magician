@@ -77,11 +77,12 @@ pub mod lines {
     pub const REACH: i32 = 12;
     /// A match stands out from every place farther off by at least this.
     pub const STANDS_OUT: f64 = 0.12;
-    /// A match this near the right place (in cells) needs only `AHEAD` over the best place farther off. 18 films were held
-    /// against their own forecasts and 42 of wrong cameras: the right one always fitted best within a cell, by 0.107 or more,
-    /// and a wrong one never did both.
-    pub const DEAD_ON: i32 = 1;
-    pub const AHEAD: f64 = 0.04;
+    /// A match this near the right place (in cells) needs only to be the best one, and a peak: a wall of the same windows
+    /// over and over fits almost as well a window along, and falls away between the two like any other.
+    pub const CLOSE: i32 = 2;
+    /// A peak stands this far above everything four and five cells away from it. 45 right cameras stood 0.095 or more
+    /// above it; of 88 wrong ones none that came so close stood more than 0.064.
+    pub const PEAK: f64 = 0.08;
     /// Where the set's nearness bends by this share of itself inside a cell, it has an edge.
     pub const BEND: f32 = 0.02;
     /// A paused take has this many cells (of 57,600, on the right) that change from frame to frame, at most: grain.
@@ -334,8 +335,10 @@ pub fn placed(r: &Reel, c: &Clock, passes: &[Pass], still: bool) -> Placed {
     // the cells next to the right place are half right themselves: they are no rival
     let rival = best(&|k| ((k % side) as i32 - reach).abs() > lines::OFF + 2 || ((k / side) as i32 - reach).abs() > lines::OFF + 2);
     let (dx, dy) = ((here % side) as i32 - reach, (here / side) as i32 - reach);
-    let over = if dx.abs().max(dy.abs()) <= lines::DEAD_ON { lines::AHEAD } else { lines::STANDS_OUT };
-    if sum[here] > sum[rival] + over {
+    let foot = best(&|k| (4..=5).contains(&((k % side) as i32 - reach - dx).abs().max(((k / side) as i32 - reach - dy).abs())));
+    let ahead = sum[here] - sum[rival];
+    let close = dx.abs().max(dy.abs()) <= lines::CLOSE;
+    if ahead > lines::STANDS_OUT || close && ahead > 0.0 && sum[here] > sum[foot] + lines::PEAK {
         Placed::There(dx, dy)
     } else {
         Placed::Elsewhere
@@ -1314,6 +1317,26 @@ mod tests {
         let at = |x: usize, y: usize| e[y * W + x];
         assert!((30..150).all(|x| (100..160).all(|y| !at(x, y))), "the floor");
         assert!((20..60).all(|y| (158..=162).filter(|x| at(*x, y)).count() > 0 && !at(100, y) && !at(200, y)), "the corner");
+    }
+
+    #[test]
+    fn a_wall_of_the_same_windows_is_still_filmed_from_where_it_was() {
+        // eleven cells along, every window falls on the next one; only the drainpipe says which is which
+        let wall = |shift: usize| {
+            let far = (0..W * H).map(|i| {
+                let (x, y) = (i % W + shift, i / W);
+                if x % 11 < 5 && y % 20 < 11 || (200..203).contains(&x) { 900.0 } else { 500.0 }
+            });
+            vec![Pass { t: 1.0, is: vec![SET; W * H], far: far.collect() }]
+        };
+        let (_, c, _) = film(&plain);
+        let frames = (5.2 * FPS) as usize;
+        let data = painted_frame(&wall(0)[0], &|_, _, c| c).repeat(frames);
+        let r = Reel { w: W, h: H, fps: FPS, from: 0.0, data };
+        assert_eq!(placed(&r, &c, &wall(0), true), Placed::There(0, 0));
+        assert!(matches!(placed(&r, &c, &wall(1), true), Placed::There(1, _)));
+        // half a window along nothing of it fits
+        assert_eq!(placed(&r, &c, &wall(5), true), Placed::Elsewhere);
     }
 
     #[test]

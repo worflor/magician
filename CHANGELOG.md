@@ -13,7 +13,10 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
   same before it launches the game, and `magician diff a.vpk b.vpk --gone` for any two.
 - **A bad shot is filmed again while the game is still open.** `session film` used to leave the films for `down` to look at, so
   each retake cost another launch. It now looks at them right away and films the bad ones once more from a better place
-  (`--retakes N`, 3 unless you say; 0 for none).
+  (`--retakes N`, 3 unless you say; 0 for none). A shot that already had the best place there is isn't filmed twice, and neither is one
+  whose background is a row of identical windows, which used to pass for a camera in the wrong place.
+- **`motion` hangs the hero from a rope and a zipline too.** Those clips have none of the weapon's own over them, so a mod that
+  changes what the hero carries can go wrong there and nowhere else.
 - **A mod that is in the way of a proof is named with what to do about it.** When taking `pak10` out would make the proof
   count again, `check` and `doctor` say so, and `check` gives that as the next step ahead of another pass in game.
 - **A film that won't fit on the drive is refused before it starts.** `session film` works out what a list of shots needs, and

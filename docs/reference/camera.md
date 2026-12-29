@@ -211,7 +211,7 @@ them.
 |---|---|---|
 | The film was cut off | It ends more than 0.4 s of the take before the shot does (a full drive, a recorder that was stopped). It is filmed again as it is, and nothing else is said about it | |
 | The film stands still | The game draws its grain anew in every frame, so a frame that is the last one again to the cell was never drawn. A third of a second of them, and the shot is filmed again as it is. 7 of 32 films had one, three of them filmed while this toolkit was being compiled: leave the machine alone while it films | |
-| The camera wasn't where the shot put it, or a menu covers the picture | The set's worked-out edges on the film's edges, against the same edges moved elsewhere. Eleven films against eleven forecasts: each fitted its own by at least 0.18 of the picture's spread of steepness, none of the 110 others by more than 0.09, and the line is 0.12. A fit within one cell needs 0.04: over 18 more films the right camera always fitted there, by 0.107 or more, and none of 42 wrong ones did | A picture with hardly any set in it: it says so |
+| The camera wasn't where the shot put it, or a menu covers the picture | The set's worked-out edges on the film's edges, against the same edges moved elsewhere. Eleven films against eleven forecasts: each fitted its own by at least 0.18 of the picture's spread of steepness, none of the 110 others by more than 0.09, and the line is 0.12. A fit within two cells only has to be the best there is and stand 0.08 above everything four and five cells off, since a wall of the same windows over and over fits almost as well a window along. The right camera of 45 more films always stood 0.095 or more above that; of 88 wrong ones, none that came so close stood more than 0.064 | A picture with hardly any set in it: it says so |
 | Something looms | A thing with a hard outline that is in nobody's worked-out place, hides what is behind it and fills 12% of the picture. Held against the shot's usual picture and against the few seconds round the frame. Light has no outline of its own and hides nothing | What crosses the hero's own body, and anything in a shot whose camera moves. No good film raised one. Of discs painted over films for 8 frames, it found 28 in 60 at 15% of the picture and 50 in 60 at 30% |
 | The hero blinks | Their brightness jumps, by more than 22 of 255 in a tenth of a second and three times what the rest of the picture does, at least four times over at least a second, on a beat | A flicker that is over in under a second, and a hero who runs too small or too fast for their worked-out place to hold them |
 | A material is missing | The game's error material is flat red (`error.vfx`, tint 1 0 0), and nothing else on a hero is that red with no green or blue at all | A missing texture that falls back to white or grey |
@@ -226,8 +226,10 @@ shot's to put right, and gets one, at most `--retakes` a pass, the shots that sh
 material or a lit region is the mod's, and filming again won't change it. Where the checkers are, so is what looms.
 
 `magician session film` does this while the game still has the take up: it looks, films the retakes once
-(`film/again.txt`), looks at those, and only then gives the game back. A retake that is no better is left at that, with both films
-kept. With `--retakes 0` the films are looked at after the game has closed, and the lines to film are in `film/retakes.txt`.
+(`film/again.txt`), looks at those, and only then gives the game back. A shot that no place would do better for isn't
+filmed again and leaves its turn to the next: ask for another side or moment of it. A retake that is no better is left at
+that, with both films kept. With `--retakes 0` the films are looked at after the game has closed, and the lines to film
+are in `film/retakes.txt`.
 
 **Two films of one take.** A take plays back the same every time, so two films of the same shot of it can be held against
 each other: with a mod and without, or before a change and after. `compare` sets both clocks by the picture, again after
