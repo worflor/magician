@@ -410,12 +410,8 @@ fn build_edge_guard_mask(w: usize, h: usize, guard: Option<&[u8]>, packed: Optio
     let mut any_bad = false;
     if let Some(g) = guard {
         if g.len() == n {
-            for i in 0..n {
-                if g[i] < 255 {
-                    bad[i] = true;
-                    any_bad = true;
-                }
-            }
+            bad = scheme::coverage_edges(g, w, h);
+            any_bad = bad.contains(&true);
         }
     }
     if let Some(pk) = packed {

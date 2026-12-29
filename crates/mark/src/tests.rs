@@ -279,6 +279,58 @@ fn guard_map_from_a_translucency_texture() {
     }
 }
 
+/// Lash's ghost gauntlet: one colour of glass, evenly see-through, crossed by thin lines that are more solid. The glass
+/// takes both marks, and the lines keep their margin.
+#[test]
+fn even_glass_takes_the_mark_and_its_lines_keep_clear() {
+    let (w, h) = (512usize, 512usize);
+    let line = |x: usize| x % 256 < 6;
+    let (mut src, mut cover) = (Image { w, h, rgba: vec![255; w * h * 4] }, vec![71u8; w * h]);
+    for i in 0..w * h {
+        src.rgba[4 * i..4 * i + 3].copy_from_slice(if line(i % w) { &[99, 222, 255] } else { &[33, 79, 89] });
+        cover[i] = if line(i % w) { 184 } else { 71 };
+    }
+    let near_a_line = |x: usize| (x.saturating_sub(scheme::GUARD)..(x + scheme::GUARD + 1).min(w)).any(line);
+    let kept_clear = |s: &Image| (0..w * h).all(|i| !near_a_line(i % w) || s.rgba[4 * i..4 * i + 3] == src.rgba[4 * i..4 * i + 3]);
+    // the material packs the translucency into the colour map's alpha, and BC7 codes the two together
+    let compiled = |i: &Image| {
+        let mut o = i.clone();
+        o.rgba.chunks_mut(4).zip(&cover).for_each(|(p, c)| p[3] = *c);
+        bc::round_trip(&o, Format::Bc7)
+    };
+
+    let mut public = src.clone();
+    let r = scheme::embed(&mut public, Some(&cover), &params()).unwrap();
+    assert!(r.marked > r.cells / 2, "{} of {} cells marked", r.marked, r.cells);
+    assert!(kept_clear(&public), "the public mark came within its margin of a line");
+    let (zp, lp, _) = z(&compiled(&public));
+    assert!(lp < -9.0, "public mark on glass: z {zp:.1}");
+    let moved = compiled(&src).rgba.chunks(4).zip(compiled(&public).rgba.chunks(4)).map(|(p, q)| p[3].abs_diff(q[3])).max().unwrap();
+    assert!(moved <= 1, "the glass got {moved} levels more or less solid");
+
+    // glass nobody can see takes no mark
+    let mut unseen = src.clone();
+    assert_eq!(scheme::embed(&mut unseen, Some(&vec![8u8; w * h]), &params()).unwrap().marked, 0);
+
+    let k_author = crate::v2::derive_author_key("glass-test-key");
+    let o = crate::addon::SignOptions {
+        key: key(),
+        secret: None,
+        mod_name: "glass".into(),
+        day: 1000,
+        dry_run: true,
+        force: false,
+        target_rms: scheme::TARGET_RMS,
+        v2_author_key: Some(k_author),
+        v2_profile: crate::v2::MarkProfile::Stealth,
+    };
+    let (both, e) = crate::addon::sign_image(&src, Some(&cover), None, None, &o, "materials/glass_color.png", "color");
+    let both = both.unwrap_or_else(|| panic!("the keyed mark was refused: {}", e.note));
+    assert!(kept_clear(&both), "the keyed mark came within its margin of a line");
+    let a = crate::v2::detect(&compiled(&both), &k_author, &crate::v2::DetectOptions::new("color", false)).unwrap().attribution;
+    assert!(a.detected && a.mod_id == Some(crate::v2::mod_id_26("glass")), "keyed mark on glass: ln(E) {:.1}", a.ln_e_value);
+}
+
 #[test]
 fn packed_metalness_edges_stay_clean() {
     // metal on the left and a metal ring on the right, packed by the compiler into the colour map's alpha

@@ -3,6 +3,14 @@
 Newest first. Each release says whether the lint rules, the grading rubric or the built-in policy changed, since that is what `magician update --check` tells you to re-run `lint` and `grade` for. The measurements behind each judgement change are in [docs/research/rule-calibration-6871.md](docs/research/rule-calibration-6871.md) and
 [docs/research/rule-calibration-6965.md](docs/research/rule-calibration-6965.md).
 
+## 0.13.2 (2026-12-28)
+
+**No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.1.**
+
+- **`magician sign` marks glass.** It kept away from every see-through pixel, when only the edges need the room, so a
+  material that is see-through all over went unsigned. Evenly see-through art now takes both marks, and its edges keep the
+  margin they had.
+
 ## 0.13.1 (2026-12-28)
 
 **No judgement changed: the lint rules, the grading rubric and the built-in policy are as in 0.13.0.**

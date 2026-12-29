@@ -61,7 +61,7 @@ A texture that can't carry one still gets the other. Signing again adds only wha
 `crates/mark/src/addon.rs` inspects the addon's materials and texture definitions before touching a single pixel:
 
 - **KV1 & KV3 `.vmat` discovery**: Uses `resource::material::from_source` (with a normalized KV1 fallback for partial fragments) and `expected_slot` to respect `F_TRANSLUCENT` and `F_ALPHA_TEST` channel packing.
-- **Zero alpha corruption**: Embedding modifies only colour channels in OkLab and preserves every alpha byte bit-for-bit (`0` alpha texels modified). When external `TextureTranslucency` or `TextureMetalness` maps pack into `g_tColor.a`, a 32 px separable-dilated edge guard mask (`EmbedOptions.guard_mask`) zeroes watermark gain around mask edges to prevent BC7 block-endpoint bleed.
+- **Zero alpha corruption**: Embedding modifies only colour channels in OkLab and preserves every alpha byte bit-for-bit (`0` alpha texels modified). When external `TextureTranslucency` or `TextureMetalness` maps pack into `g_tColor.a`, a 32 px separable-dilated edge guard mask (`EmbedOptions.guard_mask`) zeroes watermark gain around mask edges to prevent BC7 block-endpoint bleed. Glass that is evenly see-through has no edges, so it takes the mark.
 - **Automatic exclusions**:
   - Additive-blend VFX materials (`F_ADDITIVE_BLEND`, `F_ADDITIVE`, or `"additive"` shaders) — skipped to prevent dark-lift glow artifacts.
   - VFX colour ramps and LUTs (`ramp`, `_lut`, `/lut`, `gradient`, `color_curve`) across both `.vmat` and `.vtex` inputs.

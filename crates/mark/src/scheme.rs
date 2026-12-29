@@ -15,8 +15,8 @@
 //!   m_i = √0.5·p_i + √0.25·c_1i(mod id) + √0.25·c_2i(day)        (unit power)
 //! and with a private secondary key s, √0.35·p_i + √0.15·c_1i + √0.15·c_2i + √0.35·p^s_i.
 //!
-//! **Embedding.** Only cells whose pixels are all fully opaque and 32 pixels clear of any alpha edge (coverage below
-//! 255, or a change in a packed metalness map) are marked, so every block straddling an alpha edge at mips 0-3
+//! **Embedding.** Only cells whose pixels are all 32 pixels clear of any alpha edge (clear or changing coverage, or
+//! a change in a packed metalness map) are marked, so every block straddling an alpha edge at mips 0-3
 //! compiles exactly as unsigned; alpha is never written. The amplitude is perceptually shaped: a_i = 1 + min(σ_i/8, 1),
 //! σ_i the luminance spread over the 3x3-cell neighbourhood (texture masks a change; flat colour gets the
 //! floor), scaled so the cell offsets have an RMS of `target_rms` grey levels (0.9). The offset d_i = s·a_i·m_i
@@ -51,7 +51,7 @@
 use crate::image::Image;
 
 pub const CELL: usize = 4;
-/// Margin (px) the mark keeps from any alpha edge: coverage below 255, or a change in a packed map (metalness).
+/// Margin (px) the mark keeps from any alpha edge: clear or changing coverage, or a change in a packed map (metalness).
 /// A BC block at mip k is built from 4·2^k source pixels, so 32 px keeps every block that straddles an alpha
 /// edge at mips 0-3 free of the mark by construction, and the compiler codes those blocks, alpha included,
 /// exactly as it would without it. At 8 px, BC7 (colour and alpha coded together) moved Maid Lash's lace
@@ -180,6 +180,26 @@ pub struct EmbedReport {
     pub rms: f64,
 }
 
+/// Coverage under this is as good as clear: nobody would see a mark there, and the readers skip it.
+const CLEAR: u8 = 16;
+
+/// The pixels of a coverage map (alpha, or a translucency map) a mark keeps its margin from: clear ones, and
+/// see-through ones where the coverage changes. Glass that is evenly see-through has no edge in it, and takes the mark
+/// as an opaque surface does.
+pub(crate) fn coverage_edges(alpha: &[u8], w: usize, h: usize) -> Vec<bool> {
+    (0..w * h)
+        .map(|i| {
+            let (x, y, v) = (i % w, i / w, alpha[i]);
+            v < CLEAR
+                || (v < 255
+                    && ((x > 0 && alpha[i - 1] != v)
+                        || (x + 1 < w && alpha[i + 1] != v)
+                        || (y > 0 && alpha[i - w] != v)
+                        || (y + 1 < h && alpha[i + w] != v)))
+        })
+        .collect()
+}
+
 /// Mark `img` in place. `guard_alpha`, when given, is the coverage the compiled texture will carry (a
 /// translucency map the material packs into this texture's alpha); otherwise the image's own alpha.
 pub fn embed(img: &mut Image, guard_alpha: Option<&[u8]>, p: &EmbedParams) -> Result<EmbedReport, String> {
@@ -189,7 +209,7 @@ pub fn embed(img: &mut Image, guard_alpha: Option<&[u8]>, p: &EmbedParams) -> Re
 /// As `embed`, plus `packed`: a non-coverage map the material packs into this texture's alpha (metalness).
 /// Block compressors that code colour and alpha together (BC7) may re-choose a block that straddles one of
 /// its edges, so the mark keeps GUARD pixels from wherever the packed value changes, as it does from
-/// coverage below 255.
+/// the edges of the coverage (`coverage_edges`).
 pub fn embed_guarded(img: &mut Image, guard_alpha: Option<&[u8]>, packed: Option<&[u8]>, p: &EmbedParams) -> Result<EmbedReport, String> {
     let (w, h) = (img.w, img.h);
     let g = grid_for(w, h);
@@ -204,8 +224,9 @@ pub fn embed_guarded(img: &mut Image, guard_alpha: Option<&[u8]>, packed: Option
             &own_alpha
         }
     };
-    // integral images of coverage below 255 and of packed-map edges: a pixel is safe when none lies within
+    // integral images of the coverage's edges and of packed-map edges: a pixel is safe when none lies within
     // COVERAGE_GUARD / GUARD of it
+    let covered = coverage_edges(alpha, w, h);
     let mut integ = vec![0u32; (w + 1) * (h + 1)];
     let mut integ_e = vec![0u32; (w + 1) * (h + 1)];
     let edge = |x: usize, y: usize| -> bool {
@@ -217,7 +238,7 @@ pub fn embed_guarded(img: &mut Image, guard_alpha: Option<&[u8]>, packed: Option
     for y in 0..h {
         let (mut row, mut row_e) = (0u32, 0u32);
         for x in 0..w {
-            row += (alpha[y * w + x] != 255) as u32;
+            row += covered[y * w + x] as u32;
             row_e += edge(x, y) as u32;
             integ[(y + 1) * (w + 1) + x + 1] = integ[y * (w + 1) + x + 1] + row;
             integ_e[(y + 1) * (w + 1) + x + 1] = integ_e[y * (w + 1) + x + 1] + row_e;
