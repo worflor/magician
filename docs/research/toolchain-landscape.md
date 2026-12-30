@@ -211,30 +211,30 @@ From Divine's [errors when making mods](https://wiki.divineskins.gg/en/docs/dead
 | `.vnmskel_c`, `.vnmgraph_c` or `scripts/*.vdata_c` shipped | yes: M070 (error) | |
 | Unchanged compiled files shipped | yes: the release gate blocks files byte-identical to Valve's | |
 | Compiler's default textures shipped | yes: M071 | |
-| Template sample images changing other heroes' icons | yes: M090 when the file is shared, M092 when only another hero uses it (landed after this note) | |
-| A-pose: AG2 references missing, skeleton path wrong | yes: M062 errors on a missing or other skeleton or AG2 reference (landed after this note) | |
-| Camera centred: camera attachment wrong | yes: M062 compares every attachment with Valve's, and holds the camera attachments the game names to 1e-4 (landed after this note) | |
-| Health bar at the feet: `CitadelUnitStatusSettings_t` an array | yes: M062 (landed after this note) | |
-| Missing hero sounds: `TaggedSoundSettings_t` (the community pages say `CitadelTaggedSoundSettings_t`) or feet nodes lost | yes: M062, as fair play, since footsteps are a cue (landed after this note) | |
-| Camera settings or hitboxes changed | yes: M062 and M129 for hitboxes, M062 for `CitadelCameraSettings_t` (fair play, landed after this note) | |
-| Solid red mesh, blank slot from a `.001` material | yes: M153 names a draw call with no material, the error material or a bare slot name that is no material (landed after this note) | |
+| Template sample images changing other heroes' icons | yes: M090 when the file is shared, M092 when only another hero uses it | |
+| A-pose: AG2 references missing, skeleton path wrong | yes: M062 errors on a missing or other skeleton or AG2 reference | |
+| Camera centred: camera attachment wrong | yes: M062 compares every attachment with Valve's, and holds the camera attachments the game names to 1e-4 | |
+| Health bar at the feet: `CitadelUnitStatusSettings_t` an array | yes: M062 | |
+| Missing hero sounds: `TaggedSoundSettings_t` (the community pages say `CitadelTaggedSoundSettings_t`) or feet nodes lost | yes: M062, as fair play, since footsteps are a cue | |
+| Camera settings or hitboxes changed | yes: M062 and M129 for hitboxes, M062 for `CitadelCameraSettings_t` (fair play) | |
+| Solid red mesh, blank slot from a `.001` material | yes: M153 names a draw call with no material, the error material or a bare slot name that is no material | |
 | New material on the wrong shader (Material Editor default) | partly: M131 and M132 fire on the missing flags | say the shader is the cause |
 | NPR lighting or status proxy off | yes: M132, M131 | |
-| Translucent, self-illum, outline off (Divine's Avoid list) | yes: M152, fair play, a feature on the Avoid list that no material of Valve's model at the path uses (landed after this note); albedo M136 and M137, alpha M138 and M139, silhouette M124 | |
+| Translucent, self-illum, outline off (Divine's Avoid list) | yes: M152, fair play, a feature on the Avoid list that no material of Valve's model at the path uses; albedo M136 and M137, alpha M138 and M139, silhouette M124 | |
 | Odd texture sizes | yes: M073, M135, M147 | |
 | Bad weights, more than four influences, weapon not parented | yes: M116, M117, M119, M111 | |
-| Cloth or ragdoll lost after a decompile | yes: M142 for distance fields, M160 for cloth and ragdoll parts (landed after this note) | |
-| Particle recolour on an unused file | yes: M084 (landed after this note) | |
+| Cloth or ragdoll lost after a decompile | yes: M142 for distance fields, M160 for cloth and ragdoll parts | |
+| Particle recolour on an unused file | yes: M084 | |
 | Particle function in the wrong list (crash) | yes: M083 | |
 | Particle file won't open after decompile (header) | no | Magician builds particles from text; it could name the S2V decompile header if the compiler rejects it |
 | Sound quieter or louder than Valve's | yes: M063, M064 | |
-| Sound sped up, distorted, pitch raised by the event | a note: M065 says another rate or channel count than Valve's, with the event's pitch (landed after this note); heard on 6880, the format is not the cause | the cause, which is the content or the event |
-| Outdated HUD layout (`Unable to find child` crash) | yes: M042, an error for an id the client code names (landed after this note); M040 warns that Valve changed the original | |
+| Sound sped up, distorted, pitch raised by the event | a note: M065 says another rate or channel count than Valve's, with the event's pitch; heard on 6880, the format is not the cause | the cause, which is the content or the event |
+| Outdated HUD layout (`Unable to find child` crash) | yes: M042, an error for an id the client code names; M040 warns that Valve changed the original | |
 | Old vdata (`Error parsing KV3 data`, locked heroes) | yes: M070 | |
 | `gameinfo.gi` reset after an update | yes: the baseline and `doctor` check the mount | |
-| Broken `gameinfo.gi` edit, missing `Mod` or `Write` lines, restricted sections changed | yes: `doctor` reads it against the stock backup (landed after this note) | |
+| Broken `gameinfo.gi` edit, missing `Mod` or `Write` lines, restricted sections changed | yes: `doctor` reads it against the stock backup | |
 | CSDK setup: OneDrive, `.binOFF`, Steam not running, uppercase addon | mostly: `magician csdk` (`crates/magician/src/csdk.rs`) names OneDrive, `.binOFF`, the tagged-sound gap, `SH2_lum`, particle preview, and the CSDK's game build against the installed one; `doctor` raises the first three when they apply | add addon names and Steam running |
-| Two mods ship the same file | yes: `install --status` lists shared paths and which pak wins (landed after this note) | |
+| Two mods ship the same file | yes: `install --status` lists shared paths and which pak wins | |
 | Mod over 2 GB, chunked sets shipped incomplete | yes: M051 | |
 
 ## 6. Improvements, ranked
@@ -255,9 +255,9 @@ Ranked by how much pain each answers (section 2) against its effort. Effort: sma
 12. Hand-off to Deadlock Mod Manager's creator bridge. Pain: the copy-rename-restart loop. Deadlock-specific only in that DMM is the manager Deadlock players use. Let `release` drop its VPK where the [creator-workspace-bridge](https://github.com/deadlock-mod-manager/deadlock-mod-manager/tree/main/plugins/creator-workspace-bridge) stages builds, so a creator testing through DMM gets Magician's linted bytes. Small.
 13. AG2 references without CS2's tools. Pain: the two-SDK relay, and Linux creators who can't run CS2's tools. Deadlock-specific: the right skeleton and graph paths come from Valve's model on the build (Kelvin, Viscous and Ivy use shared or renamed ones). Magician writes binary KV3 already; writing the references into a compiled model, as DeadlockTools does, then judging it with the contract above, removes the CS2 step. Medium to large, and it edits compiled output, which needs the same care as `scene`.
 
-### What landed
+### Implemented from this list
 
-Items 1, 2, 3, 5, 6, 8, 9 and 10 landed after this note, measured on 6877 against Valve's files, the 75 community mods and two finished skins; the record is [rule-calibration-6871.md](rule-calibration-6871.md), "The hero model contract and its neighbours (6877)". Item 4 and the rest of item 7 landed on 6880, measured on 144 community mods; the record is the same file's "Judgement round on 6880".
+Items 1 through 10 are implemented and calibrated against Valve's files, community mods, and released skins (see [rule-calibration-6871.md](rule-calibration-6871.md) for the build 6877 and 6880 calibration records):
 
 - 1: M062 compares the animation skeleton and AnimGraph 2 references, the unit-status block, the tagged-sound sets, the camera settings and every other game-data block with Valve's model at the same path (`crates/lint/src/gamedata.rs`). Tagged sounds turned out to be fair play: `heroes.vdata` names none, so a model without them has silent footsteps. The collision fields were left alone, because `heroes.vdata` sets its own.
 - 2: the camera attachments are held to 1e-4 of Valve's numbers. Which ones comes from the model's `AttachmentCameraData` and from the hero-frame attachments the client library names, not from a list of names.
@@ -268,6 +268,6 @@ Items 1, 2, 3, 5, 6, 8, 9 and 10 landed after this note, measured on 6877 agains
 - 9: `install --status` lists the paths installed paks share and which one the game reads; `doctor` reads `gameinfo.gi` against the stock backup.
 - 10: M092.
 - 4: M170 says which compiler built each kind of file, from the versions in its edit info against the game's own files of that kind, and names CSDK 12 where its outdated AnimGraph 2 output is the known cause; M062's A-pose findings name CSDK 12's missing AnimGraph 2 references, as its unit-status finding already named the list. `build` names the kit it compiles with, as before. Which number each kit writes is not read from the kits here.
-- 7: M151 says the shader (before this round), M153 the empty or error-material draw call, M152 the Avoid list as fair play.
+- 7: M151 flags the shader, M153 flags empty or error-material draw calls, and M152 enforces the Avoid list as fair play.
 
 What not to take on: Hammer lightmaps (`SH2_lum`), a particle editor preview, or an AnimGraph editor. Hero skins are lit by the game, and the hero-page scene uses dynamic lights ([engine.md](../reference/engine.md#the-hero-page)); the editors are GUI work outside Magician's non-goals ([PDD](../PDD.md#non-goals)). Magician's answer to "the editor doesn't look like the game" is the in-game pass, which every community guide already ends with by hand.
