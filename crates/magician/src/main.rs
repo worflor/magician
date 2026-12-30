@@ -103,7 +103,7 @@ Start here:
                                                 and its build, the baseline, the viewer, the CSDK, the policy, the mod of
                                                 this folder; --updates adds the update check (the only thing doctor
                                                 does online; without it doctor never touches the network)
-  magician new <hero> [--slug NAME] [--dir DIR] [--name NAME] [--author NAME]
+  magician new <hero> [--slug NAME] [--dir DIR] [--name NAME] [--author NAME] [--json]
                                                 start a skin from nothing: a mod folder (DIR/<slug>, default
                                                 <hero>-skin) with a mod.toml whose [target] is the hero's real model and
                                                 skeleton, an addon folder at the game's paths with .gitignore files that
@@ -213,7 +213,8 @@ Every other command:
                                                 an index.json, --seen has a line for each pak somebody looked at in
                                                 game (case, the pak's SHA-256, build, what was seen; tabs). Exit 1:
                                                 lint missed a fault it has a rule for, or --verify found a difference
-  magician kv <vpk> <prefix> <key> [--block TAG]  every scalar under a key containing <key>, across files (evidence)
+  magician kv <vpk> <prefix> <key> [--block TAG] [--json]
+                                                every scalar under a key containing <key>, across files (evidence)
   magician textures <vpk> [prefix] [--list] [--json]
                                                 texture formats and non-power-of-two sizes, per top folder
   magician scan <vpk> [prefix] [--with <vpk>]... [--baseline FILE] [--json]
@@ -264,14 +265,15 @@ Every other command:
                                                 frame's (with the probe) or a file fact, and the game's complaints no
                                                 finding predicted are listed; every outcome is added to
                                                 <reference>/<build>/witness.tsv under --pass (default: the log's folder)
-  magician pack <src>... <out/pakNN_dir.vpk> [--only PATH]...
+  magician pack <src>... <out/pakNN_dir.vpk> [--only PATH]... [--json]
                                                 deterministic single-file VPK from folders laid out at the game's
                                                 paths and paks (several: merged; a path two sources hold with
                                                 different bytes is refused, exit 1), then lint it (with lint's options);
                                                 --only keeps the files it names (a path, or a folder ending in /) and
                                                 every file they reference that the sources hold, each listed with
                                                 what pulled it in: a smaller mod cut from a bigger one's pak
-  magician unpack <vpk> <out_dir> [prefix]      every file of a pak (or those under prefix) into a new or empty folder,
+  magician unpack <vpk> <out_dir> [prefix] [--json]
+                                                every file of a pak (or those under prefix) into a new or empty folder,
                                                 at its paths: what pack takes back
   magician rules [<rule>...] [--json]           list lint rules and what each means in-game, with each rule's record
                                                 on the installed build: Valve's own content it fires on (`corpus`) and
@@ -364,7 +366,7 @@ Every other command:
                                                 compiles and waits for its build lock as in build (its compiler from
                                                 its own .magician-compiler), and the lint and the grade judge against
                                                 --baseline when one is given
-  magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force]
+  magician sign <addon|dir> [--key NAME] [--mod NAME] [--date YYYY-MM-DD] [--profile stealth|fortress] [--legacy-v1] [--dry-run] [--force] [--json]
                                                 put the maker's mark into the addon's colour sources under the author's
                                                 key (--key, else the mod.toml's [mark] key, else its [mod] author, else
                                                 the key the addon was signed with before; no key, no mark), the mod
@@ -1436,10 +1438,13 @@ fn cmd_kv(args: &[String]) -> R {
     let usage = "kv <vpk> <prefix> <key-substring> [--block TAG]";
     let v = open(Path::new(p.first().ok_or(usage)?))?;
     let prefix = p.get(1).ok_or(usage)?;
-    let key = p.get(2).ok_or(usage)?.to_ascii_lowercase();
-    let tag = flag(args, "--block").unwrap_or("DATA".into());
-    let tag: [u8; 4] = tag.as_bytes().try_into().map_err(|_| "--block takes a 4-letter tag")?;
-    let (mut files, mut hits, mut failed) = (0, 0, 0);
+    let raw_key = p.get(2).ok_or(usage)?;
+    let key = raw_key.to_ascii_lowercase();
+    let tag_text = flag(args, "--block").unwrap_or("DATA".into());
+    let tag: [u8; 4] = tag_text.as_bytes().try_into().map_err(|_| "--block takes a 4-letter tag")?;
+    let json = json_mode();
+    let mut values = Vec::new();
+    let (mut files, mut hits, mut failed) = (0usize, 0usize, 0usize);
     for e in physical(&v, prefix, "_c") {
         let data = v.read(e).map_err(|e| e.to_string())?;
         match resource::kv3_block(&data, &tag) {
@@ -1449,7 +1454,11 @@ fn cmd_kv(args: &[String]) -> R {
                     if k.to_ascii_lowercase().contains(&key) {
                         if let Some(t) = scalar_text(x) {
                             hits += 1;
-                            say!("{}	{k}	{t}", e.path);
+                            if json {
+                                values.push(jsonout::Obj::new().str("path", &e.path).str("key", k).str("value", &t).build());
+                            } else {
+                                say!("{}\t{k}\t{t}", e.path);
+                            }
                         }
                     }
                 });
@@ -1458,7 +1467,25 @@ fn cmd_kv(args: &[String]) -> R {
             None => {}
         }
     }
-    errln!("{files} files decoded, {failed} failed, {hits} values");
+    if json {
+        outln!(
+            "{}",
+            jsonout::Obj::new()
+                .str("schema", "magician.kv/1")
+                .str("toolchain", &cli::version())
+                .str("vpk", p[0])
+                .str("prefix", prefix)
+                .str("key", raw_key)
+                .str("block", &tag_text)
+                .int("files_decoded", files as i64)
+                .int("failed", failed as i64)
+                .int("hits", hits as i64)
+                .raw("values", jsonout::arr(values))
+                .build()
+        );
+    } else {
+        errln!("{files} files decoded, {failed} failed, {hits} values");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2239,10 +2266,12 @@ fn cmd_pack(args: &[String]) -> R {
     }
     let only = flags(args, "--only");
     let mut pulled = Vec::new();
+    let mut only_kept: Option<usize> = None;
     if !only.is_empty() {
         let kept = only_closure(&merged, &only)?;
         let named = kept.iter().filter(|(_, from)| from.is_none()).count();
         pulled = kept.iter().filter_map(|(p, from)| from.as_ref().map(|f| (p.clone(), f.clone()))).collect();
+        only_kept = Some(kept.len());
         say!("--only kept {} of {} files: {named} named, {} they reference that the sources hold", kept.len(), merged.len(), pulled.len());
         merged.retain(|p, _| kept.contains_key(p));
         clashes.retain(|c| merged.keys().any(|p| c.starts_with(&format!("{p} ("))));
@@ -2261,7 +2290,41 @@ fn cmd_pack(args: &[String]) -> R {
     }
     vpk::write(&out, &files).map_err(|e| format!("{}: {e}", out.display()))?;
     say!("packed {} files -> {}", files.len(), out.display());
-    lint_vpk(&out, args)
+    let lo = lint_run(&out, args)?;
+    if json_mode() {
+        let errors = lo.errors();
+        let lint_doc = jsonout::lint_run(&lo.r, &lo.build, &lo.vpk, lo.deep);
+        let pulled_json = jsonout::arr(
+            pulled.iter().map(|(p, from)| jsonout::Obj::new().str("path", p).str("from", from).build()),
+        );
+        let next: Vec<String> = if errors > 0 {
+            vec![
+                format!("fix the {errors} lint error(s) in `lint.findings`"),
+                format!("magician lint \"{}\" --deep", out.display()),
+            ]
+        } else {
+            vec![
+                format!("magician check \"{}\"", out.display()),
+                format!("magician install \"{}\"", out.display()),
+            ]
+        };
+        outln!(
+            "{}",
+            jsonout::Obj::new()
+                .str("schema", "magician.pack/1")
+                .str("toolchain", &cli::version())
+                .str("out", &out.display().to_string())
+                .int("files", files.len() as i64)
+                .raw("only_kept", only_kept.map_or_else(|| "null".into(), |n| n.to_string()))
+                .raw("pulled", pulled_json)
+                .bool("ok", errors == 0)
+                .raw("lint", lint_doc.trim_end().to_string())
+                .strs("next", &next)
+                .build()
+        );
+        return Ok(if errors > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS });
+    }
+    print_lint(&lo)
 }
 
 /// The files `pack --only` keeps: each one a spec names (a path, its source name without `_c`, or a folder ending in
@@ -2328,6 +2391,26 @@ fn cmd_unpack(args: &[String]) -> R {
         n += 1;
     }
     say!("unpacked {n} files -> {}", out.display());
+    if json_mode() {
+        let ok = damaged.is_empty();
+        if !ok {
+            errln!("magician: {}: {} file(s) left out: {}", vp.display(), damaged.len(), damaged.join("; "));
+        }
+        outln!(
+            "{}",
+            jsonout::Obj::new()
+                .str("schema", "magician.unpack/1")
+                .str("toolchain", &cli::version())
+                .str("vpk", &vp.display().to_string())
+                .str("out", &out.display().to_string())
+                .str("prefix", prefix)
+                .int("files", n as i64)
+                .strs("damaged", &damaged)
+                .bool("ok", ok)
+                .build()
+        );
+        return Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(cli::BROKEN) });
+    }
     if !damaged.is_empty() {
         return Err(Stop::Broken(format!("{}: {} file(s) left out: {}", vp.display(), damaged.len(), damaged.join("; "))));
     }

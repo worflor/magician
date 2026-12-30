@@ -9,8 +9,7 @@ Safety: install, uninstall and anything that launches the game's client are not 
 ALLOWED_SUBCOMMANDS can be run at all. headless_check runs the game's own server, with no window, from a private folder
 of its own; it is the one `headless` form here.
 
-Every command with a JSON form runs with --json and its one JSON document is read from stdout; nothing here parses
-their human text. The few without one (`new`, `pack`, `unpack`, `kv`) return the text itself and the log.
+Every tool runs with --json and its one JSON document is read from stdout; nothing here parses human text.
 """
 import json
 import os
@@ -630,15 +629,23 @@ def out_path(a, key):
     return out
 
 
-def text_result(tool, argv, a):
-    """A command with no JSON form: what it printed, cut to `max_chars`. A usage error or a refusal is an error."""
-    r = run_magician(tool, argv, a.get("timeout"))
-    fail_unless_ran(r, tool)
-    text = r["text"]
-    if r["exit_code"] in (2, 3):
-        raise ToolError("%s stopped (exit %s): %s; log: %s" % (tool, r["exit_code"], text.strip(), r["log"]))
-    limit = a.get("max_chars") or 40000
-    return {"ok": r["exit_code"] == 0, "text": text[:limit], "chars": len(text), "truncated": len(text) > limit, "run": run_meta(r)}
+def cap_by_chars(data, key, max_chars):
+    """Keep the first items of `data[key]` whose serialized JSON fits within `max_chars`."""
+    items = data.get(key)
+    if not isinstance(items, list) or not max_chars:
+        return
+    kept = []
+    used = 0
+    for item in items:
+        cost = len(json.dumps(item)) + (1 if kept else 0)
+        if kept and used + cost > max_chars:
+            break
+        kept.append(item)
+        used += cost
+    truncated = len(kept) < len(items)
+    data[key] = kept
+    data["returned"] = len(kept)
+    data["truncated"] = truncated
 
 
 def t_new(a):
@@ -647,7 +654,9 @@ def t_new(a):
     for flag in ("slug", "name", "author"):
         if a.get(flag):
             argv += ["--" + flag, value(a, flag)]
-    return text_result("new", argv, a)
+    data = json_result(run_magician("new", argv + ["--json"], a.get("timeout"), json_out=True), "new")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 def t_pack(a):
@@ -664,18 +673,26 @@ def t_pack(a):
         argv += ["--allow", f]
     if a.get("deep"):
         argv.append("--deep")
-    return text_result("pack", argv + policy_args(a), a)
+    data = json_result(run_magician("pack", argv + policy_args(a) + ["--json"], a.get("timeout"), json_out=True), "pack")
+    if a.get("max_chars") and isinstance(data.get("lint"), dict):
+        cap_by_chars(data["lint"], "findings", int(a["max_chars"]))
+    return data
 
 
 def t_unpack(a):
-    return text_result("unpack", ["unpack", existing_file(a, "vpk"), out_path(a, "out")] + strings(a, "prefix"), a)
+    argv = ["unpack", existing_file(a, "vpk"), out_path(a, "out")] + strings(a, "prefix")
+    return json_result(run_magician("unpack", argv + ["--json"], a.get("timeout"), json_out=True), "unpack")
 
 
 def t_kv(a):
     argv = ["kv", existing_file(a, "vpk"), value(a, "prefix"), value(a, "key")]
     if a.get("block"):
         argv += ["--block", value(a, "block")]
-    return text_result("kv", argv, a)
+    data = json_result(run_magician("kv", argv + ["--json"], a.get("timeout"), json_out=True), "kv")
+    if a.get("max_chars"):
+        cap_by_chars(data, "values", int(a["max_chars"]))
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
 
 
 def document(tool, argv, a):
@@ -928,7 +945,7 @@ TOOLS = [
              "limit": {"type": "integer", "minimum": 1, "description": "Max textures returned without summary (default 500)."},
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_verify),
     ("new", "Start a skin from nothing: a mod folder (<dir>/<slug>, by default <hero>-skin) with a mod.toml whose [target] is the "
-            "hero's real model and skeleton, an addon folder at the game's paths, a package and a README. Never over a mod.",
+            "hero's real model and skeleton, an addon folder at the game's paths, a package and a README. Never over a mod (schema magician.new/1).",
      schema({"hero": {"type": "string"}, "dir": {"type": "string", "description": "The folder the mod folder goes in (default: the server's)."},
              "slug": {"type": "string"}, "name": {"type": "string"}, "author": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["hero"]), t_new),
     ("footprint", "Everything a hero is made of, from the game's own data (schema magician.footprint/1). The first run on a build "
@@ -936,19 +953,19 @@ TOOLS = [
      schema({"hero": {"type": "string"}, "list": {"type": "boolean", "description": "Every file, not only the counts."},
              "timeout": TIMEOUT_PROP}, ["hero"]), t_footprint),
     ("pack", "Pack folders laid out at the game's paths, and paks, into one VPK, then lint it. A path two sources hold with "
-             "different bytes is refused. `only` keeps the files it names and what they reference. Returns the report as text; ok when lint passed.",
+             "different bytes is refused. `only` keeps the files it names and what they reference (schema magician.pack/1); ok when lint passed.",
      schema({"sources": dict(STRINGS_PROP, description="Folders and paks."), "out": {"type": "string", "description": "Output pakNN_dir.vpk path."},
              "only": dict(STRINGS_PROP, description="A path in the sources, or a folder ending in /."),
              "allow": dict(STRINGS_PROP, description="magician.allow files."), "deep": {"type": "boolean"}, "policy": POLICY_PROP,
              "max_chars": COUNT_PROP, "timeout": TIMEOUT_PROP}, ["sources", "out"]), t_pack),
     ("unpack", "Every file of a pak (or those under `prefix`) into a new or empty folder, at its paths. A file whose bytes are not the "
-               "ones the pak was made with is left out and named.",
+               "ones the pak was made with is left out and named (schema magician.unpack/1).",
      schema({"vpk": VPK_PROP, "out": {"type": "string"}, "prefix": {"type": "string"}, "timeout": TIMEOUT_PROP}, ["vpk", "out"]), t_unpack),
     ("scan", "Parse every compiled resource in a pak: parse failures, damaged files, and references found neither in the paks given "
              "nor in the game (schema magician.scan/1).",
      schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "with": dict(STRINGS_PROP, description="More paks to look in."),
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_scan),
-    ("kv", "Every scalar under a key containing `key`, across the compiled files under `prefix`, as text: what values Valve or a mod uses.",
+    ("kv", "Every scalar under a key containing `key`, across the compiled files under `prefix` (schema magician.kv/1): what values Valve or a mod uses.",
      schema({"vpk": VPK_PROP, "prefix": {"type": "string"}, "key": {"type": "string"}, "block": {"type": "string", "description": "4-letter block tag."},
              "max_chars": COUNT_PROP, "timeout": TIMEOUT_PROP}, ["vpk", "prefix", "key"]), t_kv),
     ("textures", "A pak's texture formats and the sizes that are not a power of two, per top folder (schema magician.textures/1).",

@@ -539,7 +539,8 @@ pub fn cmd_init(args: &[String]) -> R {
             .strs("also", &also)
             .strs("from", &from_lines)
             .strs("left_out", &left_lines)
-            .strs("notes", &pak_notes);
+            .strs("notes", &pak_notes)
+            .strs("next", &["magician check", "magician install"]);
         outln!("{}", doc.build());
     }
     Ok(ExitCode::SUCCESS)

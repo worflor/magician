@@ -1079,7 +1079,7 @@ fn patchday_with_no_baseline_says_so_in_one_document_and_writes_nothing_without_
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     assert_eq!(out.trim_end().lines().count(), 1, "{out}");
-    assert!(out.contains("\"state\":\"missing\"") && out.contains("\"verdict\":{\"state\":\"broken\""), "{out}");
+    assert!(out.contains("\"state\":\"missing\"") && out.contains("\"verdict\":{\"state\":\"broken\"") && out.contains("\"next\":[\"magician patchday --capture\"]"), "{out}");
     assert!(!d.join("reference").join("6864").join("baseline.tsv").exists(), "a check without --capture writes no baseline");
     let o = magician(&d, &["patchday", "--game", &game.to_string_lossy(), "--capture", "--json"]);
     assert!(d.join("reference").join("6864").join("baseline.tsv").is_file(), "{}", text(&o));
@@ -2002,10 +2002,10 @@ fn mark_v2_sign_and_verify_cli_round_trip() {
     let public = run(&["verify", &pak.to_string_lossy(), "--key", "Jane Example", "--json"], None);
     assert!(public.contains("\"engine\":\"v1\"") && public.contains("\"marked\":true"), "no public mark: {public}");
 
-    // signing again changes nothing
+    // signing again changes nothing (and --json reports already cleanly without leaking the secret)
     let before = std::fs::read(mats.join("hero_color.png")).unwrap();
-    let again = run(&["sign", &addon.to_string_lossy()], Some("cli-test-secret-key"));
-    assert!(again.contains("0 signed now, 1 already"), "{again}");
+    let again = run(&["sign", &addon.to_string_lossy(), "--json"], Some("cli-test-secret-key"));
+    assert!(again.starts_with("{\"schema\":\"magician.sign/1\"") && again.contains("\"signed\":0,\"already\":1,\"skipped\":0") && !again.contains("cli-test-secret-key"), "{again}");
     assert_eq!(std::fs::read(mats.join("hero_color.png")).unwrap(), before);
 
     let _ = std::fs::remove_dir_all(&d);

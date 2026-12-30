@@ -156,12 +156,12 @@ def fake_game_tools():
         r = c.call(name, args)["result"]
         check(r["isError"] is True and why in r["structuredContent"]["error"], "%s: %s (%s)" % (name, why, r["structuredContent"].get("error")))
     check(c.call("ls", {"vpk": one, "prefix": None})["result"]["isError"] is False, "ls: an argument given as null is one not given")
-    # pack and unpack hand back the same files, and neither writes into the game's folder
+    # pack and unpack hand back structured JSON and the same files, and neither writes into the game's folder
     packed, loose = os.path.join(d, "packed", "pak11_dir.vpk"), os.path.join(d, "loose")
-    r = c.call("pack", {"sources": [os.path.dirname(os.path.dirname(os.path.dirname(os.path.join(d, "src-mod-pak10_dir.vpk", "materials", "mine", "a.txt"))))], "out": packed})["result"]
-    check(r["isError"] is False and os.path.isfile(packed) and "packed 1 files" in r["structuredContent"]["text"], "pack: a pak and its lint (%s)" % r["structuredContent"].get("error", "ok"))
-    r = c.call("unpack", {"vpk": packed, "out": loose})["result"]
-    check(r["isError"] is False and os.path.isfile(os.path.join(loose, "materials", "mine", "a.txt")), "unpack: the files at their paths")
+    got = doc("pack", {"sources": [os.path.dirname(os.path.dirname(os.path.dirname(os.path.join(d, "src-mod-pak10_dir.vpk", "materials", "mine", "a.txt"))))], "out": packed}, "magician.pack/1")
+    check(os.path.isfile(packed) and got.get("files") == 1 and got.get("ok") is True and got.get("lint", {}).get("schema") == "magician.lint/1", "pack: a pak and its lint JSON")
+    got = doc("unpack", {"vpk": packed, "out": loose}, "magician.unpack/1")
+    check(got.get("files") == 1 and got.get("ok") is True and got.get("damaged") == [] and os.path.isfile(os.path.join(loose, "materials", "mine", "a.txt")), "unpack: the files at their paths")
     for name, args in [("pack", {"sources": loose, "out": os.path.join(addons, "pak11_dir.vpk")}), ("unpack", {"vpk": packed, "out": os.path.join(addons, "x")}),
                        ("build", {"addon": "x", "out": os.path.join(addons, "pak11_dir.vpk")}), ("new", {"hero": "lash", "dir": addons})]:
         r = c.call(name, args)["result"]
@@ -169,8 +169,10 @@ def fake_game_tools():
     check(doc("scan", {"vpk": packed}, "magician.scan/1").get("ok") is not None, "scan: the document")
     doc("textures", {"vpk": packed}, "magician.textures/1")
     check(len(json.dumps(doc("rubric", {}, "magician.rubric/1"))) > 1000, "rubric: the criteria")
-    r = c.call("kv", {"vpk": packed, "prefix": "materials/", "key": "x"})["result"]
-    check(r["isError"] is False and isinstance(r["structuredContent"]["text"], str), "kv: text (%s)" % r["structuredContent"].get("error", "ok"))
+    got = doc("kv", {"vpk": packed, "prefix": "materials/", "key": "x"}, "magician.kv/1")
+    check(got.get("ok") is True and got.get("values") == [] and got.get("hits") == 0, "kv: structured JSON")
+    r = c.call("new", {"hero": "nobody", "dir": folder("new-")})["result"]
+    check(r["isError"] is True and "stopped (exit" in r["structuredContent"].get("error", ""), "new: stops with a reason from magician.error/1")
     got = doc("verify", {"vpk": one, "key": "test"}, "magician.verify/1")
     check(got.get("textures") == 0 and "results" not in got, "verify: the summary")
     for name, args in [("refs", {"vpk": one, "path": "materials/none.vmat_c"}), ("dump", {"vpk": one, "path": "no/such"}),

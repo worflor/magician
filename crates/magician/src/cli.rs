@@ -87,7 +87,7 @@ pub fn version() -> String {
 /// The commands that print one JSON document on stdout with `--json` (and nothing else).
 pub const JSON_COMMANDS: &[&str] = &[
     "lint", "grade", "drift", "patchday", "release", "rules", "check", "doctor", "prove", "update", "install", "csdk", "material", "changes", "project", "heroes", "inspect", "headless", "diff", "policy", "rubric", "ls", "refs", "scan", "dump",
-    "cloth", "footprint", "paths", "textures", "verify", "init", "mesh", "expr", "scene", "build",
+    "cloth", "footprint", "paths", "textures", "verify", "init", "mesh", "expr", "scene", "build", "new", "pack", "unpack", "kv", "sign",
 ];
 
 /// Options every command takes, answered before any other check: help and the version (they run nothing), and
@@ -582,8 +582,15 @@ mod tests {
     #[test]
     fn json_only_where_a_command_has_one() {
         assert!(check_options(&a(&["lint", "x.vpk", "--json"]), &SPEC).is_ok());
-        assert_eq!(check_options(&a(&["sign", "x", "--json"]), &SPEC).unwrap_err(), format!("`magician sign` has no --json form; it is available on {}", JSON_COMMANDS.join(", ")));
-        assert!(check_options(&a(&["pack", "x", "y", "--json"]), &SPEC).unwrap_err().contains("no --json"), "inherited options leave --json out");
+        assert!(check_options(&a(&["sign", "x", "--json"]), &SPEC).is_ok());
+        assert!(check_options(&a(&["pack", "x", "y", "--json"]), &SPEC).is_ok());
+        let bare = Spec {
+            usage: "Tagline.\n\n  magician lint <mod.vpk> [--deep] [--json]\n  magician bare <x>   no json\n\nExit codes: 0 clean.\n",
+            shared: &[],
+            inherits: &[("bare", "lint")],
+            passthrough: &[],
+        };
+        assert_eq!(check_options(&a(&["bare", "x", "--json"]), &bare).unwrap_err(), format!("`magician bare` has no --json form; it is available on {}", JSON_COMMANDS.join(", ")));
     }
 
     #[test]

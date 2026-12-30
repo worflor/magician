@@ -817,5 +817,21 @@ class Off(unittest.TestCase):
         self.assertAlmostEqual(b[4] - a[4], 10.0)
 
 
+class JsonErrors(unittest.TestCase):
+    def test_errors_with_json_flag_emit_magician_error(self):
+        for argv in (["nope", "--json"], ["home", "--json"]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = L.main(argv)
+            self.assertEqual(rc, 2)
+            doc = json.loads(out.getvalue())
+            self.assertEqual(doc["schema"], "magician.error/1")
+            self.assertEqual(doc["command"], "camera")
+            self.assertEqual(doc["exit"], 2)
+            self.assertEqual(doc["kind"], "usage")
+            self.assertTrue(doc["error"])
+            self.assertTrue(err.getvalue().startswith("camera: "))
+
+
 if __name__ == "__main__":
     unittest.main()

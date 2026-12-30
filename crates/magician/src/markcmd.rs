@@ -283,7 +283,10 @@ pub fn cmd_sign(args: &[String]) -> R {
     let ctx = mod_near(Some(&root))?;
     let signed_with = addon::manifest_key(&root).map(|(k, _)| (k, format!("the key {} was signed with", root.join(addon::MANIFEST).display())));
     let (key_name, from) = mark_key(args, ctx.as_ref(), signed_with)?;
-    errln!("magician:   mark key {key_name} ({from})");
+    let json = crate::json_mode();
+    if !json {
+        errln!("magician:   mark key {key_name} ({from})");
+    }
     let day = match flag(args, "--date") {
         Some(d) => scheme::parse_date(&d).ok_or(format!("--date {d}: want YYYY-MM-DD from 2024-01-01"))?,
         None => scheme::today(),
@@ -303,14 +306,22 @@ pub fn cmd_sign(args: &[String]) -> R {
         v2_author_key: v2_key,
         v2_profile: profile,
     };
+    let has_secret = o.secret.is_some();
+    let engine_id = if v2_key.is_some() {
+        "v2"
+    } else if has_secret {
+        "v1+secret"
+    } else {
+        "v1"
+    };
     let engine_desc = if v2_key.is_some() {
         format!(", Mark v2 ({}, mod26 {:07x}) from {}", profile_name(profile), mod_id_26(&o.mod_name), mark::SECRET_ENV)
-    } else if secret.is_some() {
+    } else if has_secret {
         format!(", Mark v1 + secondary key from {}", mark::SECRET_ENV)
     } else {
         String::new()
     };
-    outln!(
+    say!(
         "sign {}: key {key_name}, mod {} ({:04x}), date {}{}{}",
         root.display(),
         o.mod_name,
@@ -319,33 +330,113 @@ pub fn cmd_sign(args: &[String]) -> R {
         engine_desc,
         if o.dry_run { " (dry run: nothing written)" } else { "" }
     );
-    outln!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  source", "status", "size", "cells", "z", "z_bc1", "z_bc7", "PSNR", "dE", "dEmip");
+    say!("{:<8} {:>9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  source", "status", "size", "cells", "z", "z_bc1", "z_bc7", "PSNR", "dE", "dEmip");
     let started = std::time::Instant::now();
-    let entries = addon::sign_addon(&root, &o, |e| outln!("{}", sign_row(e)))?;
+    let entries = addon::sign_addon(&root, &o, |e| say!("{}", sign_row(e)))?;
+    let seconds = started.elapsed().as_secs_f64();
     let n = |s: Status| entries.iter().filter(|e| e.status == s).count();
     let signed: Vec<&addon::Entry> = entries.iter().filter(|e| e.status == Status::Signed).collect();
     let worst_psnr = signed.iter().map(|e| e.psnr).fold(f64::INFINITY, f64::min);
     let worst_de = signed.iter().map(|e| e.de_mean).fold(0.0, f64::max);
-    outln!(
+    say!(
         "{} colour source(s): {} signed now, {} already signed, {} skipped ({:.1}s){}",
         entries.len(),
         n(Status::Signed),
         n(Status::Already),
         n(Status::Skipped),
-        started.elapsed().as_secs_f64(),
+        seconds,
         if signed.is_empty() { String::new() } else { format!("; worst PSNR {worst_psnr:.1} dB, worst mean dE2000 {worst_de:.3}") }
     );
     for l in without_a_mark(&entries) {
-        outln!("  {l}");
+        say!("  {l}");
     }
+    let mut bindings = Vec::new();
+    let mut manifest_path: Option<String> = None;
     if !o.dry_run {
-        let bindings = v2_key.as_ref().map(|k| collect_vmdl_bindings(&root, k, &o.mod_name)).unwrap_or_default();
+        bindings = v2_key.as_ref().map(|k| collect_vmdl_bindings(&root, k, &o.mod_name)).unwrap_or_default();
         let lines: Vec<String> = bindings.iter().map(MeshBindingRecord::line).collect();
         let m = addon::write_manifest(&root, &entries, &o, &key_name, &lines)?;
+        manifest_path = Some(m.display().to_string());
         if !lines.is_empty() {
-            outln!("mesh bindings -> {} SE(3) Plücker record(s) in {}", lines.len(), m.display());
+            say!("mesh bindings -> {} SE(3) Plücker record(s) in {}", lines.len(), m.display());
         }
-        outln!("manifest -> {}", m.display());
+        say!("manifest -> {}", m.display());
+    }
+    if json {
+        use crate::jsonout::{arr, num, Obj};
+        let counts = Obj::new()
+            .int("total", entries.len() as i64)
+            .int("signed", n(Status::Signed) as i64)
+            .int("already", n(Status::Already) as i64)
+            .int("skipped", n(Status::Skipped) as i64)
+            .build();
+        let entry_rows = arr(entries.iter().map(|e| {
+            let status = match e.status {
+                Status::Signed => "signed",
+                Status::Already => "already",
+                Status::Skipped => "skipped",
+            };
+            Obj::new()
+                .str("path", &e.path)
+                .str("role", &e.role)
+                .str("status", status)
+                .raw("size", format!("[{},{}]", e.size.0, e.size.1))
+                .int("cells", e.cells as i64)
+                .num("z", e.z)
+                .num("z_bc1", e.z_bc1)
+                .num("z_bc7", e.z_bc7)
+                .num("psnr", e.psnr)
+                .num("de_mean", e.de_mean)
+                .num("de_max", e.de_max)
+                .num("de_mips", e.de_mips)
+                .int("max_abs", e.max_abs as i64)
+                .str("note", &e.note)
+                .opt_str("skip", e.skip.map(Skip::words))
+                .bool("remembered", e.remembered)
+                .str("engine", e.engine)
+                .opt_str("v2_mode", e.v2_mode.map(carrier_mode_name))
+                .raw("v2_ln_e", if e.engine == "v2" { num(e.v2_ln_e) } else { "null".into() })
+                .raw("normal_chirality", e.normal_chirality.map_or_else(|| "null".into(), |c| c.to_string()))
+                .build()
+        }));
+        let binding_rows = arr(bindings.iter().map(|b| {
+            Obj::new()
+                .str("path", &b.path)
+                .str("helper_mask", &format!("{:032x}", b.helper_mask))
+                .str("mod_id_26", &format!("{:07x}", b.mod_id_26))
+                .build()
+        }));
+        let next: Vec<String> = if o.dry_run {
+            vec![format!("magician sign \"{}\"", root.display())]
+        } else {
+            vec!["magician release".to_string(), "magician verify <pakNN_dir.vpk>".to_string()]
+        };
+        let mod_id_26_str = v2_key.as_ref().map(|_| format!("{:07x}", mod_id_26(&o.mod_name)));
+        outln!(
+            "{}",
+            Obj::new()
+                .str("schema", "magician.sign/1")
+                .str("toolchain", &crate::cli::version())
+                .str("root", &root.display().to_string())
+                .str("key", &key_name)
+                .str("key_from", &from)
+                .str("mod_name", &o.mod_name)
+                .str("mod_id", &format!("{:04x}", scheme::mod_id(&o.mod_name)))
+                .opt_str("mod_id_26", mod_id_26_str.as_deref())
+                .str("date", &scheme::date_text(o.day))
+                .str("engine", engine_id)
+                .str("profile", profile_name(profile))
+                .bool("dry_run", o.dry_run)
+                .num("seconds", seconds)
+                .raw("counts", counts)
+                .raw("worst_psnr_db", if signed.is_empty() { "null".into() } else { num(worst_psnr) })
+                .raw("worst_de2000_mean", if signed.is_empty() { "null".into() } else { num(worst_de) })
+                .raw("entries", entry_rows)
+                .raw("mesh_bindings", binding_rows)
+                .opt_str("manifest", manifest_path.as_deref())
+                .strs("next", &next)
+                .build()
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -1287,24 +1287,28 @@ def home(a, o):
 VERBS = {"home": home, "check": check, "find": find, "cover": cover, "live": live, "seen": seen, "compare": compare, "matte": matte, "views": views}
 
 
+def _emit_error(argv, msg):
+    print(f"camera: {msg}", file=sys.stderr)
+    if "--json" in argv:
+        print(json.dumps({"schema": "magician.error/1", "command": "camera", "exit": 2, "kind": "usage", "error": str(msg)}))
+    return 2
+
+
 def main(argv):
     if not argv or clihelp.asked(argv):
         print(__doc__)
         return 0
     if argv[0] not in VERBS:
-        print(f"camera: unknown verb {argv[0]!r}: {', '.join(VERBS)}", file=sys.stderr)
-        return 2
+        return _emit_error(argv, f"unknown verb {argv[0]!r}: {', '.join(VERBS)}")
     try:
         a, o = options(argv[1:])
         return VERBS[argv[0]](a, with_mods(o))
     except (LookError, OSError, ValueError, RuntimeError) as e:     # RuntimeError: every reader's own error here
-        print(f"camera: {e}", file=sys.stderr)
-        return 2
+        return _emit_error(argv, e)
     except Exception as e:
         if type(e).__module__.split(".")[0] not in ("boon", "_boon"):
             raise
-        print(f"camera: a take's demo does not read ({type(e).__name__}: {e}): an empty, cut-off or damaged file, or one still being recorded", file=sys.stderr)
-        return 2
+        return _emit_error(argv, f"a take's demo does not read ({type(e).__name__}: {e}): an empty, cut-off or damaged file, or one still being recorded")
 
 
 if __name__ == "__main__":

@@ -237,6 +237,46 @@ pub fn cmd_new(args: &[String]) -> R {
             return Err(format!("{}: {e}", root.display()).into());
         }
     }
+    let wrote: Vec<&str> = files.iter().filter(|f| !kept.iter().any(|k| k.0 == f.0)).map(|(rel, _)| rel.as_str()).collect();
+    let kept_info: Vec<(&str, Vec<String>)> = kept
+        .iter()
+        .map(|(rel, text)| {
+            let missing = if rel.ends_with(".gitignore") { gitignore_missing(&std::fs::read_to_string(root.join(build::native(rel))).unwrap_or_default(), text) } else { Vec::new() };
+            (rel.as_str(), missing)
+        })
+        .collect();
+    let next = vec![
+        "link addon\\ into the CSDK (the mklink line in README.md)".to_string(),
+        "magician release --out pak10_dir.vpk".to_string(),
+        "magician check".to_string(),
+        "magician install".to_string(),
+    ];
+    if crate::json_mode() {
+        use crate::jsonout::{arr, Obj};
+        let kept_json = arr(kept_info.iter().map(|(rel, missing)| Obj::new().str("path", rel).strs("gitignore_missing", missing).build()));
+        outln!(
+            "{}",
+            Obj::new()
+                .str("schema", "magician.new/1")
+                .str("toolchain", &cli::version())
+                .str("root", &root.display().to_string())
+                .bool("existed", existed)
+                .str("hero", &plan.hero.label())
+                .str("hero_name", &plan.hero.name)
+                .str("hero_key", &plan.hero.key)
+                .str("model", &plan.hero.model)
+                .opt_str("skeleton", plan.skeleton.as_deref())
+                .str("slug", &plan.slug)
+                .str("name", &plan.name)
+                .str("addon", &plan.addon())
+                .opt_str("author", plan.author.as_deref())
+                .strs("wrote", &wrote)
+                .raw("kept", kept_json)
+                .strs("next", &next)
+                .build()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     say!("new {} skin: {}{}", plan.hero.name, root.display(), if existed { " (a folder that was there: only what it lacked is written)" } else { "" });
     say!("  hero     {} from this build's heroes.vdata", plan.hero.label());
     say!("  model    {}", plan.hero.model);
@@ -250,13 +290,12 @@ pub fn cmd_new(args: &[String]) -> R {
         None => say!("  author   left blank: fill in [mod] author in mod.toml and \"author\" in package/bundle.json"),
     }
     say!("wrote:");
-    for (rel, _) in files.iter().filter(|f| !kept.iter().any(|k| k.0 == f.0)) {
+    for rel in &wrote {
         say!("  {rel}");
     }
-    if !kept.is_empty() {
+    if !kept_info.is_empty() {
         say!("kept, already there (the scaffold's version is not written):");
-        for (rel, text) in &kept {
-            let missing = if rel.ends_with(".gitignore") { gitignore_missing(&std::fs::read_to_string(root.join(build::native(rel))).unwrap_or_default(), text) } else { Vec::new() };
+        for (rel, missing) in &kept_info {
             if missing.is_empty() {
                 say!("  {rel}");
             } else {

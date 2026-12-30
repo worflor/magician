@@ -83,7 +83,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `grade` | `magician.grade/3` | the grade record |
 | `release` | `magician.release/1` | departments, `signs`, `signed_now[]` (the sources it signed), `mark[]`, `mark_missing[]` (textures without the mark their sources carry), the lint run, the grade record |
 | `build` | `magician.build/1` | `ok`, `compile` (the compiler and why, fingerprints, counts, the compiler's error lines, distance fields), `left_out[]`, `mark[]`, the lint run |
-| `drift`, `patchday` | `magician.drift/1`, `magician.patchday/1` | each pak's or mod's state and why |
+| `drift`, `patchday` | `magician.drift/1`, `magician.patchday/1` | each pak's or mod's state and why; `patchday` adds `next[]` |
 | `prove` | `magician.prove/1` | what was recorded |
 | `rules` | `magician.rules/1` | every lint rule |
 | `update` | `magician.update/1` | `state`, what changed in judgement |
@@ -109,11 +109,16 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `policy` | `magician.policy/1` | `policy` (`fingerprint`, `file`, `overrides`), `source`, `entries[]` |
 | `paths` | `magician.paths/1` | `locations[]` (`name`, `path`, `source`), `mod` |
 | `verify` | `magician.verify/1` | `vpk`, `key`, `textures`, `decoded`, `marked`, `pooled`, `results[]` without `--summary` |
-| `init` | `magician.init/1` | `toml`, `slug`, `name`, `hero`, `hero_note`, `paks[]`, `left_out[]`, `notes[]` |
+| `sign` | `magician.sign/1` | `root`, `key`, `mod_name`, `engine`, `profile`, `dry_run`, `counts`, `entries[]`, `mesh_bindings[]`, `manifest`, `next[]` |
+| `init` | `magician.init/1` | `toml`, `slug`, `name`, `hero`, `hero_note`, `paks[]`, `left_out[]`, `notes[]`, `next[]` |
+| `new` | `magician.new/1` | `root`, `existed`, `hero`, `model`, `skeleton`, `slug`, `name`, `addon`, `author`, `wrote[]`, `kept[]`, `next[]` |
+| `pack` | `magician.pack/1` | `out`, `files`, `only_kept`, `pulled[]`, `ok`, `lint` (`magician.lint/1`), `next[]` |
+| `unpack` | `magician.unpack/1` | `vpk`, `out`, `prefix`, `files`, `damaged[]`, `ok` |
+| `kv` | `magician.kv/1` | `vpk`, `prefix`, `key`, `block`, `files_decoded`, `failed`, `hits`, `values[]` |
 
 Also written as files: `lint --json-out FILE`, `grade --record-out FILE` and `lint --findings-out FILE` (a lint run that `grade --findings` judges without linting again). Results are deterministic: `pack` writes byte-identical VPKs from identical input, lint findings come out in a fixed order, a grade record is byte-for-byte the same for the same paks, build, policy and toolchain, and the findings cache only ever returns what a fresh run would compute.
 
-For agents there is an MCP server, [mcp/](../../mcp/README.md): tools that return the commands' own JSON documents. Installing, uninstalling and launching the game are deliberately not among them; those stay CLI calls that something has to choose to make.
+For coding agents there is an MCP server, [mcp/](../../mcp/README.md): tools that return the commands' own JSON documents. Installing, uninstalling and launching the game are deliberately not among them; those stay CLI calls that something has to choose to make.
 
 An agent that drives the CLI itself can load a skill, in the Agent Skills format. [using-magician](../../skills/using-magician/SKILL.md) has the loops, the safety rules and how to report. [moving-to-magician](../../skills/moving-to-magician/SKILL.md) is for mods made without Magician: point an agent at a pak, a folder of mods or the game's addons folder and it brings each one under Magician as the same bytes, gets its verdict, and says what still needs a person.
 

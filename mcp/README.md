@@ -51,14 +51,14 @@ The server runs `target/release/magician` (`magician.exe` on Windows), or the on
 | `headless_check` | `targets` (mod folder, `mod.toml` or paks), `paks`, `hero`, `map`, `seats`, `limit`, `fresh` | long-running: what a mod changes for the game's own server, run with no window (`magician.headless-check/1`); `ok` when nothing differs |
 | `ls` | `vpk`, `prefix`, `limit` | `magician.ls/1`: `files[]` (vpk, path, crc, size), `total`, `truncated` |
 | `dump` | `vpk`, `path`, `block`, `max_chars` | `magician.dump/1`: a KV3 block's text, a texture's header or a sound's length and level, `truncated` |
-| `new` | `hero`, `dir`, `slug`, `name`, `author` | a mod folder from nothing: a `mod.toml` naming the hero's real model, an addon folder, a package and a README. Never over a mod, never in the game's folder |
+| `new` | `hero`, `dir`, `slug`, `name`, `author` | a mod folder from nothing (`magician.new/1`): a `mod.toml` naming the hero's real model, an addon folder, a package and a README. Never over a mod, never in the game's folder |
 | `footprint` | `hero`, `list` | everything a hero is made of, from the game's own data (`magician.footprint/1`): counts by kind, every file with `list` |
 | `scan` | `vpk`, `prefix`, `with[]` | `magician.scan/1`: files that don't parse, damaged ones, and references found in neither the paks given nor the game |
 | `textures` | `vpk`, `prefix`, `list` | `magician.textures/1`: a pak's texture formats, and the sizes that are not a power of two |
-| `kv` | `vpk`, `prefix`, `key`, `block`, `max_chars` | as text: every value under a key holding `key`, in the compiled files under `prefix` |
+| `kv` | `vpk`, `prefix`, `key`, `block`, `max_chars` | `magician.kv/1`: every value under a key holding `key`, in the compiled files under `prefix` |
 | `rubric` | `policy` | `magician.rubric/1`: the grading criteria with their groups and weights, and the fair-play classes in force |
-| `pack` | `sources[]`, `out`, `only[]`, `allow[]`, `deep`, `policy`, `max_chars` | folders and paks as one pak, then its lint, as text; `ok` when lint passed. Never into the game's folder |
-| `unpack` | `vpk`, `out`, `prefix` | a pak's files in a new or empty folder; a damaged one is named and left out |
+| `pack` | `sources[]`, `out`, `only[]`, `allow[]`, `deep`, `policy`, `max_chars` | folders and paks as one pak, then its lint (`magician.pack/1`); `ok` when lint passed. Never into the game's folder |
+| `unpack` | `vpk`, `out`, `prefix` | a pak's files in a new or empty folder (`magician.unpack/1`); a damaged one is named and left out |
 | `verify` | `vpk`, `key`, `summary`, `limit` | `magician.verify/1`: `decoded`, `marked`, `pooled` (z, log10_p, payload); each texture without `summary` |
 
 Every tool takes an optional `timeout` (seconds). A call is held to the tool's schema before anything runs: an argument the tool doesn't have, one that is missing and a value of the wrong kind are each named. Results carry `run` (`exit_code`, `meaning`: clean, broken, usage error, refused, re-prove or update available, `timed_out`, `seconds`, `log`). Failures come back as `isError: true` with `{"ok": false, "error": ...}`; a lint with errors is a normal result with `ok: false`.
@@ -73,7 +73,7 @@ No tool installs, uninstalls or starts the game's client, and the server refuses
 
 ## JSON from the CLI
 
-A tool runs its command with `--json` and reads that one document from stdout; stderr goes to the log. `mesh` reads the file `--json-out` writes. `new`, `pack`, `unpack` and `kv` have no JSON form: they return the exit code's meaning and the command's text.
+Every tool runs its command with `--json` and reads that one document from stdout; stderr goes to the log. `mesh` reads the file `--json-out` writes.
 
 ## Test
 

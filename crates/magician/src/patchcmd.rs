@@ -163,6 +163,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
     let rpath = patchday::rig_path(&reference, &installed);
     let live = installed_baseline(&game)?;
     let mut baseline = jsonout::Obj::new().str("path", &bpath.display().to_string());
+    let mut baseline_stale = false;
     if !bpath.is_file() {
         if capture {
             write_era(&game, &live, &bpath)?;
@@ -171,7 +172,13 @@ pub fn cmd_patchday(args: &[String]) -> R {
             say!("  MISSING {}\n  -> run `magician patchday --capture` (or `magician baseline`) once, before anything else", bpath.display());
             if json_mode() {
                 let verdict = jsonout::Obj::new().str("state", "broken").int("problems", 1).raw("reprove", "[]".into());
-                outln!("{}", doc.raw("baseline", baseline.str("state", "missing").build()).raw("verdict", verdict.build()).build());
+                outln!(
+                    "{}",
+                    doc.raw("baseline", baseline.str("state", "missing").build())
+                        .raw("verdict", verdict.build())
+                        .strs("next", &["magician patchday --capture"])
+                        .build()
+                );
             }
             return Ok(ExitCode::from(cli::BROKEN));
         }
@@ -184,6 +191,7 @@ pub fn cmd_patchday(args: &[String]) -> R {
         } else {
             say!("  STALE: {differ} file(s) differ between {} and the installed game (same build number, different bytes: a hotfix?). Not overwriting a baseline; capture to a new folder with `magician baseline --out FILE` and compare by hand", bpath.display());
             baseline = baseline.str("state", "stale").int("files", stored.files.len() as i64).int("differ", differ as i64);
+            baseline_stale = true;
             hard += 1;
         }
     }
@@ -704,8 +712,26 @@ pub fn cmd_patchday(args: &[String]) -> R {
     }
     if json_mode() {
         let listed: &[String] = if state == "re-prove" { &who } else { &[] };
+        let mut next: Vec<String> = Vec::new();
+        if state == "broken" {
+            if baseline_stale {
+                next.push("magician baseline --out <file>".to_string());
+            }
+            next.push("fix the problem(s) above (docs/PATCH-DAY.md, \"What each failure means\")".to_string());
+        } else if state == "re-prove" {
+            if !who.is_empty() {
+                next.push("magician session qa --mod <folder> --out <dir>".to_string());
+                next.push("magician prove <mod.toml> --evidence <dir>".to_string());
+            }
+            if !look.is_empty() {
+                next.push("inspect the mod(s) listed in `verdict.look` in game".to_string());
+            }
+        }
+        if !unclaimed.is_empty() && state != "broken" {
+            next.push("magician patchday --mod <mod.toml>".to_string());
+        }
         let verdict = jsonout::Obj::new().str("state", state).int("problems", hard as i64).strs("reprove", listed).strs("not_installed", &idle).strs("unclaimed", &unclaimed).strs("look", &look);
-        outln!("{}", doc.raw("verdict", verdict.build()).build());
+        outln!("{}", doc.raw("verdict", verdict.build()).strs("next", &next).build());
     }
     Ok(state_code(if state == "clear" { "clean" } else { state }))
 }

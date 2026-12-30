@@ -140,7 +140,7 @@ fn every_outcome_is_one_document() {
     let out = doc(&d, &["paths"], 0, "paths/1");
     assert!(out.contains("\"name\":\"game\"") && out.contains("\"mod\":null"), "{out}");
     let out = doc(&d, &["init", "pak10_dir.vpk", "--out", "mod"], 0, "init/1");
-    assert!(out.contains("\"files\":3"), "{out}");
+    assert!(out.contains("\"files\":3") && out.contains("\"next\":[\"magician check\",\"magician install\"]"), "{out}");
     // two paks named by the mod folder's mod.toml: `ls` there is still one document
     doc(&d, &["init", "pak10_dir.vpk", "pak12_dir.vpk", "--out", "both"], 0, "init/1");
     let out = doc(&d.join("both"), &["ls"], 0, "ls/1");
@@ -148,10 +148,48 @@ fn every_outcome_is_one_document() {
     let out = doc(&d.join("both"), &["paths"], 0, "paths/1");
     assert!(out.contains("\"mod\":{\"toml\""), "{out}");
 
+    // pack, unpack, kv
+    let src = d.join("src");
+    std::fs::create_dir_all(src.join("materials/demo")).unwrap();
+    let kv_res = resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ m_strLabel = \"hello\" }").unwrap()))]);
+    std::fs::write(src.join("materials/demo/item.vmat_c"), kv_res).unwrap();
+    let out = doc(&d, &["pack", "src", "pak20_dir.vpk"], 0, "pack/1");
+    assert!(out.contains("\"files\":1") && out.contains("\"ok\":true") && out.contains("\"schema\":\"magician.lint/1\"") && out.contains("\"next\":["), "{out}");
+    let out = doc(&d, &["unpack", "pak20_dir.vpk", "loose"], 0, "unpack/1");
+    assert!(out.contains("\"files\":1") && out.contains("\"damaged\":[]") && out.contains("\"ok\":true"), "{out}");
+    let out = doc(&d, &["kv", "pak20_dir.vpk", "materials/", "label"], 0, "kv/1");
+    assert!(out.contains("\"files_decoded\":1") && out.contains("\"hits\":1") && out.contains("\"key\":\"m_strLabel\""), "{out}");
+
     // what stops a command is a document too
     doc(&d, &["init", "pak10_dir.vpk", "--out", "mod"], 3, "error/1");
-    for args in [&["ls", "none.vpk"][..], &["diff", "pak10_dir.vpk"], &["refs", "pak10_dir.vpk", "no/such.vmat_c"], &["mesh", "pak10_dir.vpk", "no.vmdl_c"], &["footprint", "nobody"], &["textures"], &["verify", "none.vpk"], &["cloth", "pak10_dir.vpk", "materials/m.vmat_c"], &["dump"], &["ls", "pak10_dir.vpk", "--bogus"], &[]] {
+    for args in [&["ls", "none.vpk"][..], &["diff", "pak10_dir.vpk"], &["refs", "pak10_dir.vpk", "no/such.vmat_c"], &["mesh", "pak10_dir.vpk", "no.vmdl_c"], &["footprint", "nobody"], &["textures"], &["verify", "none.vpk"], &["cloth", "pak10_dir.vpk", "materials/m.vmat_c"], &["dump"], &["ls", "pak10_dir.vpk", "--bogus"], &["kv", "pak20_dir.vpk", "materials/"], &["unpack", "pak20_dir.vpk"], &["pack", "src"], &["sign"], &[]] {
         doc(&d, args, 2, "error/1");
     }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn new_and_sign_emit_one_document() {
+    let d = scratch("new-sign");
+    let heroes = resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text("{ hero_base = { } hero_lash = { m_bDisabled = false m_strModelName = \"models/heroes_wip/lash/lash.vmdl\" } }").unwrap()))]);
+    vpk::write(d.join("game/citadel/pak01_dir.vpk"), &[("scripts/heroes.vdata_c".to_string(), heroes)]).unwrap();
+    let out = doc(&d, &["new", "lash", "--slug", "lash-demo", "--author", "Jane Example"], 0, "new/1");
+    assert!(out.contains("\"slug\":\"lash-demo\"") && out.contains("\"model\":\"models/heroes_wip/lash/lash.vmdl\"") && out.contains("\"wrote\":[") && out.contains("\"next\":["), "{out}");
+    let out = doc(&d, &["sign", "lash-demo/addon", "--dry-run"], 0, "sign/1");
+    assert!(out.contains("\"key\":\"Jane Example\"") && out.contains("\"dry_run\":true") && out.contains("\"counts\":{\"total\":0,\"signed\":0,\"already\":0,\"skipped\":0}") && out.contains("\"manifest\":null"), "{out}");
+    // signing with a secret does not leak the secret value
+    let o = Command::new(env!("CARGO_BIN_EXE_magician"))
+        .args(["sign", "lash-demo/addon", "--dry-run", "--json"])
+        .current_dir(&d)
+        .env("MAGICIAN_REFERENCE", d.join("reference"))
+        .env("MAGICIAN_CONFIG", d.join("config.txt"))
+        .env("DEADLOCK_GAME", d.join("game"))
+        .env("MAGICIAN_MARK_SECRET", "top-secret-never-print")
+        .output()
+        .unwrap();
+    let sout = String::from_utf8_lossy(&o.stdout);
+    let serr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(0), "{sout}{serr}");
+    assert!(one_document(&sout) && sout.contains("\"engine\":\"v2\"") && !sout.contains("top-secret-never-print") && !serr.contains("top-secret-never-print"), "{sout}\n{serr}");
     std::fs::remove_dir_all(&d).unwrap();
 }
