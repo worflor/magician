@@ -55,7 +55,7 @@ In under a second. There are over a hundred rules just like that, and each one i
 
 Deadlock comes with a server that can run a match without drawing any of it. [`magician headless check`](docs/reference/headless.md) puts the mod on that server, has the hero perform some actions, then compares it tick by tick with Valve's own. It also fires 115,200 rays at a time (aka a lot) at the hero to see if the hitboxes are still where they should be. All without opening the game window, and with nothing of your Steam login.
 
-A server can't see what a skin looks like, so for that Magician launches the actual game, plays the test scene by itself and films it. You come back to a page of screenshots. This is what that caught under Maid Lash's petticoat, before and after the fix:
+A server can't see what a skin looks like, so for that Magician launches the actual game, plays the test scene by itself and films it. If a wall spoils a shot, it picks a better angle and films it again while the game is still open. You come back to a page of screenshots. This is what that caught under Maid Lash's petticoat, before and after the fix:
 
 <p>
   <img src="site/img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="49%">
@@ -70,7 +70,7 @@ Filming a test falls apart if there's a wall between the camera and the hero. Gi
 
 I tried it on an old shot of Lash on his grapple, one I'd already filmed. From the recording alone, it said a brick wall fills the picture from 4.1 to 4.5 seconds. In my footage, it does.
 
-`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. And `magician camera live` hands the camera to [Cue-T](crates/cuet/README.md), a real-time directorial collaboration model built for high action competitive game broadcasts. It works only from what has already happened, in under a millisecond a tick against the real map, and the whole director fits in 5.5 KB. A person can take the aim whenever they like and hand it back. [The camera](docs/reference/camera.md) has a page of its own.
+`magician camera check` tells you which shots won't show him and what's in the way. `magician camera find` gives you a better place to stand. And `magician camera live` hands the camera to [Cue-T](crates/cuet/README.md), a real-time directorial collaboration model built for high action competitive game broadcasts. It works only from what has already happened, in under a millisecond a tick against the real map, and the director keeps 2,496 bytes of working state. A person can take the aim whenever they like and hand it back. [The camera](docs/reference/camera.md) has a page of its own.
 
 ## Fair play
 
@@ -101,7 +101,7 @@ That was the day Valve exported Lash's animations again. Every mod comes back as
 
 `magician sign` puts your name in the mod's own textures, as a pattern too faint to see. It survives the game's compression and being shrunk to a quarter of the size, so if somebody posts your skin as their own, `magician verify` finds your name in their copy.
 
-Your name is the public key and anybody can check for it. A private key in `MAGICIAN_MARK_SECRET` adds a second pattern only you can find, even in a cropped or turned copy (`verify --forensic`).
+Your name is the public key and anybody can check for it. A secret in `MAGICIAN_MARK_SECRET` adds a second mark (`stealth` by default, or `fortress` for heavier edits) that only you can authenticate, even in a cropped, turned or warped copy (`verify --forensic`). [Maker's Mark](docs/reference/mark.md) has the details and limits.
 
 ## How it compares
 
@@ -195,7 +195,7 @@ Magician has its own readers for Deadlock's files: paks, textures, materials, an
 
 I want a mod to get as far as it can before anyone has to open the game, and to get the same answer every time. The headless server is how, and there's a lot more it can be asked. It should play everything a hero does: dashes, slides, ziplines, dying, and the abilities that need somebody to hit. It poses everyone in the match with their real bones, so the camera could stop guessing at poses. And cloth can be worked out from a model's own files, to catch a skirt that explodes before anybody has to see it. [The roadmap](docs/research/headless-roadmap.md) has the order and what each step would let Magician check.
 
-I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU. Cue-T is the first one, and it's a long way under: its judgement of a camera angle is 94 numbers.
+I'm also curious how far small local models can go on the judgements a fixed rule can't make. I mean under a billion parameters, small enough for an ordinary CPU. Cue-T is the first one, and it's a long way under: its judgement of a camera angle is 28,059 parameters.
 
 The in-game pass needs a desktop, and someone has to look at the pictures before a proof is recorded. [STATUS.md](docs/STATUS.md#between-here-and-fully-unattended) lists what's still in the way of leaving all of it to a machine.
 
@@ -213,7 +213,7 @@ The in-game pass needs a desktop, and someone has to look at the pictures before
 
 **Publishing**
 
-- [Release bundles](docs/reference/release.md) and [hero-page scenes](docs/reference/scenes.md)
+- [Release bundles](docs/reference/release.md), [Maker's Mark](docs/reference/mark.md) and [hero-page scenes](docs/reference/scenes.md)
 - [Your own mod source for Deadlock Mod Manager](docs/reference/mod-source.md), [Nexus Mods](docs/reference/nexus-mods.md) and [Divine Skins](docs/reference/divine-skins.md)
 
 **How it works**
