@@ -260,6 +260,29 @@ footer p{margin:0 0 .4rem;font-size:.95rem;max-width:46em}
 
 .js .nojs,html:not(.js) .needs{display:none!important}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+
+/* Mark: the picture is an illustration; the results underneath are from the reference tests. */
+.marklab{min-width:0;border:1px solid var(--line);border-radius:10px;padding:clamp(.85rem,2vw,1.35rem);background:#101010}
+.marklab .bar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.45rem 0 .8rem}
+.marklab .bar button{min-height:2.75rem}
+.marklab .markview{position:relative;overflow:hidden;border-radius:6px;background:#181818}
+.marklab canvas{width:100%;height:auto;aspect-ratio:2/1}
+.marklab .marklegend{display:flex;gap:.8rem;flex-wrap:wrap;margin:.6rem 0}
+.marklab .marklegend span{display:inline-flex;align-items:center;gap:.35rem}
+.marklab .marklegend i{display:inline-block;width:.65rem;height:.65rem;background:#cfcdc8;border-radius:2px}
+.marklab .marklegend span+span i{background:var(--gold);border-radius:50%}
+.marklab .markbits{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:2px;margin:.4rem 0}
+.marklab .markbits i{height:8px;background:#b7b7b7;opacity:.68;border-radius:1px}
+.marklab .markbits i:nth-child(n+27):nth-child(-n+50){background:var(--gold)}
+.marklab .markbits i:nth-child(n+51){background:#777}
+.marklab .marktest{border-top:1px solid var(--line);padding-top:.7rem;margin-top:.8rem}
+.marklab label{display:block;font-size:.9rem;color:var(--soft)}
+.marklab select{font:inherit;color:var(--ink);background:#181818;border:1px solid var(--line);border-radius:6px;padding:.6rem;width:100%;margin:.35rem 0 .5rem}
+.marklab .note{margin:.4rem 0;font-size:.8rem}
+.marklab output{display:block;color:var(--ink);font-size:.93rem;min-height:3em}
+.marklab .markkey{display:flex;gap:.65rem;flex-wrap:wrap}
+.marklab .markkey span{font-size:.77rem;color:var(--soft)}
+.marklab .markkey span:nth-child(2){color:var(--gold)}
 </style>
 <script>document.documentElement.classList.add('js');document.head.append(Object.assign(document.createElement('link'),{rel:'preload',href:'data/city.avif?v=1',as:'fetch',crossOrigin:'anonymous'}))</script>
 </head>
@@ -462,26 +485,122 @@ maid_lash: RE-PROVE (last proven on 6861)
   <div class="pair">
     <div>
       <h2>Sign your work</h2>
-      <p>Magician can put your name in a mod's textures, where nobody sees it. If somebody posts your skin as their own, <strong>your name is still in their copy</strong> and <code>magician verify</code> finds it.</p>
-      <p class="needs">This is the fleece on Venator's sweatpants. Drag to see my name in it, made 60 times stronger.</p>
+      <p>Magician can hide a signature in the colours of a mod's textures. Anybody who knows your name can look for your public mark. Sign with a secret of your own and there's a second mark only someone with that secret can authenticate.</p>
+      <p>Even if somebody takes your skin apart, recolours it or cuts a piece out of a texture, <strong>your signature can still be there.</strong></p>
+      <p><strong>Stealth</strong> is the default. It keeps the changes to your art small. <strong>Fortress</strong> leaves a stronger mark for work you expect to be heavily edited or compressed.</p>
+      <p class="needs">Try changing the picture and see what the tests say the mark can survive.</p>
       <details class="how"><summary>How it does that</summary>
-        <p><code>magician sign</code> nudges the colours by a step or two out of 255, in a pattern made from your name. It's still there after the game compresses the texture, or after somebody shrinks it to a quarter of the size.</p>
-        <p>Anybody who knows your name can check for that mark. Sign with a secret and there's a second pattern only you can find. <code>magician verify --forensic</code> can find it even after somebody crops or turns the picture.</p>
-        <p>Check my XOXO, Witch download for <q>woflo</q> and Magician finds it, with the day I signed it, 8 December. The chance of that by luck is under 1 in 10<sup>3981</sup>.</p>
+        <p>The secret mark carries 26 bits identifying the mod and 24 to authenticate it. Magician turns those 50 bits into 128, with enough redundancy to correct up to 13 wrong bits even when reading them as plain ones and zeroes.</p>
+        <p>The message is scattered across the texture. Parts of the pattern carry information; others help Magician find its bearings when the picture has been turned, cropped or warped. Different textures can carry different patterns for the same mod.</p>
+        <p>Detail hides the mark better than flat paint. Magician accounts for that, leaves every source alpha byte alone and checks that the mark survives the compression the game uses before accepting it. Some textures can't carry a mark, and some effects are left alone on purpose.</p>
+        <p><code>magician verify --forensic</code> can recover a mark from a distorted texture without needing the original. When there isn't enough left to read, it can't authenticate it.</p>
+        <p><a href="https://github.com/worflor/magician/blob/main/docs/reference/mark.md">The mathematics and stress tests.</a></p>
       </details>
     </div>
-    <figure><div class="wipe" style="--x:62%">
-      <picture><source type="image/avif" srcset="img/sign-shown.avif"><img src="img/sign-shown.jpg" alt="Grey fleece, signed. Nothing shows." width="1200" height="600" loading="lazy"></picture>
-      <picture><source type="image/avif" srcset="img/sign-hidden.avif"><img src="img/sign-hidden.jpg" alt="The signature alone: a fine pattern of light and dark squares" width="1200" height="600" loading="lazy"></picture>
-      <input type="range" min="0" max="100" value="62" step="any" aria-label="Show more of the fleece or more of the signature in it">
-      <b>What you see</b><b>What's in it</b>
-    </div></figure>
+    <figure class="marklab" id="marklab">
+      <h3>How much can a mark survive?</h3>
+      <div class="needs">
+        <div class="bar" aria-label="Signing profile" role="group">
+          <button type="button" data-mark-profile="stealth" aria-pressed="true">Stealth</button>
+          <button type="button" data-mark-profile="fortress" aria-pressed="false">Fortress</button>
+        </div>
+        <p class="note" id="markstrength">Target colour deviation: 1.98 out of 255 RMS.</p>
+        <div class="markview"><canvas id="markcanvas" width="640" height="320" role="img" aria-label="Illustration of light and dark overlapping watermark cells over a fleece texture"></canvas></div>
+        <div class="bar" role="group" aria-label="Show the pattern">
+          <button type="button" data-mark-view="art" aria-pressed="true">Picture</button>
+          <button type="button" data-mark-view="signal" aria-pressed="false">Pattern, amplified</button>
+          <button type="button" data-mark-view="cells" aria-pressed="false">How it's laid out</button>
+        </div>
+        <p class="marklegend note"><span><i></i>Message cells</span><span><i></i>Alignment cells</span></p>
+        <p class="note">Illustration over the fleece from Venator's sweatpants. The pattern is a diagram, not its actual signature.</p>
+        <div class="markbits" aria-hidden="true"></div>
+        <div class="markkey" aria-label="128 encoded bits: 26 mod identifier, 24 authentication, 78 redundant bits"><span>26 mod ID</span><span>24 authentication</span><span>78 redundancy</span></div>
+        <div class="marktest">
+          <label for="markdamage">Change the picture</label>
+          <select id="markdamage">
+            <option value="clean">As signed</option>
+            <option value="bc7">Game compression (BC7)</option>
+            <option value="crop">Crop away half</option>
+            <option value="turn">Turn 43°</option>
+            <option value="32">Posterize to 32 levels</option>
+            <option value="16">Posterize to 16 levels</option>
+            <option value="8">Posterize to 8 levels</option>
+          </select>
+          <output id="markresult" aria-live="polite"></output>
+          <p class="note">Results from <a href="https://github.com/worflor/magician/blob/main/docs/reference/mark.md#4-empirical-stress-test-summary--known-limits">recorded Mark v2 tests</a>, not a live decoder or a promise for every texture. The picture is a visual aid; it is not the test sample.</p>
+        </div>
+      </div>
+      <p class="nojs">Stealth and Fortress both passed BC7 round trips in the documented 512² texture tests. In the posterization tests, Stealth survived 32 levels and Fortress survived 16. <a href="https://github.com/worflor/magician/blob/main/docs/reference/mark.md">Read the results.</a></p>
+    </figure>
   </div>
 </section>
+<script>
+(() => {
+  const lab = document.getElementById('marklab'), cv = document.getElementById('markcanvas');
+  const ctx = cv.getContext('2d'); if (!ctx) return;
+  const W = cv.width, H = cv.height, art = new Image(), tile = document.createElement('canvas');
+  tile.width = W; tile.height = H;
+  const t = tile.getContext('2d');
+  let profile = 'stealth', view = 'art';
+  const damage = document.getElementById('markdamage'), result = document.getElementById('markresult');
+  const bits = lab.querySelector('.markbits');
+  for (let i=0;i<128;i++) bits.append(document.createElement('i'));
+  // A schematic of overlapping cosine cells with alternating centres, not the secret lattice or a decoder.
+  const hash = (x,y) => { let n = Math.imul(x+41,374761393)^Math.imul(y+73,668265263); n = Math.imul(n^(n>>>13),1274126177); return (n^(n>>>16))>>>0; };
+  function draw(){
+    const fortress = profile === 'fortress', d = damage.value;
+    t.fillStyle='#282828'; t.fillRect(0,0,W,H);
+    if (art.complete && art.naturalWidth) t.drawImage(art,0,0,W,H);
+    else { for(let y=0;y<H;y+=4) for(let x=0;x<W;x+=4){const n=45+hash(x,y)%24;t.fillStyle='rgb('+n+','+n+','+n+')';t.fillRect(x,y,4,4);} }
+    if (view === 'signal') {t.fillStyle='rgba(10,10,10,.72)';t.fillRect(0,0,W,H);}
+    const step=20, size=step*2;
+    for(let y=-1;y<=H/step;y++) for(let x=-1;x<=W/step;x++){
+      const pilot=(x+y)%2!==0;
+      const px=x*step+step/2,py=y*step+step/2;
+      if(view==='cells'){
+        t.fillStyle=pilot?'#e8b35c':'#dfdfdf';t.globalAlpha=.8;
+        if(pilot){t.beginPath();t.arc(px,py,3,0,Math.PI*2);t.fill();}
+        else t.fillRect(px-2.5,py-2.5,5,5);
+        t.globalAlpha=1; continue;
+      }
+      const light=hash(x,y)&1, a=(fortress?1.29:1)*(view==='signal'?.34:.009);
+      const g=t.createRadialGradient(px,py,0,px,py,size/2);
+      const rgb=light?'245,245,245':'0,0,0';
+      g.addColorStop(0,'rgba('+rgb+','+a+')');g.addColorStop(.5,'rgba('+rgb+','+(a*.5)+')');g.addColorStop(1,'rgba('+rgb+',0)');
+      t.fillStyle=g;t.fillRect(px-size/2,py-size/2,size,size);
+    }
+    if (/^(32|16|8)$/.test(d)) {
+      const n=Number(d)-1, im=t.getImageData(0,0,W,H);
+      for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++) im.data[i+c]=Math.round(Math.round(im.data[i+c]*n/255)*255/n);
+      t.putImageData(im,0,0);
+    }
+    ctx.fillStyle='#101010';ctx.fillRect(0,0,W,H);
+    if(d==='crop'){ctx.drawImage(tile,W/4,0,W/2,H, W/4,0,W/2,H);}
+    else if(d==='turn'){ctx.save();ctx.translate(W/2,H/2);ctx.rotate(43*Math.PI/180);ctx.scale(.63,.63);ctx.drawImage(tile,-W/2,-H/2);ctx.restore();}
+    else ctx.drawImage(tile,0,0);
+    cv.setAttribute('aria-label','Illustration: '+view+', '+damage.options[damage.selectedIndex].text+', '+profile+' profile. The diagram is not a live watermark.');
+    document.getElementById('markstrength').textContent='Target colour deviation: '+(fortress?'2.55':'1.98')+' out of 255 RMS'+(fortress?' (about 29% stronger).':'.');
+    const answers={
+      clean:'Recovered in the documented clean 512² texture tests with both profiles.',
+      bc7:'Recovered after BC7 round trips with both profiles in the documented 512² tests. Compression is not simulated in the picture.',
+      crop:fortress?'Recovered in a recorded 50% crop test with Fortress.':'A 50% crop was recovered with Fortress in the reference tests; no matching Stealth result is reported there.',
+      turn:'Recovered in a recorded 43° rotation test with forensic verification; the reference does not distinguish profiles for that result.',
+      '32':'Stealth survived 32-level posterization in the reference tests'+(fortress?'; Fortress was tested down to 16 levels.':'.'),
+      '16':fortress?'Fortress survived 16-level posterization in the reference tests.':'The reference reports recovery at 32 levels for Stealth, not 16.',
+      '8':'The documented posterization test broke at 8 levels.'
+    };
+    result.textContent=answers[d];
+  }
+  for(const b of lab.querySelectorAll('[data-mark-profile]')) b.addEventListener('click',()=>{profile=b.dataset.markProfile;for(const x of lab.querySelectorAll('[data-mark-profile]'))x.setAttribute('aria-pressed',String(x===b));draw();});
+  for(const b of lab.querySelectorAll('[data-mark-view]')) b.addEventListener('click',()=>{view=b.dataset.markView;for(const x of lab.querySelectorAll('[data-mark-view]'))x.setAttribute('aria-pressed',String(x===b));draw();});
+  damage.addEventListener('change',draw);art.onload=draw;art.src='img/sign-shown.jpg';draw();
+})();
+</script>
 
 <section class="w" id="rules">
   <h2><span data-rules>115</span> things that go wrong</h2>
   <p>Each rule says what a player would see. If <span class="game">Valve's</span> own file has the same fault, <strong>the mod isn't blamed</strong>. A bright name is an error; the rest are warnings and notes. Full text: <a href="rules.md?v=2021beed">rules.md</a>.</p>
+  <p>I also break my own mods on purpose: <a href="https://github.com/worflor/deadlock-mod-specimens">284 labelled specimens</a> for anyone testing a Deadlock modding tool of their own.</p>
   <div class="rules">
 <!-- rules -->
 <details class="group"><summary>Fair play <span class="n">18</span></summary>
