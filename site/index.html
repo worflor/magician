@@ -405,6 +405,7 @@ maid_lash: RE-PROVE (last proven on 6861)
     <div>
       <h2>Then somebody looks</h2>
       <p>Magician films the mod in the game and cuts the take into a contact sheet, <strong>for a person</strong>, or <strong>an agent</strong> that can read pictures. Looking caught these flaps of skin under Maid Lash's petticoat.</p>
+      <p>If a wall spoiled the shot, Magician tries a better angle and films it again while the game is still open.</p>
     </div>
     <figure><div class="wipe">
       <picture><source type="image/avif" srcset="img/hem-before.avif"><img src="img/hem-before.jpg" alt="Before: flaps of skin stand off both thighs under the petticoat" width="1200" height="428" loading="lazy"></picture>
@@ -440,17 +441,18 @@ maid_lash: RE-PROVE (last proven on 6861)
   <div class="pair second">
     <div>
       <h3>Or let it direct</h3>
-      <p><strong>Cue-T</strong> is a real-time directorial collaboration model built for high action competitive game broadcasts. It places the camera from what has happened so far, <strong>in under a millisecond a tick</strong> against the real map. <code>magician camera live</code> runs it over a recording.</p>
+      <p><strong>Cue-T</strong> is a real-time directorial collaboration model built for high-action competitive game broadcasts. It places the camera from what has happened so far, <strong>in under a millisecond a tick</strong> against the real map. <code>magician camera live</code> runs it over a recording.</p>
       <details class="how"><summary>How it does that</summary>
-        <p>Sixty-four times a second it weighs six places to stand against the map's own walls and the other heroes, and keeps one it can see the hero from.</p>
-        <p>The director itself is 5.5 KB and allocates nothing while it runs. A person can take the aim at any moment and hand it back.</p>
+        <p>Sixty-four times a second the camera follows the hero. In the development version it has 44 places round and above them to choose from. It measures how much of the hero shows from each against the map's own walls, and tries to fit their opponent in the picture too.</p>
+        <p>The director keeps 2,496 bytes of working state and allocates nothing while it runs. A person can take the aim at any moment and hand it back.</p>
       </details>
       <details class="how"><summary>why? literally why do you have this?</summary>
         <p>well…</p>
         <p>an autonomous toolkit that has a chance of returning an unusable result is a time waster. it viscerally hurts my feelings to have my own tools burden me. so, to reduce the burden on poor future me, present me tortures himself with mathematics.</p>
-        <p>Cue-T’s training involved studying competitive broadcasts across several games, reconstructing shots, and judging alternative ways they could have been filmed. it borrows from my research in motion prediction and colour perception, and uses an attention architecture from a paper i haven’t even published yet.</p>
+        <p>Cue-T’s training involved studying competitive broadcasts across several games, reconstructing shots, and judging alternative ways they could have been filmed. its latest research corpus has 114,000 camera angles across 2,850 scenes. some are made-up worlds, others are real game maps. each angle is judged for five different kinds of shot.</p>
+        <p>it borrows from my research in motion prediction and colour perception.</p>
         <p>imagine directing a match without having to constantly babysit the camera. much of that same research helps Magician automate its camera pathing. could you imagine manually dictating the full path and its fallbacks and validating any occlusions? every time. for every cosmetic..?</p>
-        <p>it runs on the CPU, has a few hundred bytes of learned weights, and is perhaps a little excessive for filming men in grey sweatpants and maid outfits.</p>
+        <p>it runs on the CPU, has 28,059 learned parameters in the development version, and is perhaps a little excessive for filming men in grey sweatpants and maid outfits.</p>
       </details>
     </div>
   </div>
@@ -464,7 +466,7 @@ maid_lash: RE-PROVE (last proven on 6861)
       <p class="needs">This is the fleece on Venator's sweatpants. Drag to see my name in it, made 60 times stronger.</p>
       <details class="how"><summary>How it does that</summary>
         <p><code>magician sign</code> nudges the colours by a step or two out of 255, in a pattern made from your name. It's still there after the game compresses the texture, or after somebody shrinks it to a quarter of the size.</p>
-        <p>Your name is the public key, so anybody can check a mod for it. Add a private key and there's a second pattern only you can find.</p>
+        <p>Anybody who knows your name can check for that mark. Sign with a secret and there's a second pattern only you can find. <code>magician verify --forensic</code> can find it even after somebody crops or turns the picture.</p>
         <p>Check my XOXO, Witch download for <q>woflo</q> and Magician finds it, with the day I signed it, 8 December. The chance of that by luck is under 1 in 10<sup>3981</sup>.</p>
       </details>
     </div>
