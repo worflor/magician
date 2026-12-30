@@ -244,18 +244,15 @@ Read from DMM's code at commit `7634a34` (December 2026).
 
 ## The second reader: Shiv
 
-Read from Shiv's code at v0.33.1 (`5174f52`, December 2026). It takes the descriptor, the static catalogue, relative
-addresses, sizes and SHA-256 as this tool writes them, and shows the first four pictures, still, and the description
-as text, its Markdown marks included. What differs:
+Read from Shiv's code at v0.34.0 (December 2026). Earlier versions refused `components` plans and ignored `sources/add`
+and `sources/install` links; **v0.34.0 supports both**, along with inline catalog listings without `detailUrl` or
+`hashes.md5`. Keep the plan as `components` for the DMM reasons below. What still matters if you host behind a proxy
+or object store:
 
-- **It refuses every plan but `manual`** (`shiv-api/src/native.rs`, `ReleaseWire::into_release`), and leaves a refused
-  listing out of Browse. A source made here can be added and shows nothing until Shiv reads `components`.
-- It tells an update by the listing's `updatedAt`, not by `contentRevision`. That is the release's date, so a second
-  release on one day would not show as an update.
-- It leaves `unavailable` listings out, so what is coming is not shown.
-- It installs every `.vpk` in the zip. `hero-page-scene.vpk` would take a slot and load nothing.
-- It registers DMM's own `deadlock-mod-manager:` scheme and takes only GameBanana links from it. Where Shiv holds the
-  scheme, a source's Add and Install links open it and nothing follows.
+- Shiv sends `If-Range` alongside `Range` when resuming an interrupted download, so a proxy or R2 Worker needs to
+  honour `If-Range` with a strong `ETag` (or `Last-Modified`) and fall back to `200` on mismatch.
+- Shiv lets players approve changed API or download origins in place, while still refusing redirects outside the
+  accepted origins.
 
 **Why the plan stays `components` for a mod of one pak**, which `manual` could describe too. Read from DMM at
 `803aa96`:
@@ -275,25 +272,38 @@ release id is the version plus the start of that hash. New bytes are always a ne
 update; a description, tag or screenshot change is not one. The previous release moves into `releases.json` (DMM's
 Changelog tab). Its zip stays in `files/` for downloads already under way until `--prune`.
 
-## Hosting on GitHub Pages
+## Hosting
 
-A public repository with Pages on, publishing the folder the tool wrote (branch `main`, folder `/`). The zips go in
-`files/` in the same repository: tens of megabytes for a hero skin, under GitHub's 100 MB per-file limit (git warns over 50 MB); the
-tool refuses a hosted zip over 100 MiB. A Pages site may be up to 1 GB, and each release adds its zip to the
-repository's history for good, so prune old zips and keep an eye on the size after a few releases.
+`magician source` keeps the descriptor, catalog and images relative so the same output works across three hosting
+models:
 
-The descriptor, catalog and images must be served without a redirect: DMM does not follow redirects for JSON or
-media. A user site with a custom domain redirects `<user>.github.io` to that domain, and project sites follow it, so
-`base_url` must be the final address (`https://<custom domain>/<repo>/`, not the `github.io` one). Check with
-`curl -sI <base_url>dmm-source.json`: it must be `200`.
+1. **GitHub Pages (`files/` in the same site).** The simplest setup for a small catalog: a public repository with Pages
+   on, publishing the folder the tool wrote (branch `main`, folder `/`). Zips go in `files/`: under GitHub's 100 MB
+   per-file limit (git warns over 50 MB); the tool refuses a hosted zip over 100 MiB. A Pages site may be up to 1 GB
+   with a 100 GB/month soft bandwidth limit, and each release adds its zip to repository history unless pruned.
 
-Downloads may live on GitHub Releases instead (`downloads_url` like
-`https://github.com/<user>/<repo>/releases/download/{id}-{version}/`). A release download answers with a redirect to
-`https://release-assets.githubusercontent.com` (it has been `objects.githubusercontent.com` before). DMM
-follows artifact redirects only to declared download origins, so the tool declares both `https://github.com` and that
-host and prints what to upload where. The cost is that GitHub owns the redirect: if it moves to another host, downloads
-fail until the descriptor declares it, and any change to the declared origins makes every player remove and add the
-source again. Keeping everything on the Pages origin avoids that.
+   The descriptor, catalog and images must be served without a redirect: DMM does not follow redirects for JSON or
+   media. A user site with a custom domain redirects `<user>.github.io` to that domain, and project sites follow it, so
+   `base_url` must be the final address (`https://<custom domain>/<repo>/`, not the `github.io` one). Check with
+   `curl -sI <base_url>dmm-source.json`: it must be `200`.
+
+2. **GitHub Releases directly (`downloads_url`).** Point `downloads_url` at
+   `https://github.com/<user>/<repo>/releases/download/{id}-{version}/` so large zips avoid GitHub Pages' 1 GB site
+   and 100 GB soft bandwidth limits. A release download answers with a redirect to
+   `https://release-assets.githubusercontent.com` (it has been `objects.githubusercontent.com` before). DMM follows
+   artifact redirects only to declared download origins, so the tool declares both `https://github.com` and that host
+   and prints what to upload where. The cost is that GitHub owns the redirect: if it moves to another host, downloads
+   fail until the descriptor declares it, and any change to the declared origins makes every DMM player remove and
+   re-add the source.
+
+3. **Same-origin edge proxy (e.g. Cloudflare Worker + R2).** Keep `base_url` and the default `downloads_url`
+   (`<base_url>files/`) unchanged so `networkOrigins` stays locked to a single host you own, keep GitHub Releases as
+   the canonical archive, and route `/<repo>/files/*` through a Worker backed by R2 (zero egress, no 100 GB Pages
+   limit, and historical releases keep answering `200`/`206` at their original URLs). When serving from an R2 Worker
+   binding, handle `If-Range` explicitly with `head()` because R2 ignores `Range` whenever `If-Range` is present, and
+   avoid `caches.default` + `response.clone()` on large zips (128 MB isolate memory limit, and `cache.put()` rejects
+   `206`). Publish and verify new objects in R2 before updating the catalog so nothing is advertised before its bytes
+   are downloadable. No changes to `magician source` are needed: it writes the same static tree as method 1.
 
 ## What has been proven
 
