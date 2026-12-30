@@ -1230,7 +1230,10 @@ def homes(where, o):
     want = whole(o, "count", 3, 1)
     q = {"schema": "magician.sight.question/1", "map": game_map, "paks": o["paks"], "cast": [{"name": hero, "hero": hero}], "shots": [],
          "home": {"near": [*spot[:3], spot[4]], "within": float(o.get("within") or 800), "paths": paths, "count": want + 4, **({"scale": SIZES[o["size"]]} if o.get("size") in SIZES else {})}}
-    r = subprocess.run([gamepaths.magician(), "sight", "-"], input=json.dumps(q), capture_output=True, text=True, encoding="utf-8")
+    cmd = [gamepaths.magician(), "sight", "-"]
+    if o.get("pictures"):
+        cmd += ["--pictures", o["pictures"]]
+    r = subprocess.run(cmd, input=json.dumps(q), capture_output=True, text=True, encoding="utf-8")
     if r.returncode:
         raise LookError(r.stderr.strip().replace("magician: ", "", 1) or f"magician sight failed ({r.returncode})")
     a = json.loads(r.stdout)
@@ -1246,9 +1249,15 @@ def homes(where, o):
 
 def better(typed, best):
     """Whether a found place is worth moving a hero for."""
-    def sides(h):
-        return h["open"] + h["front"] + h["along"]
-    return best["fits"] > typed["fits"] or best["fits"] == typed["fits"] and sides(best) > sides(typed) + 0.2
+    def score(h):
+        return h["open"] + h["front"] + h["along"] + 0.3 * min(h.get("room", 0), 300) / 300
+    if best["fits"] != typed["fits"]:
+        return best["fits"] > typed["fits"]
+    if score(best) > score(typed) + 0.2:
+        return True
+    # cramped floor near a wall or kiosk (under 120 u) with an open yard of at least 96 u more and no visibility loss
+    sides = lambda h: h["open"] + h["front"] + h["along"]
+    return typed.get("room", 0) < 120 and best.get("room", 0) >= typed.get("room", 0) + 96 and sides(best) >= sides(typed) - 0.02
 
 
 def home(a, o):
@@ -1259,9 +1268,10 @@ def home(a, o):
     if o.get("json"):
         print(json.dumps({"schema": "magician.camera/1", "typed": typed, "found": found, "better": move}))
     else:
-        print(f"there: {standing(typed)}")
+        print(f"there: {standing(typed)}" + (f"  [{typed['picture']}]" if typed.get("picture") else ""))
         for h in found:
-            print(f"{standing(h)}\n    home {h['at'][0]:g} {h['at'][1]:g} {h['at'][2]:g} {spot[3]:g} {h['yaw']:g}")
+            pic = f"  [{h['picture']}]" if h.get("picture") else ""
+            print(f"{standing(h)}{pic}\n    home {h['at'][0]:g} {h['at'][1]:g} {h['at'][2]:g} {spot[3]:g} {h['yaw']:g}")
         if not found:
             print("nowhere near it can they stand")
         elif not move:

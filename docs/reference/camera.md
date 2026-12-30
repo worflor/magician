@@ -72,9 +72,11 @@ hero could stand on, and orders them by:
 
 - how many of the places a camera could stand round them see all of them, for the size of picture asked for (`--size`);
 - the same for the side they face, since most shots are from there;
-- whether they have room for what the plan does. The keys a plan holds are walked at that hero's own speed, so a dash needs
-  the length of a dash with nothing in it, and the end of it has to be as open as the start;
-- how far they are moved. A place close by is preferred to one a little better across the street.
+- whether they have room for what the plan does. The keys a plan holds are walked at that hero's own speed, checking
+  headroom up to their crown against overhangs and intermediate ground against pits, and each path is judged by its
+  tightest stop along the way as well as its end;
+- staying near the requested level when open ground exists there, and how far they are moved. A place close by is
+  preferred to one a little better across the street.
 
 ```
 as typed: a camera sees all of them from 79% of the places round it, 58% where the plan takes them; they have no room to do what the plan does
@@ -82,7 +84,8 @@ better:
   home 1396 -1306 0 30 39       100% of the places round it, 168 units away
 ```
 
-`--fix` writes the plan with every `home` on that spot moved and turned together. A place the plan would walk into a teleporter
+`--fix` writes the plan with every `home` on that spot moved and turned together. `--pictures DIR` saves clay previews of
+the typed spot and each candidate (`home_there.png`, `home_1.png`, ...). A place the plan would walk into a teleporter
 or a pit from is passed over. Exit 1 when there is a better place than the one typed, 0 when it is as good as any.
 
 In a plan, `home near X Y Z PITCH YAW` says that the spot is only a neighbourhood. A session finds the place before it plays the

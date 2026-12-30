@@ -192,6 +192,13 @@ class Homes(unittest.TestCase):
             with self.assertRaises(L.LookError):
                 self.ask("10,20,30", [], **o)
 
+    def test_cramped_floor_with_an_open_yard_nearby_counts_as_better(self):
+        cramped = {"at": [0, 0, 0], "yaw": 0, "open": 0.92, "front": 1.0, "along": 1.0, "room": 72, "fits": True}
+        open_yard = {"at": [192, 0, 0], "yaw": 0, "open": 1.0, "front": 1.0, "along": 1.0, "room": 216, "fits": True}
+        same_room = {"at": [192, 0, 0], "yaw": 0, "open": 0.96, "front": 1.0, "along": 1.0, "room": 72, "fits": True}
+        self.assertTrue(L.better(cramped, open_yard))
+        self.assertFalse(L.better(cramped, same_room))
+
 
 class Server(unittest.TestCase):
     """A run of the game's own server as a take."""

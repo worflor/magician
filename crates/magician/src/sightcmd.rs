@@ -159,8 +159,12 @@ fn estate(e: &Errand) -> Aabb {
     Aabb { min: [e.near[0] - far, e.near[1] - far, e.near[2] - REACH], max: [e.near[0] + far, e.near[1] + far, e.near[2] + REACH] }
 }
 
-fn home_json(h: &Home) -> String {
-    Obj::new().raw("at", vec(&h.feet)).num("yaw", r(h.yaw, 1)).num("open", r(h.open, 4)).num("front", r(h.front, 4)).num("along", r(h.along, 4)).num("room", r(h.room, 0)).bool("fits", h.fits).build()
+fn home_json(h: &Home, pic: Option<&str>) -> String {
+    let mut o = Obj::new().raw("at", vec(&h.feet)).num("yaw", r(h.yaw, 1)).num("open", r(h.open, 4)).num("front", r(h.front, 4)).num("along", r(h.along, 4)).num("room", r(h.room, 0)).bool("fits", h.fits);
+    if let Some(p) = pic {
+        o = o.str("picture", p);
+    }
+    o.build()
 }
 
 fn question(text: &str) -> Result<Question, String> {
@@ -842,13 +846,37 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             s.moments.cuts = shot.cuts;
         }
     }
-    let homes = q.home.as_ref().map(|e| {
-        // as far off as the largest of the pictures a search tries stands
-        let far = Target::whole("the subject", me).map_or(120.0, |t| size(&t)) * e.scale * 1.4 / (2.0 * sight::lens::HALF_HEIGHT);
-        let need = home::Need { tall, far, paths: e.paths.clone() };
-        let found = home::find(&set, e.near, e.yaw, e.within, &need, e.count);
-        Obj::new().raw("typed", home_json(&home::judge(&set, e.near, e.yaw, &need))).raw("found", json::arr(found.iter().map(home_json))).build()
-    });
+    let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
+    let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
+    let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
+    let pictures = crate::flag(args, "--pictures").map(PathBuf::from);
+    let pass_dir = crate::flag(args, "--passes").map(PathBuf::from);
+    for d in pictures.iter().chain(&pass_dir) {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let homes = match q.home.as_ref() {
+        None => None,
+        Some(e) => {
+            // as far off as the largest of the pictures a search tries stands
+            let far = size(&whole) * e.scale * 1.4 / (2.0 * sight::lens::HALF_HEIGHT);
+            let need = home::Need { tall, far, paths: e.paths.clone() };
+            let typed = home::judge(&set, e.near, e.yaw, &need);
+            let found = home::find(&set, e.near, e.yaw, e.within, &need, e.count);
+            let draw_home = |name: &str, h: &Home| -> Result<Option<String>, String> {
+                let Some(d) = &pictures else { return Ok(None) };
+                let subject = Subject { target: &whole, parts: Parts { body: &whole, face: face.as_ref(), eyes: eyes.as_ref() }, aspect: q.aspect };
+                let at = At { t: 0.0, own: None, moment: Moment { stage: &set, cast: vec![Actor { name: &q.cast[0].name, body: me, mark: Mark { feet: h.feet, yaw: h.yaw } }] } };
+                picture(d, name, &subject, &at, &home::view(&set, h, &need)).map(Some)
+            };
+            let typed_pic = draw_home("home_there", &typed)?;
+            let mut found_json = Vec::with_capacity(found.len());
+            for (i, h) in found.iter().enumerate() {
+                let pic = draw_home(&format!("home_{}", i + 1), h)?;
+                found_json.push(home_json(h, pic.as_deref()));
+            }
+            Some(Obj::new().raw("typed", home_json(&typed, typed_pic.as_deref())).raw("found", json::arr(found_json)).build())
+        }
+    };
     if q.shots.iter().any(|s| s.moments.players.iter().any(Option::is_some)) {
         let looks = |i: usize| q.shots.iter().flat_map(|s| s.moments.players.iter().flatten()).any(|p| p.0 == i);
         let rigs: Vec<Option<Rig>> = q.cast.iter().enumerate().map(|(i, c)| looks(i).then(|| read(&lint::deep::compiled(&c.model)).and_then(|b| Rig::of(&b))).flatten()).collect();
@@ -862,14 +890,6 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         // the others only have to be about right
         Some((skin, skin.standing(if i == 0 { SWAYS } else { 1 }, &clips, &read))).filter(|s| !s.1.is_empty())
     });
-    let whole = Target::whole("the subject", me).ok_or("the subject draws nothing")?;
-    let face = me.face().and_then(|f| Target::new("face", me, &|i| dist(me.middle(i), f) <= 4.5));
-    let eyes = me.face().and_then(|f| Target::new("eyes", me, &|i| dist(me.middle(i), f) <= 2.2));
-    let pictures = crate::flag(args, "--pictures").map(PathBuf::from);
-    let pass_dir = crate::flag(args, "--passes").map(PathBuf::from);
-    for d in pictures.iter().chain(&pass_dir) {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
 
     if let Some(f) = crate::flag(args, "--matte") {
         // one film, one matte: it is of what the first shot is of
