@@ -416,11 +416,26 @@ pub struct DirectorialModeBank {
 
 impl Default for DirectorialModeBank {
     fn default() -> Self {
-        Self::collaborative_v7()
+        Self::collaborative_v8()
     }
 }
 
 impl DirectorialModeBank {
+    /// Distilled across the 5-game broadcast corpus, 8 procedural 3D archetypes, and real
+    /// Deadlock maps (`dl_midtown`, `hero_testing`), with dead `bg_srgb` channels zeroed and
+    /// sign-consistent perceptual clarity weights across every mode.
+    pub const fn collaborative_v8() -> Self {
+        Self {
+            w_base: [1.4838, 0.6097, 0.4129, 1.1128, 0.5986, 1.1190, -1.4532, 0.6345, 0.0000, 0.1240, 1.6288, 0.6713, 0.0000, 0.4533, 1.0150, 1.3349],
+            w_delta: [
+                [0.1040, 0.4276, -0.2133, -0.8650, 0.4783, -0.4715, 0.5173, 0.2633, 0.0000, -0.2161, -0.7381, -0.1884, 0.0000, -0.5204, -0.2431, -0.6092],
+                [-1.7118, -0.7349, -0.1622, 0.1639, -0.9547, -0.4150, 0.4856, -0.9376, 0.0000, 0.2999, -0.0090, -0.2486, 0.0000, -0.2648, -0.5205, -0.2484],
+                [0.0161, 0.0270, -0.4108, -0.0446, -0.1115, -0.6198, 0.3516, 0.3773, 0.0000, -0.2419, -1.1499, -0.1464, 0.0000, -0.3087, -0.5792, -0.0315],
+                [-0.6399, -0.6480, 0.2416, -0.4439, -0.5540, -0.1309, 0.2692, -1.0036, 0.0000, 0.0569, -0.7849, -0.0091, 0.0000, -0.0627, -0.3270, -0.9206],
+            ],
+        }
+    }
+
     /// Distilled across the 5-game broadcast corpus and real Deadlock map-grounded duels.
     pub const fn collaborative_v7() -> Self {
         Self {
@@ -467,7 +482,7 @@ impl DirectorialModeBank {
     }
 }
 
-/// 408-byte Hierarchical Autogenic Unity (`AU-Hierarchy`) Directorial Head (`102 f32`).
+/// 488-byte Hierarchical Autogenic Unity (`AU-Hierarchy`) Directorial Head (`122 f32`).
 ///
 /// Combines two psychologically grounded stages using zero `exp()`/`tanh()` (pure `f32::sqrt`):
 /// 1. **Level 1 — One-Sided Perceptual Clarity Gate** over `[opp_clear_vis, bg_clutter, vfx_beam_read, tangent_clean]`:
@@ -475,9 +490,11 @@ impl DirectorialModeBank {
 ///      Autogenic Unity algebraic gate `0.5 * (1 + v / sqrt(1 + v^2))` suppresses editorial bonuses.
 ///    - When competing cameras are both clear (`v > 0`), the clarity deficit vanishes so minor
 ///      visibility noise never hijacks specialized editorial modes.
-/// 2. **Level 2 — Per-Mode Editorial Weights + Semantic Autogenic Unity (`au_g`) Symplectic Attention**
-///    (from Luma): radial coherence `j = u*du + w*dw` and trade-off wedge `k = u*dw - w*du`
-///    saturated by `y / sqrt(1 + y^2)` across 8 psychologically coupled directorial pairs.
+/// 2. **Level 2 — Per-Mode Editorial Weights, Unimodal Interior Curves & Semantic Autogenic Unity (`au_g`)
+///    Symplectic Attention** (from Luma): radial coherence `j = u*du + w*dw` and trade-off wedge
+///    `k = u*dw - w*du` saturated by `y / sqrt(1 + y^2)` across 8 psychologically coupled directorial pairs.
+///    Concave quadratic curves `-pitch_k * (pitch - pitch_star)^2 - fill_k * (fill - fill_star)^2`
+///    enforce interior elevation and framing-scale preferences without steep floor-stare collapse.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct AuHierarchyHead {
@@ -486,6 +503,10 @@ pub struct AuHierarchyHead {
     pub alpha_vis: f32,
     pub w_mode: [[f32; BT_FEAT_DIM]; 5],
     pub g_au: [f32; BT_FEAT_DIM],
+    pub pitch_star: [f32; 5],
+    pub pitch_k: [f32; 5],
+    pub fill_star: [f32; 5],
+    pub fill_k: [f32; 5],
 }
 
 /// 8 psychologically coupled directorial trade-off pairs for Autogenic Unity (`au_g`) attention.
@@ -502,11 +523,35 @@ pub const AU_SEMANTIC_PAIRS: [(usize, usize); 8] = [
 
 impl Default for AuHierarchyHead {
     fn default() -> Self {
-        Self::distilled_v7()
+        Self::distilled_v8()
     }
 }
 
 impl AuHierarchyHead {
+    /// Distilled across the 5-game broadcast corpus, 8 procedural 3D archetypes (disjoint seeds),
+    /// and real Deadlock maps (`dl_midtown`, `hero_testing`), with unimodal interior pitch/fill
+    /// curves, dead `bg_srgb` channels zeroed, and sign-consistent clarity weights across every mode.
+    #[allow(clippy::approx_constant)]
+    pub const fn distilled_v8() -> Self {
+        Self {
+            vis_w: [0.8672, -0.9496, 1.1318, 1.2717],
+            vis_bias: -0.2000,
+            alpha_vis: 5.0000,
+            w_mode: [
+                [0.0000, 0.0000, 0.1079, 0.8888, 0.8872, 1.2901, -1.0666, 1.2590, 0.0000, -0.3199, 2.3153, 0.0000, 0.0000, 0.6082, 1.4043, 1.2599],
+                [0.0000, 0.0000, 0.0448, 0.3123, 1.2374, 0.4009, -0.6516, 0.7857, 0.0000, -0.4042, 1.2659, 0.0000, 0.0000, -0.3915, 0.8472, 0.5987],
+                [0.0000, 0.0000, 0.1445, 1.2746, -0.4735, 0.8568, -0.5673, 0.0885, 0.0000, 0.1593, 1.5115, 0.0920, 0.0000, 0.1269, 0.4531, 0.7150],
+                [0.0000, 0.0000, -0.4575, 0.9709, 1.0656, 0.1787, -0.8748, 2.0942, 0.0000, -0.9826, 0.4901, 0.0000, 0.0000, 0.2631, 0.3448, 1.5807],
+                [0.0000, 0.0000, 0.4612, 0.3071, 0.0114, 1.0925, -0.7804, -0.1945, 0.0000, 0.0938, 1.1300, 0.3073, 0.0000, 0.2345, 0.8493, 0.0745],
+            ],
+            g_au: [0.1889, 1.0763, -0.7584, 0.2041, 0.3791, 0.3934, 0.0000, 0.0000, -1.2726, 0.0959, -0.7165, -0.1483, -0.1471, 0.0508, 0.0000, 0.0000],
+            pitch_star: [-0.0600, -0.0600, -0.4000, -0.0600, -0.1290],
+            pitch_k: [13.2949, 14.6698, 16.2752, 10.3139, 20.8174],
+            fill_star: [0.7245, 0.8800, 0.4594, 0.8800, 0.5234],
+            fill_k: [8.9980, 3.3089, 7.5770, 4.6614, 9.0499],
+        }
+    }
+
     /// Distilled across the 5-game broadcast corpus and real Deadlock map-grounded duels,
     /// with sign-consistent perceptual clarity weights across every mode.
     #[allow(clippy::approx_constant)]
@@ -523,6 +568,10 @@ impl AuHierarchyHead {
                 [-0.2965, -0.0611, 0.3598, 0.3544, -0.0368, 0.4649, -0.1895, -0.4917, -0.3199, 0.2407, -0.0496, 0.2397, -0.3213, 0.4489, 0.3485, 0.1100],
             ],
             g_au: [-0.0091, 0.0356, -0.0693, -0.0583, 0.0101, 0.0287, -0.0112, 0.0375, -0.0664, -0.0396, -0.0815, 0.0769, -0.0604, -0.0343, -0.0019, 0.0098],
+            pitch_star: [0.0; 5],
+            pitch_k: [0.0; 5],
+            fill_star: [0.0; 5],
+            fill_k: [0.0; 5],
         }
     }
 
@@ -540,6 +589,10 @@ impl AuHierarchyHead {
                 [-0.7437, 0.1329, 0.6184, 0.6085, -0.2212, 0.7809, -0.2058, -0.8455, -0.5845, 0.5235, -0.2206, 0.2213, -0.3691, 0.6838, 0.7087, 0.1227],
             ],
             g_au: [0.0000, 0.0302, 0.0000, -0.1978, 0.0000, 0.1134, 0.0000, 0.1333, 0.0000, -0.0150, 0.0000, -0.1897, 0.0000, 0.1048, 0.0000, 0.1337],
+            pitch_star: [0.0; 5],
+            pitch_k: [0.0; 5],
+            fill_star: [0.0; 5],
+            fill_k: [0.0; 5],
         }
     }
 
@@ -571,11 +624,15 @@ impl AuHierarchyHead {
         let gate = 0.5_f32 * (1.0_f32 + v * qv);
         let deficit = 0.5_f32 * ((v * v + 0.16_f32).sqrt() - v);
 
-        let wm = &self.w_mode[mode.index().min(4)];
+        let mi = mode.index().min(4);
+        let wm = &self.w_mode[mi];
         let mut e = 0.0_f32;
         for i in 0..BT_FEAT_DIM {
             e += wm[i] * phi[i];
         }
+        let dp = phi[0] - self.pitch_star[mi];
+        let df = phi[1] - self.fill_star[mi];
+        e += -self.pitch_k[mi] * dp * dp - self.fill_k[mi] * df * df;
         // Autogenic Unity (au_g) symplectic attention over 8 semantic trade-off pairs
         for (r, &(ia, ib)) in AU_SEMANTIC_PAIRS.iter().enumerate() {
             let u = phi[ia];
@@ -879,6 +936,9 @@ impl CueTWeights {
 /// Exact sRGB -> Linear -> OKLab using Luma's LMS and LAB matrices.
 #[inline]
 pub fn srgb_to_linear_channel(c: f32) -> f32 {
+    if !c.is_finite() {
+        return 0.0;
+    }
     let c = c.clamp(0.0, 1.0);
     if c <= 0.04045 {
         c / 12.92
@@ -1233,6 +1293,9 @@ pub fn luma_t_rerank_top8(
             continue;
         }
         let s = arena.entities[i].salience;
+        if !s.is_finite() {
+            continue;
+        }
         if k_len < TOP_K_COLOR || s > top_sal[TOP_K_COLOR - 1] {
             let mut pos = if k_len < TOP_K_COLOR { k_len } else { TOP_K_COLOR - 1 };
             if k_len < TOP_K_COLOR {
@@ -1874,8 +1937,8 @@ impl CueT {
         Self {
             weights: CueTWeights::new(),
             linear_bt: LinearBtResidual::broadcast_distilled_v10(),
-            mode_bank: DirectorialModeBank::collaborative_v7(),
-            au_head: AuHierarchyHead::distilled_v7(),
+            mode_bank: DirectorialModeBank::collaborative_v8(),
+            au_head: AuHierarchyHead::distilled_v8(),
             residual_mode: ResidualMode::AuHierarchy408B,
             arena: EntityArena::new(),
             coverage: Coverage::new(),
@@ -2193,8 +2256,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<MlpBtResidual>(), 508);
         assert_eq!(core::mem::size_of::<Obstacle>(), 48);
         assert_eq!(core::mem::size_of::<DirectorialModeBank>(), 320);
-        assert_eq!(core::mem::size_of::<AuHierarchyHead>(), 408);
-        assert_eq!(core::mem::size_of::<CueT>(), 2416);
+        assert_eq!(core::mem::size_of::<AuHierarchyHead>(), 488);
+        assert_eq!(core::mem::size_of::<CueT>(), 2496);
     }
 
     #[test]
@@ -2493,7 +2556,7 @@ mod tests {
 
     #[test]
     fn au_hierarchy_maslow_gate_vetoes_obstructed_drama_and_honors_clean_macro() {
-        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7()] {
+        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7(), AuHierarchyHead::distilled_v8()] {
             let drama_obstructed = [0.22, 0.78, 0.80, 0.60, 0.55, 0.05, 0.90, 0.90, 0.85, 0.15, 0.40, 0.10, 0.92, 0.70, 0.70, 0.80];
             let clean_neutral    = [-0.20, 0.62, 0.95, 0.80, 0.60, 0.95, 0.12, 0.30, 0.60, 0.92, 0.85, 0.95, 0.50, 0.82, 0.82, 0.75];
             let mut ctx = [0.0f32; BT_FEAT_DIM];
@@ -2511,18 +2574,155 @@ mod tests {
             assert!(au.score(&clean_skill, &ctx, DirectorialMode::IndividualSkill) > au.score(&clean_macro, &ctx, DirectorialMode::IndividualSkill));
         }
 
-        // v7 keeps perceptual-clarity weights sign-consistent across every editorial mode
-        let v7 = AuHierarchyHead::distilled_v7();
-        for (m, w) in v7.w_mode.iter().enumerate() {
-            assert!(w[5] >= 0.0, "mode {m} opp_clear_vis weight must be non-negative: {}", w[5]);
-            assert!(w[6] <= 0.0, "mode {m} bg_clutter weight must be non-positive: {}", w[6]);
-            assert!(w[11] >= 0.0, "mode {m} tangent_clean weight must be non-negative: {}", w[11]);
+        // v7 and v8 keep perceptual-clarity weights sign-consistent across every editorial mode
+        for au in [AuHierarchyHead::distilled_v7(), AuHierarchyHead::distilled_v8()] {
+            for (m, w) in au.w_mode.iter().enumerate() {
+                assert!(w[5] >= 0.0, "mode {m} opp_clear_vis weight must be non-negative: {}", w[5]);
+                assert!(w[6] <= 0.0, "mode {m} bg_clutter weight must be non-positive: {}", w[6]);
+                assert!(w[11] >= 0.0, "mode {m} tangent_clean weight must be non-negative: {}", w[11]);
+            }
+        }
+    }
+
+    #[test]
+    fn distilled_v8_unimodal_curves_and_bg_invariance() {
+        let v8 = AuHierarchyHead::distilled_v8();
+        for m in 0..5 {
+            assert!(v8.pitch_k[m] > 0.0 && v8.fill_k[m] > 0.0, "mode {m} must have concave interior curves");
+            assert_eq!(v8.w_mode[m][8], 0.0, "mode {m} dead warmth_contrast weight must be zero");
+            assert_eq!(v8.w_mode[m][12], 0.0, "mode {m} dead rim_light_score weight must be zero");
+        }
+        let clean = [-0.16, 0.66, 1.00, 0.85, 0.55, 0.95, 0.05, 0.35, 0.97, 0.92, 0.80, 0.95, 0.65, 0.85, 0.85, 0.80];
+        let steep = [-0.60, 0.66, 0.92, 0.85, 0.55, 0.95, 0.05, 0.05, 0.97, 0.92, 0.80, 0.95, 0.65, 0.85, 0.85, 0.80];
+        let worm  = [0.35, 0.66, 1.00, 0.85, 0.55, 0.95, 0.05, 0.58, 0.97, 0.92, 0.70, 0.95, 0.65, 0.85, 0.85, 0.75];
+        let blob  = [-0.16, 1.00, 1.00, 0.85, 0.55, 0.95, 0.05, 0.35, 0.97, 0.92, 0.80, 0.95, 0.65, 0.85, 0.85, 0.80];
+        let tiny  = [-0.16, 0.22, 1.00, 0.85, 0.55, 0.95, 0.05, 0.35, 0.97, 0.92, 0.80, 0.95, 0.65, 0.85, 0.85, 0.80];
+        let mid = |a: &[f32; BT_FEAT_DIM], b: &[f32; BT_FEAT_DIM]| core::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+        for mode in [DirectorialMode::Universal, DirectorialMode::IndividualSkill, DirectorialMode::CinematicDrama, DirectorialMode::ContinuityClarity] {
+            let c = mid(&clean, &steep);
+            assert!(v8.score(&clean, &c, mode) > v8.score(&steep, &c, mode), "{mode:?}: steep -54° beat clean -14°");
+        }
+        for mode in [DirectorialMode::Universal, DirectorialMode::TacticalMacro, DirectorialMode::ContinuityClarity] {
+            let c = mid(&clean, &worm);
+            assert!(v8.score(&clean, &c, mode) > v8.score(&worm, &c, mode), "{mode:?}: worm +32° beat clean -14°");
+        }
+        for mode in [DirectorialMode::Universal, DirectorialMode::ContinuityClarity] {
+            let cb = mid(&clean, &blob);
+            let ct = mid(&clean, &tiny);
+            assert!(v8.score(&clean, &cb, mode) > v8.score(&blob, &cb, mode), "{mode:?}: 1.00 blob beat 0.66");
+            assert!(v8.score(&clean, &ct, mode) > v8.score(&tiny, &ct, mode), "{mode:?}: 0.22 speck beat 0.66");
+        }
+        let tact = [-0.33, 0.47, 1.00, 0.90, 0.40, 0.95, 0.05, 0.14, 0.97, 0.92, 0.88, 0.95, 0.65, 0.85, 0.80, 0.88];
+        let t_top = [-0.75, 0.47, 0.68, 0.90, 0.40, 0.95, 0.05, 0.00, 0.97, 0.92, 0.88, 0.95, 0.65, 0.85, 0.80, 0.88];
+        let t_flt = [-0.02, 0.47, 1.00, 0.90, 0.40, 0.95, 0.05, 0.34, 0.97, 0.92, 0.88, 0.95, 0.65, 0.85, 0.80, 0.88];
+        assert!(v8.score(&tact, &mid(&tact, &t_top), DirectorialMode::TacticalMacro) > v8.score(&t_top, &mid(&tact, &t_top), DirectorialMode::TacticalMacro));
+        assert!(v8.score(&tact, &mid(&tact, &t_flt), DirectorialMode::TacticalMacro) > v8.score(&t_flt, &mid(&tact, &t_flt), DirectorialMode::TacticalMacro));
+
+        let mut alt = clean;
+        alt[8] = 0.15;
+        alt[12] = 0.10;
+        assert_eq!(v8.score(&clean, &clean, DirectorialMode::Universal), v8.score(&alt, &alt, DirectorialMode::Universal));
+    }
+
+    #[test]
+    fn predictive_soon_lookahead_uses_camera_distance_not_step_length() {
+        // Hero walks slowly (+X, 70 u/s) toward an overhead/rear slab placed 60 u behind their future
+        // position so `free / step` would saturate to 1.0 while `free / far` correctly sees blockage.
+        let mut cuet = CueT::new();
+        let mut inp = StepInput {
+            hero_vel: Vec3::new(70.0, 0.0, 0.0),
+            obstacle_count: 1,
+            ..Default::default()
+        };
+        inp.obstacles[0] = Obstacle::aabb_slab(Vec3::new(-40.0, -45.0, 0.0), Vec3::new(-10.0, 45.0, 300.0));
+        let mut out = cuet.step(&inp);
+        for t in 1..64 {
+            inp.hero_pos = Vec3::new(t as f32 * 70.0 / 64.0, 0.0, 0.0);
+            out = cuet.step(&inp);
+            assert!(!out.sightline_occluded, "tick {t}: slow run clipped wall from {:?}", out.cam_pos);
+        }
+        assert!(out.cam_pos.y.abs() > 20.0 || out.cam_pos.x > -10.0, "camera stayed directly behind wall: {:?}", out.cam_pos);
+    }
+
+    #[test]
+    fn pen_test_hostile_inputs_degenerate_boxes_and_mode_churn() {
+        assert_eq!(srgb_to_linear_channel(f32::NAN), 0.0);
+        assert_eq!(srgb_to_linear_channel(f32::INFINITY), 0.0);
+        assert_eq!(srgb_to_linear_channel(f32::NEG_INFINITY), 0.0);
+
+        let mut arena = EntityArena::new();
+        arena.count = 3;
+        arena.entities[0] = Entity { active: true, salience: f32::NAN, srgb: [f32::NAN, 0.5, 0.5], ..Default::default() };
+        arena.entities[1] = Entity { active: true, salience: 1.0, srgb: [f32::INFINITY, -2.0, f32::NAN], ..Default::default() };
+        arena.entities[2] = Entity { active: true, salience: f32::INFINITY, srgb: [0.2, 0.9, 0.4], ..Default::default() };
+        let best = luma_t_rerank_top8(&mut arena, [f32::NAN, f32::INFINITY, -1.0], &CueTWeights::new());
+        assert_eq!(best, 1);
+        assert!(arena.entities[1].color_score.is_finite());
+
+        let bad_cands = [AngleCandidate {
+            bg_srgb: [f32::NAN, 0.2, f32::INFINITY],
+            wall_clear_u: f32::NAN,
+            sightline_clear_u: f32::NAN,
+            visibility: f32::NAN,
+            geo_cost: f32::NAN,
+            features: [f32::NAN; BT_FEAT_DIM],
+        }];
+        let cr = select_best_angle_luma_t(&bad_cands, 0, [f32::NAN; 3], [f32::INFINITY; 3], &CueTWeights::new(), &LinearBtResidual::broadcast_distilled_v10(), None, ResidualMode::Linear64B, true, true, true);
+        assert_eq!(cr.selected_idx, 0);
+
+        let mut cuet = CueT::new();
+        cuet.tick = u64::MAX - 2;
+        let modes = [
+            DirectorialMode::Universal,
+            DirectorialMode::IndividualSkill,
+            DirectorialMode::TacticalMacro,
+            DirectorialMode::CinematicDrama,
+            DirectorialMode::ContinuityClarity,
+        ];
+        for t in 0..160u32 {
+            cuet.arena.count = if t.is_multiple_of(3) { 0 } else { MAX_ENTITIES };
+            for i in 0..MAX_ENTITIES {
+                cuet.arena.entities[i] = Entity {
+                    active: (t + i as u32).is_multiple_of(2),
+                    pos: if i == 0 { Vec3::new(f32::NAN, 0.0, 0.0) } else { Vec3::new((i as f32 - 8.0) * 90.0, (t as f32).sin() * 200.0, 0.0) },
+                    vel: if i == 1 { Vec3::new(1e20, -1e20, f32::INFINITY) } else { Vec3::zero() },
+                    threat: if i == 2 { f32::NAN } else { 0.8 },
+                    priority: if i == 3 { f32::INFINITY } else { 0.5 },
+                    visibility: if i == 4 { -5.0 } else { 1.0 },
+                    srgb: [f32::NAN, 0.3, 0.7],
+                    ..Default::default()
+                };
+            }
+            let mut inp = StepInput {
+                dt: match t % 5 { 0 => 0.0, 1 => -2.0, 2 => f32::NAN, 3 => f32::INFINITY, _ => 100.0 },
+                hero_pos: match t % 4 { 0 => Vec3::new(1e20, -1e20, 0.0), 1 => Vec3::new(f32::NAN, 0.0, 0.0), 2 => Vec3::new(t as f32 * 5.0, 0.0, 0.0), _ => Vec3::zero() },
+                hero_vel: Vec3::new(if t.is_multiple_of(2) { f32::NAN } else { 1e12 }, 0.0, 0.0),
+                hero_forward: Vec3::zero(),
+                hero_eye_height: if t.is_multiple_of(2) { f32::NAN } else { -10.0 },
+                frame: Frame { low: 50.0, high: 10.0, reach: f32::NAN, whole: true },
+                stand_off: Some(f32::MAX),
+                mode: modes[t as usize % 5],
+                aim_mode: if t.is_multiple_of(2) { AimMode::SoftBias(f32::NAN) } else { AimMode::HardLock },
+                aim_override: Some(Vec3::new(f32::NAN, f32::NEG_INFINITY, 0.0)),
+                corridor: match t % 3 {
+                    0 => Corridor { min: Vec3::new(10.0, 10.0, 10.0), max: Vec3::new(-10.0, -10.0, -10.0) },
+                    1 => Corridor { min: Vec3::new(-12.0, -12.0, 0.0), max: Vec3::new(12.0, 12.0, 24.0) },
+                    _ => Corridor { min: Vec3::zero(), max: Vec3::zero() },
+                },
+                obstacle_count: 2,
+                ..Default::default()
+            };
+            inp.obstacles[0] = Obstacle { active: true, radius: f32::NAN, ..Default::default() };
+            inp.obstacles[1] = Obstacle::aabb_slab(Vec3::zero(), Vec3::zero());
+            let out = cuet.step(&inp);
+            assert!(out.cam_pos.is_finite() && out.look_at.is_finite() && out.cam_forward.is_finite(), "tick {t}: non-finite pose");
+            assert!(out.pitch_deg.is_finite() && out.yaw_deg.is_finite() && out.fov_deg.is_finite(), "tick {t}: non-finite angles");
         }
     }
 
     #[test]
     fn au_clarity_gated_context_resists_obstructed_decoy_and_exposes_source2_pose() {
-        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7()] {
+        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7(), AuHierarchyHead::distilled_v8()] {
             let a = [-0.45, 0.45, 0.95, 0.95, 0.35, 0.92, 0.14, 0.22, 0.72, 0.92, 0.90, 0.92, 0.55, 0.80, 0.78, 0.90];
             let b = [-0.02, 0.84, 0.92, 0.30, 0.88, 0.90, 0.16, 0.55, 0.74, 0.86, 0.55, 0.90, 0.74, 0.80, 0.88, 0.65];
             let junk = [0.0, 0.95, 0.40, 0.50, 0.10, 0.05, 0.92, 0.10, 0.20, 0.10, 0.20, 0.05, 0.20, 0.50, 0.20, 0.20];

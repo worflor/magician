@@ -357,7 +357,11 @@ impl Coverage {
         self.since += dt;
         self.held += dt;
         self.uncut += dt;
-        let gaze = [Vec3::new(told.feet.x, told.feet.y, told.feet.z + told.eye), Vec3::new(told.feet.x, told.feet.y, told.feet.z + 0.4 * tall)];
+        let gaze = [
+            Vec3::new(told.feet.x, told.feet.y, told.feet.z + told.eye),
+            Vec3::new(told.feet.x, told.feet.y, told.feet.z + 0.5 * tall),
+            Vec3::new(told.feet.x, told.feet.y, told.feet.z + 0.25 * tall),
+        ];
         let mut on = On { told, base, half, pivot, gaze, foe, w, liked, clear, taste };
         if fresh {
             let (best, _) = self.best(&mut on, true);
@@ -462,12 +466,12 @@ impl Coverage {
         self.room.at = self.room.at.clamp(0.0, if passing { most } else { most.min(now.max(self.room.at.min(now + 4.0))) });
         let mut pos = pivot.add(dir.scale(self.room.at));
         // never in a wall, nor through one
-        let solid = |p: Vec3, clear: &mut F| clear(p, p) < 0.25 * ROOM;
+        let solid = |p: Vec3, clear: &mut F| clear(p, p) < 0.5 * ROOM;
         if !fresh && (solid(pos, on.clear) || (!passing && (on.clear)(self.pos, pos) < 0.0 && now < self.room.at)) {
             self.room.put(now);
             pos = pivot.add(dir.scale(self.room.at));
         }
-        let sees = 0.5 * on.gaze.iter().map(|g| f32::from(u8::from((on.clear)(pos, *g) >= 0.0))).sum::<f32>();
+        let sees = on.gaze.iter().map(|g| f32::from(u8::from((on.clear)(pos, *g) >= 0.0))).sum::<f32>() * (1.0 / 3.0);
         let near = pos.sub(pivot).norm() < 0.55 * fits || (on.clear)(pos, pos) < 0.0;
         self.lost = if (sees < 1.0 && !passing) || near { self.lost + dt } else { 0.0 };
         // a jump is a cut, and one is made to somewhere worth it
@@ -594,17 +598,20 @@ impl Coverage {
         }
         let at = pivot.add(dir.scale(far));
         let open = free(*clear, pivot, at);
-        let room = (open / far).clamp(0.0, 1.0);
+        let mut room = (open / far).clamp(0.0, 1.0);
         // judged from where it would come to stand
         let stand = pivot.add(dir.scale((open - ROOM).max(ROOM).min(far)));
-        let sees = 0.5 * gaze.iter().map(|g| f32::from(u8::from(clear(stand, *g) >= 0.0))).sum::<f32>();
+        // a camera pressed beside a parallel wall or under a beam has little room either
+        let wall_ok = (clear(stand, stand) / ROOM).clamp(0.0, 1.0);
+        room *= 0.85 + 0.15 * wall_ok;
+        let sees = gaze.iter().map(|g| f32::from(u8::from(clear(stand, *g) >= 0.0))).sum::<f32>() * (1.0 / 3.0);
         let mut soon = sees;
         if self.vel.norm_sq() > 3600.0 {
             let mut there = |s: f32| {
                 // as far as they can go: a run at a wall ends there
                 let run = self.vel.scale(s);
-                let far = run.norm().max(1.0);
-                let on = run.scale(((free(*clear, pivot, pivot.add(run)) - 16.0) / far).clamp(0.0, 1.0));
+                let step = run.norm().max(1.0);
+                let on = run.scale(((free(*clear, pivot, pivot.add(run)) - 16.0) / step).clamp(0.0, 1.0));
                 (free(*clear, pivot.add(on), at.add(on)) / far).min(1.0)
             };
             soon = 0.5 * (there(0.35) + there(0.8));
@@ -613,9 +620,9 @@ impl Coverage {
         let right = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
         let off = stand.sub(pivot).norm();
         let mut clean = 0.0;
-        for (x, y) in [(-0.6, 0.05), (0.6, 0.05), (-0.3, 0.55), (0.3, 0.55)] {
+        for (x, y) in [(-0.6, 0.05), (0.6, 0.05), (-0.3, 0.55), (0.3, 0.55), (0.0, 0.28)] {
             let p = pivot.add(right.scale(x * half_w * off)).add(Vec3::new(0.0, 0.0, y * half_h * off));
-            clean += 0.25 * (free(*clear, stand, p) / off.max(1.0) / 0.8).min(1.0);
+            clean += 0.2 * (free(*clear, stand, p) / off.max(1.0) / 0.8).min(1.0);
         }
         // both of them only where both can be seen
         let seen = w <= 0.05 || clear(stand, foe) >= 0.0;
@@ -670,7 +677,7 @@ struct On<'a, F, T> {
     base: f32,
     half: f32,
     pivot: Vec3,
-    gaze: [Vec3; 2],
+    gaze: [Vec3; 3],
     foe: Vec3,
     w: f32,
     liked: f32,

@@ -33,7 +33,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 ## What it promises
 
 - A step allocates nothing (`tests/no_alloc.rs` counts 10,000 of them). There are no dependencies and no unsafe code.
-- The whole director is 2,416 bytes. Its judgement of an angle is 94 numbers, 376 bytes of that, beside 19 place weights (76 bytes).
+- The whole director is 2,496 bytes. Its judgement of an angle is 122 numbers, 488 bytes of that, beside 19 place weights (76 bytes).
 - An input that isn't a number (`NaN`, infinity) is dropped on the way in and never reaches its state.
 
 ## Units

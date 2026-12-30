@@ -180,15 +180,15 @@ impl LiveDirector {
         pose_to_camera(self.cuet.to_source2_pose())
     }
 
-    /// [`step`](Self::step), among these bodies as well as on the map: the camera keeps its room from them. Somebody who runs
-    /// through the picture is no wall, and is gone before the camera could have moved for them.
+    /// [`step`](Self::step), among these bodies as well as on the map: the camera keeps its room from them, and a body
+    /// that lingers directly on a sightline is avoided while brief crossings pass (`POST`, `PASSES`).
     pub fn step_among(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) -> (Camera, cuet::StepOutput) {
         let out = self.cuet.step_with_clearance(input, |a, b| {
             let walls = stage_clearance(stage, a, b);
             if a.sub(b).norm_sq() <= 1e-8 {
                 bodies.iter().fold(walls, |least, body| least.min(cuet::point_sdf(a, body)))
             } else {
-                walls
+                bodies.iter().fold(walls, |least, body| least.min(cuet::obstacle_clearance(a, b, body)))
             }
         });
         (pose_to_camera(out.to_source2_pose()), out)
@@ -616,5 +616,49 @@ mod tests {
         assert!((c1.pitch - c2.pitch).abs() < 1e-6);
         assert!((c1.yaw - c2.yaw).abs() < 1e-6);
         assert!((c1.zoom - c2.zoom).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pen_test_hostile_stage_triangles_and_lingering_teammate_blocker() {
+        // Empty stage, zero-area degenerate tris, NaN/Inf vertices, and inverted normals
+        let hostile_tris = vec![
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            [[f64::INFINITY, -f64::INFINITY, 0.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            [[-100.0, 100.0, 0.0], [-100.0, -100.0, 0.0], [100.0, -100.0, 0.0]], // flipped floor
+        ];
+        for stage in [Stage::of(vec![], vec![]), Stage::of(hostile_tris.clone(), hostile_tris)] {
+            let mut dir = LiveDirector::new();
+            let inp = cuet::StepInput::default();
+            for _ in 0..8 {
+                let (cam, _) = dir.step(&stage, &inp);
+                assert!(cam.pos.iter().all(|v| v.is_finite()) && cam.pitch.is_finite() && cam.yaw.is_finite());
+            }
+        }
+
+        // follow_with edge cases: empty timeline, missing subject, duplicate/non-monotonic timestamps, short friends, >16 entities, NaN eye
+        let bare = Stage::bare(0.0);
+        let want_nan = Wanted { eye: f64::NAN, ..Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0) };
+        assert!(follow(&bare, &[], &[], &[], &want_nan).cameras.is_empty());
+        let mut crowd = Vec::new();
+        crowd.push(Some(Mark { feet: [0.0, 0.0, 0.0], yaw: 0.0 }));
+        for i in 1..20 {
+            crowd.push(Some(Mark { feet: [i as f64 * 40.0, 0.0, 0.0], yaw: 180.0 }));
+        }
+        let cast = vec![vec![None], crowd.clone(), crowd];
+        let f = follow(&bare, &[1.0, 1.0, 0.5], &cast, &[true], &want_nan);
+        assert!(f.cameras.iter().all(|c| c.pos.iter().all(|v| v.is_finite())));
+
+        // A teammate standing directly behind the hero on the camera sightline for > PASSES is avoided
+        let stage = Stage::bare(0.0);
+        let mut dir = LiveDirector::new();
+        let blocker = [cuet::Obstacle::vertical_cylinder((-70.0, 0.0), 0.0, 80.0, 18.0)];
+        let inp = cuet::StepInput::default();
+        let mut out = dir.step_among(&stage, &blocker, &inp).1;
+        for _ in 0..160 {
+            out = dir.step_among(&stage, &blocker, &inp).1;
+        }
+        let clear = cuet::obstacle_clearance(out.cam_pos, cuet::Vec3::new(0.0, 0.0, 50.0), &blocker[0]);
+        assert!(clear > 0.0, "camera stayed staring through lingering teammate blocker: pos={:?} clear={clear}", out.cam_pos);
     }
 }
