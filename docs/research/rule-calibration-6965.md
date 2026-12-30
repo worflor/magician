@@ -67,7 +67,7 @@ The rules above were attacked with 44 paks, a few of them honest ones, and 30 th
 | Sounds whose samples aren't the sound their header tells of (M190) | 95,917 | 0 |
 | Particle snapshots that don't read | 149 | 0 |
 
-The first run of this had 67 effects that showed less than themselves: a layer Valve puts far from the middle was held to be somewhere else. A layer may now also sit where Valve has one of its own that isn't next to nothing beside it.
+An initial pass flagged 67 effects as showing less than themselves because a layer Valve places far from the center was treated as displaced. A layer may now also sit where Valve has one of its own that isn't next to nothing beside it.
 
 A sound's loudness was checked against ffmpeg's decoder on 239 of Valve's sounds: within 2 dB on 238, and 4.1 dB off on one. The slack for a replaced sound is 3 dB on top of `sound_peak_slack_db`.
 
@@ -86,7 +86,7 @@ A sound's loudness was checked against ffmpeg's decoder on 239 of Valve's sounds
 | Venator Grey Sweatpants 1.0.0, 1.0.1 | not allowed (silhouette) | the same | |
 | XOXO Witch 1.0.0, 1.0.1 | allowed | allowed | |
 
-What the skins corrected on the way, each with a test or a reason in the source:
+Calibration adjustments from the released skins (each covered by a test or documented in the source):
 
 1. **A cue is all of its parts together.** An event plays its own sounds and those of its tracks at once. Each part judged alone made layered sounds of a skin quieter than Valve's; the sum of their power at their levels is what is heard.
 2. **The loudest moment is a tenth of a second long.** Over 13 ms, a click before a sound counted for more than the sound.
@@ -95,7 +95,7 @@ What the skins corrected on the way, each with a test or a reason in the source:
 
 ### Frames, and settings at their worst
 
-A second round took what was on the harmless list and set it to the worst value it takes, one setting to a pak. Of 40 paks two were controls and three turned out to hide nothing. Of the other 35, 32 were allowed before; now 14 are not allowed and 21 are undecided, by the setting's name. The two controls and the three are still allowed.
+A follow-up stress test took each setting on the harmless list and set it to its worst value, one setting per pak. Of 40 paks two were controls and three turned out to hide nothing. Of the other 35, 32 were allowed before; now 14 are not allowed and 21 are undecided, by the setting's name. The two controls and the three are still allowed.
 
 The largest hole was the frame sheet. A particle shows one frame of its texture at a time, and the texture was measured whole: with one empty frame among sixteen a sheet is still 94% solid, and an effect held on an empty frame passed while it drew nothing. Magician now reads the sheet and measures the frames an effect plays, each for as long as it plays it. All 175 sheets on 6965 read, and it matters on many: of the 172 in the effects' folders, 58 have a frame that shows under a quarter of what the sheet does on average, and 40 have one that shows next to nothing.
 

@@ -57,7 +57,7 @@ Removed: nothing. Every rule that spoke about Valve's construction could be meas
 - `NSFR` is spelled out once as "not safe for ranked", and `FP?` as "not checked";
 - Maid Lash's lint row went from 81 warnings to 36, of which "the pak" holds one.
 
-Left open in this round, and closed after 0.2.1: the `next:` line pointed a newcomer at `magician session qa`, which needs the in-game harness, and nothing in it told a first-time user who only wanted to know whether their pak was sound that they could stop at the lint row. On a mod nobody has proven, with nothing in its files that breaks it, the line now says that lint is as far as the files go, that the author can stop there, and that RE-PROVE means only that nobody has seen the mod in game yet; then it offers the in-game pass.
+On an unproven mod with no file errors, the `next:` line states that lint is as far as static checks go, that the author can stop there, and that `RE-PROVE` means only that the mod has not been observed in game yet, before offering `magician session qa`.
 
 ## Allowances these changes made stale
 
@@ -106,11 +106,11 @@ On the community corpus every skin read broken, and M062 was the most common rea
 
 `lint::reach` places every attachment of a model at bind: each influence's offset carried into model space by its bone's bind transform. Off the body is the distance to the nearer of the skinned LOD0 surface and the nearest bone. The model's size is the square root of that surface's area, the measure M109 and M110 already judge by, so a large hero and a small one are held to the same proportion. The game build moved from 6873 to 6875 while this was measured; the numbers below are the same on both.
 
-Valve's root bone is turned 120 degrees about (1, 1, 1) at bind, and the attachments on it only make sense unturned: Haze's aim sits 63.9 units up, the standing camera pivot 86.2 and the zipline hook 107. Turned, all three would lie on the ground in front of him. The root's attachments are placed in the hero's own frame. This was read from Valve's numbers, and seen in game on 6880: a raised standing pivot raised the camera straight up ("The 6877 round in game").
+Valve's root bone is turned 120 degrees about (1, 1, 1) at bind, and the attachments on it only make sense unturned: Haze's aim sits 63.9 units up, the standing camera pivot 86.2 and the zipline hook 107. Turned, all three would lie on the ground in front of him. The root's attachments are placed in the hero's own frame. This was read from Valve's numbers, and seen in game on 6880: a raised standing pivot raised the camera straight up ("In-game verification (6880)").
 
 ### Gameplay positions and effect points
 
-The brief allowed a separate line for attachments the game uses to position gameplay, but only if the game's own files say which those are. The model files carry no such flag: an attachment has its influences, offsets, rotations, `m_bInfluenceRootTransform` and `m_bIgnoreRotation`, nothing more. The game's scripts name attachments by what they do with them (`m_strEffectsAttachName`, `m_strAttachmentName`, `m_strShootAttachment`, `m_sHealthBarAttachment`, `m_strHoldAttachment`), but none of those marks one attachment as positioning and another as cosmetic, and a list of names would be a guess.
+Separating gameplay-positioning attachments from cosmetic ones requires the game's own files to distinguish them. The model files carry no such flag: an attachment has its influences, offsets, rotations, `m_bInfluenceRootTransform` and `m_bIgnoreRotation`, nothing more. The game's scripts name attachments by what they do with them (`m_strEffectsAttachName`, `m_strAttachmentName`, `m_strShootAttachment`, `m_sHealthBarAttachment`, `m_strHoldAttachment`), but none of those marks one attachment as positioning and another as cosmetic, and a list of names would be a guess.
 
 What the model file does say is how each attachment is held. Of the 2,173 attachments on Valve's 43 playable heroes, 1,384 ride a body bone and 789 sit on the root bone or the root transform, in the hero's own frame. The two groups are nothing alike:
 
@@ -188,7 +188,7 @@ The 105 lost-bone warnings are end bones (`*_end`, `ball_end_L`), aim helpers, o
 
 What stays an error, and why:
 
-- 234 lost bones that Valve's model hangs something on: vertices on 157 (the hair, coat, scarf and frog chains of a skin that replaced them), cloth on 48 more, an attachment on 11, a ragdoll part on 6, and on 12 a bone lost below them that carries something. 116 of the 234 are bones the clips never move or the animation skeleton lacks; they are still errors under this round's line, because Valve's model hangs something on them.
+- 234 lost bones that Valve's model hangs something on: vertices on 157 (the hair, coat, scarf and frog chains of a skin that replaced them), cloth on 48 more, an attachment on 11, a ragdoll part on 6, and on 12 a bone lost below them that carries something. 116 of the 234 are bones the clips never move or the animation skeleton lacks; they remain errors under this threshold because Valve's model hangs something on them.
 - 4 reparented bones that a skin moved 27 to 184 units with its vertices on them (the props of one hero's bench).
 - 42 reparented bones of two mods that ship their own animation skeleton.
 
@@ -197,14 +197,14 @@ Two skins were broken by one bone alone: each lost `attachWorld`, on which Valve
 Valve's own heroes against themselves are silent, as before: an unchanged skeleton has no lost or reparented bone. Tests: `m062_a_lost_bone_says_what_it_carried`, `m062_a_reparented_bone_breaks_only_where_it_moves_differently` (both sides of the pixel line, at bind and in motion), `m062_a_helper_bone_lost_in_a_whole_lint_is_a_warning`, and in `carry.rs` the clip reader. Lint judgement revision 5.
 ## The hero model contract and its neighbours (6877)
 
-The toolchain survey ([toolchain-landscape.md](toolchain-landscape.md), section 6) ranked the problems modders hit because no tool knows Deadlock. This round took items 1, 2, 3, 5, 6, 8, 9 and 10. The game moved from 6875 to 6877 while it was measured; every number below is 6877's.
+The toolchain survey ([toolchain-landscape.md](toolchain-landscape.md), section 6) ranked the problems modders hit because no tool knows Deadlock. The calibration below covers items 1, 2, 3, 5, 6, 8, 9, and 10 on build 6877.
 
 How it was measured, for every rule here:
 
-- **Valve against itself.** All 231 models under `models/heroes_staging` and `models/heroes_wip`, every layout under `panorama/layout/`, Haze's voice and weapon sounds and his ability particles: 2,763 of Valve's files packed unchanged into one pak and linted. Nothing in this round fires on them except M084, which is right to (below).
+- **Valve against itself.** All 231 models under `models/heroes_staging` and `models/heroes_wip`, every layout under `panorama/layout/`, Haze's voice and weapon sounds and his ability particles: 2,763 of Valve's files packed unchanged into one pak and linted. None of these rules fires on them except M084, which is expected (below).
 - **The community corpus:** the 75 mods (121 paks), light lint with no allowances, read as data only.
 - **woflo's skins:** Maid Lash (`pak10`) and Lööps Viscous (`pak20`) from the install, read in place.
-- Before, for every rule here, is nothing: the findings are new. Where a rule can make a mod broken, the table says how many mods it newly breaks.
+- These rules are newly added; where a rule can mark a mod broken, the table notes how many mods it newly breaks.
 
 ### M062 reads the model's game data
 
@@ -223,7 +223,7 @@ A compiled model carries more than its skeleton. Its DATA block names its animat
 
 The A-pose errors are on troopers whose match graph is gone (`npc_troopers.vnmgraph` and its medic and melee variations) and on summons and a hero with no skeleton reference at all. The graph identifiers are matched without case: Ivy's own model writes `UI` where Haze's writes `ui`, and a mod's `ui` for Valve's `UI` is no finding. The one list-shaped unit status is on an ability's model, the health-bar-at-the-feet case the community pages describe.
 
-Tagged sounds were planned as an error and are fair play instead. `TaggedSoundSettings_t` names `scripts/tagged_sounds/<hero>_anim_sounds.vdata`, which maps the animation's tags to the footstep, landing, mantle and melee-swing events. Without it those make no sound, and footsteps are a cue enemies listen for, so it is judged with the hidden cues: never allowable. Seen on 6880: a skin without them makes no footstep sound ("The 6877 round in game").
+Tagged sounds were planned as an error and are fair play instead. `TaggedSoundSettings_t` names `scripts/tagged_sounds/<hero>_anim_sounds.vdata`, which maps the animation's tags to the footstep, landing, mantle and melee-swing events. Without it those make no sound, and footsteps are a cue enemies listen for, so it is judged with the hidden cues: never allowable. Seen on 6880: a skin without them makes no footstep sound ("In-game verification (6880)").
 
 The health bar warnings are an older build's game data: no attachment name and a fixed offset (`[0, 0, 95]`), where 6877 places the bar on the `healthbar` attachment with an offset of `[10, 0, 0]`. The bar then sits over the model's origin and does not follow the hero down when he crouches (on 6880 the bar was seen to sit lower over a standing hero; the crouch was not filmed). One of these was a false alarm in the first draft: Lööps Viscous's inflated model names `healthbar` and has no attachment of that name, and neither has Valve's model. That is Valve's own design, and a lost attachment of Valve's name is the contract's own finding anyway, so the rule now speaks only when a mod renames the attachment to one its model lacks. Test: `m062_reads_the_hero_s_game_data_against_valve_s`.
 
@@ -282,15 +282,15 @@ A mod about one hero is a mod that replaces that hero's model; the users index s
 
 ### What stays UNVERIFIED
 
-Nothing in this round was seen in game when it was written ("The 6877 round in game", below, puts it to the game): silent footsteps without tagged sounds, the health bar's place with an older unit status, which missing layout ids crash the HUD, whether a stereo or 48 kHz replacement plays wrong, what a lost ragdoll part does on death, and the matchmaking refusal for a restricted section. Lint judgement revision 6.
+Items initially unverified in game (later tested on build 6880 in "In-game verification (6880)" below): silent footsteps without tagged sounds, the health bar's place with an older unit status, which missing layout ids crash the HUD, whether a stereo or 48 kHz replacement plays wrong, what a lost ragdoll part does on death, and the matchmaking refusal for a restricted section. Lint judgement revision 6.
 
-## Judgement round on 6880
+## Rule calibration on build 6880
 
-The game moved to 6880 before this round started, and every number below is 6880's. How it was measured:
+Measured on build 6880:
 
 - **The community corpus:** 144 mods, 143 of them with paks (one holds only a source note), 285 paks, linted deep with no allowances, read as data only. 83 of the 143 replace a hero model and are counted as skins.
-- **Valve against itself:** Haze, Lash, Viscous and Geist's model folders, Haze's ability particles, `scripts/heroes.vdata` and `scripts/abilities.vdata`, Haze's hero graph and the base hero graph, 555 of Valve's files packed unchanged into one pak and linted deep. Before this round it read 6 errors, all M070 on Valve's own skeletons, graphs and vdata; it now reads none.
-- **woflo's skins:** Maid Lash (`pak10`) and Lööps Viscous (`pak20`) from the install: 0 errors before and after (47 and 31 warnings, unchanged), and no finding of the rules this round added.
+- **Valve against itself:** Haze, Lash, Viscous and Geist's model folders, Haze's ability particles, `scripts/heroes.vdata` and `scripts/abilities.vdata`, Haze's hero graph and the base hero graph, 555 of Valve's files packed unchanged into one pak and linted deep. Previously it reported 6 M070 errors on Valve's own skeletons, graphs, and vdata; after calibration it reports none.
+- **woflo's skins:** Maid Lash (`pak10`) and Lööps Viscous (`pak20`) from the install: 0 errors before and after (47 and 31 warnings, unchanged), and no findings from the added rules.
 - Valve's files were measured with a throwaway reader over the build's own paks (not committed); what each rule reads at lint time is in the code.
 
 | Corpus, deep, no allowances | Before (6880, judgement 6) | After (judgement 7) |
@@ -300,7 +300,7 @@ The game moved to 6880 before this round started, and every number below is 6880
 | Mods broken | 105 of 143 | 87 of 143 |
 | Skins broken | 78 of 83 | 66 of 83 |
 
-What breaks the 66 skins still broken: M062 on 47 (alone on 22), M030 on 42 (alone on 17), M070 on 5, M083 on 5, M153 on 2, one each M071, M010 and M143. Of M062's errors, 623 are lost attachments, which this round did not judge again.
+What breaks the 66 skins still broken: M062 on 47 (alone on 22), M030 on 42 (alone on 17), M070 on 5, M083 on 5, M153 on 2, one each M071, M010 and M143. Of M062's errors, 623 are lost attachments (calibrated separately below).
 
 ### Lost bones, judged by who outside the model names them
 
@@ -365,19 +365,19 @@ Clips, graphs and skeletons of an older version name CSDK 12, whose AnimGraph 2 
 
 ### M031 and the scripts a compiled layout names
 
-The dogfood lane found M031 on 15 of 23 files of one HUD mod: its own scripts, which its replaced `hud.vxml` loads. The game's compile keeps a layout's tree LZ4-compressed in its `LaCo` block, so the earlier fix's scan of the raw bytes saw `cripts/aspect_ratio.vj` and not the path. The tree is now decoded and its strings read as Panorama names (`panorama/scripts/aspect_ratio.vjs_c` under SCRIPTS). On the 12 HUD mods that had Panorama findings: scripts 294 to 9, styles 84 to 37, images 149 to 141; vector images and materials are unchanged (21, 4). The 9 scripts left are tool scripts and older numbered copies of a bootstrap that nothing names; the 37 styles are named by no file of the mod and are not Valve's paths; the next round searched Valve's own layouts and stylesheets for them and found none that does. Test: `m031_counts_the_scripts_a_compiled_layout_tree_names` (the fixture's KV3 is written uncompressed, so it holds the read, not the codec).
+Testing on a HUD mod triggered M031 on 15 of its 23 files: its own scripts, which its replaced `hud.vxml` loads. The game's compile keeps a layout's tree LZ4-compressed in its `LaCo` block, so the earlier fix's scan of the raw bytes saw `cripts/aspect_ratio.vj` and not the path. The tree is now decoded and its strings read as Panorama names (`panorama/scripts/aspect_ratio.vjs_c` under SCRIPTS). On the 12 HUD mods that had Panorama findings: scripts 294 to 9, styles 84 to 37, images 149 to 141; vector images and materials are unchanged (21, 4). The 9 scripts left are tool scripts and older numbered copies of a bootstrap that nothing names; the 37 styles are named by no file of the mod and are not Valve's paths; the next round searched Valve's own layouts and stylesheets for them and found none that does. Test: `m031_counts_the_scripts_a_compiled_layout_tree_names` (the fixture's KV3 is written uncompressed, so it holds the read, not the codec).
 
 ### Drift and the mod's own contract
 
-The dogfood lane found `drift` calling a mod's long-standing hitbox changes BROKEN on patch day. Drift re-ran the whole contract against the new build's model, so every choice the mod had made since it was built read as a break the patch made. Measured: between 6877 and 6880 Valve changed one file in the whole build, and no hero model has changed since 6871, yet `drift --from 6877 --to 6880` over the 130 corpus paks that replace a model said 3,455 contract breaks and BROKEN on 102 of them (62 mods). Now a contract error is a drift break only when Valve's model at that path changed between the two builds (another CRC or size, or missing on one side); when it is the same bytes, the mod's errors are its own, which lint judges, and drift counts them (`contract_own`, 1,410 on the corpus). A hitbox change is fair play and never a drift break. After: 0 breaks, 0 paks BROKEN. Test: `drift_breaks_only_on_what_the_patch_moved`.
+In patch-day testing, `drift` reported a mod's long-standing hitbox changes as BROKEN. Drift re-ran the whole contract against the new build's model, so every choice the mod had made since it was built read as a break the patch made. Measured: between 6877 and 6880 Valve changed one file in the whole build, and no hero model has changed since 6871, yet `drift --from 6877 --to 6880` over the 130 corpus paks that replace a model said 3,455 contract breaks and BROKEN on 102 of them (62 mods). Now a contract error is a drift break only when Valve's model at that path changed between the two builds (another CRC or size, or missing on one side); when it is the same bytes, the mod's errors are its own, which lint judges, and drift counts them (`contract_own`, 1,410 on the corpus). A hitbox change is fair play and never a drift break. After: 0 breaks, 0 paks BROKEN. Test: `drift_breaks_only_on_what_the_patch_moved`.
 
 ### What stays UNVERIFIED
 
-Nothing here was seen in game (another lane holds the seat): what the client code looks up by a bone's name, where an attachment riding a lost bone ends up, whether an older compiler version plays as made, the error material on a bare-named draw, and how a copy of an older skeleton, graph or vdata fails. Lint judgement revision 7.
+Unverified in game on build 6880: what the client code looks up by a bone's name, where an attachment riding a lost bone ends up, whether an older compiler version plays as made, the error material on a bare-named draw, and how a copy of an older skeleton, graph or vdata fails. Lint judgement revision 7.
 
-## The 6877 round in game (6880)
+## In-game verification (6880)
 
-What the 6877 round left UNVERIFIED, put to the game. The game moved to 6880 before the first session, so everything below is 6880's; the lint findings it starts from read the same on 6880. Each case was one community mod that shows exactly the finding, installed for one session in a free slot below the skins (`magician install --as pak0N --force`), filmed with the harness and taken out again; where no community mod shows a case, a test pak built from Maid Lash with the one change, put over Lash's own slot for one session (`session up --pak --as pak10_dir.vpk --restore --force`). A vanilla session ran the same scenarios first. Game audio was recorded from the default output device (WASAPI loopback) and lined up with `snd_showstart`'s log lines. The stills and logs are in `<reference>/work/verify-6880/`; the films were deleted after the stills were cut.
+In-game checks on build 6880 for the items left unverified on 6877. The game moved to 6880 before the first session, so everything below is 6880's; the lint findings it starts from read the same on 6880. Each case was one community mod that shows exactly the finding, installed for one session in a free slot below the skins (`magician install --as pak0N --force`), filmed with the harness and taken out again; where no community mod shows a case, a test pak built from Maid Lash with the one change, put over Lash's own slot for one session (`session up --pak --as pak10_dir.vpk --restore --force`). A vanilla session ran the same scenarios first. Game audio was recorded from the default output device (WASAPI loopback) and lined up with `snd_showstart`'s log lines. The stills and logs are in `<reference>/work/verify-6880/`; the films were deleted after the stills were cut.
 
 | Claim | Result |
 |---|---|
@@ -397,7 +397,7 @@ Rule changes: M042 also says a replaced layout's panel types the game no longer 
 
 What the harness learned on the way, kept in the harness README: `!picker` passes through players (a bot dies with `ent_kill <index>`), from 6880 the sandbox hero spawns with no ability learned (`mod_session.py up` now runs `giveallupgrades`; the first re-prove of the skins on 6880 cast nothing and was thrown away), the testing tools' buttons are console commands (`bot_kick_all`, `citadel_bot_use_ability N`), and a fatal layout leaves the game on its loading screen with the console dead.
 
-## Judgement round on 6880: lost attachments and what still breaks the skins
+## Lost attachments and remaining skin errors (6880)
 
 The same build, 6880, and the same dataset as the round above: the community corpus (144 mods, 143 with paks, 285 paks, 83 skins), linted deep with no allowances and read as data only; Valve against itself (Haze, Lash, Viscous and Geist's model folders, Haze's ability particles, `heroes.vdata`, `abilities.vdata`, Haze's hero graph and the base hero graph: 1,093 of Valve's files packed unchanged into one pak); and woflo's skins, Maid Lash and Lööps Viscous. Valve's files were measured with a throwaway reader over the build's own paks (not committed).
 
@@ -450,7 +450,7 @@ The 55 `healthbar` sites are all models whose game data is an older build's, wit
 
 ### What still breaks the skins
 
-Per skin, the error kinds that break it, after this round; 38 of the 61 are broken by one kind. A skin can be broken by several.
+Per skin, the remaining error kinds after lost-attachment calibration; 38 of the 61 are broken by a single kind. A skin can be broken by several.
 
 | Error kind | Skins | Broken by it alone | Sites | Call |
 |---|---|---|---|---|
@@ -498,4 +498,4 @@ Panorama finds fonts through fontconfig. `citadel/panorama/fonts/fonts.conf` lis
 - What the client code looks up by the other 16 names every hero carries (`standing_pivot` was seen), and whether it does so on the ability and summon models that lack them.
 - Whether a font in a pak is ever read.
 
-None of these was seen in game: another lane holds the seat. Lint judgement revision 9.
+None of these has been verified in game yet. Lint judgement revision 9.

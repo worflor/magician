@@ -33,7 +33,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 ## What it promises
 
 - A step allocates nothing (`tests/no_alloc.rs` counts 10,000 of them). There are no dependencies and no unsafe code.
-- The whole director is 2,496 bytes. Its default taste scorer (`net_v9`, `CueT40_DistillL`) is 28,059 immutable `f32` weights in `.rodata` (zero bytes added to `CueT`), using only `f32::sqrt` (no `exp()`, no `tanh()`) with a semantically monotonic, raytrace-calibrated Belnap–Dunn `F_4` clarity gate (`BelnapF4`) multiplying a strictly positive algebraic softplus style branch. The compact legacy `AuHierarchyHead` (`distilled_v8`, 488 bytes) remains available alongside the 19 place weights (76 bytes).
+- The whole director is 2,496 bytes. Its default taste scorer (`net_v9`, `CueT40_DistillL`) stores 28,059 immutable `f32` weights in `.rodata` (zero bytes added to `CueT`) and uses only `f32::sqrt` (no `exp()`, no `tanh()`), pairing a raytrace-calibrated Belnap-Dunn `F_4` clarity gate (`BelnapF4`) with a positive algebraic softplus style branch. The compact `AuHierarchyHead` (`distilled_v8`, 488 bytes) and the 19 place weights (76 bytes) remain available.
 - An input that isn't a number (`NaN`, infinity) is dropped on the way in and never reaches its state.
 
 ## Units
@@ -41,7 +41,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 - The world is right-handed and Z-up, in Source 2 units.
 - `yaw_deg` runs counter-clockwise from `+X`. `pitch_deg` is positive looking down, held to 89 degrees either way, as `spec_goto x y z pitch yaw` and `crates/sight/src/lens.rs` have it. `roll_deg` is always 0.
 - `fov_deg` is the vertical field of view. 73.74 degrees is the game's own.
-- By default (`ResidualMode::CueTNetV9`), each candidate angle is scored on 40 scale- and FOV-invariant features (`VIEW_FEAT_V9_NAMES`, `extract_view_features_v9`) against the clarity-pooled scene average: 34 geometric and framing axes plus a 6-ray hero silhouette (`sil_clear`, `sil_top_clear`, `sil_bot_clear`), lower-frustum clearance (`clean_low`), and 2-bit Belnap–Dunn `F_4` evidence state (`ev_support`, `ev_conflict`) separating clear support from contradictory core-vs-silhouette occlusion. Solo shots without an explicit `side` keep `side >= 1.05` so `--from back` stays behind the hero, while combat shots relax it smoothly for two-shot framing. The legacy 16-feature descriptor (`BT_FEATURE_NAMES`, `extract_view_features`) remains for `AuHierarchy408B` and earlier modes.
+- By default (`ResidualMode::CueTNetV9`), each candidate angle is scored on 40 scale- and FOV-invariant features (`VIEW_FEAT_V9_NAMES`, `extract_view_features_v9`) relative to the clarity-pooled scene average: 34 geometric and framing axes, a 6-ray hero silhouette (`sil_clear`, `sil_top_clear`, `sil_bot_clear`), lower-frustum clearance (`clean_low`), and a 2-bit Belnap-Dunn `F_4` state (`ev_support`, `ev_conflict`) that separates clear sightlines from split core-vs-silhouette occlusion. Solo shots without an explicit `side` keep `side >= 1.05` so `--from back` stays behind the hero; combat shots relax it for two-shot framing. The 16-feature descriptor (`BT_FEATURE_NAMES`, `extract_view_features`) remains for `AuHierarchy408B` and earlier modes.
 
 ## From Rust
 

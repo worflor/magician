@@ -1,8 +1,8 @@
 # Development and maintenance
 
-For contribution, attribution and submission policy, see [CONTRIBUTING.md](../CONTRIBUTING.md). This is the existing technical reference and maintenance runbook, separate from that policy.
+For contribution, attribution and submission policy, see [CONTRIBUTING.md](../CONTRIBUTING.md). This is the technical reference and maintenance runbook.
 
-Magician is a compiler for Deadlock mods with no window of its own, made to be run by scripts and autonomous agents as much as by hand. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](../README.md) says what it is and how to start using it; this guide covers the existing implementation, development environment, verification, and releases.
+Magician is a compiler for Deadlock mods with no window of its own, made to be run by scripts and autonomous agents as much as by hand. It is a Rust workspace with zero external crates, plus standard-library Python around the game, and it runs on Windows and Linux alike. [README.md](../README.md) says what it is and how to start using it; this guide covers the implementation, development environment, verification, and releases.
 
 ## What you need
 
@@ -14,21 +14,6 @@ On either system:
 - On Linux, to test the harness's X11 side: `xvfb`, `libx11-6`, `libxtst6` and `libxres1` (the Debian and Ubuntu names), and ffmpeg for `cinema/test_capture.py`. The Windows half of the headless server also builds there, with `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`.
 
 Nothing needs the game, Valve's CSDK, Source 2 Viewer or Blender: every test makes its own fixtures. Commands below are written once for both systems: paths with `/`, `python` for the Python 3 on PATH (`python3` on most Linux distributions), and an environment variable the way bash sets it, `NAME=value command` (in PowerShell: `$env:NAME = "value"; command`).
-
-## Inspect a part before installing
-
-Set `[target] material` to the compiled game's material path, with or without the `_c` suffix. An optional `[target] part` gives that selector a name. You can also select a mesh by name or a draw with `mesh#draw`.
-
-```text
-magician inspect --mod . --part glove --json
-magician rehearse --mod . --part glove --over stock --over ../outfit --out <new-report-folder>
-```
-
-The inspection lists the model, draw calls, skin influences, materials and winning archives. If an outfit splits a stock draw into new materials, the report gives the shared skin weight for each candidate. Confirm those candidates before treating the results as a fit check.
-
-Rehearsal exports the effective hero against each mount set. The frame report records which clips and frames were sampled, which were rendered and which were omitted from rendering. Workbench frames show placement and pose. Check Source 2 shader appearance during the in-game pass.
-
-The optional `[authoring]` table records the tools, source inputs, scripts and generated outputs that `magician doctor` checks before a build. Use paths relative to `mod.toml` for project files and `stock:<path>` for installed game resources. Pin a vendored tool with `pins = ["source/vendor/tool.py#<sha256>"]`. Keep source art in `source/`, and place generated exports and Valve references in the ignored `source/generated/` and `source/reference/` folders.
 
 ## Where knowledge lives
 
@@ -130,20 +115,6 @@ docs/             PDD.md, TDD.md, STATUS.md, PATCH-DAY.md, SHOWCASE.md, referenc
 
 ## Commands
 
-### Garment reference measurements
-
-Run the body study in Blender against an extracted rigged GLB or a prepared blend:
-
-```sh
-blender -b --python-exit-code 1 -P harness/body_study.py -- character.glb study
-```
-
-`body_study.json` lists the imported joints, parent links and sampled cross sections. By default it samples each parent-child span at 25%, 50% and 75% of its length. Use `--span FROM TO` for a specific measurement axis and repeat `--at FRACTION` to place sections along it. Use exact imported names with `--rig`, `--mesh` and `--material` to select the rig and the surfaces that should count. Run once without a material filter to see the available joints and the selected surface's material names.
-
-The study measures the bind-pose surface in Blender world units. A section normal to the joint span reports a tape girth only when a single closed contour surrounds the axis. The report also includes the contour perimeter and approximate skin-weight contributions, averaged per intersected triangle and weighted by cut length. Those contributions help distinguish a limb section from nearby geometry crossing the same plane. Nested layers and missing contours get explicit statuses. Select the intended shell before using a result to draft a garment. If the model has no skin beneath a garment, the tool measures whichever surface was actually supplied.
-
-`--save-blend` saves an untrimmed rest-pose reference alongside the report. Keep both in your private work directory. Run the geometry regressions with `blender -b --python-exit-code 1 -P harness/test_body_study.py`.
-
 ```
 cargo build --release            # target/release/magician (magician.exe on Windows)
 cargo test --workspace           # synthetic fixtures only; needs no game and no Valve file
@@ -178,6 +149,36 @@ python harness/test_harness_cli.py # the harness's small scripts on input they c
 ```
 
 The Python tests and tools that run the program find the release build where cargo put it (`CARGO_TARGET_DIR`, else `target/`); `MAGICIAN_BIN=<a program>` names another. The program finds its toolkit above itself, else in the checkout it was built from.
+
+## Inspect a part before installing
+
+Set `[target] material` to the compiled game's material path, with or without the `_c` suffix. An optional `[target] part` gives that selector a name. You can also select a mesh by name or a draw with `mesh#draw`.
+
+```text
+magician inspect --mod . --part glove --json
+magician rehearse --mod . --part glove --over stock --over ../outfit --out <new-report-folder>
+```
+
+The inspection lists the model, draw calls, skin influences, materials and winning archives. If an outfit splits a stock draw into new materials, the report gives the shared skin weight for each candidate. Confirm those candidates before treating the results as a fit check.
+
+Rehearsal exports the effective hero against each mount set. The frame report records which clips and frames were sampled, which were rendered and which were omitted from rendering. Workbench frames show placement and pose. Check Source 2 shader appearance during the in-game pass.
+
+The optional `[authoring]` table records the tools, source inputs, scripts and generated outputs that `magician doctor` checks before a build. Use paths relative to `mod.toml` for project files and `stock:<path>` for installed game resources. Pin a vendored tool with `pins = ["source/vendor/tool.py#<sha256>"]`. Keep source art in `source/`, and place generated exports and Valve references in the ignored `source/generated/` and `source/reference/` folders.
+
+### Garment reference measurements
+
+Run the body study in Blender against an extracted rigged GLB or a prepared blend:
+
+```sh
+blender -b --python-exit-code 1 -P harness/body_study.py -- character.glb study
+```
+
+`body_study.json` lists the imported joints, parent links and sampled cross sections. By default it samples each parent-child span at 25%, 50% and 75% of its length. Use `--span FROM TO` for a specific measurement axis and repeat `--at FRACTION` to place sections along it. Use exact imported names with `--rig`, `--mesh` and `--material` to select the rig and the surfaces that should count. Run once without a material filter to see the available joints and the selected surface's material names.
+
+The study measures the bind-pose surface in Blender world units. A section normal to the joint span reports a tape girth only when a single closed contour surrounds the axis. The report also includes the contour perimeter and approximate skin-weight contributions, averaged per intersected triangle and weighted by cut length. Those contributions help distinguish a limb section from nearby geometry crossing the same plane. Nested layers and missing contours get explicit statuses. Select the intended shell before using a result to draft a garment. If the model has no skin beneath a garment, the tool measures whichever surface was actually supplied.
+
+`--save-blend` saves an untrimmed rest-pose reference alongside the report. Keep both in your private work directory. Run the geometry regressions with `blender -b --python-exit-code 1 -P harness/test_body_study.py`.
+
 
 Before a change lands, run what CI would:
 
