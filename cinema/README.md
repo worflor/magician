@@ -168,7 +168,8 @@ The types underneath:
   instead of through a spline: each segment eased on its own (a key's `ease` is the ease of the segment arriving at
   it), the position and the view angles lerped, held before the first key and after the last. That is a move that
   starts and settles exactly on its keys, one way only; a Catmull-Rom between two looks leaves and arrives at speed,
-  so it cannot settle.
+  so it cannot settle. A key with `cut = true` ends the run before it and starts anew: the camera holds the last key
+  before the cut and jumps on the cut key itself, with no interpolation or spline bend across it.
 - `orbit`: `around`/`actor`, `radius`(`_to`), `height`(`_to`), `from`, `to` (degrees; `relative = "heading"`: 0 in
   front, 90 its left), `look_height`.
 - `track`: `actor`, `offset = [forward, left, up]` (`offset_to`), `lead`.

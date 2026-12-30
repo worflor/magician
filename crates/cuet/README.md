@@ -15,8 +15,11 @@ That runs it over a recording, against the real map, and writes the camera out a
 - It is told how big its subject is (`StepInput::frame`) and stands back until all of it fits. When a hero who was running
   stops, the camera stops at that distance too.
 - `watch_from_deg` is the side it watches from: 180 is behind the hero, 0 in front of them.
-- Candidate angles stand round the hero. An angle is kept for 1.5 s while it still sees them, with its shoulder side.
-- An aim drawn to an opponent turns the camera, not its place, and never so far that the hero leaves the picture. Only an opponent within 1,200 units counts. A person's aim lock goes anywhere.
+- Places stand round the hero across turns and elevations. Each is judged against the map by what it sees now and shortly,
+  how much room it has, whether both heroes fit, how far away it is, and by taste. An angle is kept for 1.5 s while it still
+  sees them; a wall pulls the camera in ahead of it, thin posts pass by, and a squeeze or a lost hero cuts to a clear place.
+- An opponent within 1,200 units shapes the line of action and the aim so both heroes share the picture when they can,
+  without ever turning the hero out of it. A person's aim lock goes anywhere.
 - The speed cap is on the camera's own movement: it goes with the hero however fast they are.
 - No box bounds the camera unless the caller gives one (`Corridor`).
 
@@ -30,7 +33,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 ## What it promises
 
 - A step allocates nothing (`tests/no_alloc.rs` counts 10,000 of them). There are no dependencies and no unsafe code.
-- The whole director is 5,504 bytes. Its judgement of an angle is 94 numbers, 376 bytes of that.
+- The whole director is 2,416 bytes. Its judgement of an angle is 94 numbers, 376 bytes of that, beside 19 place weights (76 bytes).
 - An input that isn't a number (`NaN`, infinity) is dropped on the way in and never reaches its state.
 
 ## Units
@@ -54,8 +57,8 @@ input.hero_vel = cuet::Vec3::new(vx, vy, vz);
 input.mode = cuet::DirectorialMode::TacticalMacro;
 
 let (camera, out) = director.step(&stage, &input);
+// After a teleport or forced cut the camera is already at the new place; use snap_to_pose to open on a chosen pose.
 if out.cut_recommended {
-    // On replay seek or teleport, snap before the next tick to zero carry-over velocity:
-    director.snap_to_pose([x as f64 - 110.0, y as f64, z as f64 + 100.0], [x as f64, y as f64, z as f64 + 64.0]);
+    // Signal a camera cut to the broadcast or scene writer.
 }
 ```

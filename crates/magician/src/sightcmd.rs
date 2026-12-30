@@ -72,6 +72,8 @@ struct Member {
     seconds: f64,
     /// The question named the clip: that is the pose they want.
     told: bool,
+    /// Which side this member is on, when the take knows it.
+    team: Option<String>,
 }
 
 /// How many moments of each of a standing hero's clips a shot goes through.
@@ -82,6 +84,8 @@ const LOOK: f64 = 5.0;
 struct Moments {
     t: Vec<f64>,
     cameras: Option<Vec<Camera>>,
+    /// Moments at which a live director cut to another place.
+    cuts: Vec<usize>,
     /// For each moment, where each of the cast is (`None`: not there).
     cast: Vec<Vec<Option<Mark>>>,
     /// For each moment, how far down each of them looks, in steps of `LOOK`.
@@ -173,6 +177,7 @@ fn question(text: &str) -> Result<Question, String> {
             clip: word(a, "clip").unwrap_or(body::STANDING).to_string(),
             seconds: a.get("clip_at").and_then(Json::num).unwrap_or(0.0),
             told: word(a, "clip").is_some(),
+            team: a.get("team").and_then(|v| v.num().filter(|n| n.is_finite()).map(|n| (n.round() as i64).to_string()).or_else(|| v.str().map(str::to_string))),
         })
         .collect();
     if cast.is_empty() {
@@ -182,7 +187,7 @@ fn question(text: &str) -> Result<Question, String> {
     for (i, s) in at(&j, "shots").iter().enumerate() {
         let name = word(s, "name").map_or_else(|| format!("shot {}", i + 1), str::to_string);
         let bad = |what: &str| format!("shot {name}: {what}");
-        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cast: Vec::new(), looks: Vec::new(), bones: Vec::new(), players: Vec::new() };
+        let mut m = Moments { t: Vec::new(), cameras: Some(Vec::new()), cuts: Vec::new(), cast: Vec::new(), looks: Vec::new(), bones: Vec::new(), players: Vec::new() };
         for k in at(s, "samples") {
             m.t.push(k.get("t").and_then(Json::num).ok_or_else(|| bad("a sample has no t"))?);
             let player = k.get("player").map(|p| player(p, at(k, "at"))).transpose().map_err(|e| bad(&e))?;
@@ -822,6 +827,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
     let me = &bodies[which[0].unwrap_or(0)].1;
     let eye = me.face().map_or(64.0, |f| f[2].clamp(30.0, 100.0));
     let tall = (0..me.count()).map(|i| me.middle(i)[2]).fold(eye, f64::max);
+    let friends: Vec<bool> = q.cast.iter().map(|c| q.cast[0].team.as_ref().is_some_and(|mine| c.team.as_ref() == Some(mine))).collect();
     for s in &mut q.shots {
         if let Some(mode) = s.live {
             let t = target(&s.see, me).map_err(|e| format!("shot {}: {e}", s.name))?;
@@ -831,7 +837,9 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
             if s.from_given && s.wish.from.1 < 180.0 {
                 want.from = s.wish.from.0;
             }
-            s.moments.cameras = Some(live::follow(&set, &s.moments.t, &s.moments.cast, &want));
+            let shot = live::follow(&set, &s.moments.t, &s.moments.cast, &friends, &want);
+            s.moments.cameras = Some(shot.cameras);
+            s.moments.cuts = shot.cuts;
         }
     }
     let homes = q.home.as_ref().map(|e| {
@@ -973,7 +981,13 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         }
         if let (Some(_), Some(c)) = (s.live, &s.moments.cameras) {
             // the director's lens too: its modes narrow it
-            let path = c.iter().zip(&s.moments.t).map(|(c, t)| Obj::new().num("t", r(*t, 3)).raw("cam", vec(&[c.pos[0], c.pos[1], c.pos[2], c.pitch, c.yaw, c.zoom])).build());
+            let path = c.iter().zip(&s.moments.t).enumerate().map(|(k, (c, t))| {
+                let mut p = Obj::new().num("t", r(*t, 3)).raw("cam", vec(&[c.pos[0], c.pos[1], c.pos[2], c.pitch, c.yaw, c.zoom]));
+                if s.moments.cuts.binary_search(&k).is_ok() {
+                    p = p.bool("cut", true);
+                }
+                p.build()
+            });
             o = o.raw("path", json::arr(path));
         }
         if s.find || s.cover {
@@ -1032,6 +1046,16 @@ mod tests {
         assert_eq!(live(r#""drama""#).unwrap(), (Some(DirectorialMode::CinematicDrama), true));
         assert_eq!(live("false").unwrap().0, None);
         assert!(live(r#""moody""#).err().unwrap().contains("universal, skill, tactical, drama, continuity"));
+    }
+
+    #[test]
+    fn cast_members_keep_their_team() {
+        let q = question(
+            r#"{"schema": "magician.sight.question/1", "cast": [{"name": "A", "hero": "A", "team": 2}, {"name": "B", "hero": "B", "team": 2}, {"name": "C", "hero": "C", "team": 3}, {"name": "D", "hero": "D"}], "shots": [{"samples": [{"t": 0, "at": [[0, 0, 0, 0]]}]}]}"#,
+        )
+        .unwrap();
+        let teams: Vec<Option<&str>> = q.cast.iter().map(|c| c.team.as_deref()).collect();
+        assert_eq!(teams, [Some("2"), Some("2"), Some("3"), None]);
     }
 
     #[test]

@@ -87,7 +87,7 @@ Between two ticks nothing of the game is running. The server hands that moment o
 |---|---|
 | `@wait 64`, `@wait 2s` | Let that many ticks, or seconds of game time, pass (64 ticks are a second) |
 | `@watch <who> <field>...` | Record these fields from now on |
-| `@take [<who>]` | Record what a camera needs of every hero, or of one: its model, where it stands, which way it faces and its `bones` ([below](#a-run-as-a-take)) |
+| `@take [<who>]` | Record what a camera needs of every hero, or of one: its model, where it stands, which way it faces, its team and its `bones` ([below](#a-run-as-a-take)) |
 | `@at 10s` | Go on when the game's own clock is there, and fail if it is past it: two runs that begin together this way stay together |
 | `@until <who> <field> <op> <value> [ticks]` | Go on when it is so (`<` `>` `=` `!=`; a number, `true`, `false`, `null`), or fail after that long (10 s) |
 | `@mark <words>` | A note in the record at this tick |

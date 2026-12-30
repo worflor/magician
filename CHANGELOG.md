@@ -7,6 +7,8 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 Lint rules (114), rubric (3.6.0) and built-in policy as in 0.15.0.
 
+- **The live camera keeps its place round the hero and measures what it sees.** Cue-T's old predictor, latch and rescue tiers are replaced by a spherical coverage core that measures sightlines, wall room and two-hero framing directly against the map, pulls in ahead of walls, lets thin posts pass, cuts when squeezed or lost, and shrinks the director from 5,504 to 2,416 bytes at about half a millisecond a step.
+- **Live shots keep teammates out of fight framing and preserve cuts in written scenes.** Recordings (through Boon) and headless `@take` runs carry team numbers (`m_iTeamNum`) into `magician sight`, and mid-shot cuts emit `cut = true` so `cinema/scene.py` holds and jumps cleanly instead of interpolating across the cut.
 - **A light lint no longer calls an M183 allowance unused.** That rule only runs deep, and the list of those had left it out.
 - **Docs brought up to date:** grading without Source 2 Viewer, `mod.toml` as full TOML, and Linux as a platform.
 - **`magician rubric` names the Weapon kind**, and `magician help` describes `specimens` correctly.

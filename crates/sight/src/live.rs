@@ -174,42 +174,22 @@ impl LiveDirector {
         );
     }
 
-    /// Cut to where the camera would be had the hero stood here for a while: `input`, with nobody moving, played until
-    /// it has come to rest. A shot that opens on a place somebody typed spends its first two seconds leaving it.
-    pub fn cut_to(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) {
-        let still = cuet::StepInput { hero_vel: cuet::Vec3::new(0.0, 0.0, 0.0), dt: 1.0 / 32.0, ..*input };
-        let mut calm = 0;
-        for _ in 0..SETTLES {
-            let from = self.cuet.cam_pos;
-            let (_, out) = self.step_among(stage, bodies, &still);
-            calm = if out.cam_pos.sub(from).norm() < 0.05 && out.cut_reason == cuet::CutReason::None { calm + 1 } else { 0 };
-            // at rest for longer than an angle is held: what is still to be chosen has been
-            if calm as f32 / 32.0 > cuet::CANDIDATE_MIN_HOLD_S {
-                break;
-            }
-        }
-    }
-
     /// Current Source 2 `sight::lens::Camera`.
     #[inline]
     pub fn camera(&self) -> Camera {
         pose_to_camera(self.cuet.to_source2_pose())
     }
 
-    /// [`step`](Self::step), with these bodies in the way as well as the map: the camera keeps its room from them, and
-    /// a line that ends inside one (to that opponent) isn't counted as hidden by it.
+    /// [`step`](Self::step), among these bodies as well as on the map: the camera keeps its room from them. Somebody who runs
+    /// through the picture is no wall, and is gone before the camera could have moved for them.
     pub fn step_among(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) -> (Camera, cuet::StepOutput) {
         let out = self.cuet.step_with_clearance(input, |a, b| {
             let walls = stage_clearance(stage, a, b);
-            bodies.iter().fold(walls, |least, body| {
-                if a.sub(b).norm_sq() <= 1e-8 {
-                    least.min(cuet::point_sdf(a, body))
-                } else if cuet::point_sdf(b, body) <= 0.0 {
-                    least
-                } else {
-                    least.min(cuet::segment_to_obstacle_sdf(a, b, body))
-                }
-            })
+            if a.sub(b).norm_sq() <= 1e-8 {
+                bodies.iter().fold(walls, |least, body| least.min(cuet::point_sdf(a, body)))
+            } else {
+                walls
+            }
         });
         (pose_to_camera(out.to_source2_pose()), out)
     }
@@ -233,11 +213,11 @@ impl LiveDirector {
 
 /// Ticks a second the director is stepped at.
 const RATE: f64 = 64.0;
-/// The most steps a cut takes to come to rest: six seconds of a hero who stands still.
-const SETTLES: usize = 192;
 /// The room another body takes: a hero, or about one.
 const BODY_TALL: f32 = 80.0;
 const BODY_ROUND: f32 = 18.0;
+/// What somebody the subject can't see counts for in their fight.
+const UNSEEN: f32 = 0.35;
 /// Faster than any run, dash or zipline: somebody who moved quicker than this was put somewhere else.
 const LEAP: f64 = 3000.0;
 
@@ -295,19 +275,26 @@ impl Wanted {
 }
 
 /// The camera a live director has at each moment, from what had happened by then: `t` the moments' seconds and `cast`
-/// where everyone stood at each (the subject first). Between two moments
+/// where everyone stood at each (the subject first), of whom `friends` are on the subject's side. Between two moments
 /// everyone goes on at the pace of the last two, never reading ahead, and the director is stepped [`RATE`] times a
-/// second against the map. The other heroes are the ones in the fight.
-pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], want: &Wanted) -> Vec<Camera> {
-    let mut director = LiveDirector::new();
-    if let Some(far) = want.far {
-        let w = &mut director.cuet.weights;
-        w.follow_height *= far as f32 / w.follow_dist;
-        w.follow_dist = far as f32;
-    }
-    let eye = want.eye;
-    let mut out: Vec<Camera> = Vec::with_capacity(t.len());
+/// second against the map. Everybody is in the way of the lens; only those who aren't friends are who the subject fights.
+pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], friends: &[bool], want: &Wanted) -> Followed {
+    follow_with(&mut LiveDirector::new(), stage, t, cast, friends, want)
+}
+
+/// The cameras of a followed shot, and the moments at which it was cut to another place.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Followed {
+    pub cameras: Vec<Camera>,
+    pub cuts: Vec<usize>,
+}
+
+/// [`follow`], with a director of the caller's.
+pub fn follow_with(director: &mut LiveDirector, stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], friends: &[bool], want: &Wanted) -> Followed {
+    let mut out = Followed::default();
     let mut done = 0u64;
+    // who could be seen from where the subject stands, asked a few times a second
+    let mut sees = [1.0f32; cuet::MAX_ENTITIES];
     for k in 0..t.len() {
         let due = ((t[k] - t[0]) * RATE).round().max(0.0) as u64;
         // the first moment is one tick of its own; then every tick up to this one
@@ -317,7 +304,8 @@ pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], want: &Wante
             // only the tick that is this moment knows it: the ones before go on from the last
             ticks.push((if done == due { k } else { k - 1 }, t[0] + done as f64 / RATE));
         }
-        for (from, now) in ticks {
+        let mut cut = false;
+        for (n, (from, now)) in ticks.into_iter().enumerate() {
             let Some(me) = cast[from].first().copied().flatten() else { continue };
             let going = |who: usize, m: Mark| {
                 let v = velocity(t, cast, from, who);
@@ -325,49 +313,48 @@ pub fn follow(stage: &Stage, t: &[f64], cast: &[Vec<Option<Mark>>], want: &Wante
                 (std::array::from_fn::<f64, 3, _>(|i| m.feet[i] + v[i] * gone), v)
             };
             let (feet, pace) = going(0, me);
+            let head = [feet[0], feet[1], feet[2] + want.eye];
             let facing = [me.yaw.to_radians().cos(), me.yaw.to_radians().sin(), 0.0];
             let mut bodies: Vec<cuet::Obstacle> = Vec::new();
-            let others = &mut director.cuet.arena;
-            others.count = 0;
+            let mut others = 0;
             for (who, m) in cast[from].iter().enumerate().skip(1) {
-                let Some(m) = *m else { continue };
-                if others.count == cuet::MAX_ENTITIES {
-                    break;
-                }
-                let (at, v) = going(who, m);
+                let Some((at, v)) = m.map(|m| going(who, m)) else { continue };
                 bodies.push(cuet::Obstacle::vertical_cylinder((at[0] as f32, at[1] as f32), at[2] as f32, at[2] as f32 + BODY_TALL, BODY_ROUND));
-                others.entities[others.count] = cuet::Entity { active: true, pos: point(at), vel: point(v), threat: 0.5, priority: 0.5, visibility: 1.0, ..Default::default() };
-                others.count += 1;
+                if friends.get(who).copied().unwrap_or(false) || who > cuet::MAX_ENTITIES {
+                    continue;
+                }
+                if n == 0 && k % 2 == 0 {
+                    let near = geom::v3::dist(at, feet) < f64::from(cuet::FIGHT_FAR_U);
+                    sees[who - 1] = if near && stage_clearance(stage, point(head), point([at[0], at[1], at[2] + 50.0])) >= 0.0 { 1.0 } else { UNSEEN };
+                }
+                // an arena slot is a person's for the whole shot: who the shot is with is kept by it
+                director.cuet.arena.entities[who - 1] = cuet::Entity { active: true, pos: point(at), vel: point(v), threat: 0.5, priority: 0.5, visibility: sees[who - 1], ..Default::default() };
+                others = others.max(who);
             }
+            for (i, e) in director.cuet.arena.entities.iter_mut().enumerate() {
+                e.active &= cast[from].get(i + 1).is_some_and(Option::is_some);
+            }
+            director.cuet.arena.count = others;
             let input = cuet::StepInput {
                 hero_pos: point(feet),
                 hero_vel: point(pace),
                 hero_forward: point(facing),
-                hero_eye_height: eye as f32,
+                hero_eye_height: want.eye as f32,
                 frame: cuet::Frame { low: want.low as f32, high: want.high as f32, reach: want.reach as f32, whole: want.far.is_none() },
                 watch_from_deg: want.from as f32,
+                stand_off: want.far.map(|f| f as f32),
                 dt: (1.0 / RATE) as f32,
                 mode: want.mode,
                 ..Default::default()
             };
-            // a cut: the camera starts on the side it watches from, not gliding there through whatever is between
-            let (side, w) = ((me.yaw + want.from).to_radians(), director.cuet.weights);
-            let (d, h) = (f64::from(w.follow_dist), f64::from(w.follow_height));
-            let start = [feet[0] + side.cos() * d, feet[1] + side.sin() * d, feet[2] + eye + h];
-            let head = [feet[0], feet[1], feet[2] + eye];
-            if out.is_empty() && from == 0 && now <= t[0] {
-                director.snap_to_pose(start, head);
-                director.cut_to(stage, &bodies, &input);
-            }
-            if director.step_among(stage, &bodies, &input).1.cut_reason == cuet::CutReason::Teleport {
-                director.snap_to_pose(start, head);
-                director.cut_to(stage, &bodies, &input);
-                director.step_among(stage, &bodies, &input);
-            }
+            cut |= director.step_among(stage, &bodies, &input).1.cut_recommended;
+        }
+        if cut {
+            out.cuts.push(k);
         }
         // no wider than the game's own lens: a film can crop it, not widen it, and what is judged is what gets filmed
         let c = director.camera();
-        out.push(Camera { zoom: c.zoom.max(1.0), ..c });
+        out.cameras.push(Camera { zoom: c.zoom.max(1.0), ..c });
     }
     out
 }
@@ -386,7 +373,7 @@ mod tests {
         let stage = Stage::bare(0.0);
         let (t, cast) = run(24, |k| [k as f64 * 37.0, 0.0, 0.0]);
         let (_, turned) = run(24, |k| if k < 12 { [k as f64 * 37.0, 0.0, 0.0] } else { [11.0 * 37.0, (k - 11) as f64 * 37.0, 0.0] });
-        let of = |c: &[Vec<Option<Mark>>]| follow(&stage, &t, c, &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0));
+        let of = |c: &[Vec<Option<Mark>>]| follow(&stage, &t, c, &[], &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0)).cameras;
         let (a, b) = (of(&cast), of(&turned));
         assert_eq!(a.len(), 24);
         assert!((0..12).all(|k| a[k].pos == b[k].pos && a[k].yaw == b[k].yaw), "what came later moved an earlier camera");
@@ -399,8 +386,9 @@ mod tests {
     #[test]
     fn somebody_put_elsewhere_is_cut_to() {
         let (t, cast) = run(16, |k| if k < 8 { [0.0; 3] } else { [5000.0, -3000.0, 200.0] });
-        let cameras = follow(&Stage::bare(0.0), &t, &cast, &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0));
-        assert!(geom::v3::dist(cameras[8].pos, [5000.0, -3000.0, 260.0]) < 300.0, "{:?}", cameras[8]);
+        let shot = follow(&Stage::bare(0.0), &t, &cast, &[], &Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0));
+        assert!(geom::v3::dist(shot.cameras[8].pos, [5000.0, -3000.0, 260.0]) < 300.0, "{:?}", shot.cameras[8]);
+        assert!(shot.cuts.contains(&8), "expected cut at teleport moment 8, got {:?}", shot.cuts);
     }
 
     /// Short or tall, near or far, and from the first moment: feet and crown are in the picture.
@@ -411,7 +399,7 @@ mod tests {
             for (eye, tall, reach) in [(34.0, 58.0, 20.0), (45.0, 82.0, 34.0), (64.0, 80.0, 16.0), (90.0, 130.0, 45.0)] {
                 // stands for a second, then runs, then stands
                 let (t, cast) = run(32, |k| [(k.clamp(8, 20) - 8) as f64 * 37.0, 0.0, 0.0]);
-                for (k, c) in follow(&Stage::bare(0.0), &t, &cast, &Wanted::behind(mode, eye, tall, reach)).iter().enumerate() {
+                for (k, c) in follow(&Stage::bare(0.0), &t, &cast, &[], &Wanted::behind(mode, eye, tall, reach)).cameras.iter().enumerate() {
                     let feet = cast[k][0].unwrap().feet;
                     // while they stand, all of them; as they run past, the length of them
                     let round = if (8..=22).contains(&k) { 0.0 } else { reach };
@@ -429,7 +417,7 @@ mod tests {
     fn a_shot_opens_at_rest() {
         let (t, cast) = run(16, |_| [40.0, -10.0, 0.0]);
         for from in [180.0, 0.0, 90.0] {
-            let c = follow(&Stage::bare(0.0), &t, &cast, &Wanted { from, ..Wanted::behind(cuet::DirectorialMode::Universal, 45.0, 70.0, 20.0) });
+            let c = follow(&Stage::bare(0.0), &t, &cast, &[], &Wanted { from, ..Wanted::behind(cuet::DirectorialMode::Universal, 45.0, 70.0, 20.0) }).cameras;
             let gone = c.iter().map(|x| geom::v3::dist(x.pos, c[0].pos)).fold(0.0, f64::max);
             assert!(gone < 2.0, "from {from}: it went {gone:.1} units though nobody moved");
         }
@@ -439,7 +427,7 @@ mod tests {
     #[test]
     fn a_live_camera_keeps_to_the_side_and_the_size_asked_for() {
         let (t, cast) = run(24, |k| [k as f64 * 12.0, 0.0, 0.0]);
-        let of = |from: f64, far: Option<f64>| follow(&Stage::bare(0.0), &t, &cast, &Wanted { from, far, ..Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0) });
+        let of = |from: f64, far: Option<f64>| follow(&Stage::bare(0.0), &t, &cast, &[], &Wanted { from, far, ..Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0) }).cameras;
         for from in [0.0, 90.0, -90.0, 180.0] {
             for (k, c) in of(from, None).iter().enumerate() {
                 let feet = cast[k][0].unwrap().feet;
@@ -451,6 +439,22 @@ mod tests {
         let far = |c: &[Camera]| geom::v3::dist(c[0].pos, [0.0, 0.0, 64.0]);
         let (near, wide) = (far(&of(180.0, Some(75.0))), far(&of(180.0, Some(220.0))));
         assert!(near < 130.0 && wide > 1.8 * near, "{near:.0} and {wide:.0}");
+    }
+
+    /// Teammates stay out of the fight framing, while opponents draw the camera into a two-shot.
+    #[test]
+    fn friends_do_not_draw_the_framing_like_opponents() {
+        let stage = Stage::bare(0.0);
+        let t: Vec<f64> = (0..24).map(|k| k as f64 / 8.0).collect();
+        let cast: Vec<Vec<Option<Mark>>> = (0..24)
+            .map(|_| vec![Some(Mark { feet: [0.0, 0.0, 0.0], yaw: 0.0 }), Some(Mark { feet: [0.0, 350.0, 0.0], yaw: 180.0 })])
+            .collect();
+        let want = Wanted::behind(cuet::DirectorialMode::Universal, 64.0, 80.0, 16.0);
+        let alone = follow(&stage, &t, &cast.iter().map(|m| vec![m[0]]).collect::<Vec<_>>(), &[true], &want).cameras;
+        let friend = follow(&stage, &t, &cast, &[true, true], &want).cameras;
+        let foe = follow(&stage, &t, &cast, &[true, false], &want).cameras;
+        assert!(geom::v3::dist(friend[23].pos, alone[23].pos) < 1.0, "a teammate shifted the camera: {:?} vs {:?}", friend[23].pos, alone[23].pos);
+        assert!(geom::v3::dist(foe[23].pos, alone[23].pos) > 30.0, "an opponent did not draw the camera: {:?} vs {:?}", foe[23].pos, alone[23].pos);
     }
 
     fn quad(a: V3, b: V3, c: V3, d: V3) -> [[V3; 3]; 2] {
@@ -484,7 +488,7 @@ mod tests {
         inp.hero_vel = cuet::Vec3::new(260.0, 0.0, 0.0);
         inp.dt = 1.0 / 64.0;
 
-        let mut eye_snaps = 0usize;
+        let mut squeezed = 0usize;
         for t in 0..140 {
             inp.hero_pos = cuet::Vec3::new((t as f32) * (260.0 / 64.0), 0.0, 0.0);
             let (cam, out) = dir.step(&stage, &inp);
@@ -495,11 +499,11 @@ mod tests {
             let eye = cam.eye(16.0 / 9.0);
             let hero_eye = [inp.hero_pos.x as f64, inp.hero_pos.y as f64, (inp.hero_pos.z + 64.0) as f64];
             assert!(eye.project(hero_eye).is_some(), "hero fell behind lens on tick {t}");
-            if out.fallback_tier == cuet::FallbackTier::HeroEyeSnap {
-                eye_snaps += 1;
+            if out.cam_pos.sub(inp.hero_pos).norm() < 40.0 {
+                squeezed += 1;
             }
         }
-        assert_eq!(eye_snaps, 0, "real BVH pillar triggered {eye_snaps} HeroEyeSnap ticks");
+        assert_eq!(squeezed, 0, "real BVH pillar squeezed the camera into the hero on {squeezed} ticks");
     }
 
     #[test]

@@ -261,6 +261,29 @@ class ShotLanguage(unittest.TestCase):
         with self.assertRaises(scn.SceneError):
             bad.frames(bad.shots[0])
 
+    def test_keys_cut_stays_a_cut(self):
+        """A key marked cut = true ends the run before it and starts anew: neither spline nor segments interpolates
+        across the cut, and the frame right before it holds the old angle instead of crossing through a wall."""
+        for path in ("spline", "segments"):
+            sc = load(f'[[shot]]\nlength = 1\ntick = 1100\n[shot.camera]\ntype = "keys"\npath = "{path}"\nease = "linear"\n'
+                      'keys = [{ t = 0.0, pos = [0, 0, 60], ang = [10, 0] },\n'
+                      '        { t = 0.25, pos = [100, 0, 60], ang = [10, 0] },\n'
+                      '        { t = 0.5, pos = [500, 400, 120], ang = [20, 180], cut = true },\n'
+                      '        { t = 1.0, pos = [600, 400, 120], ang = [20, 180] }]\n')
+            fr = sc.frames(sc.shots[0])
+            # frame 15 is strictly before t=0.5 in both spline (u=15/31) and segments (t=15/32); frame 16 is on/after the cut
+            self.assertAlmostEqual(fr[15].pos[0], 100.0, places=5, msg=f"{path}: must hold before the cut")
+            self.assertAlmostEqual(fr[15].pos[1], 0.0, places=5, msg=f"{path}: no drift toward the cut")
+            self.assertAlmostEqual(fr[15].yaw, 0.0, places=5, msg=f"{path}: yaw holds before the cut")
+            if path == "segments":
+                self.assertAlmostEqual(fr[16].pos[0], 500.0, places=5, msg=f"{path}: lands on the cut")
+            else:
+                self.assertGreaterEqual(fr[16].pos[0], 500.0, msg=f"{path}: already past the cut")
+            self.assertAlmostEqual(fr[16].pos[1], 400.0, places=5, msg=path)
+            self.assertAlmostEqual(fr[16].yaw, 180.0, places=5, msg=path)
+            # midpoint before cut must not overshoot in y because of the post-cut key at y=400
+            self.assertAlmostEqual(fr[4].pos[1], 0.0, places=5, msg=f"{path}: spline must not bend across cut")
+
     def test_frozen_travel_is_warned(self):
         """In a paused demo spec_goto turns the spectator but does not move it (cut 5's s20): a frozen shot whose
         camera travels is warned about."""

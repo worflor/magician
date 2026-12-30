@@ -52,12 +52,13 @@ impl Test {
     }
 }
 
-/// What a camera needs of a hero: which model, where it stands, which way it looks, and how each of its bones is held.
-pub const TAKE: [&str; 5] = [
+/// What a camera needs of a hero: which model, where it stands, which way it looks, which side it is on, and how each of its bones is held.
+pub const TAKE: [&str; 6] = [
     "m_CBodyComponent.m_skeletonInstance.m_modelState.m_ModelName",
     "m_CBodyComponent.m_skeletonInstance.m_vecAbsOrigin",
     "m_CBodyComponent.m_skeletonInstance.m_angAbsRotation",
     "m_lifeState",
+    "m_iTeamNum",
     "bones",
 ];
 

@@ -854,6 +854,19 @@ class Camera:
             p = [p[0], p[1], p[2] + float(self.c.get("look_height", 45))]
         return p
 
+    @staticmethod
+    def _cut_run(keys, times, tt):
+        """The contiguous run of keys that owns `tt`, split at any key with `cut = true`:
+        between a run's last key and the cut after it the camera holds, never interpolating across a cut."""
+        starts = [0] + [i for i in range(1, len(keys)) if keys[i].get("cut")]
+        r = 0
+        for j, s in enumerate(starts):
+            if times[s] <= tt:
+                r = j
+        a = starts[r]
+        b = starts[r + 1] if r + 1 < len(starts) else len(keys)
+        return a, b
+
     def _segments(self, keys, times, t, tick):
         """keys with path = "segments": key to key in shot seconds, each segment eased on its own (the arriving key's
         `ease`, else the camera's), the position lerped and the view angles lerped (yaw the short way round). Before
@@ -878,6 +891,8 @@ class Camera:
             if kind not in EASES:
                 raise SceneError(f"{self.shot.where}: key ease {kind!r}: one of {', '.join(EASES)}")
             poses.append((pos, pitch, yaw, kind))
+        lo, hi = self._cut_run(keys, times, t)
+        poses, times = poses[lo:hi], times[lo:hi]
         if t <= times[0]:
             pos, pitch, yaw, _ = poses[0]
             return list(pos), pitch, yaw
@@ -923,23 +938,26 @@ class Camera:
             if path != "spline":
                 raise SceneError(f"{self.shot.where}: keys path {path!r}: spline or segments")
             tt = times[0] + (times[-1] - times[0]) * e
-            pos = spline([self._point(k["pos"], tick, "pos") for k in keys], times, tt)
-            if all("look" in k for k in keys):
+            has_look, has_ang = all("look" in k for k in keys), all("ang" in k for k in keys)
+            if not (has_look or has_ang):
+                raise SceneError(f"{self.shot.where}: every key needs look (all of them) or ang (all of them)")
+            lo, hi = self._cut_run(keys, times, tt)
+            r_keys, r_times = keys[lo:hi], times[lo:hi]
+            pos = spline([self._point(k["pos"], tick, "pos") for k in r_keys], r_times, tt)
+            if has_look:
                 looks = []
-                for k in keys:
+                for k in r_keys:
                     p = self._point(k["look"], tick, "look")
                     if isinstance(k["look"], str):
                         p = [p[0], p[1], p[2] + float(k.get("look_height", c.get("look_height", 45)))]
                     looks.append(p)
-                p, y = look_angles(pos, spline(looks, times, tt))
+                p, y = look_angles(pos, spline(looks, r_times, tt))
                 return pos, p, y
-            if all("ang" in k for k in keys):
-                i = max(j for j in range(len(times)) if times[j] <= tt) if tt > times[0] else 0
-                j = min(i + 1, len(times) - 1)
-                s = 0 if i == j else (tt - times[i]) / (times[j] - times[i])
-                a0, a1 = keys[i]["ang"], keys[j]["ang"]
-                return pos, lerp(a0[0], a1[0], s), lerp_angle(a0[1], a1[1], s) % 360
-            raise SceneError(f"{self.shot.where}: every key needs look (all of them) or ang (all of them)")
+            i = max(j for j in range(len(r_times)) if r_times[j] <= tt) if tt > r_times[0] else 0
+            j = min(i + 1, len(r_times) - 1)
+            s = 0 if i == j or r_times[j] == r_times[i] else (tt - r_times[i]) / (r_times[j] - r_times[i])
+            a0, a1 = r_keys[i]["ang"], r_keys[j]["ang"]
+            return pos, lerp(a0[0], a1[0], s), lerp_angle(a0[1], a1[1], s) % 360
         if self.type == "orbit":
             centre = self._point(self._need("around"), tick, "around")
             frm, to = float(c.get("from", 0)), float(c.get("to", 360))

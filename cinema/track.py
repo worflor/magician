@@ -60,10 +60,17 @@ cols = ["tick", "hero_id", "steam_id", "x", "y", "z", "pitch", "yaw", "health", 
 rows = df.select(cols).sort("tick").iter_rows()
 out = {"take": sys.argv[1], "build": d.build, "map": d.map_name, "total_ticks": d.total_ticks,
        "tick_rate": d.tick_rate, "pawns": {}}
+teams = {}
+try:
+    for hid, sid, tm in d.players.select(["hero_id", "steam_id", "team_num"]).iter_rows():
+        if tm is not None:
+            teams[f"{hid}:{sid}"] = int(tm)
+except Exception:
+    pass
 for tick, hid, sid, x, y, z, p, yw, hp, alive in rows:
     # one pawn per (hero, steam id); bots of one hero share a null id, so split them by position continuity later
     key = f"{hid}:{sid}"
-    pw = out["pawns"].setdefault(key, {"hero": names.get(hid, str(hid)), "hero_id": hid, "steam_id": sid, "samples": []})
+    pw = out["pawns"].setdefault(key, {"hero": names.get(hid, str(hid)), "hero_id": hid, "steam_id": sid, "team": teams.get(key), "samples": []})
     pw["samples"].append([tick, round(x, 3), round(y, 3), round(z, 3), round(p, 2), round(yw, 2), hp, bool(alive)])
 # ability casts with their ticks (what a shot can be anchored to: tick = "cast down_strike")
 out["abilities"] = [[t, names.get(h, str(h)), a] for t, h, a in d.abilities.select(["tick", "hero_id", "ability"]).sort("tick").iter_rows()]
@@ -109,8 +116,11 @@ def extract(take, force=False):
     out = cache_path(take)
     if os.path.exists(out) and not force and os.path.getmtime(out) >= os.path.getmtime(take):
         with open(out, encoding="utf-8") as f:
-            if '"abilities"' in f.read():   # caches from before abilities were kept are read again
-                return out
+            cached = f.read()
+        with open(take, "rb") as f:
+            real_dem = f.read(7) == b"PBDEMS2"
+        if '"abilities"' in cached and ('"team"' in cached or not real_dem):   # caches from before abilities or teams were kept are read again
+            return out
     if not os.path.exists(VENV_PY):
         raise TrackError(f"reading a recording needs Boon, a small Python package, and there is no Python at {VENV_PY}. {GET_BOON}")
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -154,17 +164,19 @@ class Tracks:
         streams = []
         for pawn in data["pawns"].values():
             for samples in (_split_bots(pawn) if pawn["steam_id"] is None else [pawn["samples"]]):
-                streams.append((samples[0][0], pawn["hero"], samples))
+                streams.append((samples[0][0], pawn["hero"], pawn.get("team"), samples))
         streams.sort(key=lambda s: s[0])
-        self.actors = {}
+        self.actors, self.teams = {}, {}
         count = {}
-        for first, hero, samples in streams:
+        for first, hero, team, samples in streams:
             n = count.get(hero, 0)
             count[hero] = n + 1
             t = Track(f"{hero}#{n}", hero, samples)
             self.actors[t.name] = t
             if n == 0:
                 self.actors[hero] = t
+            if team is not None:
+                self.teams[t.name] = team
 
     def get(self, name):
         if name in self.actors:
@@ -196,8 +208,8 @@ class ServerTracks:
         """`display`: the game's name for a hero (`hero_lash` -> `Lash`); `magician heroes` when it isn't given."""
         self.take = take_path(take)
         path = os.path.join(self.take, self.TICKS) if os.path.isdir(self.take) else self.take
-        self.map, self.abilities, self.actors, self.models = None, [], {}, {}
-        now, names, samples, bones, marks, last = {}, {}, {}, {}, [], 0
+        self.map, self.abilities, self.actors, self.models, self.teams = None, [], {}, {}, {}
+        now, names, samples, bones, marks, raw_teams, last = {}, {}, {}, {}, [], {}, 0
         try:
             with open(path, encoding="utf-8") as f:
                 for line in f:
@@ -217,6 +229,8 @@ class ServerTracks:
                         now.setdefault(i, {}).update(s)
                         if s.get("bones"):
                             bones.setdefault(i, []).append((tick, s["bones"]))
+                        if s.get("m_iTeamNum") is not None:
+                            raw_teams[i] = int(s["m_iTeamNum"])
                     if "time" in j:
                         for i, s in now.items():
                             at, ang = s.get(self.NODE + "m_vecAbsOrigin"), s.get(self.NODE + "m_angAbsRotation") or [0, 0, 0]
@@ -244,6 +258,8 @@ class ServerTracks:
                 self.actors[hero] = t
             self.models[t.name] = self.models.pop(i, None)
             self._bones[t.name] = bones.get(i, [])
+            if i in raw_teams:
+                self.teams[t.name] = raw_teams[i]
 
     get, names = Tracks.get, Tracks.names
 
@@ -291,7 +307,7 @@ class PlannedTracks:
         self.take = label
         self.map = blocking.get("map", "planned")
         length = float(blocking.get("length", 0))
-        self.actors = {}
+        self.actors, self.teams = {}, {}
         last = 0.0
         for name, a in blocking["actors"].items():
             keys = a.get("keys") if isinstance(a, dict) else None
@@ -310,6 +326,8 @@ class PlannedTracks:
                 ys.append(yaw)
             last = max(last, ts[-1])
             self.actors[str(name)] = Track(str(name), str(a.get("hero", name)), _plan_samples(ts, ps, ys, length))
+            if a.get("team") is not None:
+                self.teams[str(name)] = a["team"]
         self.total_ticks = int(round(max(length, last) * TICK_RATE))
         self.abilities = []
         for c in blocking.get("casts", []):

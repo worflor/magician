@@ -191,8 +191,10 @@ def move_scene(name, take, tick, dur, path):
     yaw = None
     for p in path:
         c = p["cam"]
-        yaw = c[4] if yaw is None else yaw + turn(c[4] - yaw)
-        lines.append(f"  {{ t = {p['t']:g}, pos = [{c[0]:g}, {c[1]:g}, {c[2]:g}], ang = [{c[3]:g}, {yaw:g}] }},")
+        cut = bool(p.get("cut"))
+        yaw = c[4] if yaw is None or cut else yaw + turn(c[4] - yaw)
+        at_cut = ", cut = true" if cut else ""
+        lines.append(f"  {{ t = {p['t']:g}, pos = [{c[0]:g}, {c[1]:g}, {c[2]:g}], ang = [{c[3]:g}, {yaw:g}]{at_cut} }},")
     return "\n".join(lines + ["]", ""])
 
 
@@ -321,10 +323,11 @@ def ask(take, shots, o):
                 take.there(who, tick)
         clip, _, at = (posed or "").partition("@")
         models = getattr(take.tr, "models", {})
+        teams = getattr(take.tr, "teams", {})
         # a clip somebody names is the pose they want
         held = {} if clip else {(n, tick): b for n in cast for s in mine for _, tick, _ in s["samples"] if (b := take.pose(n, tick))}
         q = {"schema": "magician.sight.question/1", "map": take.tr.map, "paks": o["paks"],
-             "cast": [dict(name=n, hero=n.split("#")[0], **({"model": models[n]} if models.get(n) else {}), **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
+             "cast": [dict(name=n, hero=n.split("#")[0], **({"model": models[n]} if models.get(n) else {}), **({"team": teams[n]} if teams.get(n) is not None else {}), **({"clip": clip, "clip_at": float(at or 0)} if clip and n == who else {})) for n in cast],
              "shots": []}
         for s in mine:
             row = {k: v for k, v in s.items() if k not in ("samples", "actor", "clip")}

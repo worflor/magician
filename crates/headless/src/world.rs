@@ -109,13 +109,14 @@ struct Route {
 
 /// The fields the server is read by, each with the class that has it. One that is gone after an update is a scan or a
 /// check that can't be done, and the game's files say so before a server is started.
-pub const READS: [(&str, &str); 24] = [
+pub const READS: [(&str, &str); 25] = [
     ("CEntityInstance", "m_pEntity"),
     ("CEntityIdentity", "m_designerName"),
     ("CEntityIdentity", "m_name"),
     ("CBaseEntity", "m_CBodyComponent"),
     ("CBaseEntity", "m_pCollision"),
     ("CBaseEntity", "m_lifeState"),
+    ("CBaseEntity", "m_iTeamNum"),
     ("CBaseEntity", "m_vecAbsVelocity"),
     ("CBodyComponentSkeletonInstance", "m_skeletonInstance"),
     ("CGameSceneNode", "m_vecAbsOrigin"),

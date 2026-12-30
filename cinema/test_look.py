@@ -95,6 +95,18 @@ class Lines(unittest.TestCase):
         turns = [abs(b["ang"][1] - a["ang"][1]) for a, b in zip(keys, keys[1:])]
         self.assertLess(max(turns), 30, "over the back of the compass the short way")
 
+    def test_a_live_cut_is_kept_in_the_scene(self):
+        path = [{"t": 0.0, "cam": [0, 0, 60, 10, 170]},
+                {"t": 0.5, "cam": [10, 0, 60, 10, 175]},
+                {"t": 1.0, "cam": [300, 200, 100, 15, -10], "cut": True},
+                {"t": 1.5, "cam": [310, 200, 100, 15, -5]}]
+        keys = tomllib.loads(L.move_scene("live", "t.dem", 700, 1.5, path))["shot"][0]["camera"]["keys"]
+        self.assertNotIn("cut", keys[0])
+        self.assertNotIn("cut", keys[1])
+        self.assertTrue(keys[2].get("cut"))
+        self.assertEqual(keys[2]["ang"][1], -10, "a cut starts its own yaw instead of unwrapping across the cut")
+        self.assertEqual(keys[3]["ang"][1], -5)
+
     def test_the_bad_line_stays_as_a_comment(self):
         text = "# mine\nclose  beat=dash dist=60\nwide beat=dash dist=200\n"
         self.assertEqual(L.fixed(text, {"close": "close beat=dash dist=90", "wide": None}),
@@ -191,7 +203,7 @@ class Server(unittest.TestCase):
         still = [0, 0, 0, 1, 0, 0, 0, 1]
         here = {node + "m_vecAbsOrigin": [100, 0, 8], node + "m_angAbsRotation": [0, 90, 0], "m_lifeState": 0, node + "m_modelState.m_ModelName": "models/lash.vmdl"}
         self.rows = [{"tick": 1, "world": True, "map": "somewhere"},
-                     {"tick": 4, "time": 1.0, "new": {"7": {"name": ""}, "9": {"name": "hero_lash"}}, "set": {"7": dict(here), "9": dict(here, bones=still)}},
+                     {"tick": 4, "time": 1.0, "new": {"7": {"name": ""}, "9": {"name": "hero_lash"}}, "set": {"7": dict(here, m_iTeamNum=3), "9": dict(here, m_iTeamNum=2, bones=still)}},
                      {"tick": 5, "time": 1.02, "new": {"7": {"name": "hero_haze"}}, "set": {"7": {node + "m_vecAbsOrigin": [300, 0, 8]}}},
                      {"tick": 5, "mark": "big one"},
                      {"tick": 8, "time": 1.06, "set": {"9": {"bones": [5, *still[1:]]}}},
@@ -243,6 +255,7 @@ class Server(unittest.TestCase):
             L.ask(t, [s], {"paks": []})
             L.ask(t, [s], {"paks": [], "clip": "x"})
         self.assertEqual((asked[0]["cast"][0]["model"], asked[0]["shots"][0]["samples"][0]["bones"][0][0]), ("models/lash.vmdl", 5))
+        self.assertEqual([c.get("team") for c in asked[0]["cast"]], [2, 3])
         self.assertIsNone(asked[0]["shots"][0]["samples"][0]["bones"][1])
         self.assertNotIn("bones", asked[1]["shots"][0]["samples"][0])
 
