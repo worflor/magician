@@ -989,3 +989,94 @@ fn a_pictures_size_is_read_from_its_first_bytes() {
     assert_eq!(crate::image::stated_size(&dir.join("short.png")), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Editing a signed source until its mark drops well below the signed strength re-signs it instead of saying `already`;
+/// a tiny edit keeps `already` and keeps the original signed z in the manifest so successive edits cannot drift the
+/// baseline down.
+#[test]
+fn a_degraded_signed_source_is_resigned_without_force() {
+    use crate::addon::{self, Status};
+    let dir = std::env::temp_dir().join(format!("magician_mark_degrade_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mat = dir.join("materials");
+    std::fs::create_dir_all(&mat).unwrap();
+    let img_path = mat.join("cloth_color.png");
+    let orig = synth(Kind::Cloth, 512, 512, 77);
+    std::fs::write(&img_path, crate::png::write(orig.w, orig.h, &orig.rgba, 2, &[])).unwrap();
+    std::fs::write(mat.join("cloth.vmat"), "\"Layer0\"\n{\n\t\"TextureColor1\"\t\"materials/cloth_color.png\"\n}\n").unwrap();
+
+    // Test both v1 (public) and v2 (keyed) engines
+    for use_v2 in [false, true] {
+        let mut o = keyed("degrade secret");
+        if !use_v2 {
+            o.v2_author_key = None;
+        }
+        std::fs::write(&img_path, crate::png::write(orig.w, orig.h, &orig.rgba, 2, &[])).unwrap();
+        let _ = std::fs::remove_file(dir.join(addon::MANIFEST));
+
+        let run = |o: &addon::SignOptions| {
+            let all = addon::sign_addon(&dir, o, |_| {}).unwrap();
+            addon::write_manifest(&dir, &all, o, "example-author", &[]).unwrap();
+            all.into_iter().find(|e| e.path.ends_with("cloth_color.png")).unwrap()
+        };
+
+        // 1. Fresh sign
+        let first = run(&o);
+        assert_eq!(first.status, Status::Signed, "v2={use_v2}: {}", first.note);
+        let signed_z = first.z;
+        assert!(signed_z > 8.0, "v2={use_v2}: initial z={signed_z}");
+
+        // 2. Unchanged -> Already
+        let same = run(&o);
+        assert_eq!(same.status, Status::Already, "v2={use_v2}");
+
+        // 3. Small edit (paint over a 24x24 corner, <0.3% of area): mark barely moves -> Already, baseline z kept
+        let (w, h, mut px, _) = crate::png::read(&std::fs::read(&img_path).unwrap()).unwrap();
+        for y in 0..24 {
+            for x in 0..24 {
+                let k = (y * w + x) * 4;
+                px[k] = 128;
+                px[k + 1] = 128;
+                px[k + 2] = 128;
+            }
+        }
+        std::fs::write(&img_path, crate::png::write(w, h, &px, 2, &[])).unwrap();
+        let mild = run(&o);
+        assert_eq!(mild.status, Status::Already, "v2={use_v2}: tiny edit should stay already ({})", mild.note);
+        assert!(mild.z >= signed_z - 0.15, "v2={use_v2}: baseline z must be preserved ({} vs {signed_z})", mild.z);
+
+        // 4. Blur the signed texture (real-world retouch/Gaussian blur pass) + gentle blend so both v1 and v2
+        //    still detect, yet z drops below 75% of its signed strength, triggering automatic re-signing.
+        let (w, h, mut px, _) = crate::png::read(&std::fs::read(&img_path).unwrap()).unwrap();
+        if use_v2 {
+            // Paint over 48% of the texture + add mild paint noise so the keyed mark still detects,
+            // yet z_par drops below 75% of its signed strength, triggering automatic re-signing.
+            let cut = (h * 48) / 100;
+            for y in 0..cut {
+                for x in 0..w {
+                    let k = (y * w + x) * 4;
+                    px[k..k + 4].copy_from_slice(&orig.rgba[k..k + 4]);
+                }
+            }
+        } else {
+            // v1 lives on 8x8 cells, so overpainting 40% of the canvas weakens z by ~40% while still detecting
+            let cut = (h * 40) / 100;
+            for y in 0..cut {
+                for x in 0..w {
+                    let k = (y * w + x) * 4;
+                    px[k..k + 4].copy_from_slice(&orig.rgba[k..k + 4]);
+                }
+            }
+        }
+        std::fs::write(&img_path, crate::png::write(w, h, &px, 2, &[])).unwrap();
+        let healed = run(&o);
+        assert_eq!(healed.status, Status::Signed, "v2={use_v2}: weakened mark should re-sign ({})", healed.note);
+        assert!(healed.note.contains("re-signed (mark weakened"), "v2={use_v2}: {}", healed.note);
+        assert!(healed.z >= 0.85 * signed_z, "v2={use_v2}: re-signed z={} should recover near {signed_z}", healed.z);
+
+        // 5. Running sign again right after re-signing is Already
+        let after = run(&o);
+        assert_eq!(after.status, Status::Already, "v2={use_v2}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -356,46 +356,57 @@ pub fn nm_quaternion(q: [f32; 4]) -> [u16; 3] {
 /// A compiled clip of `skeleton`: `frames[f][b]` is bone `b`'s rotation (x, y, z, w) and position relative to its
 /// parent in frame `f`. A track that is the same in every frame is written static, as the compiler does.
 pub fn nm_clip(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: bool) -> Vec<u8> {
-    nm_clip_data(skeleton, frames, additive, &[])
+    let scaled: Vec<Vec<([f32; 4], [f32; 3], f32)>> = frames.iter().map(|f| f.iter().map(|&(q, p)| (q, p, 1.0)).collect()).collect();
+    nm_clip_data(skeleton, &scaled, additive, &[])
 }
 
 /// The same, travelling: `rise` is the root motion's height in each frame (one value for a root that is still).
 pub fn nm_clip_rising(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], rise: &[f32]) -> Vec<u8> {
-    nm_clip_data(skeleton, frames, false, rise)
+    let scaled: Vec<Vec<([f32; 4], [f32; 3], f32)>> = frames.iter().map(|f| f.iter().map(|&(q, p)| (q, p, 1.0)).collect()).collect();
+    nm_clip_data(skeleton, &scaled, false, rise)
 }
 
-fn nm_clip_data(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: bool, rise: &[f32]) -> Vec<u8> {
+/// The same, with per-bone uniform scale on each frame.
+pub fn nm_clip_scaled(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3], f32)>], additive: bool) -> Vec<u8> {
+    nm_clip_data(skeleton, frames, additive, &[])
+}
+
+fn nm_clip_data(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3], f32)>], additive: bool, rise: &[f32]) -> Vec<u8> {
     let bones = frames.first().map_or(0, Vec::len);
     let mut settings = Vec::new();
     let mut moving = Vec::new();
     for bi in 0..bones {
-        let (q0, p0) = frames[0][bi];
+        let (q0, p0, s0) = frames[0][bi];
         let rot_static = frames.iter().all(|f| f[bi].0 == q0);
         let pos_static = frames.iter().all(|f| f[bi].1 == p0);
+        let scale_static = frames.iter().all(|f| f[bi].2 == s0);
         let lo: Vec<f32> = (0..3).map(|k| frames.iter().map(|f| f[bi].1[k]).fold(f32::INFINITY, f32::min)).collect();
         let hi: Vec<f32> = (0..3).map(|k| frames.iter().map(|f| f[bi].1[k]).fold(f32::NEG_INFINITY, f32::max)).collect();
+        let slo = frames.iter().map(|f| f[bi].2).fold(f32::INFINITY, f32::min);
+        let shi = frames.iter().map(|f| f[bi].2).fold(f32::NEG_INFINITY, f32::max);
         let range = |k: usize| {
             let (start, len) = if pos_static { (p0[k], 0.1) } else { (lo[k], (hi[k] - lo[k]).max(1e-3)) };
             obj(vec![("m_flRangeStart", f(start as f64)), ("m_flRangeLength", f(len as f64))])
         };
+        let (s_start, s_len) = if scale_static { (s0, 0.1) } else { (slo, (shi - slo).max(1e-3)) };
         settings.push(obj(vec![
             ("m_translationRangeX", range(0)),
             ("m_translationRangeY", range(1)),
             ("m_translationRangeZ", range(2)),
-            ("m_scaleRange", obj(vec![("m_flRangeStart", f(1.0)), ("m_flRangeLength", f(0.1))])),
+            ("m_scaleRange", obj(vec![("m_flRangeStart", f(s_start as f64)), ("m_flRangeLength", f(s_len as f64))])),
             ("m_nTrackReadOffset", i(0)),
             ("m_constantRotation", V::Array(q0.iter().map(|&x| f(x as f64)).collect())),
             ("m_bIsRotationStatic", b(rot_static)),
             ("m_bIsTranslationStatic", b(pos_static)),
-            ("m_bIsScaleStatic", b(true)),
+            ("m_bIsScaleStatic", b(scale_static)),
         ]));
-        moving.push((rot_static, pos_static, lo, hi));
+        moving.push((rot_static, pos_static, scale_static, lo, hi, slo, shi));
     }
     let mut words: Vec<u16> = Vec::new();
     let mut offsets = Vec::new();
     for fr in frames {
         offsets.push(i(words.len() as i64));
-        for (bi, (rot_static, pos_static, lo, hi)) in moving.iter().enumerate() {
+        for (bi, (rot_static, pos_static, scale_static, lo, hi, slo, shi)) in moving.iter().enumerate() {
             if !rot_static {
                 words.extend(nm_quaternion(fr[bi].0));
             }
@@ -404,6 +415,10 @@ fn nm_clip_data(skeleton: &str, frames: &[Vec<([f32; 4], [f32; 3])>], additive: 
                     let len = (hi[k] - lo[k]).max(1e-3);
                     words.push((((fr[bi].1[k] - lo[k]) / len * 65535.0).round() as i64).clamp(0, 65535) as u16);
                 }
+            }
+            if !scale_static {
+                let len = (shi - slo).max(1e-3);
+                words.push((((fr[bi].2 - slo) / len * 65535.0).round() as i64).clamp(0, 65535) as u16);
             }
         }
     }

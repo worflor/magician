@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -269,6 +269,37 @@ fn m181_a_clip_that_loses_its_climb_or_sinks_by_it() {
     // a stock clip that stays where it is says nothing of ours
     let flat = Fake { files: HashMap::from([(CLIP.into(), clip([40.0; 5], &[0.0; 5])), ("test/hero.vnmskel_c".into(), fake.files["test/hero.vnmskel_c"].clone())]), ..Default::default() };
     assert!(lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, clip([40.0, 10.0, -20.0, -40.0, -40.0], &[0.0; 5]))], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&flat), deep: true, fair_play: &policy::DEFAULT }).iter().all(|f| f.code != "M181"));
+}
+
+#[test]
+fn m185_a_clip_that_throws_a_scaled_down_bone_far_away() {
+    use ::mesh::synth::{nm_clip_scaled, nm_skeleton};
+    const CLIP: &str = "models/test/clips/nap.vnmclip_c";
+    const SKEL: &str = "test/hero.vnmskel";
+    let id = [0.0f32, 0.0, 0.0, 1.0];
+    let rig = nm_skeleton(SKEL, &[
+        ("root", -1, [0.0; 3], id),
+        ("balloon_root", 0, [0.0, 0.0, 10.0], id),
+        ("balloon_offset_a", 1, [0.0, 0.0, 1.0], id),
+    ]);
+    let g = base("6965", &[("test/hero.vnmskel_c", 2)]);
+    let fake = Fake { files: HashMap::from([("test/hero.vnmskel_c".into(), rig)]), ..Default::default() };
+    let m185 = |data| lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(CLIP, data)], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&fake), deep: true, fair_play: &policy::DEFAULT })
+        .into_iter().filter(|f| f.code == "M185").map(|f| f.message).collect::<Vec<_>>();
+    let pose = |parent_s: f32, child_z: f32| vec![(id, [0.0; 3], 1.0), (id, [0.0, 0.0, 10.0], parent_s), (id, [0.0, 0.0, child_z], 1.0)];
+    // Parent scaled to 0.0001 while child is thrown -16865 u on frames 0..=2, then brought back on frame 3
+    let bad = nm_clip_scaled(SKEL, &[pose(0.0001, -16865.0), pose(0.0001, -16865.0), pose(0.0001, -16865.0), pose(1.0, 1.0)], false);
+    let got = m185(bad);
+    assert!(got.len() == 1 && got[0].contains("'balloon_offset_a'") && got[0].contains("16866") && got[0].contains("0.0001") && got[0].contains("frames 0..2"), "{got:?}");
+    // Large displacement at normal scale (e.g. Patron transformation) is silent
+    let visible_far = nm_clip_scaled(SKEL, &[pose(1.0, -3000.0), pose(1.0, 1.0)], false);
+    assert!(m185(visible_far).is_empty());
+    // Scaled down near parent (within bind) is silent
+    let hidden_near = nm_clip_scaled(SKEL, &[pose(0.0001, 5.0), pose(1.0, 1.0)], false);
+    assert!(m185(hidden_near).is_empty());
+    // Additive clip is silent
+    let add = nm_clip_scaled(SKEL, &[pose(0.0001, -16865.0), pose(1.0, 1.0)], true);
+    assert!(m185(add).is_empty());
 }
 
 fn qmul_f(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {

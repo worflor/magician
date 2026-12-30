@@ -155,6 +155,8 @@ pub struct MipReach {
     pub mips: u32,
     /// Texels of this texture per metre of the model's surface (area-weighted over the material's triangles).
     pub texels_per_metre: f64,
+    /// True when mip 0 is one flat colour (max - min <= 1 on every RGBA channel): a flat texture cannot shimmer at any mip.
+    pub uniform: bool,
 }
 
 impl MipReach {
@@ -517,6 +519,10 @@ pub struct Contact {
     pub substrate: Option<usize>,
     /// Where it rests: the mean of the sampled vertices within reach of a substrate (the mismatch's own samples).
     pub rest_at: V3,
+    /// Area-weighted fraction of the shell's surface whose triangles lie against the winning substrate (centroid within
+    /// 0.25 u): tessellation-invariant (~0.21..0.50 for a resting closed plate, ~1.0 for a flat patch, under 0.20 for
+    /// a hanging part anchored at one small end).
+    pub rest_share: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1333,6 +1339,26 @@ impl Census {
                 }
             }
             let substrate = sub_votes.into_iter().max_by_key(|x| (x.1, std::cmp::Reverse(x.0))).map(|x| x.0);
+            // Area-weighted share of the shell lying directly against its winning substrate (centroid within 0.25 u):
+            // tessellation-invariant so a densely meshed attachment cap cannot inflate a hanging part's score.
+            let rest_share = match substrate {
+                Some(sub_id) => {
+                    let tstride = (sh.tris.len() / 400).max(1);
+                    let on_sub = |t: u32| shell_of[t as usize] == sub_id as u32;
+                    let (mut touch_area, mut tot_area) = (0.0, 0.0);
+                    for &t in sh.tris.iter().step_by(tstride) {
+                        let [a, b, c] = self.geo.tri(t);
+                        let area = v3::tri_area(a, b, c);
+                        tot_area += area;
+                        let ctr = v3::scale(v3::add(v3::add(a, b), c), 1.0 / 3.0);
+                        if bvh.nearest(ctr, 0.25, &on_sub).is_some() {
+                            touch_area += area;
+                        }
+                    }
+                    if tot_area > 0.0 { touch_area / tot_area } else { 0.0 }
+                }
+                None => 0.0,
+            };
             let contact = Contact {
                 shell: si,
                 nearest,
@@ -1343,6 +1369,7 @@ impl Census {
                 skin_mismatch: if nmis > 0 { mis / nmis as f64 } else { 0.0 },
                 substrate,
                 rest_at: if nmis > 0 { v3::scale(rest_sum, 1.0 / nmis as f64) } else { [0.0; 3] },
+                rest_share,
             };
             (contact, adj_si)
         });
@@ -1881,14 +1908,30 @@ impl Census {
             for tex in m.textures.iter().filter(|t| !t.starts_with("materials/default/")) {
                 let Some(ti) = (env.texture)(tex) else { continue };
                 let side = ((ti.width as f64) * (ti.height as f64)).sqrt();
-                out.push(MipReach {
+                let mut r = MipReach {
                     material: name.to_string(),
                     texture: tex.clone(),
                     width: ti.width as u32,
                     height: ti.height as u32,
                     mips: ti.mips as u32,
                     texels_per_metre: d / w * side / 0.0254,
-                });
+                    uniform: false,
+                };
+                // Decode mip 0 only for candidate mip-starved textures: a flat single-colour texture
+                // (such as resourcecompiler's 4x4 inline constants) has no variation to shimmer.
+                if r.texels_per_pixel(super::rules::MIP_REACH_METRES) > super::rules::MIP_TEXELS_PER_PIXEL {
+                    if let Some((_, _, px)) = (env.file)(tex).and_then(|bytes| resource::pixels::decode(&bytes, 0)) {
+                        let (mut mn, mut mx) = ([255u8; 4], [0u8; 4]);
+                        for c in px.chunks_exact(4) {
+                            for k in 0..4 {
+                                mn[k] = mn[k].min(c[k]);
+                                mx[k] = mx[k].max(c[k]);
+                            }
+                        }
+                        r.uniform = !px.is_empty() && (0..4).all(|k| mx[k].saturating_sub(mn[k]) <= 1);
+                    }
+                }
+                out.push(r);
             }
         }
         out

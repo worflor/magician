@@ -421,6 +421,7 @@ impl Skip {
     }
 }
 
+#[derive(Clone)]
 pub struct SignOptions {
     pub key: Key,
     pub secret: Option<Key>,
@@ -583,8 +584,8 @@ fn sign_seen(src: &Image, guard: Option<&[u8]>, packed: Option<&[u8]>, format: O
         Some(k_author) => match sign_keyed(public.as_ref().unwrap_or(src), guard, packed, format, o, &k_author, path, seen, &mut e) {
             Ok(img) => {
                 e.note = match &public {
-                    Ok(_) => format!("public mark z {:.0} under it", z_of(&img, o.key)),
-                    Err(why) => format!("no public mark: {why}"),
+                    Ok(_) => format!("public mark z {:.0} under it, ln_e {:.1}", z_of(&img, o.key), e.v2_ln_e),
+                    Err(why) => format!("no public mark: {why}; ln_e {:.1}", e.v2_ln_e),
                 };
                 Ok(img)
             }
@@ -847,7 +848,7 @@ pub fn sign_addon(root: &Path, o: &SignOptions, mut progress: impl FnMut(&Entry)
         }
         let left: Vec<(usize, usize)> = sizes.iter().copied().filter(|&(i, _)| done[i].is_none() && (again || !settled.contains(&i))).collect();
         for lot in lots(&left) {
-            for (&i, one) in lot.iter().zip(par::map(&lot, |&i| sign_source(root, &sources[i], o))) {
+            for (&i, one) in lot.iter().zip(par::map(&lot, |&i| sign_source(root, &sources[i], o, &last))) {
                 done[i] = Some(one.map_err(|e| format!("{e}. No file was changed"))?);
             }
             tell(&done);
@@ -882,9 +883,23 @@ fn settled_on(root: &Path, s: &Source, o: &SignOptions, bytes: &[u8]) -> u64 {
     h.0.max(1)
 }
 
+/// How much of a source's signed z must still read after the file changes before it is re-signed automatically.
+/// Below this share (e.g. after painting over or blurring a signed texture), `sign` refreshes the mark instead of
+/// returning `already`; above it, `already` keeps the original signed z in the manifest so gentle edits cannot slowly
+/// erode the baseline.
+const RE_SIGN_SHARE: f64 = 0.75;
+
+#[derive(Clone, Copy)]
+struct Baseline {
+    z: f64,
+    ln_e: Option<f64>,
+    public_z: Option<f64>,
+}
+
 /// The last signing, as its manifest has it.
 #[derive(Default)]
 struct Last {
+    engine_v2: bool,
     rows: BTreeMap<String, ManifestLine>,
 }
 
@@ -893,7 +908,27 @@ impl Last {
         if o.force {
             return Last::default();
         }
-        Last { rows: read_manifest(root).unwrap_or_default().into_iter().map(|l| (l.path.clone(), l)).collect() }
+        let Ok(text) = std::fs::read_to_string(root.join(MANIFEST)) else {
+            return Last::default();
+        };
+        let engine_v2 = text.lines().any(|l| l.starts_with("# key ") && l.contains("| engine v2"));
+        let rows = text.lines().filter(|l| !l.starts_with('#')).filter_map(manifest_line).map(|l| (l.path.clone(), l)).collect();
+        Last { engine_v2, rows }
+    }
+
+    /// The baseline scores a source was signed at under the same engine, when its file bytes have changed since.
+    fn baseline_if_changed(&self, path: &str, hash: u64, o: &SignOptions) -> Option<Baseline> {
+        if self.engine_v2 != o.v2_author_key.is_some() {
+            return None;
+        }
+        let l = self.rows.get(path)?;
+        if l.hash == hash || l.status == Status::Skipped.word() || l.z <= 0.0 {
+            return None;
+        }
+        if o.v2_author_key.is_some() && l.note.starts_with(PUBLIC_ONLY) {
+            return None;
+        }
+        Some(Baseline { z: l.z, ln_e: l.ln_e(), public_z: l.public_z() })
     }
 
     /// What it found for a source where no carrier held, if nothing that went into it has changed.
@@ -941,40 +976,77 @@ fn engine(o: &SignOptions) -> &'static str {
 }
 
 /// One colour source: its entry, and the file's new bytes when it is signed now. Nothing is written.
-fn sign_source(root: &Path, s: &Source, o: &SignOptions) -> Result<(Entry, Option<Vec<u8>>), String> {
+fn sign_source(root: &Path, s: &Source, o: &SignOptions, last: &Last) -> Result<(Entry, Option<Vec<u8>>), String> {
     let role = s.role.label();
     let path = root.join(&s.path);
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let hash = fnv64(&bytes);
     let (img, container) = match image::decode(&s.path, &bytes) {
         Ok(x) => x,
         Err(err) => return Ok((skipped(blank(&s.path, &role, engine(o)), Skip::File, &err), None)),
     };
     let mut seen = Seen::default();
+    let mut degraded: Option<String> = None;
     if !o.force {
         let already = |cells: usize, z: f64, note: String| {
             let mut e = blank(&s.path, &role, engine(o));
-            (e.status, e.hash, e.size, e.cells, e.z, e.note) = (Status::Already, fnv64(&bytes), (img.w, img.h), cells, z, note);
+            (e.status, e.hash, e.size, e.cells, e.z, e.note) = (Status::Already, hash, (img.w, img.h), cells, z, note);
             e
         };
+        let prev = last.baseline_if_changed(&s.path, hash, o);
         let public = public_in(&img, o);
-        if let Some(k_author) = o.v2_author_key.filter(|_| public.is_some()) {
-            let keyed = keyed_in(&img, &k_author);
-            if let Some(a) = keyed.as_ref().filter(|a| a.detected && a.mod_id == Some(crate::v2::mod_id_26(&o.mod_name))) {
-                let note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}", a.mod_id.unwrap_or(0), a.salt_index.unwrap_or(0), a.ln_e_value);
-                let mut e = already(a.n_valid_llr, a.z_par, note);
-                (e.v2_salt, e.v2_mode, e.v2_ln_e) = (a.salt_index, Some(a.carrier_mode), a.ln_e_value);
-                return Ok((e, None));
+        if let Some(k_author) = o.v2_author_key {
+            if public.is_some() || prev.is_some() {
+                let keyed = keyed_in(&img, &k_author);
+                if let Some(a) = keyed.as_ref().filter(|a| a.detected && a.mod_id == Some(crate::v2::mod_id_26(&o.mod_name))) {
+                    let dropped = prev.and_then(|b| {
+                        if b.ln_e.is_some_and(|l| l > 0.0 && a.ln_e_value < RE_SIGN_SHARE * l) {
+                            Some(format!("ln_e {:.1} to {:.1}", b.ln_e.unwrap(), a.ln_e_value))
+                        } else if a.z_par < RE_SIGN_SHARE * b.z {
+                            Some(format!("z {:.1} to {:.1}", b.z, a.z_par))
+                        } else if let (Some(bp), Some(f)) = (b.public_z.filter(|&p| p > 0.0), public.as_ref()) {
+                            (f.z < RE_SIGN_SHARE * bp).then(|| format!("public z {:.1} to {:.1}", bp, f.z))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(drop_msg) = dropped {
+                        degraded = Some(drop_msg);
+                    } else if let Some(f) = public.as_ref() {
+                        let keep_lne = prev.and_then(|b| b.ln_e).map_or(a.ln_e_value, |b| b.max(a.ln_e_value));
+                        let keep_pub = prev.and_then(|b| b.public_z).map_or(f.z, |b| b.max(f.z));
+                        let note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}, public mark z {:.0} under it", a.mod_id.unwrap_or(0), a.salt_index.unwrap_or(0), keep_lne, keep_pub);
+                        let mut e = already(a.n_valid_llr, prev.map_or(a.z_par, |b| b.z.max(a.z_par)), note);
+                        (e.v2_salt, e.v2_mode, e.v2_ln_e) = (a.salt_index, Some(a.carrier_mode), a.ln_e_value);
+                        return Ok((e, None));
+                    }
+                }
+                seen.keyed = Some(keyed);
             }
-            seen.keyed = Some(keyed);
-        } else if let Some(f) = public.as_ref().filter(|_| o.v2_author_key.is_none()) {
-            let note = f.payload.map_or(String::new(), |p| format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value)));
-            return Ok((already(f.cells, f.z, note), None));
+        } else if let Some(f) = public.as_ref() {
+            if let Some(b) = prev.filter(|b| f.z < RE_SIGN_SHARE * b.z) {
+                degraded = Some(format!("z {:.1} to {:.1}", b.z, f.z));
+            } else {
+                let note = f.payload.map_or(String::new(), |p| format!("mod {:04x}, signed {}", p.mod_id.value, scheme::date_text(p.day.value)));
+                return Ok((already(f.cells, prev.map_or(f.z, |b| b.z.max(f.z)), note), None));
+            }
         }
         seen.public = Some(public);
     }
     let guard = guard_alpha(root, &img, &s.guards)?;
     let packed = packed_map(root, &img, &s.packed)?;
-    let (signed, mut e) = sign_seen(&img, guard.as_deref(), packed.as_deref(), s.format.as_deref(), o, &s.path, &role, &seen);
+    let forced;
+    let opts = if degraded.is_some() {
+        forced = SignOptions { force: true, ..o.clone() };
+        &forced
+    } else {
+        o
+    };
+    let (signed, mut e) = sign_seen(&img, guard.as_deref(), packed.as_deref(), s.format.as_deref(), opts, &s.path, &role, &seen);
+    if let Some(drop_msg) = degraded {
+        let why = format!("re-signed (mark weakened from {drop_msg})");
+        e.note = if e.note.is_empty() { why } else { format!("{}; {why}", e.note) };
+    }
     if o.v2_author_key.is_some() {
         if let Some(np) = s.normals.first() {
             if let Ok((nimg, _)) = image::load(&root.join(np)) {
@@ -1123,6 +1195,20 @@ pub struct ManifestLine {
     /// See `Entry::settled`; 0 in a manifest from before it was kept.
     pub settled: u64,
     pub note: String,
+}
+
+impl ManifestLine {
+    fn note_number(&self, prefix: &str) -> Option<f64> {
+        let tail = self.note.split_once(prefix)?.1;
+        let end = tail.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(tail.len());
+        tail[..end].parse().ok()
+    }
+    fn ln_e(&self) -> Option<f64> {
+        self.note_number("ln_e ")
+    }
+    fn public_z(&self) -> Option<f64> {
+        self.note_number("public mark z ")
+    }
 }
 
 pub fn read_manifest(root: &Path) -> Option<Vec<ManifestLine>> {

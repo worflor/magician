@@ -1,4 +1,4 @@
-# Magician's 114 rules
+# Magician's 115 rules
 
 What each one says a player would see. Written by site/rules.py from `magician rules --json`. Fair-play findings are warnings until a policy enforces them.
 
@@ -330,7 +330,7 @@ More of the model passes through itself at bind than any of Valve's heroes does 
 ### floating-shell (M111)
 Warning.
 
-A piece touches nothing it should rest on, or rests on a surface but is skinned to other bones: it hovers with a gap, or lifts off as soon as the hero moves (the arm band). A gap under one fair-play pixel (6 mm) is not one a camera shows, a piece that meets its substrate at the joint between their bones (a hand at its cuff, a finger on the next) turns about where it touches rather than lifting off, and a piece on a bone that carries nothing else (a ring on its ring bone, a pump on its pump) is a part the rig moves on purpose.
+A piece touches nothing it should rest on, or rests across a surface (at least 20% of its surface area within 0.25 units of it) but is skinned to other bones: it hovers with a gap, or lifts off as soon as the hero moves (the arm band). A gap under one fair-play pixel (6 mm) is not one a camera shows, a hanging part anchored at one small end (a tassel, tuft or button on a collar) is meant to move from its anchor, a piece that meets its substrate at the joint between their bones (a hand at its cuff, a finger on the next) turns about where it touches rather than lifting off, and a piece on a bone that carries nothing else (a ring on its ring bone, a pump on its pump) is a part the rig moves on purpose.
 
 ### coordinate-precision (M112)
 Warning.
@@ -449,6 +449,11 @@ Breaks the mod.
 
 A replacement animation clip that does not rise as the stock clip at the same path does. A mantle, a jump, a rope and the wait on a zipline's tether carry the climb in the clip's root motion and the body against it. A decompiled clip has its root at rest and the compiler takes no vertical travel back from it, so the climb is lost; put back by taking it off the body as well, it sinks the hero by all of it (seen on 6965: 86 units on a zipline, 141 on a mantle). Read on the hips, and only where they follow the stock clip's rise the whole way: a pose that is merely different says nothing. Absolute clips on the stock skeleton with the stock clip's frames, and a rise of 3 units or more.
 
+### clip-bone-thrown-hidden (M185)
+Warning.
+
+A bone in a compiled animation clip sits more than 500 units from its bind position while scaled near zero (under 0.05, on its own track or through a scaled-down ancestor): when animation blending brings the scale back up before the bone returns, geometry weighted to it stretches across the screen for a frame (seen on 6965 on one of Valve's 13,021 clips, a hidden balloon offset thrown 16,866 units away). Keep hidden bones near their parent while scaled down.
+
 ## Materials and textures
 
 ### light-cookie-texture (M072)
@@ -524,7 +529,7 @@ A pbr material whose static combo breaks the shader's own rules (F_SHEEN with F_
 ### texture-mip-starved (M147)
 Warning.
 
-A new texture on the model whose mip chain stops early: at 8 m its smallest stored mip still puts over 2 texels on each screen pixel (from the texture's size, its mip count and the UV density on the mesh), so the sampler skips texels and the surface shimmers as the hero or the camera moves.
+A new texture on the model whose mip chain stops early: at 8 m its smallest stored mip still puts over 2 texels on each screen pixel (from the texture's size, its mip count and the UV density on the mesh), so the sampler skips texels and the surface shimmers as the hero or the camera moves. Flat single-colour textures (such as the compiler's 4x4 inline constants) have no variation to shimmer and are skipped.
 
 ### default-slot-literal (M148)
 Warning.

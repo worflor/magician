@@ -84,7 +84,9 @@ pub struct Rule {
 /// 11: M181 holds a replaced clip's climb to the stock clip's.
 /// 14: a curve in an effect is read with its slopes, so what it reaches between its points counts (M063, M174); a model
 /// whose physics can't be read is said (M144) and not taken for one with none (M160).
-pub const JUDGEMENT: u32 = 14;
+/// 15: M147 skips flat single-colour textures (cannot shimmer); M111 separates hanging parts anchored at one end from
+/// resting shells (`rest_share >= 0.20`); M185 flags bones thrown far from bind while scaled near zero.
+pub const JUDGEMENT: u32 = 15;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -189,7 +191,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M110", name: "shell-intersection", severity: Severity::Warn,
         in_game: "More of the model passes through itself at bind than any of Valve's heroes does (a garment through the body, a spool through the bodice; visible crossing line in units of the model's size, the square root of its surface, against the most Valve's 43 playable heroes have, 6871): clips that show along the lines. One crossing alone is not a finding: every Valve hero is built from pieces sunk into each other, about 250 pairs a hero, with the same spread of crossing length as a skin's." },
     Rule { code: "M111", name: "floating-shell", severity: Severity::Warn,
-        in_game: "A piece touches nothing it should rest on, or rests on a surface but is skinned to other bones: it hovers with a gap, or lifts off as soon as the hero moves (the arm band). A gap under one fair-play pixel (6 mm) is not one a camera shows, a piece that meets its substrate at the joint between their bones (a hand at its cuff, a finger on the next) turns about where it touches rather than lifting off, and a piece on a bone that carries nothing else (a ring on its ring bone, a pump on its pump) is a part the rig moves on purpose." },
+        in_game: "A piece touches nothing it should rest on, or rests across a surface (at least 20% of its surface area within 0.25 units of it) but is skinned to other bones: it hovers with a gap, or lifts off as soon as the hero moves (the arm band). A gap under one fair-play pixel (6 mm) is not one a camera shows, a hanging part anchored at one small end (a tassel, tuft or button on a collar) is meant to move from its anchor, a piece that meets its substrate at the joint between their bones (a hand at its cuff, a finger on the next) turns about where it touches rather than lifting off, and a piece on a bone that carries nothing else (a ring on its ring bone, a pump on its pump) is a part the rig moves on purpose." },
     Rule { code: "M112", name: "coordinate-precision", severity: Severity::Warn,
         in_game: "A piece sits so far from the origin that float32 snaps its vertices by an eighth of a pixel or more, and one of its dimensions is held in fewer than eight of those steps: it cannot hold its shape and collapses into flickering slivers. Near the origin, where every hero is, the steps are far under a pixel and a flat card's few quanta of thickness are float32 rounding a plane." },
     Rule { code: "M113", name: "uv-degenerate", severity: Severity::Warn,
@@ -263,7 +265,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M146", name: "lod-inversion", severity: Severity::Warn,
         in_game: "A material has more triangles at a lower LOD than at the one before it (over 1% and 32 triangles, unless Valve's does the same there), or a lower LOD reaches more than 0.5 units (two silhouette pixels) outside LOD0's bounding box, beyond Valve's own reach: the piece gains detail as it recedes, or a decimated vertex spikes out of the mesh, and either pops at the switch distance." },
     Rule { code: "M147", name: "texture-mip-starved", severity: Severity::Warn,
-        in_game: "A new texture on the model whose mip chain stops early: at 8 m its smallest stored mip still puts over 2 texels on each screen pixel (from the texture's size, its mip count and the UV density on the mesh), so the sampler skips texels and the surface shimmers as the hero or the camera moves." },
+        in_game: "A new texture on the model whose mip chain stops early: at 8 m its smallest stored mip still puts over 2 texels on each screen pixel (from the texture's size, its mip count and the UV density on the mesh), so the sampler skips texels and the surface shimmers as the hero or the camera moves. Flat single-colour textures (such as the compiler's 4x4 inline constants) have no variation to shimmer and are skipped." },
     Rule { code: "M148", name: "default-slot-literal", severity: Severity::Warn,
         in_game: "A replaced material whose texture slot Valve leaves to an engine default (materials/default/...) now holds a one-colour texture more than half the range away from that default's value: the whole surface reads the new value instead. A Source 2 Viewer decompile prints such defaults as literal colours, often the wrong one, and the recompile bakes it in silently (a glass mask of 0 for Valve's 1 drew a summon solid with the hero invisible inside it). Valve's own file is never blamed; a slot the mod fills with a real texture is its own design." },
     Rule { code: "M149", name: "material-texture-dropped", severity: Severity::Warn,
@@ -316,6 +318,8 @@ pub const RULES: &[Rule] = &[
         in_game: "Our in-game silhouette is smaller than Valve's seen at an angle, above, below or from the other side, though not in the five straight views (M124): a target is harder to see from there." },
     Rule { code: "M184", name: "normal-map-upside-down", severity: Severity::Warn,
         in_game: "A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped." },
+    Rule { code: "M185", name: "clip-bone-thrown-hidden", severity: Severity::Warn,
+        in_game: "A bone in a compiled animation clip sits more than 500 units from its bind position while scaled near zero (under 0.05, on its own track or through a scaled-down ancestor): when animation blending brings the scale back up before the bone returns, geometry weighted to it stretches across the screen for a frame (seen on 6965 on one of Valve's 13,021 clips, a hidden balloon offset thrown 16,866 units away). Keep hidden bones near their parent while scaled down." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -1544,18 +1548,26 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             }
         }
         match ext.as_str() {
-            "vnmclip_c" if replaces(p) => {
-                if let (Some(ours), Some(stock)) = (data_of(&f.data), valve_kv(p)) {
-                    // A replacement skeleton can change the bind pose or track order under the same name.
-                    let unchanged_skeleton = |s: &str| (!by_path.contains_key(s)).then(|| game_read(s)).flatten();
-                    for message in carry::finger_backbends(&ours, &stock, &unchanged_skeleton) {
-                        out.push(finding("M171", Some(p), message));
+            "vnmclip_c" => {
+                if let Some(ours) = data_of(&f.data) {
+                    let clip_skeleton = |s: &str| by_path.get(s).map(|x| x.data.clone()).or_else(|| game_read(s));
+                    for message in carry::thrown_hidden_bones(&ours, &clip_skeleton) {
+                        out.push(finding("M185", Some(p), message));
                     }
-                    for message in carry::joint_strains(&ours, &stock, &unchanged_skeleton) {
-                        out.push(finding("M172", Some(p), message));
-                    }
-                    if let Some(message) = carry::lost_climb(&ours, &stock, &unchanged_skeleton) {
-                        out.push(finding("M181", Some(p), message));
+                    if replaces(p) {
+                        if let Some(stock) = valve_kv(p) {
+                            // A replacement skeleton can change the bind pose or track order under the same name.
+                            let unchanged_skeleton = |s: &str| (!by_path.contains_key(s)).then(|| game_read(s)).flatten();
+                            for message in carry::finger_backbends(&ours, &stock, &unchanged_skeleton) {
+                                out.push(finding("M171", Some(p), message));
+                            }
+                            for message in carry::joint_strains(&ours, &stock, &unchanged_skeleton) {
+                                out.push(finding("M172", Some(p), message));
+                            }
+                            if let Some(message) = carry::lost_climb(&ours, &stock, &unchanged_skeleton) {
+                                out.push(finding("M181", Some(p), message));
+                            }
+                        }
                     }
                 }
             }
@@ -1837,7 +1849,13 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 let t = deep::tex_info(&f.data);
                 if let Some(t) = &t {
                     if pow2_expected(p) && !t.pow2() {
-                        out.push(finding("M073", Some(p), format!("{}x{} {}", t.width, t.height, t.format_name())));
+                        let pow2 = |n: u16| -> u32 {
+                            let n = u32::from(n).max(1);
+                            let hi = n.next_power_of_two();
+                            let lo = hi >> 1;
+                            if lo > 0 && n - lo < hi - n { lo } else { hi }
+                        };
+                        out.push(finding("M073", Some(p), format!("{}x{} {} is not power-of-two (nearest {}x{}): the compiler may refuse it or drop its mip chain outside panorama/; resize to powers of two", t.width, t.height, t.format_name(), pow2(t.width), pow2(t.height))));
                     }
                 }
                 // A model's morph atlas (`<model>/<set>_vmorf.vtex_c`) is the compiler's packing of that model's
@@ -1950,7 +1968,7 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             if users.len() >= 2 && !same {
                 let shown: Vec<&str> = users.iter().take(8).map(String::as_str).collect();
                 let more = if users.len() > 8 { format!(" and {} more", users.len() - 8) } else { String::new() };
-                out.push(finding("M090", Some(p), format!("used by {} owners: {}{more}", users.len(), shown.join(", "))));
+                out.push(finding("M090", Some(p), format!("used by {} owners ({}{more}): replacing this shared path changes every one of them; point your own model or material at a new path instead, or allow it if the shared change is meant", users.len(), shown.join(", "))));
             }
             // M092: a file only another hero uses, in a mod about this one
             if let Some(h) = only_hero(p).filter(|h| !heroes.is_empty() && !heroes.contains(h)) {

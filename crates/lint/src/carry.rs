@@ -1035,6 +1035,111 @@ pub(super) fn lost_climb(ours: &Value, stock: &Value, read: &dyn Fn(&str) -> Opt
         off[at].abs(), if off[at] < 0.0 { "below" } else { "above" }, most.abs(), if k < 0.0 { "taken off" } else { "added to" }, if off[at] < 0.0 { "sinks" } else { "floats up" }))
 }
 
+/// M185: a bone thrown hundreds or thousands of units from its bind position while scaled near zero (either on its own
+/// track or via a scaled-down ancestor). When animation blending scales the bone back up before its position returns,
+/// geometry weighted to it stretches across the screen for a frame (seen on 6965: Rem's Naptime balloon offset thrown
+/// 16,866 units off under a 0.0001-scaled parent; none of the other 13,020 Valve clips does this).
+pub(super) fn thrown_hidden_bones(clip: &Value, read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<String> {
+    const THROW_DIST: f64 = 500.0;
+    const HIDDEN_SCALE: f64 = 0.05;
+
+    let analyze = || -> Option<Vec<String>> {
+        if clip.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false) {
+            return None;
+        }
+        let skeleton = clip.get("m_skeleton")?.as_str()?;
+        let tracks = clip.get("m_trackCompressionSettings")?.as_array();
+        // Fast reject: skip reading the skeleton unless some track's translation bounds reach past THROW_DIST / 2.
+        let range_far = |t: &Value, k: &str| {
+            let r = t.get(k)?;
+            let start = r.get("m_flRangeStart").and_then(Value::as_f64).unwrap_or(0.0);
+            let len = r.get("m_flRangeLength").and_then(Value::as_f64).unwrap_or(0.0);
+            Some(start.abs().max((start + len).abs()) > 250.0)
+        };
+        if !tracks.iter().any(|t| ["m_translationRangeX", "m_translationRangeY", "m_translationRangeZ"].iter().any(|k| range_far(t, k).unwrap_or(false))) {
+            return Some(Vec::new());
+        }
+        let skel = read(&super::deep::compiled(skeleton))?;
+        let data = resource::kv3_block(&skel, b"DATA")?.ok()?;
+        let names: Vec<String> = data.get("m_boneIDs")?.as_array().iter().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+        let parents: Vec<i64> = data.get("m_parentIndices")?.numbers().iter().map(|&x| x as i64).collect();
+        let bind: Vec<Pose> = data.get("m_parentSpaceReferencePose")?.as_array().iter().map(|t| Pose::from_reference(&t.numbers())).collect();
+        let n = names.len();
+        if n == 0 || parents.len() != n || bind.len() != n || tracks.len() != n {
+            return None;
+        }
+        // Group decoded poses per frame to compute ancestor-accumulated scale.
+        let mut by_frame: Vec<Vec<(V, f64)>> = Vec::new();
+        visit_clip_poses(clip, |frame, i, pose| {
+            if frame >= by_frame.len() {
+                by_frame.resize_with(frame + 1, || vec![([0.0; 3], 1.0); n]);
+            }
+            if i < n {
+                by_frame[frame][i] = (pose.pos, pose.scale);
+            }
+        }).ok()?;
+
+        struct Acc {
+            max_dist: f64,
+            min_scale: f64,
+            frames: Vec<usize>,
+        }
+        let mut hits: Vec<Option<Acc>> = (0..n).map(|_| None).collect();
+        for (frame, row) in by_frame.iter().enumerate() {
+            for i in 0..n {
+                let d = norm(sub(row[i].0, bind[i].pos));
+                if d <= THROW_DIST {
+                    continue;
+                }
+                let mut eff = row[i].1;
+                let mut p = parents[i];
+                let mut guard = 0;
+                while p >= 0 && (p as usize) < n && guard < n {
+                    eff *= row[p as usize].1;
+                    p = parents[p as usize];
+                    guard += 1;
+                }
+                if eff < HIDDEN_SCALE {
+                    let e = hits[i].get_or_insert(Acc { max_dist: 0.0, min_scale: f64::INFINITY, frames: Vec::new() });
+                    e.max_dist = e.max_dist.max(d);
+                    e.min_scale = e.min_scale.min(eff);
+                    e.frames.push(frame);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (i, acc) in hits.into_iter().enumerate() {
+            let Some(acc) = acc else { continue };
+            out.push(format!(
+                "bone '{}' sits up to {:.0} units from bind while scaled to {:.4} ({}): when scale blends back in before the bone returns, vertices on it stretch across the screen; keep the bone near its parent while scaled down",
+                names[i],
+                acc.max_dist,
+                acc.min_scale,
+                format_frame_runs(&acc.frames),
+            ));
+        }
+        Some(out)
+    };
+    analyze().unwrap_or_default()
+}
+
+fn format_frame_runs(frames: &[usize]) -> String {
+    if frames.is_empty() {
+        return String::new();
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &f in frames {
+        match runs.last_mut() {
+            Some((_, end)) if f == *end + 1 => *end = f,
+            _ => runs.push((f, f)),
+        }
+    }
+    let parts: Vec<String> = runs.iter().take(4).map(|(a, b)| if a == b { format!("{a}") } else { format!("{a}..{b}") }).collect();
+    let more = if runs.len() > 4 { format!(" (+{} more)", runs.len() - 4) } else { String::new() };
+    let label = if frames.len() == 1 { "frame" } else { "frames" };
+    format!("{label} {}{more}", parts.join(", "))
+}
+
 /// Split a rotation into its turn about `axis` (degrees) and the swing left over (a rotation vector, degrees).
 fn swing_twist(q: [f64; 4], axis: V) -> (f64, V) {
     let q = if q[3] < 0.0 { q.map(|x| -x) } else { q };

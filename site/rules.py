@@ -37,7 +37,7 @@ GROUPS = [
     ("What a file asks for", span(30, 33) + ["M042", "M060", "M061", "M062", "M070", "M071", "M156", "M157", "M178"]),
     ("What Valve changed, and who else sees it", ["M040", "M041"] + span(90, 92)),
     ("The model", span(100, 125) + span(127, 128) + ["M145", "M146"]),
-    ("How it moves", ["M141", "M160", "M171", "M172", "M173", "M181"]),
+    ("How it moves", ["M141", "M160", "M171", "M172", "M173", "M181", "M185"]),
     ("Materials and textures", ["M072", "M073", "M074", "M126"] + span(132, 139) + ["M142", "M143"] + span(147, 154) + ["M184"]),
     ("Effects and sound", span(63, 65) + span(80, 89) + ["M158"]),
 ]

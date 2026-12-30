@@ -235,6 +235,9 @@ pub fn crossings<'a>(o: &'a Census, valve: Option<&Census>) -> Vec<&'a super::ce
 
 /// Mismatch with the substrate above which a resting piece separates in motion.
 pub const SKIN_MISMATCH: f64 = 0.5;
+/// Minimum share of a shell's surface area touching its substrate (centroid within 0.25 u) before it counts as resting
+/// on that surface rather than hanging from one small anchor end (a tassel, tuft or button on a collar).
+pub const REST_SHARE: f64 = 0.20;
 /// A piece and its substrate on bones a joint connects, resting on each other this close (units) to that joint's
 /// pivot, meet at a hinge: the bend turns one about the point where they touch, so it slides there and does not lift
 /// off (a hand at its sleeve's cuff, a foot at its shin).
@@ -421,8 +424,8 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
     }
     // M147 a texture whose mip chain stops before the size the game draws it at.
     for r in &o.mip_reach {
-        if valve.is_some_and(|v| v.textures.contains(&r.texture) || v.materials.contains_key(&r.material)) {
-            continue; // Valve's own texture or material
+        if r.uniform || valve.is_some_and(|v| v.textures.contains(&r.texture) || v.materials.contains_key(&r.material)) {
+            continue; // flat constant texture (cannot shimmer) or Valve's own texture/material
         }
         let per_pixel = r.texels_per_pixel(MIP_REACH_METRES);
         if per_pixel > MIP_TEXELS_PER_PIXEL {
@@ -534,7 +537,7 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
     if !o.contacts.is_empty() {
         let total: f64 = o.shells.iter().map(|s| s.area).sum();
         let mut drift: Vec<usize> = (0..vs(o))
-            .filter(|&i| o.contacts[i].skin_mismatch > SKIN_MISMATCH && o.contacts[i].substrate.is_some() && o.shells[i].area < 0.05 * total && o.shells[i].area > 0.5 && !own(i))
+            .filter(|&i| o.contacts[i].skin_mismatch > SKIN_MISMATCH && o.contacts[i].rest_share >= REST_SHARE && o.contacts[i].substrate.is_some() && o.shells[i].area < 0.05 * total && o.shells[i].area > 0.5 && !own(i))
             // Pieces on bones Valve's skeleton lacks are our cloth chains, which move on their own by
             // design; a piece on a bone Valve also hangs a separately moving piece on (a rotating
             // ring) is Valve's design.
@@ -610,7 +613,8 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
     }
     let vtiny = valve.map(|v| v.skin.tiny as f64 / v.skin.vertices.max(1) as f64);
     if s.over_slots > 0 || (s.tiny > 100 && s.tiny as f64 / s.vertices.max(1) as f64 > 2.0 * vtiny.unwrap_or(0.0) + 0.01) {
-        out.push(("M117", format!("{} vertices carry more influences than their mesh's {} slots, {} influences are under 1.5/255 (Valve's rate {}): dropped or noise influences jitter", s.over_slots, o.model.meshes.first().map_or(4, |m| m.bone_weight_count), s.tiny, vtiny.map_or("-".into(), |x| format!("{:.2}%", 100.0 * x)))));
+        let slots = o.model.meshes.first().map_or(4, |m| m.bone_weight_count);
+        out.push(("M117", format!("{} vertices carry more influences than their mesh's {slots} slots, {} influences are under 1.5/255 (Valve's rate {}): dropped or noise influences jitter; prune weights under 0.01, limit to {slots} bones per vertex and renormalise", s.over_slots, s.tiny, vtiny.map_or("-".into(), |x| format!("{:.2}%", 100.0 * x)))));
     }
     if let Some(v) = valve {
         // Valve's reach per bone, by name.

@@ -596,6 +596,21 @@ fn m111_silent_under_a_pixel_and_at_a_hinge() {
 }
 
 #[test]
+fn m111_hanging_part_anchored_at_one_end_is_not_a_resting_shell() {
+    // A tassel/pendant sticking outward from x=10 to x=20 (subdivided along X so only the base cap at x=10 touches
+    // the body: rest_share < 0.20), skinned to the head bone: hangs from its anchor rather than resting flat across it.
+    let tassel = dense_box([10.0, -1.5, 25.0], [20.0, 1.5, 28.0], CLOTH, 8);
+    let mut tassel = tassel;
+    tassel.joints.iter_mut().for_each(|j| *j = [2, 0, 0, 0]);
+    let f = run_ours(&with(vec![tassel, head()]));
+    assert!(!has(&f, "M111", "skinned to other bones"), "hanging tassel should not read as a resting shell: {f:#?}");
+    // A flat patch lying along the body (x=10..12, 50% of its vertices touch the body at x=10) still fires M111.
+    let flat_patch = boxd([10.0, -3.0, 20.0], [12.0, 3.0, 30.0], CLOTH, 2);
+    let f = run_ours(&with(vec![flat_patch, head()]));
+    assert!(has(&f, "M111", "skinned to other bones"), "{f:#?}");
+}
+
+#[test]
 fn m112_coordinate_precision() {
     // 0.3 units thick at 5e5 units from the origin, where float32 steps are ~0.06: under eight steps, each a
     // quarter of a pixel
@@ -1413,18 +1428,33 @@ fn m146_lod_inversion() {
 
 #[test]
 fn m147_texture_mip_starved() {
-    // a 512 x 512 colour map with one mip on a small garment: about 500 texels a metre where 8 m shows 117 pixels
-    let one_mip = || {
+    // a 512 x 512 patterned colour map with one mip on a small garment: about 500 texels a metre where 8 m shows 117 pixels
+    let one_mip_patterned = || {
         let mut hdr = resource::texture::synth_header(512, 512, 28);
         hdr[27] = 1;
         let mut f = resource::synth_with(&[], &[(*b"DATA", hdr)]);
-        f.resize(f.len() + 512 * 512 * 4, 110);
+        for i in 0..(512 * 512) {
+            let v = if ((i % 512) ^ (i / 512)) & 8 == 0 { 80 } else { 200 };
+            f.extend_from_slice(&[v, v, v, 255]);
+        }
+        f
+    };
+    let one_mip_flat = |size: u16| {
+        let mut hdr = resource::texture::synth_header(size, size, 28);
+        hdr[27] = 1;
+        let mut f = resource::synth_with(&[], &[(*b"DATA", hdr)]);
+        f.resize(f.len() + (size as usize) * (size as usize) * 4, 110);
         f
     };
     let garment = || with(vec![boxd([10.0, -3.0, 20.0], [12.0, 3.0, 30.0], CLOTH, 1)]);
-    let f = mesh_run(&garment(), vec![file(&format!("{CLOTH_COLOR}_c"), one_mip())], hero_vmat());
+    let f = mesh_run(&garment(), vec![file(&format!("{CLOTH_COLOR}_c"), one_mip_patterned())], hero_vmat());
     let m = f.iter().find(|x| x.code == "M147").unwrap_or_else(|| panic!("{f:#?}"));
     assert!(m.message.contains("stores 1 of 10 mips") && m.message.contains("texels on each pixel (limit 2)"), "{}", m.message);
+    // flat single-colour textures (4x4 compiler constants or uniform maps) have no variation to shimmer and are silent
+    let flat4 = mesh_run(&garment(), vec![file(&format!("{CLOTH_COLOR}_c"), one_mip_flat(4))], hero_vmat());
+    assert!(!has(&flat4, "M147", ""), "4x4 uniform constant should not fire M147: {flat4:#?}");
+    let flat512 = mesh_run(&garment(), vec![file(&format!("{CLOTH_COLOR}_c"), one_mip_flat(512))], hero_vmat());
+    assert!(!has(&flat512, "M147", ""), "512x512 uniform colour should not fire M147: {flat512:#?}");
     // the same map with its whole chain is silent
     let full = mesh_run(&garment(), vec![file(&format!("{CLOTH_COLOR}_c"), flat(512, GREY))], hero_vmat());
     assert!(!has(&full, "M147", ""), "{full:#?}");

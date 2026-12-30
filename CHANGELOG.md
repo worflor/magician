@@ -5,7 +5,11 @@ Newest first. Each release says whether the lint rules, the grading rubric or th
 
 ## Unreleased
 
-Lint rules (114), rubric (3.6.0) and built-in policy as in 0.15.0.
+**Judgement changed: lint rules (115, revision 15).** Rubric (3.6.0) and built-in policy as in 0.15.0.
+
+- **New lint rule M185 (`clip-bone-thrown-hidden`) catches bones thrown far from bind while scaled near zero.** A compiled clip that moves a bone past 500 units while its own or an ancestor's scale is under 0.05 (seen on 1 of 13,021 stock clips on build 6965, at 16,866 units) is reported with its bone, distance, scale and frames.
+- **Fewer false positives on M147 and M111, sharper messages on M073, M090 and M117.** M147 skips flat single-colour textures (such as the compiler's 4x4 inline constants), which have no variation to shimmer; M111 measures the area-weighted share of a shell lying against its substrate so hanging parts anchored at one small end (tassels, tufts, buttons) are told apart from resting shells; M073 names the nearest power-of-two size and M090 and M117 state the fix.
+- **`magician sign` refreshes a mark weakened by later edits without `--force`.** When a previously signed source changes and its detected strength (`z`, `ln_e` or public `z` under v2) drops below 75% of what `magician.signed` recorded, `sign` lays a fresh mark instead of reporting `already`; minor edits that hold above 75% stay `already` while preserving the original signed baseline in the manifest.
 
 - **The live camera keeps its place round the hero and measures what it sees.** Cue-T's old predictor, latch and rescue tiers are replaced by a spherical coverage core that measures sightlines, wall room and two-hero framing directly against the map, pulls in ahead of walls, lets thin posts pass, cuts when squeezed or lost, wires each candidate's measured room, framing and motion lead into its distilled taste head (`distilled_v7`, `collaborative_v7`), and shrinks the director from 5,504 to 2,416 bytes at about half a millisecond a step.
 - **Live shots keep teammates out of fight framing and preserve cuts in written scenes.** Recordings (through Boon) and headless `@take` runs carry team numbers (`m_iTeamNum`) into `magician sight`, and mid-shot cuts emit `cut = true` so `cinema/scene.py` holds and jumps cleanly instead of interpolating across the cut.
