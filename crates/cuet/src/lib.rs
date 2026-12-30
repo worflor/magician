@@ -416,11 +416,24 @@ pub struct DirectorialModeBank {
 
 impl Default for DirectorialModeBank {
     fn default() -> Self {
-        Self::collaborative_v4()
+        Self::collaborative_v7()
     }
 }
 
 impl DirectorialModeBank {
+    /// Distilled across the 5-game broadcast corpus and real Deadlock map-grounded duels.
+    pub const fn collaborative_v7() -> Self {
+        Self {
+            w_base: [0.7767, 0.1972, 0.4258, 1.4567, 1.2955, 1.2729, -1.3454, 0.7101, 0.1457, 0.8640, 0.3897, 0.8041, 0.7657, 0.7181, -0.0759, 1.0926],
+            w_delta: [
+                [0.4261, 0.3810, -0.2246, -1.2784, 0.5145, -0.6682, 0.5737, 0.2073, -0.0518, -0.4241, -0.6317, -0.0925, 0.0116, -0.4605, -0.5195, -0.7820],
+                [-0.9227, -0.5156, -0.1602, 0.3554, -1.5229, -0.3519, 0.4302, -0.7791, -0.1060, -0.1897, 0.4351, -0.2340, -0.7642, -0.3629, -0.0771, -0.2559],
+                [0.1448, -0.0402, -0.5241, -0.3531, -0.6086, -0.5529, 0.1416, 0.2847, 0.4267, -0.5079, -0.3698, -0.1372, 0.0617, -0.7404, -0.4732, 0.2461],
+                [-0.8069, -0.2596, 0.2222, -0.3332, -0.9297, -0.1870, 0.2771, -1.2263, -0.8151, -0.1094, -0.3861, -0.0345, -1.0438, 0.1967, 0.3504, -0.4994],
+            ],
+        }
+    }
+
     pub const fn collaborative_v4() -> Self {
         Self {
             w_base: [-0.5701, 0.4864, 1.1206, 0.4002, 1.7693, 1.2299, 0.4047, 1.1535, 1.4665, 2.0027, 1.7179, -0.3432, 2.3880, 1.7457, 2.5000, 0.0438],
@@ -489,11 +502,30 @@ pub const AU_SEMANTIC_PAIRS: [(usize, usize); 8] = [
 
 impl Default for AuHierarchyHead {
     fn default() -> Self {
-        Self::distilled_v6()
+        Self::distilled_v7()
     }
 }
 
 impl AuHierarchyHead {
+    /// Distilled across the 5-game broadcast corpus and real Deadlock map-grounded duels,
+    /// with sign-consistent perceptual clarity weights across every mode.
+    #[allow(clippy::approx_constant)]
+    pub const fn distilled_v7() -> Self {
+        Self {
+            vis_w: [0.5401, -0.6652, 0.6672, 0.6230],
+            vis_bias: -0.4260,
+            alpha_vis: 5.0000,
+            w_mode: [
+                [-0.0500, 0.2193, 0.2115, 0.2346, 0.4500, 0.3878, -0.0230, 0.4174, 0.1873, 0.2005, 0.2126, 0.0461, 0.4337, 0.3306, 0.3458, 0.2347],
+                [0.5888, 0.3295, -0.0454, -0.6311, 0.9000, 0.0000, 0.0000, 0.4100, -0.0100, -0.2384, -0.2584, 0.0000, 0.2625, 0.0131, -0.0999, -0.2921],
+                [-0.4200, -0.2885, 0.1116, 0.8587, -0.5831, 0.3065, -0.1063, -0.3070, 0.0390, 0.1829, 0.4657, 0.1185, -0.2384, 0.0298, -0.0424, 0.3132],
+                [0.5681, 0.1726, -0.2175, 0.0392, 0.1405, 0.0118, -0.1184, 0.6305, 0.3826, -0.3092, -0.1737, 0.0000, 0.3780, -0.2093, -0.2132, 0.4227],
+                [-0.2965, -0.0611, 0.3598, 0.3544, -0.0368, 0.4649, -0.1895, -0.4917, -0.3199, 0.2407, -0.0496, 0.2397, -0.3213, 0.4489, 0.3485, 0.1100],
+            ],
+            g_au: [-0.0091, 0.0356, -0.0693, -0.0583, 0.0101, 0.0287, -0.0112, 0.0375, -0.0664, -0.0396, -0.0815, 0.0769, -0.0604, -0.0343, -0.0019, 0.0098],
+        }
+    }
+
     #[allow(clippy::approx_constant)]
     pub const fn distilled_v6() -> Self {
         Self {
@@ -1842,8 +1874,8 @@ impl CueT {
         Self {
             weights: CueTWeights::new(),
             linear_bt: LinearBtResidual::broadcast_distilled_v10(),
-            mode_bank: DirectorialModeBank::collaborative_v4(),
-            au_head: AuHierarchyHead::distilled_v6(),
+            mode_bank: DirectorialModeBank::collaborative_v7(),
+            au_head: AuHierarchyHead::distilled_v7(),
             residual_mode: ResidualMode::AuHierarchy408B,
             arena: EntityArena::new(),
             coverage: Coverage::new(),
@@ -2018,6 +2050,7 @@ impl CueT {
         };
         let (linear, bank, au, residual, mode) = (&self.linear_bt, &self.mode_bank, &self.au_head, self.residual_mode, input.mode);
         let heroes = ((1 + active) as f32 / 6.0).clamp(0.2, 1.0);
+        let motion = if hero_vel.norm_sq() > 25.0 { hero_vel.normalize_or(fwd) } else { fwd };
         let shot = self.coverage.step(&told, &mut clear, &mut |places: &mut [Seen; PLACES]| {
             if matches!(residual, ResidualMode::Disabled) {
                 return;
@@ -2025,8 +2058,16 @@ impl CueT {
             // what each would be, as the taste was taught to see it
             let phi: [[f32; BT_FEAT_DIM]; PLACES] = core::array::from_fn(|i| {
                 let s = &places[i];
-                let line = |seen: bool| if seen { 40.0 } else { -10.0 };
-                extract_view_features(s.at, s.aim, hero_pos, eye, fwd, hero_vel, told.foe.filter(|_| told.with > 0.0), 48.0 * s.clean, line(s.sees >= 1.0), line(s.foe), bg_srgb, heroes)
+                let in_frame = if told.with > 0.05 {
+                    (0.35 + 0.65 * s.both * f32::from(u8::from(s.foe))).min(1.0) * (0.5 + 0.5 * heroes)
+                } else {
+                    (heroes * 0.6 + 0.4 * (s.far / 240.0).clamp(0.0, 1.0)).clamp(0.2, 1.0)
+                };
+                let aim = s.aim.add(motion.scale(24.0 * (1.0 - told.with)));
+                let wall = 48.0 * s.room.min(s.clean);
+                let sight = if s.sees >= 1.0 { 40.0 * s.clean } else { -10.0 };
+                let opp = if s.foe { 40.0 } else { -10.0 };
+                extract_view_features(s.at, aim, hero_pos, eye, fwd, hero_vel, told.foe.filter(|_| told.with > 0.0), wall, sight, opp, bg_srgb, in_frame)
             });
             let mut around = [0.0f32; BT_FEAT_DIM];
             let mut sum = 0.0f32;
@@ -2452,34 +2493,44 @@ mod tests {
 
     #[test]
     fn au_hierarchy_maslow_gate_vetoes_obstructed_drama_and_honors_clean_macro() {
-        let au = AuHierarchyHead::distilled_v6();
-        let drama_obstructed = [0.22, 0.78, 0.80, 0.60, 0.55, 0.05, 0.90, 0.90, 0.85, 0.15, 0.40, 0.10, 0.92, 0.70, 0.70, 0.80];
-        let clean_neutral    = [-0.20, 0.62, 0.95, 0.80, 0.60, 0.95, 0.12, 0.30, 0.60, 0.92, 0.85, 0.95, 0.50, 0.82, 0.82, 0.75];
-        let mut ctx = [0.0f32; BT_FEAT_DIM];
-        for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (drama_obstructed[i] + clean_neutral[i]); }
-        assert!(
-            au.score(&clean_neutral, &ctx, DirectorialMode::CinematicDrama)
-                > au.score(&drama_obstructed, &ctx, DirectorialMode::CinematicDrama),
-            "Level-1 AU clarity gate must veto obstructed dramatic shot"
-        );
+        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7()] {
+            let drama_obstructed = [0.22, 0.78, 0.80, 0.60, 0.55, 0.05, 0.90, 0.90, 0.85, 0.15, 0.40, 0.10, 0.92, 0.70, 0.70, 0.80];
+            let clean_neutral    = [-0.20, 0.62, 0.95, 0.80, 0.60, 0.95, 0.12, 0.30, 0.60, 0.92, 0.85, 0.95, 0.50, 0.82, 0.82, 0.75];
+            let mut ctx = [0.0f32; BT_FEAT_DIM];
+            for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (drama_obstructed[i] + clean_neutral[i]); }
+            assert!(
+                au.score(&clean_neutral, &ctx, DirectorialMode::CinematicDrama)
+                    > au.score(&drama_obstructed, &ctx, DirectorialMode::CinematicDrama),
+                "Level-1 AU clarity gate must veto obstructed dramatic shot"
+            );
 
-        let clean_skill = [-0.02, 0.85, 0.92, 0.30, 0.90, 0.90, 0.15, 0.55, 0.75, 0.85, 0.55, 0.90, 0.75, 0.80, 0.90, 0.65];
-        let clean_macro = [-0.48, 0.42, 0.95, 0.95, 0.35, 0.92, 0.15, 0.20, 0.70, 0.92, 0.92, 0.92, 0.55, 0.80, 0.75, 0.92];
-        for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (clean_skill[i] + clean_macro[i]); }
-        assert!(au.score(&clean_macro, &ctx, DirectorialMode::TacticalMacro) > au.score(&clean_skill, &ctx, DirectorialMode::TacticalMacro));
-        assert!(au.score(&clean_skill, &ctx, DirectorialMode::IndividualSkill) > au.score(&clean_macro, &ctx, DirectorialMode::IndividualSkill));
+            let clean_skill = [-0.02, 0.85, 0.92, 0.30, 0.90, 0.90, 0.15, 0.55, 0.75, 0.85, 0.55, 0.90, 0.75, 0.80, 0.90, 0.65];
+            let clean_macro = [-0.48, 0.42, 0.95, 0.95, 0.35, 0.92, 0.15, 0.20, 0.70, 0.92, 0.92, 0.92, 0.55, 0.80, 0.75, 0.92];
+            for i in 0..BT_FEAT_DIM { ctx[i] = 0.5 * (clean_skill[i] + clean_macro[i]); }
+            assert!(au.score(&clean_macro, &ctx, DirectorialMode::TacticalMacro) > au.score(&clean_skill, &ctx, DirectorialMode::TacticalMacro));
+            assert!(au.score(&clean_skill, &ctx, DirectorialMode::IndividualSkill) > au.score(&clean_macro, &ctx, DirectorialMode::IndividualSkill));
+        }
+
+        // v7 keeps perceptual-clarity weights sign-consistent across every editorial mode
+        let v7 = AuHierarchyHead::distilled_v7();
+        for (m, w) in v7.w_mode.iter().enumerate() {
+            assert!(w[5] >= 0.0, "mode {m} opp_clear_vis weight must be non-negative: {}", w[5]);
+            assert!(w[6] <= 0.0, "mode {m} bg_clutter weight must be non-positive: {}", w[6]);
+            assert!(w[11] >= 0.0, "mode {m} tangent_clean weight must be non-negative: {}", w[11]);
+        }
     }
 
     #[test]
     fn au_clarity_gated_context_resists_obstructed_decoy_and_exposes_source2_pose() {
-        let au = AuHierarchyHead::distilled_v6();
-        let a = [-0.45, 0.45, 0.95, 0.95, 0.35, 0.92, 0.14, 0.22, 0.72, 0.92, 0.90, 0.92, 0.55, 0.80, 0.78, 0.90];
-        let b = [-0.02, 0.84, 0.92, 0.30, 0.88, 0.90, 0.16, 0.55, 0.74, 0.86, 0.55, 0.90, 0.74, 0.80, 0.88, 0.65];
-        let junk = [0.0, 0.95, 0.40, 0.50, 0.10, 0.05, 0.92, 0.10, 0.20, 0.10, 0.20, 0.05, 0.20, 0.50, 0.20, 0.20];
-        let ga = au.clarity_gate(&a);
-        let gb = au.clarity_gate(&b);
-        let gj = au.clarity_gate(&junk);
-        assert!(ga > 0.75 && gb > 0.75 && gj < 0.25, "junk decoy gate must be strongly suppressed: ga={ga}, gb={gb}, gj={gj}");
+        for au in [AuHierarchyHead::distilled_v6(), AuHierarchyHead::distilled_v7()] {
+            let a = [-0.45, 0.45, 0.95, 0.95, 0.35, 0.92, 0.14, 0.22, 0.72, 0.92, 0.90, 0.92, 0.55, 0.80, 0.78, 0.90];
+            let b = [-0.02, 0.84, 0.92, 0.30, 0.88, 0.90, 0.16, 0.55, 0.74, 0.86, 0.55, 0.90, 0.74, 0.80, 0.88, 0.65];
+            let junk = [0.0, 0.95, 0.40, 0.50, 0.10, 0.05, 0.92, 0.10, 0.20, 0.10, 0.20, 0.05, 0.20, 0.50, 0.20, 0.20];
+            let ga = au.clarity_gate(&a);
+            let gb = au.clarity_gate(&b);
+            let gj = au.clarity_gate(&junk);
+            assert!(ga > 0.75 && gb > 0.75 && gj < 0.25, "junk decoy gate must be strongly suppressed: ga={ga}, gb={gb}, gj={gj}");
+        }
 
         let mut cuet = CueT::new();
         let out = cuet.step(&StepInput::default());
