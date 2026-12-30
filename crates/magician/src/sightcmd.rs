@@ -964,7 +964,7 @@ pub fn cmd_sight(args: &[String]) -> Result<ExitCode, Stop> {
         if let Some(d) = &pass_dir {
             write_passes(d, &s.name, &all)?;
         }
-        let typed = s.moments.cameras.as_ref().map(|c| plan::review(&subject, &ats, c));
+        let typed = s.moments.cameras.as_ref().map(|c| plan::review_with_cuts(&subject, &ats, c, &s.moments.cuts));
         let mut wish = s.wish.clone();
         if wish.heights.is_empty() && s.cover {
             // from every side, all of it is in the picture

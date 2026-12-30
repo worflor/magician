@@ -1162,7 +1162,15 @@ def film_again(st, this, cmd, most):
         st["loaded"] = None         # it isn't known what the game plays now
         say("the retakes could not all be filmed (above)")
     st["filmed"].append(again)
-    seen(st, again, "--retakes", "0")
+    second_rc = seen(st, again, "--retakes", "0")
+    if second_rc == 0:
+        verdict = f"keep {', '.join(names)} (retake cleared what was wrong)"
+    elif second_rc == 1:
+        verdict = f"review {', '.join(names)} against original (retake still has issues; check seen.txt)"
+    else:
+        verdict = f"could not judge {', '.join(names)}"
+    again["said"] = (again.get("said") or "") + ("\n" if again.get("said") else "") + verdict
+    say(verdict)
     save(st)
 
 

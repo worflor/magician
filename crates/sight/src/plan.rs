@@ -111,7 +111,14 @@ pub fn look(s: &Subject, at: &At, c: &Camera) -> Look {
 }
 
 /// Look at a shot moment by moment. `cameras`: one for each moment.
+/// Judge a camera path at every moment `at`, without skipping any cut boundaries.
 pub fn review(s: &Subject, at: &[At], cameras: &[Camera]) -> Review {
+    review_with_cuts(s, at, cameras, &[])
+}
+
+/// Judge a camera path at every moment `at`, ignoring wall-crossing between consecutive frames
+/// when `cuts` marks the destination frame index as an intentional camera cut (`cut = true`).
+pub fn review_with_cuts(s: &Subject, at: &[At], cameras: &[Camera], cuts: &[usize]) -> Review {
     let pairs: Vec<(&At, &Camera)> = at.iter().zip(cameras).collect();
     let looks: Vec<Look> = lint::par::map(&pairs, |(a, c)| look(s, a, c));
     let n = looks.len().max(1) as f64;
@@ -125,9 +132,11 @@ pub fn review(s: &Subject, at: &[At], cameras: &[Camera]) -> Review {
         looks: Vec::new(),
     };
     r.wrong = wrong(&s.target.name, &looks, r.hidden_for);
-    // two places with room can still have a wall between them
-    let through = |w: &&[(&At, &Camera)]| crossed(w[0].0.moment.stage, w[0].1.pos, w[1].1.pos);
-    if let Some(w) = pairs.windows(2).find(through).filter(|_| looks.iter().all(|l| l.no_place.is_none())) {
+    // two places with room can still have a wall between them, unless the camera intentionally cuts there
+    let through = |(idx, w): (usize, &[(&At, &Camera)])| {
+        cuts.binary_search(&(idx + 1)).is_err() && crossed(w[0].0.moment.stage, w[0].1.pos, w[1].1.pos)
+    };
+    if let Some((_, w)) = pairs.windows(2).enumerate().find(|(idx, w)| through((*idx, w))).filter(|_| looks.iter().all(|l| l.no_place.is_none())) {
         r.wrong.insert(0, format!("the camera goes through a wall ({:.1} s in)", w[1].0.t));
     }
     r.looks = looks;
@@ -919,6 +928,7 @@ mod tests {
         };
         assert_eq!(says(0.0), "");
         assert_eq!(says(55.0), "the camera goes through a wall (1.2 s in)");
+        assert!(!review_with_cuts(&me, &at, &[Camera::looking_at([200.0, 120.0, 50.0], [0.0, 0.0, 40.0]), Camera::looking_at([200.0, -120.0, 50.0], [0.0, 0.0, 40.0])], &[1]).wrong.iter().any(|w| w.contains("goes through a wall")));
     }
 
     #[test]

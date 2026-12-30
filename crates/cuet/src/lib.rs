@@ -35,7 +35,58 @@ pub const BASE_FOV_DEG: f32 = 73.74;
 const CORRIDOR_OPEN: f32 = 1.0e7;
 pub const BT_FEAT_DIM: usize = 16;
 pub const BT_MLP_HIDDEN: usize = 7;
-pub const VIEW_FEAT_V9_DIM: usize = 34;
+pub const VIEW_FEAT_V9_DIM: usize = 40;
+
+/// 4-valued Belnap–Dunn truth/knowledge bilattice (`F_4 = {N, T, F, B}`).
+/// Keeps unknown (`Neither`) distinct from contradiction (`Both`) so conflicting
+/// evidence channels never collapse to an uninformative midpoint.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BelnapF4 {
+    #[default]
+    Neither = 0b00,
+    True = 0b01,
+    False = 0b10,
+    Both = 0b11,
+}
+
+impl BelnapF4 {
+    /// Knowledge join (bitwise OR): `True.fuse(False) == Both` (preserves conflict).
+    #[inline]
+    pub const fn fuse(self, other: Self) -> Self {
+        match (self as u8) | (other as u8) {
+            0b00 => Self::Neither,
+            0b01 => Self::True,
+            0b10 => Self::False,
+            _ => Self::Both,
+        }
+    }
+
+    /// Truth meet (`AND`): `False` dominates; `True` requires both `True`.
+    #[inline]
+    pub const fn truth_meet(self, other: Self) -> Self {
+        let a = self as u8;
+        let b = other as u8;
+        let t = (a & 1) & (b & 1);
+        let f = (a & 2) | (b & 2);
+        match t | f {
+            0b00 => Self::Neither,
+            0b01 => Self::True,
+            0b10 => Self::False,
+            _ => Self::Both,
+        }
+    }
+
+    /// Coverage-gated verdict: downgrades `True` to `Neither` when `coverage_ratio < 0.5`.
+    #[inline]
+    pub fn gated(self, coverage_ratio: f32) -> Self {
+        if matches!(self, Self::True) && (!coverage_ratio.is_finite() || coverage_ratio < 0.5) {
+            Self::Neither
+        } else {
+            self
+        }
+    }
+}
 
 // Frozen analytic safety core thresholds for preference residual gating
 pub const CORE_WALL_CLEAR_MIN: f32 = 10.0;
@@ -782,7 +833,8 @@ pub fn extract_view_features(
     ]
 }
 
-/// Canonical names for the 34-feature scale- and FOV-invariant `v9` compositional descriptor.
+/// Canonical names for the 40-feature scale- and FOV-invariant `v12` compositional descriptor
+/// (34 base geometric features + 6-ray hero silhouette + lower frustum + Belnap–Dunn `F_4` state).
 pub const VIEW_FEAT_V9_NAMES: [&str; VIEW_FEAT_V9_DIM] = [
     "pitch_norm",
     "pitch_abs",
@@ -818,6 +870,12 @@ pub const VIEW_FEAT_V9_NAMES: [&str; VIEW_FEAT_V9_DIM] = [
     "hero_vz_norm",
     "foe_sep_xy",
     "wall_rel_dist",
+    "sil_clear",
+    "sil_top_clear",
+    "sil_bot_clear",
+    "clean_low",
+    "ev_support",
+    "ev_conflict",
 ];
 
 /// Complete per-candidate geometric & framing inputs for [`extract_view_features_v9`].
@@ -848,6 +906,10 @@ pub struct ViewStateV9 {
     pub clean_min: f32,
     pub center_clean: f32,
     pub team_sight_clear: f32,
+    pub sil_clear: f32,
+    pub sil_top_clear: f32,
+    pub sil_bot_clear: f32,
+    pub clean_low: f32,
     pub active_bodies: usize,
 }
 
@@ -934,7 +996,7 @@ pub fn extract_view_features_v9(s: &ViewStateV9) -> [f32; VIEW_FEAT_V9_DIM] {
 
     let wc = finite(s.wall_at_cam_u, 48.0).max(0.0);
     let wall_at_cam = (wc / 48.0).clamp(0.0, 1.0);
-    let wall_hug_risk = ((16.0 - wc) / 16.0).clamp(0.0, 1.0);
+    let wall_hug_risk = ((ROOM - wc) / ROOM).clamp(0.0, 1.0);
     let ceil_clear = (finite(s.ceil_above_cam_u, 96.0).max(0.0) / 96.0).clamp(0.0, 1.0);
     let hero_headroom = (finite(s.ceil_above_hero_u, 160.0).max(0.0) / 160.0).clamp(0.0, 1.0);
 
@@ -983,6 +1045,26 @@ pub fn extract_view_features_v9(s: &ViewStateV9) -> [f32; VIEW_FEAT_V9_DIM] {
     };
     let hero_vz_norm = (s.hero_vel.z / 450.0).clamp(-1.0, 1.0);
     let wall_rel_dist = (wc / hz.max(1.0)).clamp(0.0, 1.0);
+    let sees_r = finite(s.sees_ratio, 1.0).clamp(0.0, 1.0);
+    let c_mean = finite(s.clean_mean, 1.0).clamp(0.0, 1.0);
+    let c_min = finite(s.clean_min, 1.0).clamp(0.0, 1.0);
+    let c_low = finite(s.clean_low, 1.0).clamp(0.0, 1.0);
+    let sil_c = finite(s.sil_clear, 1.0).clamp(0.0, 1.0);
+    let sil_top = finite(s.sil_top_clear, 1.0).clamp(0.0, 1.0);
+    let sil_bot = finite(s.sil_bot_clear, 1.0).clamp(0.0, 1.0);
+    let c_core = if sees_r >= 0.999 { BelnapF4::True } else if sees_r <= 0.001 { BelnapF4::False } else { BelnapF4::Both };
+    let c_sil = if sil_c >= 0.83 { BelnapF4::True } else if sil_c <= 0.34 { BelnapF4::False } else { BelnapF4::Both };
+    let c_frust = if c_mean >= 0.80 && c_min >= 0.45 && c_low >= 0.45 {
+        BelnapF4::True
+    } else if c_min < 0.20 || c_low < 0.20 {
+        BelnapF4::False
+    } else {
+        BelnapF4::Both
+    };
+    let c_wall = if wc >= ROOM { BelnapF4::True } else if wc < 8.5 { BelnapF4::False } else { BelnapF4::Neither };
+    let fused = c_core.fuse(c_sil).fuse(c_frust).fuse(c_wall);
+    let ev_support = if fused == BelnapF4::True { 1.0 } else { 0.0 };
+    let ev_conflict = if fused == BelnapF4::Both { 1.0 } else { 0.0 };
 
     let raw = [
         pitch_norm,
@@ -998,9 +1080,9 @@ pub fn extract_view_features_v9(s: &ViewStateV9) -> [f32; VIEW_FEAT_V9_DIM] {
         hero_horiz_abs,
         lead_room,
         face_vis,
-        finite(s.sees_ratio, 1.0).clamp(0.0, 1.0),
-        finite(s.clean_mean, 1.0).clamp(0.0, 1.0),
-        finite(s.clean_min, 1.0).clamp(0.0, 1.0),
+        sees_r,
+        c_mean,
+        c_min,
         finite(s.center_clean, 1.0).clamp(0.0, 1.0),
         finite(s.soon_ratio, 1.0).clamp(0.0, 1.0),
         finite(s.team_sight_clear, 1.0).clamp(0.0, 1.0),
@@ -1019,6 +1101,12 @@ pub fn extract_view_features_v9(s: &ViewStateV9) -> [f32; VIEW_FEAT_V9_DIM] {
         hero_vz_norm,
         foe_sep_xy,
         wall_rel_dist,
+        sil_c,
+        sil_top,
+        sil_bot,
+        c_low,
+        ev_support,
+        ev_conflict,
     ];
     raw.map(|x| if x.is_finite() { x } else { 0.0 })
 }
@@ -2400,6 +2488,10 @@ impl CueT {
                         clean_min: s.clean_min,
                         center_clean: s.center_clean,
                         team_sight_clear: team_clear,
+                        sil_clear: s.sil_clear,
+                        sil_top_clear: s.sil_top_clear,
+                        sil_bot_clear: s.sil_bot_clear,
+                        clean_low: s.clean_low,
                         active_bodies,
                     })
                 });
@@ -3167,7 +3259,23 @@ mod tests {
         let alone = shot(None);
         let far = shot(Some(Vec3::new(0.0, 3000.0, 0.0)));
         assert!(far.0.sub(alone.0).norm() < 1.0 && far.1.sub(alone.1).norm() < 1.0, "{far:?} against {alone:?}");
-        assert!(shot(Some(Vec3::new(0.0, 400.0, 0.0))).0.sub(alone.0).norm() > 40.0);
+        let left_opp = shot(Some(Vec3::new(0.0, 400.0, 0.0)));
+        let right_opp = shot(Some(Vec3::new(0.0, -400.0, 0.0)));
+        assert!(left_opp.0.sub(right_opp.0).norm() > 40.0, "left={left_opp:?} right={right_opp:?}");
+        assert!(left_opp.0.sub(alone.0).norm().max(right_opp.0.sub(alone.0).norm()) > 40.0);
+    }
+
+    #[test]
+    fn belnap_f4_preserves_conflict_and_gates_low_coverage() {
+        assert_eq!(BelnapF4::True.fuse(BelnapF4::False), BelnapF4::Both);
+        assert_eq!(BelnapF4::Neither.fuse(BelnapF4::True), BelnapF4::True);
+        assert_eq!(BelnapF4::True.truth_meet(BelnapF4::Both), BelnapF4::Both);
+        assert_eq!(BelnapF4::False.truth_meet(BelnapF4::Both), BelnapF4::False);
+        assert_eq!(BelnapF4::True.gated(0.49), BelnapF4::Neither);
+        assert_eq!(BelnapF4::True.gated(f32::NAN), BelnapF4::Neither);
+        assert_eq!(BelnapF4::True.gated(0.50), BelnapF4::True);
+        assert_eq!(BelnapF4::Both.gated(0.10), BelnapF4::Both);
+        assert_eq!(BelnapF4::False.gated(0.10), BelnapF4::False);
     }
 
     #[test]

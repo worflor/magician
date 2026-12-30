@@ -402,7 +402,9 @@ impl Coverage {
         let need = SQUEEZE * fits;
         let mut has = |yaw: f32, rise: f32, after: f32, far: f32| {
             let from = pivot.add(self.vel.scale(after));
-            free(on.clear, from, from.add(toward(yaw, rise).scale(far + ROOM))) - ROOM > far - 0.5
+            let dir_h = toward(yaw, rise);
+            let open_h = free(on.clear, from, from.add(dir_h.scale(far + ROOM))) - ROOM;
+            open_h > far - 0.5 && (on.clear)(from.add(dir_h.scale(far)), from.add(dir_h.scale(far))) >= 0.85 * ROOM
         };
         if !fresh && self.far.at > need {
             // how long it still has room: one that is about to run out is left in time, and one that has, at once
@@ -443,7 +445,8 @@ impl Coverage {
             let out = pivot.add(dir.scale(most));
             most - now - ROOM - free(on.clear, out, pivot) < POST
         };
-        let passing = now < whole && soon >= whole && later >= whole && self.hid < PASSES && thin();
+        let held_at = pivot.add(dir.scale(self.room.at));
+        let passing = now < whole && soon >= whole && later >= whole && self.hid < PASSES && thin() && (on.clear)(held_at, held_at) >= 0.9 * ROOM;
         let (to, time) = if passing || (now >= whole && (soon >= whole || later >= whole)) {
             (most, 0.9)
         } else if now < whole {
@@ -467,19 +470,31 @@ impl Coverage {
         self.room.at = self.room.at.clamp(0.0, if passing { most } else { most.min(now.max(self.room.at.min(now + 4.0))) });
         let mut pos = pivot.add(dir.scale(self.room.at));
         // never in a wall, nor through one
-        let solid = |p: Vec3, clear: &mut F| clear(p, p) < 0.5 * ROOM;
-        if !fresh && (solid(pos, on.clear) || (!passing && (on.clear)(self.pos, pos) < 0.0 && now < self.room.at)) {
-            self.room.put(now);
-            pos = pivot.add(dir.scale(self.room.at));
+        let solid = |p: Vec3, clear: &mut F| clear(p, p) < 0.85 * ROOM;
+        let mut wall_crossed = false;
+        if !fresh && (solid(pos, on.clear) || (!passing && (on.clear)(self.pos, pos) < 0.0)) {
+            let pulled = pivot.add(dir.scale(now));
+            if now < self.room.at && (on.clear)(self.pos, pulled) >= 0.0 && !solid(pulled, on.clear) {
+                self.room.put(now);
+                pos = pulled;
+            } else if !passing && (on.clear)(self.pos, pos) < 0.0 {
+                // moving from `self.pos` to `pos` would pass through a wall: cut cleanly rather than flying through it
+                self.room.put(now);
+                pos = pulled;
+                wall_crossed = true;
+            } else {
+                self.room.put(now);
+                pos = pulled;
+            }
         }
         let sees = on.gaze.iter().map(|g| f32::from(u8::from((on.clear)(pos, *g) >= 0.0))).sum::<f32>() * (1.0 / 3.0);
-        let near = pos.sub(pivot).norm() < 0.55 * fits || (on.clear)(pos, pos) < 0.0;
+        let near = pos.sub(pivot).norm() < 0.55 * fits || (on.clear)(pos, pos) < 0.85 * ROOM;
         self.lost = if (sees < 1.0 && !passing) || near { self.lost + dt } else { 0.0 };
-        // a jump is a cut, and one is made to somewhere worth it
+        // a jump or wall crossing is a cut, and one is made to somewhere worth it
         let jumped = !fresh && pos.sub(self.pos).sub(self.pace.scale(dt)).norm() > 40.0;
-        if !fresh && ((self.uncut > UNCUT && (jumped || self.lost > LOST)) || (self.uncut > 0.6 * UNCUT && near)) {
+        if !fresh && (wall_crossed || (self.uncut > UNCUT && (jumped || self.lost > LOST)) || (self.uncut > 0.6 * UNCUT && near)) {
             let (best, _) = self.best(&mut on, true);
-            if best.good() || (near && best.sees >= 1.0 && best.room > 0.6) {
+            if best.good() || ((near || wall_crossed) && best.sees >= 1.0 && best.room > 0.6 && best.wall_at_cam >= 0.85 * ROOM) {
                 self.take(best);
                 dir = toward(self.turn.at, self.rise.at);
                 self.room.put(best.at.sub(pivot).norm());
@@ -568,7 +583,8 @@ impl Coverage {
             }
         }
         let turn = TURNS[place % TURNS.len()].abs();
-        let side = if on.told.side.is_some() { turn / 60.0 } else { is.side * turn / 180.0 };
+        let side_w = is.side * on.w + is.side.max(1.05) * (1.0 - on.w);
+        let side = if on.told.side.is_some() { turn / 60.0 } else { side_w * turn / 180.0 };
         let off = is.off * (seen.rise.to_degrees() - on.liked).abs() / 45.0;
         let cramped = is.cramped * (is.enough - seen.room).max(0.0);
         seen.score = is.sees * seen.sees + is.soon * seen.soon + is.clean * seen.clean + is.both * on.w * seen.both - cramped - away - off - side;
@@ -634,12 +650,39 @@ impl Coverage {
                 center_clean = val;
             }
         }
+        // 6-ray body silhouette (crown, L/R shoulders, L/R knees, shin) + 2 lower-frustum fan rays
+        let tall = (told.high - told.low).max(20.0);
+        let reach = told.reach.max(10.0);
+        let feet_z = told.feet.z + told.low;
+        let sil_pts = [
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.94 * tall),
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.72 * tall).add(right.scale(-0.85 * reach)),
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.72 * tall).add(right.scale(0.85 * reach)),
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.22 * tall).add(right.scale(-0.65 * reach)),
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.22 * tall).add(right.scale(0.65 * reach)),
+            Vec3::new(told.feet.x, told.feet.y, feet_z + 0.08 * tall),
+        ];
+        let mut sil_top_clear = 0.0f32;
+        let mut sil_bot_clear = 0.0f32;
+        for (k, pt) in sil_pts.into_iter().enumerate() {
+            let h = f32::from(u8::from(clear(stand, pt) >= 0.0)) * (1.0 / 3.0);
+            if k < 3 {
+                sil_top_clear += h;
+            } else {
+                sil_bot_clear += h;
+            }
+        }
+        let sil_clear = 0.5 * (sil_top_clear + sil_bot_clear);
+        let low_l = pivot.add(right.scale(-0.45 * half_w * off)).add(Vec3::new(0.0, 0.0, -0.32 * half_h * off));
+        let low_r = pivot.add(right.scale(0.45 * half_w * off)).add(Vec3::new(0.0, 0.0, -0.32 * half_h * off));
+        let clean_low = (free(*clear, stand, low_l) / off.max(1.0) / 0.8).min(1.0)
+            .min((free(*clear, stand, low_r) / off.max(1.0) / 0.8).min(1.0));
         // both of them only where both can be seen
         let seen = w <= 0.05 || clear(stand, foe) >= 0.0;
         if !seen {
             both *= 0.4;
         }
-        Seen { place, yaw, rise, far, at: stand, aim: pivot.lerp(foe, 0.35 * w * both), sees, soon, room, both, foe: seen, clean, clean_min, center_clean, wall_at_cam, ceil_cam, ceil_hero: on.ceil_hero, taste: 0.0, score: 0.0 }
+        Seen { place, yaw, rise, far, at: stand, aim: pivot.lerp(foe, 0.35 * w * both), sees, soon, room, both, foe: seen, clean, clean_min, center_clean, sil_clear, sil_top_clear, sil_bot_clear, clean_low, wall_at_cam, ceil_cam, ceil_hero: on.ceil_hero, taste: 0.0, score: 0.0 }
     }
 
     /// The aim that puts them where they belong in the picture.
@@ -716,6 +759,10 @@ pub struct Seen {
     pub clean: f32,
     pub clean_min: f32,
     pub center_clean: f32,
+    pub sil_clear: f32,
+    pub sil_top_clear: f32,
+    pub sil_bot_clear: f32,
+    pub clean_low: f32,
     pub wall_at_cam: f32,
     pub ceil_cam: f32,
     pub ceil_hero: f32,
@@ -726,6 +773,6 @@ pub struct Seen {
 impl Seen {
     /// Somewhere a shot can be had from: all of them in sight, from most of the way out.
     fn good(&self) -> bool {
-        self.sees >= 1.0 && self.room > 0.6 && self.soon > 0.5
+        self.sees >= 1.0 && self.room > 0.6 && self.soon > 0.5 && self.wall_at_cam >= 0.85 * ROOM
     }
 }

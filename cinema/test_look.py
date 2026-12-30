@@ -604,6 +604,41 @@ class Asked(unittest.TestCase):
         self.assertAlmostEqual(abs(L.turn(bad["from"][0] - 90)), 100, delta=1)
         self.assertNotIn("film", bad)
 
+    def test_looms_retake_tries_mirror_side_when_first_flip_is_blocked(self):
+        fix = os.path.join(self.d, "again.txt")
+        alt = dict(review(0.95, []), lovely=0.8, moves=False, path=[{"t": 0, "cam": [160, 50, 60, 5, 290]}], picked_over_typed=0.9)
+        d = os.path.join(self.d, "film")
+        os.makedirs(d, exist_ok=True)
+        for n in ("good", "bad", "worse"):
+            open(os.path.join(d, n + ".mkv"), "w").close()
+        seen_from = []
+
+        def run(cmd, input=None, **_):
+            if "sight" not in cmd:
+                return SimpleNamespace(returncode=0, stdout="1920,1080,60/1\n", stderr="")
+            q = json.loads(input)
+            self.asked.append(q)
+            out = []
+            for s in q["shots"]:
+                if s.get("find") and "from" in s:
+                    seen_from.append(round(L.turn(s["from"][0] - 90)))
+                    found = [alt] if len(seen_from) == 2 else []
+                    out.append({"name": s["name"], "see": s["see"], "typed": review(0.8, []), "found": found})
+                elif s["name"] == "bad":
+                    out.append({"name": s["name"], "see": s["see"], "typed": review(0.8, []), "film": film([flaw("looms")])})
+                else:
+                    out.append({"name": s["name"], "see": s["see"], "typed": review(), "film": film()})
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"notes": [], "shots": out}), stderr="")
+
+        said = io.StringIO()
+        with patch.object(L.subprocess, "run", run), patch.object(L, "opened", lambda _: take(Tracks(**{"Haze#0": Actor(), "Lash#0": Actor(x=300)}))), \
+                contextlib.redirect_stdout(said):
+            rc = L.seen([self.shots, d], {"paks": [], "regions": {}, "fix": fix, "retakes": "2"})
+        self.assertEqual(rc, 1)
+        with open(fix, encoding="utf-8") as f:
+            self.assertEqual([ln.split()[0] for ln in f.read().splitlines()], ["bad_2"])
+        self.assertEqual(seen_from, [100, -100], "tries +100 then falls back to mirror -100")
+
     def test_a_shot_nowhere_does_better_for_is_not_filmed_again(self):
         fix = os.path.join(self.d, "again.txt")
         same = dict(review(0.6, ["hidden"]), lovely=0.6, moves=False, path=[{"t": 0, "cam": [100, 50, 60, 5, 180]}], picked_over_typed=0.5)

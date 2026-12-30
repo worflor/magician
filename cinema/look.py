@@ -843,12 +843,31 @@ def seen(a, o):
         for i in again_asked:
             q = dict(shots[i]["ask"], find=True)
             q.pop("film")
-            if any(f["kind"] == "looms" for f in answers[i]["film"]["flaws"]):
-                # it is not in the forecast, so the forecast can't step round it: look from another side
-                q["from"] = [turn(bearing(shots[i], take) + 100.0), 45.0]
+            looms = [f for f in answers[i]["film"]["flaws"] if f["kind"] == "looms"]
+            if looms:
+                # it is not in the forecast, so the forecast can't step round it: look from another side at that moment
+                smp = min(shots[i]["ask"]["samples"], key=lambda x: abs(x[0] - float(looms[0].get("from", 0.0))))
+                q["from"] = [turn(bearing(shots[i], take, smp) + 100.0), 45.0]
             tries.append(q)
         for i, x in zip(again_asked, ask(take, tries, dict(o, pictures=None))):
             answers[i]["found"] = x["found"]
+        mirror = [
+            i for i in again_asked
+            if any(f["kind"] == "looms" for f in answers[i]["film"]["flaws"])
+            and not (answers[i].get("found") and worth_filming(shots[i], answers[i]))
+        ]
+        if mirror:
+            mtries = []
+            for i in mirror:
+                q = dict(shots[i]["ask"], find=True)
+                q.pop("film")
+                looms = [f for f in answers[i]["film"]["flaws"] if f["kind"] == "looms"]
+                smp = min(shots[i]["ask"]["samples"], key=lambda x: abs(x[0] - float(looms[0].get("from", 0.0))))
+                q["from"] = [turn(bearing(shots[i], take, smp) - 100.0), 45.0]
+                mtries.append(q)
+            for i, x in zip(mirror, ask(take, mtries, dict(o, pictures=None))):
+                if x.get("found"):
+                    answers[i]["found"] = x["found"]
     # one that no place would do better for takes nobody's turn
     better = [i for i in worst if not budget or as_it_is(answers[i]) or answers[i].get("found") and worth_filming(shots[i], answers[i])]
     go, left = better[:budget], better[budget:]
