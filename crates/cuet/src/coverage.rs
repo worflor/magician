@@ -196,7 +196,7 @@ impl Worth {
     }
 
     pub const fn new() -> Self {
-        Worth { sees: 21.4962, soon: 1.1389, clean: 2.8523, both: 1.4680, cramped: 7.5980, enough: 0.9574, away: 2.7993, climb: 0.6442, off: 2.2236, side: 0.4722, through: 0.3732, gain: 0.25, taste: 0.25, hold: 1.5, swing: 0.2396, pace: 1.2569, hurry: 12.5338, follow: 0.6791, slack: 0.1719 }
+        Worth { sees: 21.4962, soon: 1.1389, clean: 2.8523, both: 1.4680, cramped: 7.5980, enough: 0.9574, away: 2.7993, climb: 0.6442, off: 2.2236, side: 0.4722, through: 0.3732, gain: 0.25, taste: 0.60, hold: 1.5, swing: 0.2396, pace: 1.2569, hurry: 12.5338, follow: 0.6791, slack: 0.1719 }
     }
 }
 
@@ -266,7 +266,8 @@ impl Coverage {
         // the middle of them, or lower under something low
         let foot = Vec3::new(told.feet.x, told.feet.y, told.feet.z + 12.0);
         let up = told.low + 0.62 * tall;
-        let head = free(clear, foot, Vec3::new(foot.x, foot.y, told.feet.z + up + 10.0)) + 2.0;
+        let ceil_hero = free(clear, foot, Vec3::new(foot.x, foot.y, told.feet.z + (up + 10.0).max(200.0)));
+        let head = ceil_hero.min(up + 10.0) + 2.0;
         // nobody fits under less than half of them: that is the floor, and their feet are a little below it for now
         let mid = Vec3::new(told.feet.x, told.feet.y, told.feet.z + if head < 0.35 * tall { up } else { up.min(head) });
         // the pace of the last third of a second: a strafe to and fro goes nowhere
@@ -362,7 +363,7 @@ impl Coverage {
             Vec3::new(told.feet.x, told.feet.y, told.feet.z + 0.5 * tall),
             Vec3::new(told.feet.x, told.feet.y, told.feet.z + 0.25 * tall),
         ];
-        let mut on = On { told, base, half, pivot, gaze, foe, w, liked, clear, taste };
+        let mut on = On { told, base, half, pivot, gaze, foe, w, liked, ceil_hero, clear, taste };
         if fresh {
             let (best, _) = self.best(&mut on, true);
             self.take(best);
@@ -541,7 +542,7 @@ impl Coverage {
         let (sum, n) = all.iter().filter(|s| s.sees >= 1.0).fold((0.0, 0.0f32), |(a, n), s| (a + s.taste, n + 1.0));
         let usual = sum / n.max(1.0);
         for s in &mut all {
-            s.score += self.worth.taste * (s.taste - usual).clamp(-2.0, 2.0);
+            s.score += self.worth.taste * (s.taste - usual).clamp(-4.0, 4.0);
         }
         let best = all.iter().skip(1).fold(all[0], |a, b| if b.score > a.score { *b } else { a });
         (best, all[self.place])
@@ -602,8 +603,10 @@ impl Coverage {
         // judged from where it would come to stand
         let stand = pivot.add(dir.scale((open - ROOM).max(ROOM).min(far)));
         // a camera pressed beside a parallel wall or under a beam has little room either
-        let wall_ok = (clear(stand, stand) / ROOM).clamp(0.0, 1.0);
+        let wall_at_cam = clear(stand, stand).max(0.0);
+        let wall_ok = (wall_at_cam / ROOM).clamp(0.0, 1.0);
         room *= 0.85 + 0.15 * wall_ok;
+        let ceil_cam = free(*clear, stand, stand.add(Vec3::new(0.0, 0.0, 120.0)));
         let sees = gaze.iter().map(|g| f32::from(u8::from(clear(stand, *g) >= 0.0))).sum::<f32>() * (1.0 / 3.0);
         let mut soon = sees;
         if self.vel.norm_sq() > 3600.0 {
@@ -620,16 +623,23 @@ impl Coverage {
         let right = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
         let off = stand.sub(pivot).norm();
         let mut clean = 0.0;
-        for (x, y) in [(-0.6, 0.05), (0.6, 0.05), (-0.3, 0.55), (0.3, 0.55), (0.0, 0.28)] {
+        let mut clean_min = 1.0f32;
+        let mut center_clean = 1.0f32;
+        for (idx, (x, y)) in [(-0.6, 0.05), (0.6, 0.05), (-0.3, 0.55), (0.3, 0.55), (0.0, 0.28)].into_iter().enumerate() {
             let p = pivot.add(right.scale(x * half_w * off)).add(Vec3::new(0.0, 0.0, y * half_h * off));
-            clean += 0.2 * (free(*clear, stand, p) / off.max(1.0) / 0.8).min(1.0);
+            let val = (free(*clear, stand, p) / off.max(1.0) / 0.8).min(1.0);
+            clean += 0.2 * val;
+            clean_min = clean_min.min(val);
+            if idx == 4 {
+                center_clean = val;
+            }
         }
         // both of them only where both can be seen
         let seen = w <= 0.05 || clear(stand, foe) >= 0.0;
         if !seen {
             both *= 0.4;
         }
-        Seen { place, yaw, rise, far, at: stand, aim: pivot.lerp(foe, 0.35 * w * both), sees, soon, room, both, foe: seen, clean, taste: 0.0, score: 0.0 }
+        Seen { place, yaw, rise, far, at: stand, aim: pivot.lerp(foe, 0.35 * w * both), sees, soon, room, both, foe: seen, clean, clean_min, center_clean, wall_at_cam, ceil_cam, ceil_hero: on.ceil_hero, taste: 0.0, score: 0.0 }
     }
 
     /// The aim that puts them where they belong in the picture.
@@ -681,6 +691,7 @@ struct On<'a, F, T> {
     foe: Vec3,
     w: f32,
     liked: f32,
+    ceil_hero: f32,
     clear: &'a mut F,
     taste: &'a mut T,
 }
@@ -703,6 +714,11 @@ pub struct Seen {
     pub foe: bool,
     /// How much of the picture round them is open.
     pub clean: f32,
+    pub clean_min: f32,
+    pub center_clean: f32,
+    pub wall_at_cam: f32,
+    pub ceil_cam: f32,
+    pub ceil_hero: f32,
     pub taste: f32,
     pub score: f32,
 }

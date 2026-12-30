@@ -3,8 +3,7 @@
 //! `plan::still()` plans offline with the whole take in hand; `LiveDirector` is the causal live
 //! counterpart that only sees what has happened so far, queries real `Stage` BVH triangles via
 //! `cuet::CueT::step_with_clearance`, and produces a Source 2 `lens::Camera` (`cuet` itself is zero-allocation; this bridge also avoids
-//! `see::walled`'s `String` formatting allocations, though `geom::Bvh` currently allocates a small
-//! traversal stack per query).
+//! `see::walled`'s `String` formatting allocations; `geom::Bvh` uses a stack-resident traversal buffer).
 
 pub use cuet;
 
@@ -183,7 +182,7 @@ impl LiveDirector {
     /// [`step`](Self::step), among these bodies as well as on the map: the camera keeps its room from them, and a body
     /// that lingers directly on a sightline is avoided while brief crossings pass (`POST`, `PASSES`).
     pub fn step_among(&mut self, stage: &Stage, bodies: &[cuet::Obstacle], input: &cuet::StepInput) -> (Camera, cuet::StepOutput) {
-        let out = self.cuet.step_with_clearance(input, |a, b| {
+        let out = self.cuet.step_with_clearance_and_bodies(input, bodies, |a, b| {
             let walls = stage_clearance(stage, a, b);
             if a.sub(b).norm_sq() <= 1e-8 {
                 bodies.iter().fold(walls, |least, body| least.min(cuet::point_sdf(a, body)))

@@ -32,6 +32,46 @@ pub struct Hit {
 }
 
 const LEAF: usize = 4;
+const STACK_CAP: usize = 32;
+
+/// Fixed-capacity traversal stack with heap spillover only for unusually deep trees (> 32).
+struct Stack<T: Copy> {
+    buf: [T; STACK_CAP],
+    len: usize,
+    heap: Vec<T>,
+}
+
+impl<T: Copy> Stack<T> {
+    #[inline]
+    fn with_root(root: T) -> Self {
+        let mut buf = [root; STACK_CAP];
+        buf[0] = root;
+        Self { buf, len: 1, heap: Vec::new() }
+    }
+
+    #[inline]
+    fn push(&mut self, v: T) {
+        if self.heap.is_empty() && self.len < STACK_CAP {
+            self.buf[self.len] = v;
+            self.len += 1;
+        } else {
+            self.heap.push(v);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<T> {
+        if let Some(v) = self.heap.pop() {
+            return Some(v);
+        }
+        if self.len > 0 {
+            self.len -= 1;
+            Some(self.buf[self.len])
+        } else {
+            None
+        }
+    }
+}
 
 impl Bvh {
     pub fn new(tris: Vec<[V3; 3]>) -> Bvh {
@@ -71,7 +111,7 @@ impl Bvh {
         let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
         let mut best: Option<Hit> = None;
         let mut limit = tmax;
-        let mut stack = vec![0usize];
+        let mut stack = Stack::with_root(0usize);
         while let Some(ni) = stack.pop() {
             let nd = &self.nodes[ni];
             if !slab(&nd.bb, o, inv, tmin, limit) {
@@ -102,7 +142,7 @@ impl Bvh {
             return;
         }
         let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
-        let mut stack = vec![0usize];
+        let mut stack = Stack::with_root(0usize);
         while let Some(ni) = stack.pop() {
             let nd = &self.nodes[ni];
             if !slab(&nd.bb, o, inv, tmin, tmax) {
@@ -132,7 +172,7 @@ impl Bvh {
         }
         let mut best_d2 = max_dist * max_dist;
         let mut best = None;
-        let mut stack = vec![0usize];
+        let mut stack = Stack::with_root(0usize);
         while let Some(ni) = stack.pop() {
             let nd = &self.nodes[ni];
             if nd.bb.dist2(p) > best_d2 {
@@ -173,7 +213,7 @@ impl Bvh {
         if self.tris.is_empty() {
             return;
         }
-        let mut stack = vec![0usize];
+        let mut stack = Stack::with_root(0usize);
         while let Some(ni) = stack.pop() {
             let nd = &self.nodes[ni];
             if !nd.bb.overlaps(bb, pad) {
@@ -203,7 +243,7 @@ impl Bvh {
             return true;
         }
         let mut n = 0usize;
-        let mut stack = vec![(0usize, 0usize)];
+        let mut stack = Stack::with_root((0usize, 0usize));
         while let Some((a, b)) = stack.pop() {
             let (na, nb) = (&self.nodes[a], &other.nodes[b]);
             if !na.bb.overlaps(&nb.bb, pad) {

@@ -33,7 +33,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 ## What it promises
 
 - A step allocates nothing (`tests/no_alloc.rs` counts 10,000 of them). There are no dependencies and no unsafe code.
-- The whole director is 2,496 bytes. Its judgement of an angle is 122 numbers, 488 bytes of that, beside 19 place weights (76 bytes).
+- The whole director is 2,496 bytes. Its default taste scorer (`net_v9`, `CueT34_M`) is 9,719 immutable `f32` weights in `.rodata` (zero bytes added to `CueT`), using only `f32::sqrt` (no `exp()`, no `tanh()`) with a semantically monotonic, raytrace-calibrated clarity gate multiplying a strictly positive algebraic softplus style branch. The compact legacy `AuHierarchyHead` (`distilled_v8`, 488 bytes) remains available alongside the 19 place weights (76 bytes).
 - An input that isn't a number (`NaN`, infinity) is dropped on the way in and never reaches its state.
 
 ## Units
@@ -41,7 +41,7 @@ That runs it over a recording, against the real map, and writes the camera out a
 - The world is right-handed and Z-up, in Source 2 units.
 - `yaw_deg` runs counter-clockwise from `+X`. `pitch_deg` is positive looking down, held to 89 degrees either way, as `spec_goto x y z pitch yaw` and `crates/sight/src/lens.rs` have it. `roll_deg` is always 0.
 - `fov_deg` is the vertical field of view. 73.74 degrees is the game's own.
-- An angle is scored on 16 features (`BT_FEATURE_NAMES`, `extract_view_features`). `pitch_norm` runs from -1 to 1 and is negative looking down, the other way round from `pitch_deg`. The other fifteen run from 0 to 1.
+- By default (`ResidualMode::CueTNetV9`), each candidate angle is scored on 34 scale- and FOV-invariant features (`VIEW_FEAT_V9_NAMES`, `extract_view_features_v9`) against the clarity-pooled scene average, with `pitch_norm` negative looking down and live teammate sightline clearance via `body_sightline_clearance`. The legacy 16-feature descriptor (`BT_FEATURE_NAMES`, `extract_view_features`) remains for `AuHierarchy408B` and earlier modes.
 
 ## From Rust
 

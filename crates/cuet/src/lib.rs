@@ -9,6 +9,7 @@
 //!   3. gives way to a person's hand on the place and on the aim, and takes both back smoothly.
 
 pub mod coverage;
+pub mod net_v9;
 
 use coverage::{Coverage, Seen, Told, PLACES};
 
@@ -34,6 +35,7 @@ pub const BASE_FOV_DEG: f32 = 73.74;
 const CORRIDOR_OPEN: f32 = 1.0e7;
 pub const BT_FEAT_DIM: usize = 16;
 pub const BT_MLP_HIDDEN: usize = 7;
+pub const VIEW_FEAT_V9_DIM: usize = 34;
 
 // Frozen analytic safety core thresholds for preference residual gating
 pub const CORE_WALL_CLEAR_MIN: f32 = 10.0;
@@ -342,6 +344,7 @@ pub enum ResidualMode {
     Mlp508B = 2,
     ModeBank320B = 3,
     AuHierarchy408B = 4,
+    CueTNetV9 = 5,
 }
 
 /// Canonical 16-feature names and ordering for `AngleCandidate::features` (`phi`).
@@ -779,6 +782,247 @@ pub fn extract_view_features(
     ]
 }
 
+/// Canonical names for the 34-feature scale- and FOV-invariant `v9` compositional descriptor.
+pub const VIEW_FEAT_V9_NAMES: [&str; VIEW_FEAT_V9_DIM] = [
+    "pitch_norm",
+    "pitch_abs",
+    "wall_at_cam",
+    "room_ratio",
+    "ceil_clear",
+    "hero_headroom",
+    "hero_tall_frac",
+    "hero_ang_width",
+    "crown_margin",
+    "feet_margin",
+    "hero_horiz_abs",
+    "lead_room",
+    "face_vis",
+    "sees_ratio",
+    "clean_mean",
+    "clean_min",
+    "center_clean",
+    "soon_ratio",
+    "team_sight_clear",
+    "wall_hug_risk",
+    "has_foe_w",
+    "foe_seen_f",
+    "both_fit",
+    "foe_sep_ang",
+    "foe_dist_norm",
+    "foe_dz_norm",
+    "speed_norm",
+    "crowd_norm",
+    "foe_in_front",
+    "foe_horiz_abs",
+    "foe_vert_abs",
+    "hero_vz_norm",
+    "foe_sep_xy",
+    "wall_rel_dist",
+];
+
+/// Complete per-candidate geometric & framing inputs for [`extract_view_features_v9`].
+#[derive(Clone, Copy, Debug)]
+pub struct ViewStateV9 {
+    pub cam_pos: Vec3,
+    pub look_at: Vec3,
+    pub hero_feet: Vec3,
+    pub hero_eye: f32,
+    pub hero_low: f32,
+    pub hero_high: f32,
+    pub hero_reach: f32,
+    pub hero_fwd: Vec3,
+    pub hero_vel: Vec3,
+    pub tan_half_h: f32,
+    pub aspect: f32,
+    pub foe_pos: Option<Vec3>,
+    pub foe_w: f32,
+    pub foe_seen: bool,
+    pub both_fit: f32,
+    pub wall_at_cam_u: f32,
+    pub room_ratio: f32,
+    pub ceil_above_cam_u: f32,
+    pub ceil_above_hero_u: f32,
+    pub sees_ratio: f32,
+    pub soon_ratio: f32,
+    pub clean_mean: f32,
+    pub clean_min: f32,
+    pub center_clean: f32,
+    pub team_sight_clear: f32,
+    pub active_bodies: usize,
+}
+
+/// Closest normalized clearance (`0` = blocked on sightline, `1` = `>= 36 u` clear) of any
+/// non-subject body cylinder/obstacle along segment `[cam, target]`.
+#[inline]
+pub fn body_sightline_clearance(cam: Vec3, target: Vec3, bodies: &[Obstacle]) -> f32 {
+    if bodies.is_empty() {
+        return 1.0;
+    }
+    let mut best = 36.0f32;
+    for b in bodies {
+        if !b.active {
+            continue;
+        }
+        // Ignore a body whose volume contains `target` so the target itself doesn't penalise its own sightline.
+        if point_sdf(target, b) <= 0.0 {
+            continue;
+        }
+        let d = segment_to_obstacle_sdf(cam, target, b);
+        if d.is_finite() && d < best {
+            best = d;
+        }
+    }
+    (best / 36.0).clamp(0.0, 1.0)
+}
+
+/// Extract the canonical 34-feature scale- and FOV-invariant `v9` compositional vector.
+/// Every feature is live at runtime with no constant backdrop colour channels.
+#[inline]
+pub fn extract_view_features_v9(s: &ViewStateV9) -> [f32; VIEW_FEAT_V9_DIM] {
+    let finite = |x: f32, fb: f32| if x.is_finite() { x } else { fb };
+    let tall = (s.hero_high - s.hero_low).max(20.0);
+    let hero_bot = Vec3::new(s.hero_feet.x, s.hero_feet.y, s.hero_feet.z + s.hero_low);
+    let hero_mid = Vec3::new(s.hero_feet.x, s.hero_feet.y, s.hero_feet.z + s.hero_low + 0.55 * tall);
+    let hero_top = Vec3::new(s.hero_feet.x, s.hero_feet.y, s.hero_feet.z + s.hero_high);
+    let hero_eye = Vec3::new(s.hero_feet.x, s.hero_feet.y, s.hero_feet.z + s.hero_eye);
+
+    let view = s.look_at.sub(s.cam_pos);
+    let fwd = view.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+    let world_up = if fwd.z.abs() > 0.98 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 0.0, 1.0) };
+    let right = Vec3::new(
+        fwd.y * world_up.z - fwd.z * world_up.y,
+        fwd.z * world_up.x - fwd.x * world_up.z,
+        fwd.x * world_up.y - fwd.y * world_up.x,
+    )
+    .normalize_or(Vec3::new(0.0, 1.0, 0.0));
+    let up = Vec3::new(
+        right.y * fwd.z - right.z * fwd.y,
+        right.z * fwd.x - right.x * fwd.z,
+        right.x * fwd.y - right.y * fwd.x,
+    )
+    .normalize_or(Vec3::new(0.0, 0.0, 1.0));
+
+    let horiz = view.x.hypot(view.y).max(1e-4);
+    let pitch_norm = (view.z.atan2(horiz) / core::f32::consts::FRAC_PI_2).clamp(-1.0, 1.0);
+    let pitch_abs = pitch_norm.abs();
+
+    let tan_h = finite(s.tan_half_h, 0.75).clamp(0.15, 2.0);
+    let aspect = finite(s.aspect, 16.0 / 9.0).clamp(0.5, 4.0);
+    let tan_w = tan_h * aspect;
+    let project = |p: Vec3| -> (f32, f32, f32) {
+        let d = p.sub(s.cam_pos);
+        let z = d.dot(fwd).max(1.0);
+        (d.dot(right) / (z * tan_w), d.dot(up) / (z * tan_h), z)
+    };
+    let (hx, hy, hz) = project(hero_mid);
+    let (_, top_y, _) = project(hero_top);
+    let (_, bot_y, _) = project(hero_bot);
+    let hero_tall_frac = (0.5 * (top_y - bot_y).abs()).clamp(0.0, 1.5);
+    let hero_ang_width = (finite(s.hero_reach, 16.0).max(1.0) / (hz * tan_w)).clamp(0.0, 1.5);
+    let crown_margin = (1.0 - top_y).clamp(-1.0, 1.0);
+    let feet_margin = (bot_y + 1.0).clamp(-1.0, 1.0);
+    let hero_horiz_abs = hx.abs().clamp(0.0, 1.5);
+
+    let h_fwd = s.hero_fwd.normalize_or(Vec3::new(1.0, 0.0, 0.0));
+    let speed = s.hero_vel.x.hypot(s.hero_vel.y);
+    let motion = if speed > 25.0 { Vec3::new(s.hero_vel.x / speed, s.hero_vel.y / speed, 0.0) } else { h_fwd };
+    let lead_dir = motion.dot(right).clamp(-1.0, 1.0);
+    let lead_room = (0.5 - 0.5 * hx.clamp(-1.0, 1.0) * lead_dir).clamp(0.0, 1.0);
+
+    let to_cam = s.cam_pos.sub(hero_eye).normalize_or(Vec3::new(-1.0, 0.0, 0.0));
+    let face_vis = (0.5 + 0.5 * to_cam.dot(h_fwd)).clamp(0.0, 1.0);
+
+    let wc = finite(s.wall_at_cam_u, 48.0).max(0.0);
+    let wall_at_cam = (wc / 48.0).clamp(0.0, 1.0);
+    let wall_hug_risk = ((16.0 - wc) / 16.0).clamp(0.0, 1.0);
+    let ceil_clear = (finite(s.ceil_above_cam_u, 96.0).max(0.0) / 96.0).clamp(0.0, 1.0);
+    let hero_headroom = (finite(s.ceil_above_hero_u, 160.0).max(0.0) / 160.0).clamp(0.0, 1.0);
+
+    let has_foe_w = finite(s.foe_w, 0.0).clamp(0.0, 1.0);
+    let d_h = hero_mid.sub(s.cam_pos);
+    let (
+        foe_seen_f,
+        both_fit,
+        foe_sep_ang,
+        foe_dist_norm,
+        foe_dz_norm,
+        foe_in_front,
+        foe_horiz_abs,
+        foe_vert_abs,
+        foe_sep_xy,
+    ) = if let Some(foe) = s.foe_pos.filter(|_| has_foe_w > 0.01) {
+        let d1 = d_h.normalize_or(fwd);
+        let d_f = foe.sub(s.cam_pos);
+        let d2 = d_f.normalize_or(d1);
+        let cos_f = d1.dot(d2).clamp(-1.0, 1.0);
+        let sin_ang = (1.0 - cos_f * cos_f).max(0.0).sqrt();
+        let f_dist = foe.sub(hero_mid).norm();
+        let f_dz = foe.z - hero_mid.z;
+        let fz = d_f.dot(fwd);
+        let (fha, fva, fsep) = if fz > 1.0 {
+            let fx = d_f.dot(right) / (fz * tan_w);
+            let fy = d_f.dot(up) / (fz * tan_h);
+            let sep = (hx - fx).hypot(hy - fy).clamp(0.0, 2.0) * 0.5;
+            (fx.abs().clamp(0.0, 2.0) * 0.5, fy.abs().clamp(0.0, 2.0) * 0.5, sep)
+        } else {
+            (1.0, 1.0, 1.0)
+        };
+        (
+            f32::from(u8::from(s.foe_seen)),
+            finite(s.both_fit, 0.0).clamp(0.0, 1.0),
+            sin_ang.clamp(0.0, 1.0),
+            (f_dist / 800.0).clamp(0.0, 1.5),
+            (f_dz / 240.0).clamp(-1.0, 1.0),
+            cos_f,
+            fha,
+            fva,
+            fsep,
+        )
+    } else {
+        (1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5)
+    };
+    let hero_vz_norm = (s.hero_vel.z / 450.0).clamp(-1.0, 1.0);
+    let wall_rel_dist = (wc / hz.max(1.0)).clamp(0.0, 1.0);
+
+    let raw = [
+        pitch_norm,
+        pitch_abs,
+        wall_at_cam,
+        finite(s.room_ratio, 1.0).clamp(0.0, 1.0),
+        ceil_clear,
+        hero_headroom,
+        hero_tall_frac,
+        hero_ang_width,
+        crown_margin,
+        feet_margin,
+        hero_horiz_abs,
+        lead_room,
+        face_vis,
+        finite(s.sees_ratio, 1.0).clamp(0.0, 1.0),
+        finite(s.clean_mean, 1.0).clamp(0.0, 1.0),
+        finite(s.clean_min, 1.0).clamp(0.0, 1.0),
+        finite(s.center_clean, 1.0).clamp(0.0, 1.0),
+        finite(s.soon_ratio, 1.0).clamp(0.0, 1.0),
+        finite(s.team_sight_clear, 1.0).clamp(0.0, 1.0),
+        wall_hug_risk,
+        has_foe_w,
+        foe_seen_f,
+        both_fit,
+        foe_sep_ang,
+        foe_dist_norm,
+        foe_dz_norm,
+        (speed / 450.0).clamp(0.0, 1.5),
+        (s.active_bodies as f32 / 6.0).clamp(0.0, 1.0),
+        foe_in_front,
+        foe_horiz_abs,
+        foe_vert_abs,
+        hero_vz_norm,
+        foe_sep_xy,
+        wall_rel_dist,
+    ];
+    raw.map(|x| if x.is_finite() { x } else { 0.0 })
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AngleCandidate {
@@ -1208,7 +1452,7 @@ pub fn select_best_angle_luma_t(
         ) {
             match residual_mode {
                 ResidualMode::Disabled => 0.0,
-                ResidualMode::Linear64B | ResidualMode::ModeBank320B | ResidualMode::AuHierarchy408B => w.residual_gain * linear_bt.score(&c.features),
+                ResidualMode::Linear64B | ResidualMode::ModeBank320B | ResidualMode::AuHierarchy408B | ResidualMode::CueTNetV9 => w.residual_gain * linear_bt.score(&c.features),
                 ResidualMode::Mlp508B => match mlp_bt {
                     Some(mlp) => w.residual_gain * mlp.score(&c.features),
                     None => 0.0,
@@ -1939,7 +2183,7 @@ impl CueT {
             linear_bt: LinearBtResidual::broadcast_distilled_v10(),
             mode_bank: DirectorialModeBank::collaborative_v8(),
             au_head: AuHierarchyHead::distilled_v8(),
-            residual_mode: ResidualMode::AuHierarchy408B,
+            residual_mode: ResidualMode::CueTNetV9,
             arena: EntityArena::new(),
             coverage: Coverage::new(),
             cam_pos: Vec3::new(-110.0, 0.0, 100.0),
@@ -2011,7 +2255,13 @@ impl CueT {
     /// - where `a == b`: how far the nearest surface is from that point, and below 0 inside of something;
     /// - otherwise: 0 or more when nothing stands between the two, and when something does, minus how much of the line lies
     ///   beyond the first thing met going from `a`.
-    pub fn step_with_clearance<F: FnMut(Vec3, Vec3) -> f32>(&mut self, input: &StepInput, mut clearance: F) -> StepOutput {
+    pub fn step_with_clearance<F: FnMut(Vec3, Vec3) -> f32>(&mut self, input: &StepInput, clearance: F) -> StepOutput {
+        self.step_with_clearance_and_bodies(input, &[], clearance)
+    }
+
+    /// [`step_with_clearance`](Self::step_with_clearance), also passing non-subject bodies so the
+    /// `v9` taste network sees exact teammate sightline clearance without allocating or growing `CueT`.
+    pub fn step_with_clearance_and_bodies<F: FnMut(Vec3, Vec3) -> f32>(&mut self, input: &StepInput, bodies: &[Obstacle], mut clearance: F) -> StepOutput {
         // 0. a number that is none never gets in: the last good one stands
         let dt = if input.dt.is_finite() { input.dt.clamp(1e-4, 0.1) } else { 1.0 / 64.0 };
         let hero_pos = if input.hero_pos.is_finite() { input.hero_pos } else { self.prev_hero_pos };
@@ -2118,7 +2368,68 @@ impl CueT {
             if matches!(residual, ResidualMode::Disabled) {
                 return;
             }
-            // what each would be, as the taste was taught to see it
+            if matches!(residual, ResidualMode::CueTNetV9) {
+                let active_bodies = active.max(bodies.len());
+                let phi28: [[f32; VIEW_FEAT_V9_DIM]; PLACES] = core::array::from_fn(|i| {
+                    let s = &places[i];
+                    let aim = s.aim.add(motion.scale(24.0 * (1.0 - told.with)));
+                    let team_clear = body_sightline_clearance(s.at, told.feet.add(Vec3::new(0.0, 0.0, shown.low + 0.55 * (shown.high - shown.low).max(20.0))), bodies);
+                    extract_view_features_v9(&ViewStateV9 {
+                        cam_pos: s.at,
+                        look_at: aim,
+                        hero_feet: hero_pos,
+                        hero_eye: eye,
+                        hero_low: shown.low,
+                        hero_high: shown.high,
+                        hero_reach: shown.reach,
+                        hero_fwd: fwd,
+                        hero_vel,
+                        tan_half_h: told.half,
+                        aspect: 16.0 / 9.0,
+                        foe_pos: told.foe.filter(|_| told.with > 0.0),
+                        foe_w: told.with,
+                        foe_seen: s.foe,
+                        both_fit: s.both,
+                        wall_at_cam_u: s.wall_at_cam,
+                        room_ratio: s.room,
+                        ceil_above_cam_u: s.ceil_cam,
+                        ceil_above_hero_u: s.ceil_hero,
+                        sees_ratio: s.sees,
+                        soon_ratio: s.soon,
+                        clean_mean: s.clean,
+                        clean_min: s.clean_min,
+                        center_clean: s.center_clean,
+                        team_sight_clear: team_clear,
+                        active_bodies,
+                    })
+                });
+                let mut around28 = [0.0f32; VIEW_FEAT_V9_DIM];
+                let mut sum_seen = 0.0f32;
+                for (p, s) in phi28.iter().zip(places.iter()) {
+                    if s.sees >= 0.999 {
+                        sum_seen += 1.0;
+                        for (a, x) in around28.iter_mut().zip(p) {
+                            *a += *x;
+                        }
+                    }
+                }
+                if sum_seen < 0.5 {
+                    for p in &phi28 {
+                        sum_seen += 1.0;
+                        for (a, x) in around28.iter_mut().zip(p) {
+                            *a += *x;
+                        }
+                    }
+                }
+                if sum_seen > 1e-6 {
+                    around28 = around28.map(|a| a / sum_seen);
+                }
+                for (s, p) in places.iter_mut().zip(&phi28) {
+                    s.taste = net_v9::score(p, &around28, mode);
+                }
+                return;
+            }
+            // what each would be, as the legacy taste heads were taught to see it
             let phi: [[f32; BT_FEAT_DIM]; PLACES] = core::array::from_fn(|i| {
                 let s = &places[i];
                 let in_frame = if told.with > 0.05 {
@@ -2146,7 +2457,7 @@ impl CueT {
             }
             for (s, p) in places.iter_mut().zip(&phi) {
                 s.taste = match residual {
-                    ResidualMode::Disabled => 0.0,
+                    ResidualMode::Disabled | ResidualMode::CueTNetV9 => 0.0,
                     ResidualMode::Linear64B => linear.score(p),
                     ResidualMode::Mlp508B => MlpBtResidual::broadcast_distilled_v10().score(p),
                     ResidualMode::ModeBank320B => bank.score(p, mode),
