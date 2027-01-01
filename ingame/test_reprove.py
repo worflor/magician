@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -158,19 +159,29 @@ class Plan(unittest.TestCase):
                  self.mod("pants", "hero_lash", b"p"), self.mod("maid", "hero_lash", b"m")]
         rows = [self.row("witch", b"w"), self.row("cat", b"c"), self.row("pants", b"p"), self.row("maid", b"OTHER")]
         failed, vanilla, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
-        self.assertEqual(failed, [])
+        self.assertEqual([m["slug"] for m, _ in failed], ["maid"])
+        self.assertIn("differ from the installed bytes", failed[0][1])
         self.assertEqual([m["slug"] for m, _, _ in vanilla], ["witch", "cat", "pants"], "one baseline a hero and map")
         self.assertEqual(vanilla[2][0]["also"], ["maid"], "the other Lash mod comes out for Lash's baseline too")
         self.assertEqual([[m["slug"] for m in g] for g in games], [["witch", "cat", "pants"]])
-        self.assertEqual([m["slug"] for m in alone], ["maid"], "its pak is not the installed one: a game of its own")
+        self.assertEqual(alone, [], "the wrong pak never gets its own game")
 
     def test_a_mod_with_nothing_installed_is_not_filmed_as_the_hero_it_replaces(self):
         tomls = [self.mod("witch", "hero_baba", b"w"), self.mod("ghost", "hero_lash"), self.mod("cat", "hero_viscous", b"c")]
         rows = [self.row("witch", b"w"), self.row("cat", b"c")]
-        _, _, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
+        failed, vanilla, games, alone = R.plan(tomls, "6913", self.d, "x", rows=rows)
         self.assertEqual([[m["slug"] for m in g] for g in games], [["witch", "cat"]])
-        self.assertEqual([m["slug"] for m in alone], ["ghost"])
-        self.assertTrue(alone[0]["stale"])
+        self.assertEqual([m["slug"] for m, _, _ in vanilla], ["witch", "cat"])
+        self.assertEqual(alone, [])
+        self.assertEqual([m["slug"] for m, _ in failed], ["ghost"])
+        self.assertIn("no gameplay pak is installed", failed[0][1])
+
+    def test_a_missing_ledger_file_is_not_an_installed_pak(self):
+        toml = self.mod("witch", "hero_baba", b"w")
+        row = (*self.row("witch", b"w")[:3], "missing")
+        failed, vanilla, games, alone = R.plan([toml], "6913", self.d, "x", rows=[row])
+        self.assertEqual([m["slug"] for m, _ in failed], ["witch"])
+        self.assertEqual((vanilla, games, alone), ([], [], []))
 
     def test_solo_gives_every_mod_its_own_game_and_a_missing_scenario_fails_before_any(self):
         tomls = [self.mod("witch", "hero_baba", b"w"), self.mod("cat", "hero_viscous", b"c"),
@@ -243,13 +254,51 @@ class Plan(unittest.TestCase):
         self.assertTrue(os.path.isfile(listed))
 
 
+class Preflight(unittest.TestCase):
+    def test_broken_patchday_stops_even_explicit_or_full_reprove(self):
+        answer = {"schema": "magician.patchday/1", "installed": "6913", "verdict": {"state": "broken", "problems": 2}}
+        response = CompletedProcess([], 1, json.dumps(answer), "")
+        for mods, full in [([], False), (["example"], False), (["example"], True)]:
+            with self.subTest(mods=mods, full=full), patch.object(R.gamepaths, "build", return_value="6913"), \
+                    patch.object(S, "find_mod_toml", return_value="mod.toml"), \
+                    patch.object(R.subprocess, "run", return_value=response) as run, patch.object(R, "plan") as plan:
+                with self.assertRaisesRegex(S.Stop, r"BROKEN \(2 problem"):
+                    R._run({"mods": mods, "full": full})
+                self.assertIn("--capture", run.call_args.args[0])
+                self.assertEqual("--mod" in run.call_args.args[0], bool(mods))
+                plan.assert_not_called()
+
+    def test_patchday_usage_error_produces_json_and_never_reaches_planning(self):
+        answer = {"schema": "magician.error/1", "error": "could not read baseline"}
+        response = CompletedProcess([], 2, json.dumps(answer), "")
+        stdout = io.StringIO()
+        with patch.object(R.gamepaths, "build", return_value="6913"), \
+                patch.object(R.subprocess, "run", return_value=response), patch.object(R, "plan") as plan, \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(R.main(["--json"]), 2)
+            plan.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue())["schema"], "magician.error/1")
+        self.assertIn("could not read baseline", json.loads(stdout.getvalue())["error"])
+
+    def test_plan_exit_and_json_include_preflight_failures(self):
+        failed = [({"slug": "witch"}, "no gameplay pak is installed")]
+        result = {}
+        with patch.object(R.gamepaths, "build", return_value="6913"), \
+                patch.object(R, "mods_to_reprove", return_value=(["mod.toml"], {"installed": "6913"})), \
+                patch.object(R, "plan", return_value=(failed, [], [], [])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(R._run({"mods": [], "plan": True}, result), 1)
+        self.assertEqual(result["doc"]["mods"][0]["slug"], "witch")
+        self.assertEqual(result["doc"]["mods"][0]["state"], "failed")
+        self.assertEqual(result["doc"]["plan"], {"vanilla": [], "games": []})
+
+
 class NothingToFilm(unittest.TestCase):
     def test_a_run_whose_every_mod_fails_the_plan_still_writes_its_report(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         failed = [({"slug": "witch"}, "witch: a scenario is not found")]
         with patch.object(R.gamepaths, "build", lambda: "6913"), patch.dict(os.environ), \
-                patch.object(R, "mods_to_reprove", lambda: (["mod.toml"], None)), \
+                patch.object(R, "mods_to_reprove", lambda: (["mod.toml"], {"installed": "6913"})), \
                 patch.object(R, "plan", lambda *a, **k: (failed, [], [], [])), contextlib.redirect_stdout(io.StringIO()):
             os.environ.pop("MAGICIAN_GAME_HOLDER", None)
             self.assertEqual(R._run({"mods": [], "out": d}), 1)

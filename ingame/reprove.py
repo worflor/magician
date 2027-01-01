@@ -3,10 +3,9 @@
     python -I reprove.py [--mod DIR|mod.toml]... [--out DIR] [--skip-vanilla] [--solo] [--full] [--plan] [--json]
     python -I reprove.py accept <pass dir>
 
-With no --mod it asks `magician patchday --capture --json` which mods must be re-proven on the installed build (run
-it from the folder you run patchday from). That is the patch-day check itself: it writes the new build's baseline
-when there is none, and when it finds something BROKEN nothing is launched. Then, holding the game seat only while
-a game is up:
+It starts with `magician patchday --capture --json`. Without --mod it uses the mods patchday selects for re-proof.
+The check captures a missing baseline and must succeed before any games are planned, including with --mod or
+--full. Then, holding the game seat only while a game is up:
 
   1. the vanilla logs this build lacks, one for each hero and map, all in one game: every mod of that hero and map
      out, only the scenarios the build's baseline was not yet played with, nothing filmed (a baseline is a log, not
@@ -24,8 +23,8 @@ the mod: patchday reads its installed bytes as proven on an earlier build, finds
 original it replaces, stock file it leans on, rig or graph parameter changed since that proof, nothing broken),
 nothing it replaces gone, the hero's data keeping every name a skin leans on, and the engine keeping what draws,
 animates or loads a skin (the shader archives, the material, render, scene, mesh, animation, particle and resource
-systems: an update that changes only the game's code, as most do, keeps them). Anything else, a mod with no quick
-list, or no answer from patchday, is the whole pass ([ingame] pass). --full gives every mod the whole pass. The plan, the report and the pass's index.md say which each got and why.
+systems: an update that changes only the game's code, as most do, keeps them). Anything else, or a mod with no quick
+list, is the whole pass ([ingame] pass). --full gives every mod the whole pass. The plan, the report and the pass's index.md say which each got and why.
 
 Passes are kept under <reference>\\work\\passes\\<slug>\\<build>-<date>-<time>\\ (or under --out). The report
 (reprove-<build>-<date>-<time>.md and .json beside them) gives each mod one of three states (--json also prints the .json document, alone, on stdout; everything else then
@@ -42,8 +41,8 @@ runs `magician prove <mod.toml> --evidence <pass dir>` (the proof is recorded ag
 the pass's index.md hashed as its evidence), and leaves an ACCEPTED note in the pass folder.
 
 --plan says what would run (which mods, whether a vanilla pass is needed, which scenarios, where to) and launches
-nothing. A mod with no `[ingame] pass` list in its mod.toml, or one naming a scenario that is not found, is reported
-as failed before anything is launched for it.
+nothing. A mod whose packages are absent or different, or whose scenarios are missing or invalid, fails planning
+before a game is launched for it. --plan exits 1 if any mod cannot run.
 
 A vanilla pass that does not put the install back stops the whole run: nothing else is launched on an install that
 is not as it was.
@@ -81,28 +80,35 @@ def pass_dir(root, slug, build, stamp, vanilla=False):
 
 
 def patchday_doc(tomls=(), cwd=None):
-    """`magician patchday --capture --json` (for the given mod.tomls only, when there are any), or None when it did not
-    answer. The check runs with --capture: a build seen for the first time gets its baseline here, as the runbook's
-    first step does."""
-    r = subprocess.run([S.magician_exe(), "patchday", "--capture", "--json", *[a for t in tomls for a in ("--mod", t)]],
-                       capture_output=True, text=True, cwd=cwd)
+    """Read the patch-day verdict before planning any games."""
+    cmd = [S.magician_exe(), "patchday", "--capture", "--json", *[a for t in tomls for a in ("--mod", t)]]
     try:
-        return json.loads(r.stdout)
+        r = subprocess.run(cmd, capture_output=True, encoding="utf-8", cwd=cwd)
+    except (OSError, UnicodeError) as e:
+        raise S.Stop(2, f"could not read the patchday verdict: {e}") from e
+    try:
+        doc = json.loads(r.stdout)
     except ValueError:
-        say("magician patchday --json did not answer: " + (r.stderr or r.stdout).strip()[-300:])
-        return None
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    verdict = doc.get("verdict")
+    if doc.get("schema") == "magician.patchday/1" and isinstance(verdict, dict):
+        state = verdict.get("state")
+        if state == "broken":
+            n = verdict.get("problems", "?")
+            raise S.Stop(1, f"patchday says BROKEN ({n} problem(s)): run `magician patchday` and fix that first")
+        if (r.returncode, state) in ((0, "clear"), (4, "re-prove")):
+            return doc
+    detail = doc.get("error") or (r.stderr or r.stdout).strip()[-300:] or f"exit {r.returncode}"
+    raise S.Stop(2, f"could not read a successful patchday verdict: {detail}")
 
 
 def mods_to_reprove(cwd=None):
     """(mod.toml paths, patchday's document): the mods `magician patchday` says must be re-proven on the installed
     build. Nothing when it finds something BROKEN: a pass would film a broken mod."""
     doc = patchday_doc(cwd=cwd)
-    if doc is None:
-        raise S.Stop(1, "magician patchday --json did not answer: run `magician patchday` to see why")
-    if doc.get("verdict", {}).get("state") == "broken":
-        n = doc.get("verdict", {}).get("problems", "?")
-        raise S.Stop(1, f"patchday says BROKEN ({n} problem(s)): run `magician patchday` and fix that first; a pass would film a broken mod")
-    want = set(doc.get("verdict", {}).get("reprove", []))
+    want = set(doc["verdict"].get("reprove", []))
     return [m["path"] for m in doc.get("manifests", []) if m.get("slug") in want and m.get("installed")], doc
 
 
@@ -309,20 +315,30 @@ def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None, d
     Each mod gets its check first (check_for: mod["check"] "quick" or "full", mod["why"]) and with it the list it
     runs (mod["items"]: [ingame] quick or [ingame] pass).
 
-    - failed: [(mod, why)] for mods that cannot run (nothing to run, a scenario not found).
+    - failed: [(mod, why)] for mods that cannot run (wrong or missing paks, or no usable scenarios).
     - vanilla: [(mod, scene, [scenario file])] one for each hero and map whose vanilla log on this build lacks a
       scenario some mod of that scene will run: only those scenarios are played (a baseline is added to, see
       logdiff.save_vanilla), with every mod of that scene out, in one game, nothing filmed (MAGICIAN_NO_FRAMES).
     - games: [[mod, ...]] mods for different heroes whose own paks are the installed ones, one game each list.
-    - alone: [mod] the rest, each in a game of its own (a mod whose pak is not the installed one fails there, as
-      before, and says so).
+    - alone: [mod] the rest, each in a game of its own.
 
     A launch is 25 s to 4.5 minutes and its stop about a minute, so the six mods of 6909's patch day, each with a
     vanilla pass, took twelve games and over three hours; this asks for as few as the heroes allow."""
+    if not tomls:
+        return [], [], [], []
     rows = S.status_rows(S.install_status()) if rows is None else rows
-    failed, ready, need = [], [], {}
+    rows = [r for r in rows if r[3] == "installed"]
+    failed, selected, ready, need = [], [], [], {}
     for toml in tomls:
         mod = S.read_mod(toml)
+        mod["scene"] = logdiff.scene_name(mod["hero"], mod["map"] or "new_player_basics")
+        selected.append(mod)
+        mine = [r for r in rows if r[2] in mod["owners"] and r[0].endswith("_dir.vpk")]
+        stale = S.not_installed(mod["paks"], rows, mod["owners"])
+        if not mine or stale:
+            problem = "no gameplay pak is installed for it" if not mine else "its local paks differ from the installed bytes"
+            failed.append((mod, f"{problem}: install the intended paks, or film them with `magician session qa --pak`"))
+            continue
         mod["check"], mod["why"] = check_for(mod, doc, full)
         mod["items"] = mod["quick"] if mod["check"] == "quick" else mod["pass"]
         paths = [(i, S.resolve_item(i, mod["dir"])) for i in mod["items"]]
@@ -335,7 +351,6 @@ def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None, d
         if why:
             failed.append((mod, why))
             continue
-        mod["scene"] = logdiff.scene_name(mod["hero"], mod["map"] or "new_player_basics")
         if not skip_vanilla:
             base = logdiff.pick_base(build, mod["scene"])
             have = (logdiff.covers(base[0]) if base and base[2] else set())
@@ -343,18 +358,14 @@ def plan(tomls, build, root, stamp, skip_vanilla=False, solo=False, rows=None, d
             entry = need.setdefault(mod["scene"], [mod, {}])
             for p in lack:
                 entry[1].setdefault(S.item_name(p), p)
-        # its own paks must be the installed bytes, and something of it must be installed at all: a mod with no pak in
-        # its folder and none in the game would otherwise be filmed as the hero it replaces
-        mine = [r for r in rows if r[2] in mod["owners"] and r[0].endswith("_dir.vpk")]
-        mod["stale"] = bool(S.not_installed(mod["paks"], rows, mod["owners"])) or not mine
         ready.append(mod)
     vanilla = [(m, scene, list(lack.values())) for scene, (m, lack) in need.items() if lack]
-    for m, scene, _ in vanilla:
+    for m, _, _ in vanilla:
         # every mod of the scene comes out for its baseline, not only the one whose session takes it
-        m["also"] = sorted({o for r in ready if r["scene"] == scene and r is not m for o in r["owners"]})
+        m["also"] = sorted({o for r in selected if r["hero"] == m["hero"] and r is not m for o in r["owners"]})
     games, alone = [], []
     for mod in ready:
-        if solo or mod["stale"]:
+        if solo:
             alone.append(mod)
             continue
         for g in games:
@@ -423,16 +434,20 @@ def _run(o, keep=None):
         tomls = [S.find_mod_toml(m) for m in o["mods"]]
         if None in tomls:
             raise S.Stop(2, "a --mod has no mod.toml")
-        doc = None if o.get("full") else patchday_doc(tomls)
+        doc = patchday_doc(tomls)
     else:
         tomls, doc = mods_to_reprove()
+    if doc.get("installed") != build:
+        raise S.Stop(1, "the game build changed during patchday: run reprove again")
     if not tomls:
         say(f"nothing to re-prove on build {build}")
-        return 0
+        if not o.get("plan"):
+            return 0
     stamp = time.strftime("%Y%m%d-%H%M")
     pipeline = os.environ.get("MAGICIAN_GAME_HOLDER")
     failed, vanilla, games, alone = plan(tomls, build, root, stamp, o.get("skip-vanilla"), o.get("solo"), doc=doc,
                                          full=o.get("full"))
+    results = [{"slug": m["slug"], "state": "failed", "reasons": [why], "sheets": []} for m, why in failed]
     if o.get("plan"):
         for mod, why in failed:
             say(f"{mod['slug']}: WOULD FAIL, {why}")
@@ -444,11 +459,16 @@ def _run(o, keep=None):
         for k, g in enumerate(games, 2 if vanilla else 1):
             say(f"game {k}: " + "; ".join(f"{m['slug']} as {m['hero']}: {', '.join(m['items'])}" for m in g))
         for k, m in enumerate(alone, (2 if vanilla else 1) + len(games)):
-            say(f"game {k}: {m['slug']} as {m['hero']}: {', '.join(m['items'])}"
-                + (" (its pak is not the installed one, or none is: this fails, as it says)" if m.get("stale") else ""))
+            say(f"game {k}: {m['slug']} as {m['hero']}: {', '.join(m['items'])}")
         say(f"passes into {os.path.join(root, '<slug>', f'{build}-{stamp}')}")
-        return 0
-    results = [{"slug": m["slug"], "state": "failed", "reasons": [why], "sheets": []} for m, why in failed]
+        if keep is not None:
+            keep["doc"] = {"schema": "magician.reprove/1", "build": build, "mods": results, "plan": {
+                "vanilla": [{"slug": m["slug"], "scene": sc, "scenarios": [S.item_name(p) for p in items]}
+                            for m, sc, items in vanilla],
+                "games": [[{"slug": m["slug"], "check": m["check"], "scenarios": m["items"]} for m in g]
+                          for g in games + [[m] for m in alone]],
+            }}
+        return 1 if failed else 0
     for m, why in failed:
         say(f"{m['slug']}: failed: {why}")
     first = [m for m, _, _ in vanilla] + [m for g in games for m in g] + alone   # none: every mod failed the plan
@@ -524,7 +544,13 @@ def main(argv):
                 raise S.Stop(2, __doc__)
         return run(o)
     except S.Stop as e:
-        print(str(e) if str(e) == __doc__ else f"reprove: {e}", flush=True)
+        if "--json" in argv and e.code:
+            print(f"reprove: {e}", file=sys.stderr, flush=True)
+            kind = {1: "broken", 2: "usage", 3: "refused"}.get(e.code, "failed")
+            print(json.dumps({"schema": "magician.error/1", "command": "reprove", "exit": e.code,
+                              "kind": kind, "error": str(e)}))
+        else:
+            print(str(e) if str(e) == __doc__ else f"reprove: {e}", flush=True)
         return e.code
 
 
