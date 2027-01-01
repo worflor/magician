@@ -97,10 +97,10 @@ M reprove              # the mods `patchday` says to re-prove (or --mod <folder>
 It runs the patch-day check itself first (`patchday --capture --json`, so a build seen for the first time gets its baseline, and nothing is launched while something is BROKEN). Then, holding the game seat only while a game is up:
 
 1. the vanilla logs the build lacks, one for each hero and map, all in one game: every mod of that hero and map out, only the scenarios the build's baseline was not yet played with, nothing filmed (a baseline is a log), each log added to `vanilla_<build>_<hero>_<map>.log` with the scenarios it covers listed beside it (`.scenarios`), the paks put back exactly (`install --status` is compared with before; a pass that cannot put them back stops the whole run);
-2. the mods' passes, in as few games as the heroes allow: mods for different heroes whose paks are the installed ones share one game (`session group`: the hero is swapped in the sandbox, after the last pass's bots, slow motion and camera are put back), each into its own `<reference>/work/passes/<slug>/<build>-<date>-<time>/` with contact sheets, crash dumps, `index.md` and its own part of console.log; a mod whose pak is not the installed one gets a game of its own (and fails there, saying so); `--solo` gives every mod one;
+2. the mods' passes, in as few games as the heroes allow: mods for different heroes whose paks are installed share one game (`session group`: the hero is swapped in the sandbox, after the last pass's bots, slow motion and camera are put back), each into its own `<reference>/work/passes/<slug>/<build>-<date>-<time>/` with contact sheets, crash dumps, `index.md` and its own part of console.log. Install any missing or mismatched paks first, or use `magician session qa --pak` to film them in a temporary install. `--solo` gives each runnable mod its own game;
 3. each pass's console warnings against its hero's vanilla log (`logdiff.py`).
 
-`M reprove --plan` prints each mod's check and the games before any is launched.
+`M reprove --plan` prints each mod's check and the games before any is launched. It exits 1 if any requested mod cannot run. Add `--json` to read the failures and scheduled games as data. The patch-day check also runs with `--mod` and `--full`.
 
 **The short check.** A mod whose `mod.toml` has an `[ingame] quick` list (the angles and a motion clip) runs that list instead of its whole pass when the update touched nothing under it:
 

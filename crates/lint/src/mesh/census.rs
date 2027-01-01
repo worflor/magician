@@ -1922,7 +1922,7 @@ impl Census {
                 if r.texels_per_pixel(super::rules::MIP_REACH_METRES) > super::rules::MIP_TEXELS_PER_PIXEL {
                     if let Some((_, _, px)) = (env.file)(tex).and_then(|bytes| resource::pixels::decode(&bytes, 0)) {
                         let (mut mn, mut mx) = ([255u8; 4], [0u8; 4]);
-                        for c in px.chunks_exact(4) {
+                        for c in px.as_chunks::<4>().0 {
                             for k in 0..4 {
                                 mn[k] = mn[k].min(c[k]);
                                 mx[k] = mx[k].max(c[k]);
