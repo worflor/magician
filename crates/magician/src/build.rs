@@ -100,7 +100,17 @@ pub fn is_verbatim(rel: &str) -> bool {
     l.starts_with("cfg/") && l.ends_with(".cfg")
 }
 
-const INPUT_EXTS: &[&str] = &["png", "tga", "psd", "jpg", "jpeg", "exr", "dmx", "fbx", "obj", "smd", "vmorf"];
+const INPUT_EXTS: &[&str] = &["png", "tga", "psd", "jpg", "jpeg", "exr", "tif", "tiff", "bmp", "hdr", "dmx", "fbx", "obj", "smd", "vmorf"];
+
+/// Strip one leading `panorama/images/` prefix, matching ASCII case-insensitively.
+fn strip_panorama_images(p: &str) -> &str {
+    const PREFIX: &str = "panorama/images/";
+    if p.len() >= PREFIX.len() && p[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        &p[PREFIX.len()..]
+    } else {
+        p
+    }
+}
 
 pub fn classify(files: &[String]) -> Sources {
     let mut s = Sources::default();
@@ -116,7 +126,7 @@ pub fn classify(files: &[String]) -> Sources {
             s.verbatim.push(f.clone());
         } else if INPUT_EXTS.contains(&ext.as_str()) {
             s.inputs += 1;
-            if ext == "psd" && f.starts_with("panorama/images/") {
+            if ext == "psd" && f.to_ascii_lowercase().starts_with("panorama/images/") {
                 listed.insert(f.clone());
             }
         } else {
@@ -130,7 +140,7 @@ pub fn classify(files: &[String]) -> Sources {
     s.loose_psds.sort();
     s.verbatim.sort();
     // vnmskel first: clips compile against the compiled skeleton.
-    s.roots.sort_by_key(|r| (!r.ends_with(".vnmskel"), r.clone()));
+    s.roots.sort_by_key(|r| (!r.to_ascii_lowercase().ends_with(".vnmskel"), r.clone()));
     s
 }
 
@@ -147,7 +157,7 @@ pub fn image_list(psds: &[String]) -> String {
         "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:generic:version{7412167c-06e9-4698-aff2-e63eb59037e7} -->\n{\n\tgeneric_data_type = \"panorama_image_list\"\n\timage_list =\n\t[\n",
     );
     for p in psds {
-        t.push_str(&format!("\t\tpanorama:\"file://{{images}}/{}\",\n", p.trim_start_matches("panorama/images/")));
+        t.push_str(&format!("\t\tpanorama:\"file://{{images}}/{}\",\n", strip_panorama_images(p)));
     }
     t.push_str("\t]\n}\n");
     t
@@ -162,11 +172,12 @@ pub struct GeneratedImageList {
 
 impl GeneratedImageList {
     pub fn create(content: &Path, game: &Path, sources: &Sources) -> std::io::Result<Option<Self>> {
-        let lists: Vec<String> = sources.roots.iter().filter(|r| r.ends_with(".vdata"))
+        let lists: Vec<String> = sources.roots.iter().filter(|r| r.to_ascii_lowercase().ends_with(".vdata"))
             .filter_map(|r| std::fs::read_to_string(content.join(native(r))).ok())
-            .filter(|text| text.contains("panorama_image_list")).collect();
+            .filter(|text| text.to_ascii_lowercase().contains("panorama_image_list"))
+            .map(|text| text.replace('\\', "/").to_ascii_lowercase()).collect();
         let missing: Vec<_> = sources.loose_psds.iter().filter(|p| {
-            let entry = format!("\"file://{{images}}/{}\"", p.trim_start_matches("panorama/images/"));
+            let entry = format!("\"file://{{images}}/{}\"", strip_panorama_images(p)).to_ascii_lowercase();
             !lists.iter().any(|list| list.contains(&entry))
         }).cloned().collect();
         if missing.is_empty() {
@@ -366,7 +377,7 @@ pub fn bom_sources(root: &Path, rels: &[String]) -> Vec<String> {
             continue;
         }
         let mut head = [0u8; 3];
-        let ok = std::fs::File::open(root.join(r)).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok();
+        let ok = std::fs::File::open(root.join(native(r))).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok();
         if ok && has_bom(&head) {
             out.push(r.clone());
         }
@@ -386,7 +397,7 @@ pub const COMPILER_MARKER: &str = ".magician-compiler";
 /// The first clip source that uses a class only `win64_nm` can compile, with that class.
 pub fn needs_nm(root: &Path, rels: &[String]) -> Option<(String, &'static str)> {
     for r in rels.iter().filter(|r| r.to_ascii_lowercase().ends_with(".vnmclip")) {
-        let Ok(text) = std::fs::read(root.join(r)) else { continue };
+        let Ok(text) = std::fs::read(root.join(native(r))) else { continue };
         let text = String::from_utf8_lossy(&text);
         if let Some(c) = NM_ONLY_CLASSES.iter().find(|c| text.contains(*c)) {
             return Some((r.clone(), c));
@@ -717,7 +728,7 @@ pub fn package_with(game_out: &Path, sources: &Sources, in_game: &dyn Fn(&str) -
     let mut broken: Vec<(String, String)> = Vec::new();
     while !frontier.is_empty() {
         let level: Vec<Result<(String, Vec<u8>, Vec<String>), String>> = lint::par::map(&frontier, |p| {
-            let data = std::fs::read(game_out.join(p)).map_err(|e| e.to_string())?;
+            let data = std::fs::read(game_out.join(native(p))).map_err(|e| e.to_string())?;
             let refs = resource::parse(&data).map(|r| lint::ref_targets(&r)).unwrap_or_default();
             Ok((p.clone(), data, refs))
         });
@@ -775,7 +786,7 @@ pub fn department(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("");
     if path.starts_with("panorama/") {
         "ui"
-    } else if path.starts_with("sounds/") || path.starts_with("soundevents/") {
+    } else if path.starts_with("sounds/") || path.starts_with("soundevents/") || path.starts_with("soundstacks/") || matches!(ext, "vsnd_c" | "vsndevts_c" | "vsndstck_c" | "vmix_c") {
         "sound"
     } else if ext == "vnmclip_c" {
         "animation"
@@ -1072,7 +1083,46 @@ mod tests {
         assert_eq!(department("particles/abilities/lash/x.vpcf_c"), "vfx");
         assert_eq!(department("materials/maid_lash/fx/lace_gobo.vtex_c"), "vfx");
         assert_eq!(department("soundevents/hero/lash.vsndevts_c"), "sound");
+        assert_eq!(department("soundstacks/custom.vsndstck_c"), "sound");
         assert_eq!(department("panorama/images/heroes/lash_card_psd.vtex_c"), "ui");
         assert_eq!(department("models/heroes_staging/lash_v2/clips/x.vnmclip_c"), "animation");
+    }
+
+    #[test]
+    fn image_inputs_and_case_insensitive_panorama_lists() {
+        let files: Vec<String> = [
+            "materials/x/a.tif",
+            "materials/x/b.tiff",
+            "materials/x/c.bmp",
+            "materials/x/d.hdr",
+            "Panorama/Images/Heroes/Card.psd",
+            "Panorama/Images/Heroes/Listed.psd",
+            "panorama/custom_list.VDATA",
+            "models/x/rig.VNMSKEL",
+            "models/x/a.vmdl",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let s = classify(&files);
+        assert_eq!(s.inputs, 6, "tif/tiff/bmp/hdr plus two PSDs are inputs");
+        assert!(s.ignored.is_empty(), "{:?}", s.ignored);
+        assert_eq!(s.roots[0], "models/x/rig.VNMSKEL");
+        assert_eq!(s.loose_psds.len(), 2);
+        let d = std::env::temp_dir().join(format!("magician-imglist-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (content, game) = (d.join("content"), d.join("game"));
+        std::fs::create_dir_all(content.join("panorama")).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            content.join("panorama/custom_list.VDATA"),
+            "{ generic_data_type = \"panorama_image_list\" image_list = [ panorama:\"file://{images}/heroes/listed.psd\" ] }",
+        )
+        .unwrap();
+        let tmp = GeneratedImageList::create(&content, &game, &s).unwrap().unwrap();
+        let txt = std::fs::read_to_string(&tmp.source).unwrap();
+        assert!(txt.contains("Heroes/Card.psd") && !txt.contains("Listed.psd"), "{txt}");
+        drop(tmp);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

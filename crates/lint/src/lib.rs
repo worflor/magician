@@ -88,7 +88,7 @@ pub struct Rule {
 /// resting shells (`rest_share >= 0.20`); M185 flags bones thrown far from bind while scaled near zero.
 /// 16: M147 respects block-compressed 4x4 and 3-mip AO chains; M083 also checks `m_Constraints`; M184 checks custom hero
 /// materials under `materials/`; M186 catches unoriented extruded cloth tips; M187 catches `"none"` opvars and `sync_bpm 0`.
-pub const JUDGEMENT: u32 = 16;
+pub const JUDGEMENT: u32 = 17;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -259,7 +259,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M160", name: "physics-dropped", severity: Severity::Warn,
         in_game: "Valve's model simulates cloth and ours has none, ours lets cloth through the body where Valve's is stopped by it, or Valve's carries physics parts (a hero's ragdoll, a prop's body) that ours lacks: the pieces Valve's cloth swings hang stiff, and when the model dies, falls or breaks the lost parts are not simulated: they keep their last pose (seen on 6880, a hero's gun left hanging in the air after his death). A model built from a Source 2 Viewer decompile has no cloth, and its ragdoll joints are lost the same way; the compile says nothing. A skin's own cloth with other node counts is its design (M141 judges how it moves); only cloth gone altogether is said. Fair-play neutral: accept it with a reason in magician.allow." },
     Rule { code: "M143", name: "pbr-combo-invalid", severity: Severity::Error,
-        in_game: "A pbr material whose static combo breaks the shader's own rules (F_SHEEN with F_DETAIL, F_GLASS, F_CLOAK, F_TRANSLUCENT, F_UNLIT; F_DETAIL with F_UNLIT; the status proxy without NPR, unlit or self-illum or with F_CLOAK; front-face normals without alpha test and backfaces): the compiler exits 0 and keeps the flags but silently drops the inputs of one feature (F_SHEEN + F_DETAIL loses g_tDetail), and the game has no such shader variant, so the material renders without it." },
+        in_game: "A pbr material whose static combo breaks the shader's own FeatureRules (verified against build 6969's pbr_pc_50_features.vcs and pbr_vulkan_60_features.vcs, excluding the five rules Valve's own shipped materials break): the compiler exits 0 and keeps the flags but silently drops the inputs of one feature (F_SHEEN + F_DETAIL loses g_tDetail), and the game has no such shader variant, so the material renders without it." },
     Rule { code: "M144", name: "fair-play-unchecked", severity: Severity::Warn,
         in_game: "A fair-play comparison could not run on this file: its data, or Valve's original at the same path, did not decode (a new format after a patch, a damaged file), or the model gave nothing to measure. Whether it hides a cue, shrinks the silhouette or overflows the hitboxes is unknown, and unknown is never a pass: the grade's fair play reads fair play not checked until it runs." },
     Rule { code: "M145", name: "inside-out-shell", severity: Severity::Warn,
@@ -2012,7 +2012,12 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             if users.len() >= 2 && !same {
                 let shown: Vec<&str> = users.iter().take(8).map(String::as_str).collect();
                 let more = if users.len() > 8 { format!(" and {} more", users.len() - 8) } else { String::new() };
-                out.push(finding("M090", Some(p), format!("used by {} owners ({}{more}): replacing this shared path changes every one of them; point your own model or material at a new path instead, or allow it if the shared change is meant", users.len(), shown.join(", "))));
+                let advice = if [".vmat_c", ".vtex_c", ".vmdl_c"].iter().any(|x| p.ends_with(x)) {
+                    "point your own model or material at a new path instead, or allow it if the shared change is meant"
+                } else {
+                    "the game reaches it by this path, so allow it if the shared change is meant"
+                };
+                out.push(finding("M090", Some(p), format!("used by {} owners ({}{more}): replacing this shared path changes every one of them; {advice}", users.len(), shown.join(", "))));
             }
             // M092: a file only another hero uses, in a mod about this one
             if let Some(h) = only_hero(p).filter(|h| !heroes.is_empty() && !heroes.contains(h)) {

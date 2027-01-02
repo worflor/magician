@@ -6,19 +6,33 @@
 //! shows.
 //!
 //! SOURCE OF THE TABLE (the rules are encoded here, not parsed from the shader at lint time): the compiled
-//! shader `shaders/vfx/pbr_pc_50_features.vcs` in `shaders_pc_dir.vpk`, read with Source 2 Viewer, build 6864
-//! (2026-11-19): the static combo's `Allow1` exclusivity groups (at most one member on) and `Requires` rules.
-//! It agrees with the tracked reconstruction `game/citadel/shaders_vulkan_dir/shaders/vfx/pbr.slang`
-//! (GameTracking-Deadlock). Parsing the .vcs at lint time was judged out of scope; when a build changes the
-//! shader, re-read it and update `EXCLUDES` / `REQUIRES` (the date above is the check).
+//! shader `shaders/vfx/pbr_pc_50_features.vcs` in `shaders_pc_dir.vpk` (and verified identical to
+//! `pbr_vulkan_60_features.vcs`), read with Source 2 Viewer, build 6969 (2027-01-02): the static combo's
+//! `FeatureRule` `Allow1` exclusivity groups and `Requires` rules. Five `pbr_pc_50.vfx` rules are intentionally
+//! omitted because Valve's own build 6969 materials ship with them set:
+//! - `Requires(F_WRITE_DEPTH_BEFORE_ALPHA_BLENDING, F_TRANSLUCENT)` (306 Valve materials)
+//! - `Allow1(F_UNLIT, F_SELF_ILLUM)` (75 Valve materials)
+//! - `Allow1(F_SOLID_COLOR_OUTLINE, F_OVERRIDE_NPR_OUTLINE)` (10 Valve materials)
+//! - `Allow1(F_UNLIT, F_PAINT_VERTEX_COLORS)` (3 Valve materials)
+//! - `Allow1(F_CLOAK, F_DETAIL)` (1 Valve material)
+//!
+//! Every rule encoded below fires 0 times on all 3,276 Valve `pbr.vfx` materials in build 6969.
+//! Parsing the .vcs at lint time was judged out of scope; when a build changes the shader, re-read it and
+//! update `EXCLUDES` / `REQUIRES` (the date above is the check).
 
 use resource::kv3::Value;
 
 /// Pairs that may not both be on.
 pub const EXCLUDES: &[(&str, &[&str])] = &[
+    ("F_TRANSLUCENT", &["F_ALPHA_TEST"]),
+    ("F_VERTEX_COLOR", &["F_PAINT_VERTEX_COLORS"]),
+    ("F_DISABLE_NPR_OUTLINE", &["F_OVERRIDE_NPR_OUTLINE"]),
+    ("F_OVERRIDE_BLOOM_AMOUNT", &["F_TRANSLUCENT"]),
     ("F_SHEEN", &["F_GLASS", "F_CLOAK", "F_PAINT_VERTEX_COLORS", "F_TRANSLUCENT", "F_ADVANCED_TRANSLUCENCY", "F_DETAIL", "F_UNLIT"]),
+    ("F_GLASS", &["F_CLOAK", "F_PAINT_VERTEX_COLORS", "F_TRANSLUCENT", "F_ADVANCED_TRANSLUCENCY", "F_DETAIL", "F_UNLIT"]),
+    ("F_CLOAK", &["F_PAINT_VERTEX_COLORS", "F_TRANSLUCENT", "F_ADVANCED_TRANSLUCENCY", "F_UNLIT", "F_USE_STATUS_EFFECTS_PROXY"]),
     ("F_DETAIL", &["F_UNLIT", "F_PAINT_VERTEX_COLORS"]),
-    ("F_USE_STATUS_EFFECTS_PROXY", &["F_CLOAK"]),
+    ("F_UNLIT", &["F_USE_NPR_LIGHTING"]),
 ];
 
 /// A flag that needs every `all` and at least one of `any` (empty: no such requirement).
@@ -29,6 +43,12 @@ pub struct Requires {
 }
 
 pub const REQUIRES: &[Requires] = &[
+    Requires { flag: "F_ADDITIVE_BLEND", all: &["F_TRANSLUCENT"], any: &[] },
+    Requires { flag: "F_ADVANCED_TRANSLUCENCY", all: &[], any: &["F_TRANSLUCENT", "F_ALPHA_TEST"] },
+    Requires { flag: "F_NO_SPECULAR_AT_FULL_ROUGHNESS", all: &["F_USE_NPR_LIGHTING"], any: &[] },
+    Requires { flag: "F_OVERRIDE_NPR_OUTLINE", all: &["F_USE_NPR_LIGHTING"], any: &[] },
+    Requires { flag: "F_DISABLE_NPR_OUTLINE", all: &["F_USE_NPR_LIGHTING"], any: &[] },
+    Requires { flag: "F_SOLID_COLOR_OUTLINE", all: &["F_USE_NPR_LIGHTING"], any: &[] },
     Requires { flag: "F_USE_FRONT_FACE_NORMALS_FOR_BACK_FACES", all: &["F_ALPHA_TEST", "F_RENDER_BACKFACES"], any: &[] },
     Requires { flag: "F_USE_STATUS_EFFECTS_PROXY", all: &[], any: &["F_USE_NPR_LIGHTING", "F_UNLIT", "F_SELF_ILLUM"] },
 ];

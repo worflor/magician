@@ -1812,9 +1812,14 @@ fn m090_shared_file() {
     let files = vec![file(icon, tex(128, 128, 28))];
     let f = run_game(files.clone(), &g, &fake);
     assert_eq!(codes(&f), BTreeSet::from(["M090"]), "{f:?}");
-    assert!(f[0].message.contains("upgrade_rocket_booster"));
+    assert!(f[0].message.contains("upgrade_rocket_booster") && f[0].message.contains("point your own model or material"), "{}", f[0].message);
     fake.users.insert(icon.into(), vec!["hero_lash".into()]);
     assert!(run_game(files, &g, &fake).is_empty(), "one owner: the hero's own file");
+    let fx = "particles/abilities/lash/final_strike.vpcf_c";
+    with(&mut g, &[fx]);
+    fake.users.insert(fx.into(), vec!["hero_lash".into(), "hero_doorman".into()]);
+    let f = run_game(vec![file(fx, res_kv(&[], &[(b"DATA", kv("{ }"))]))], &g, &fake);
+    assert!(f.iter().any(|x| x.code == "M090" && x.message.contains("the game reaches it by this path") && !x.message.contains("point your own model or material")), "{f:#?}");
 }
 
 #[test]
@@ -2085,16 +2090,35 @@ fn m143_sheen_with_detail_compiles_but_drops_the_detail() {
     for other in ["F_UNLIT", "F_PAINT_VERTEX_COLORS"] {
         assert!(combo("pbr.vfx", &["F_DETAIL", other]).iter().any(|x| x.message.contains(&format!("F_DETAIL together with {other}"))), "{other}");
     }
+    // 6969 pbr_pc_50_features.vcs rules with zero hits on Valve's 3,276 pbr.vfx materials
+    for (a, b) in [
+        ("F_TRANSLUCENT", "F_ALPHA_TEST"),
+        ("F_VERTEX_COLOR", "F_PAINT_VERTEX_COLORS"),
+        ("F_DISABLE_NPR_OUTLINE", "F_OVERRIDE_NPR_OUTLINE"),
+        ("F_OVERRIDE_BLOOM_AMOUNT", "F_TRANSLUCENT"),
+        ("F_GLASS", "F_CLOAK"),
+        ("F_GLASS", "F_DETAIL"),
+        ("F_CLOAK", "F_TRANSLUCENT"),
+        ("F_UNLIT", "F_USE_NPR_LIGHTING"),
+    ] {
+        assert!(combo("pbr.vfx", &[a, b]).iter().any(|x| x.message.contains(&format!("{a} together with {b}"))), "{a} + {b}");
+    }
 }
 
 #[test]
 fn m143_requirements() {
     // the status proxy needs NPR, unlit or self-illum, and excludes the cloak
     assert!(combo("pbr.vfx", &["F_USE_STATUS_EFFECTS_PROXY"]).iter().any(|x| x.message.contains("needs one of F_USE_NPR_LIGHTING, F_UNLIT, F_SELF_ILLUM")));
-    assert!(combo("pbr.vfx", &["F_USE_STATUS_EFFECTS_PROXY", "F_SELF_ILLUM", "F_CLOAK"]).iter().any(|x| x.message.contains("F_USE_STATUS_EFFECTS_PROXY together with F_CLOAK")));
+    assert!(combo("pbr.vfx", &["F_USE_STATUS_EFFECTS_PROXY", "F_SELF_ILLUM", "F_CLOAK"]).iter().any(|x| x.message.contains("F_CLOAK together with F_USE_STATUS_EFFECTS_PROXY")));
     // front-face normals need alpha test and backfaces
     let f = combo("pbr.vfx", &["F_USE_FRONT_FACE_NORMALS_FOR_BACK_FACES", "F_ALPHA_TEST"]);
     assert!(f.iter().any(|x| x.message.contains("needs F_RENDER_BACKFACES on")), "{f:#?}");
+    // 6969 pbr_pc_50_features.vcs requirements
+    assert!(combo("pbr.vfx", &["F_ADDITIVE_BLEND"]).iter().any(|x| x.message.contains("needs F_TRANSLUCENT on")));
+    assert!(combo("pbr.vfx", &["F_ADVANCED_TRANSLUCENCY"]).iter().any(|x| x.message.contains("needs one of F_TRANSLUCENT, F_ALPHA_TEST")));
+    for flag in ["F_NO_SPECULAR_AT_FULL_ROUGHNESS", "F_OVERRIDE_NPR_OUTLINE", "F_DISABLE_NPR_OUTLINE", "F_SOLID_COLOR_OUTLINE"] {
+        assert!(combo("pbr.vfx", &[flag]).iter().any(|x| x.message.contains(&format!("{flag} needs F_USE_NPR_LIGHTING on"))), "{flag}");
+    }
 }
 
 #[test]
@@ -2104,6 +2128,14 @@ fn m143_legal_combos_are_silent() {
     assert!(combo("pbr.vfx", &["F_ALPHA_TEST", "F_RENDER_BACKFACES", "F_SHEEN", "F_USE_NPR_LIGHTING", "F_USE_STATUS_EFFECTS_PROXY"]).is_empty());
     assert!(combo("pbr.vfx", &["F_DETAIL", "F_SELF_ILLUM", "F_USE_STATUS_EFFECTS_PROXY"]).is_empty());
     assert!(combo("pbr.vfx", &["F_USE_FRONT_FACE_NORMALS_FOR_BACK_FACES", "F_ALPHA_TEST", "F_RENDER_BACKFACES"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_ADDITIVE_BLEND", "F_TRANSLUCENT"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_ADVANCED_TRANSLUCENCY", "F_ALPHA_TEST"]).is_empty());
+    // the five FeatureRules omitted because Valve's own build 6969 materials ship with them
+    assert!(combo("pbr.vfx", &["F_WRITE_DEPTH_BEFORE_ALPHA_BLENDING"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_UNLIT", "F_SELF_ILLUM"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_SOLID_COLOR_OUTLINE", "F_OVERRIDE_NPR_OUTLINE", "F_USE_NPR_LIGHTING"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_UNLIT", "F_PAINT_VERTEX_COLORS"]).is_empty());
+    assert!(combo("pbr.vfx", &["F_CLOAK", "F_DETAIL"]).is_empty());
     // the same shader however it is written, and another whose name begins the same
     assert_eq!((combo("PBR.vfx", &["F_SHEEN", "F_DETAIL"]).len(), combo("pbr_other.vfx", &["F_SHEEN", "F_DETAIL"]).len()), (1, 0));
     // another shader's flags of the same names are not judged by pbr's rules

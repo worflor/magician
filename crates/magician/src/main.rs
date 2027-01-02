@@ -923,7 +923,10 @@ fn installed_baseline(game: &Path) -> Result<Baseline, String> {
     let build = game_build(game)?;
     let citadel = open(&game.join("citadel").join("pak01_dir.vpk"))?;
     let core = open(&game.join("core").join("pak01_dir.vpk"))?;
-    Ok(Baseline::from_vpks(&build, &[&citadel, &core]))
+    let nested: Vec<vpk::Vpk> = gamefiles::nested_map_vpks(game).into_iter().filter_map(|p| vpk::Vpk::open(&p).ok()).collect();
+    let mut vpks: Vec<&vpk::Vpk> = vec![&citadel, &core];
+    vpks.extend(nested.iter());
+    Ok(Baseline::from_vpks(&build, &vpks))
 }
 
 /// The reference folder (baselines, rig sidecars, users indexes): `--reference DIR` or `MAGICIAN_REFERENCE`, else the

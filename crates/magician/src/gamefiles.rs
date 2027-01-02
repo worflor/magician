@@ -143,11 +143,62 @@ impl GameFiles {
     }
 }
 
+/// VPK archives stored under `game/citadel/maps/` subdirectories (`ui/hero_prefabs/*.vpk`,
+/// `ui/hero_postgame_portrait/*.vpk`, `ui/hero_shop/*.vpk`, `scenes/*.vpk`, etc.).
+/// Deadlock mounts their models directly at `maps/ui/...` paths that are absent from `pak01_dir.vpk`.
+pub fn nested_map_vpks(game: &Path) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, root, out);
+            } else if dir != root && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vpk")) {
+                out.push(p);
+            }
+        }
+    }
+    let maps = game.join("citadel").join("maps");
+    let mut out = Vec::new();
+    walk(&maps, &maps, &mut out);
+    out.sort();
+    out
+}
+
+/// The nested map VPK that holds `path` (e.g. `maps/ui/hero_prefabs/lash/worldnodes/...vmdl_c` ->
+/// `game/citadel/maps/ui/hero_prefabs/lash.vpk`). Returns `None` for paths outside `maps/` or when
+/// no owning archive exists beside the folder.
+fn map_vpk_for(game: &Path, path: &str) -> Option<std::path::PathBuf> {
+    let rest = path.strip_prefix("maps/")?;
+    let base = game.join("citadel").join("maps");
+    let mut cur = rest;
+    while let Some((dir, _)) = cur.rsplit_once('/') {
+        let cand = base.join(crate::build::native(&format!("{dir}.vpk")));
+        if cand.is_file() {
+            return Some(cand);
+        }
+        cur = dir;
+    }
+    None
+}
+
+/// `scripts/*.vdata_c` tables that listen for hero assets rather than representing another owner.
+/// `snow_carvers.vdata_c` (`CitadelSnowCarverDef_t`) only names ability particles that dent winter snow;
+/// replacing Lash's Death Slam particle does not change another game unit.
+const PASSIVE_OWNER_VDATA: &[&str] = &["scripts/snow_carvers.vdata_c"];
+
 impl lint::Game for GameFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         for p in &self.paks {
             if let Some(e) = p.find(path) {
                 return p.read(e).ok();
+            }
+        }
+        if let Some(vpk_path) = map_vpk_for(&self.game, path) {
+            if let Ok(pak) = vpk::Vpk::open(vpk_path) {
+                if let Some(e) = pak.find(path) {
+                    return pak.read(e).ok();
+                }
             }
         }
         None
@@ -519,7 +570,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
         entry_owners.insert(format!("scripts/abilities.vdata_c:{key}"), owners);
     }
     for e in pak.entries.iter().filter(|e| e.path.starts_with("scripts/") && e.path.ends_with(".vdata_c")) {
-        if e.path == "scripts/heroes.vdata_c" || e.path == "scripts/abilities.vdata_c" {
+        if e.path == "scripts/heroes.vdata_c" || e.path == "scripts/abilities.vdata_c" || PASSIVE_OWNER_VDATA.contains(&e.path.as_str()) {
             continue;
         }
         let Some(v) = pak.read(e).ok().and_then(|d| data_of(&d)) else { continue };
@@ -616,6 +667,7 @@ pub fn build_index(game: &Path, out: &Path, build: &str, src: &grade::footprint:
         }
     }
     let mut maps: Vec<std::path::PathBuf> = std::fs::read_dir(game.join("citadel").join("maps")).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vpk"))).collect()).unwrap_or_default();
+    maps.extend(nested_map_vpks(game));
     maps.sort();
     for m in maps {
         let Ok(v) = vpk::Vpk::open(&m) else { continue };
@@ -895,4 +947,20 @@ mod tests {
         let (owners, links) = propagate_owners(sets, &graph);
         assert_eq!(owners["target"], BTreeSet::from(["one".into(), "two".into()]));
         assert_eq!(links[&("target".into(), "two".into())], Some("middle".into()));
+    }
+
+    #[test]
+    fn nested_map_vpks_are_found_and_resolved_by_path() {
+        let d = std::env::temp_dir().join(format!("magician-nested-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let prefabs = d.join("citadel").join("maps").join("ui").join("hero_prefabs");
+        std::fs::create_dir_all(&prefabs).unwrap();
+        let top = d.join("citadel").join("maps").join("dl_midtown.vpk");
+        let nested = prefabs.join("lash.vpk");
+        std::fs::write(&top, b"").unwrap();
+        std::fs::write(&nested, b"").unwrap();
+        assert_eq!(nested_map_vpks(&d), vec![nested.clone()]);
+        assert_eq!(map_vpk_for(&d, "maps/ui/hero_prefabs/lash/worldnodes/n0_hero_picker_shadow.vmdl_c"), Some(nested));
+        assert_eq!(map_vpk_for(&d, "models/heroes_wip/lash/lash.vmdl_c"), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
