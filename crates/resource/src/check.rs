@@ -65,6 +65,10 @@ pub fn check(ext: &str, data: &[u8], r: &Resource) -> Vec<Issue> {
             }
         } else if &b.tag == b"DATA" && (PANORAMA.contains(&ext) || ext == "vtex_c" || ext == "vsnd_c" || ext == "vts_c") {
             // judged below, or a sound's empty block
+        } else if ext == "vrman_c" && &b.tag == b"DATA" {
+            if let Some(issue) = resource_manifest(bytes) {
+                out.push(issue);
+            }
         } else if ext == "vsnap_c" && &b.tag == b"SNAP" {
             if !std::mem::replace(&mut points_read, true) {
                 if let Err(e) = crate::snapshot::read(data) {
@@ -276,6 +280,54 @@ fn mp3_break(stream: &[u8]) -> Option<usize> {
     None
 }
 
+/// Validate a `.vrman_c` `DATA` block (`ResourceManifest_t`): `u32 groups_rel, u32 groups_cnt`,
+/// each group `u32 strs_rel, u32 strs_cnt`, each entry `u32 str_rel` pointing to a NUL-terminated UTF-8 path.
+fn resource_manifest(bytes: &[u8]) -> Option<Issue> {
+    let bad = |m: &str| Some(Issue::Broken(format!("its resource manifest DATA block is damaged ({m})")));
+    let (Some(groups_rel), Some(groups_cnt)) = (u32_at(bytes, 0), u32_at(bytes, 4)) else {
+        return bad("shorter than 8-byte header");
+    };
+    let groups_cnt = groups_cnt as usize;
+    if groups_cnt == 0 {
+        return None;
+    }
+    let groups_rel = groups_rel as usize;
+    let Some(gend) = groups_cnt.checked_mul(8).and_then(|n| groups_rel.checked_add(n)) else {
+        return bad("group table overflows");
+    };
+    if gend > bytes.len() {
+        return bad("group table runs past end of block");
+    }
+    for g in 0..groups_cnt {
+        let at = groups_rel + g * 8;
+        let (Some(srel), Some(scnt)) = (u32_at(bytes, at), u32_at(bytes, at + 4)) else {
+            return bad("truncated group entry");
+        };
+        let scnt = scnt as usize;
+        if scnt == 0 {
+            continue;
+        }
+        let Some(table) = at.checked_add(srel as usize) else { return bad("string table overflows") };
+        let Some(tend) = scnt.checked_mul(4).and_then(|n| table.checked_add(n)) else {
+            return bad("string table overflows");
+        };
+        if tend > bytes.len() {
+            return bad("string table runs past end of block");
+        }
+        for i in 0..scnt {
+            let sp = table + i * 4;
+            let Some(off) = u32_at(bytes, sp) else { return bad("truncated string offset") };
+            let Some(sat) = sp.checked_add(off as usize) else { return bad("string offset overflows") };
+            let Some(rest) = bytes.get(sat..) else { return bad("string offset runs past end of block") };
+            let Some(nul) = rest.iter().position(|&c| c == 0) else { return bad("unterminated string") };
+            if std::str::from_utf8(&rest[..nul]).is_err() {
+                return bad("string is not UTF-8");
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +335,30 @@ mod tests {
     #[test]
     fn the_stored_text_checksum_is_the_common_crc32() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn resource_manifest_validation_checks_bounds_and_utf8() {
+        assert_eq!(resource_manifest(&[0; 8]), None, "empty manifest");
+        // 1 group at offset 8 -> 2 strings at offset 16 -> "a\0" at 24, "bc\0" at 26
+        let mut ok = Vec::new();
+        ok.extend_from_slice(&8u32.to_le_bytes());
+        ok.extend_from_slice(&1u32.to_le_bytes());
+        ok.extend_from_slice(&8u32.to_le_bytes());
+        ok.extend_from_slice(&2u32.to_le_bytes());
+        ok.extend_from_slice(&8u32.to_le_bytes());
+        ok.extend_from_slice(&6u32.to_le_bytes());
+        ok.extend_from_slice(b"a\0bc\0");
+        assert_eq!(resource_manifest(&ok), None);
+        // truncated
+        assert!(matches!(resource_manifest(&ok[..10]), Some(Issue::Broken(_))));
+        // unterminated string
+        let len = ok.len();
+        ok[len - 1] = b'x';
+        assert!(matches!(resource_manifest(&ok), Some(Issue::Broken(_))));
+        // invalid UTF-8
+        ok[len - 1] = 0;
+        ok[len - 2] = 0xff;
+        assert!(matches!(resource_manifest(&ok), Some(Issue::Broken(_))));
     }
 }

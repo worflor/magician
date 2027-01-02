@@ -31,6 +31,7 @@ pub struct GameFiles {
     pub index_missing: Option<String>,
     pub particle_classes: Option<lint::deep::ParticleClasses>,
     pub material_params: Option<lint::matparams::MaterialParams>,
+    pub material_guards: Option<lint::fca::ShaderGuards>,
     pub effect_files: Option<lint::effectfiles::EffectFiles>,
     /// The archives' sizes and times: what keys cached results to this install of the game.
     pub identity: String,
@@ -130,6 +131,7 @@ impl GameFiles {
             index_missing,
             particle_classes: None,
             material_params: None,
+            material_guards: None,
             effect_files: None,
             identity,
             addon_sources: None,
@@ -185,7 +187,7 @@ fn map_vpk_for(game: &Path, path: &str) -> Option<std::path::PathBuf> {
 /// `scripts/*.vdata_c` tables that listen for hero assets rather than representing another owner.
 /// `snow_carvers.vdata_c` (`CitadelSnowCarverDef_t`) only names ability particles that dent winter snow;
 /// replacing Lash's Death Slam particle does not change another game unit.
-const PASSIVE_OWNER_VDATA: &[&str] = &["scripts/snow_carvers.vdata_c"];
+const PASSIVE_OWNER_VDATA: &[&str] = &["scripts/snow_carvers.vdata_c", "scripts/tools/game_asset_tags.vdata_c"];
 
 impl lint::Game for GameFiles {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -214,6 +216,9 @@ impl lint::Game for GameFiles {
     }
     fn material_params(&self) -> Option<&lint::matparams::MaterialParams> {
         self.material_params.as_ref()
+    }
+    fn material_guards(&self) -> Option<&lint::fca::ShaderGuards> {
+        self.material_guards.as_ref()
     }
     fn effect_files(&self) -> Option<&lint::effectfiles::EffectFiles> {
         self.effect_files.as_ref()
@@ -279,16 +284,16 @@ pub fn material_params_kept(reference: &Path, build: &str) -> Option<lint::matpa
 ", lint::matparams::header(build))).then(|| lint::matparams::parse_tsv(&text))
 }
 
-/// The names Valve's materials set per shader (lint::matparams), from `cache` when present, else by reading every
-/// compiled material of the game once and writing the cache. One cache per build.
-pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::matparams::MaterialParams, String> {
-    if let Ok(text) = std::fs::read_to_string(cache) {
-        if text.starts_with(&format!("{}\n", lint::matparams::header(build))) {
-            return Ok(lint::matparams::parse_tsv(&text));
-        }
-    }
-    say!("note: collecting the parameters Valve's materials set for build {build} (once per build) -> {}", cache.display());
+/// Where the shader Horn-clause guards (`material_guards.tsv`) live beside `material_params.tsv`.
+pub fn material_guards_path(params_cache: &Path) -> std::path::PathBuf {
+    params_cache.with_file_name("material_guards.tsv")
+}
+
+/// Collect both `material_params.tsv` and `material_guards.tsv` in one streaming pass over Valve's `.vmat_c` files.
+fn collect_materials(game: &Path, params_cache: &Path, guards_cache: &Path, build: &str) -> Result<(lint::matparams::MaterialParams, lint::fca::ShaderGuards), String> {
+    say!("note: collecting Valve's material parameters and shader guards for build {build} (once per build) -> {}", params_cache.display());
     let mut p = lint::matparams::MaterialParams::new();
+    let mut g = lint::fca::Collector::default();
     let mut n = 0;
     for pak in ["citadel", "core"] {
         let Ok(v) = vpk::Vpk::open(game.join(pak).join("pak01_dir.vpk")) else { continue };
@@ -297,6 +302,7 @@ pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::m
         for e in todo {
             if let Some(m) = v.read(e).ok().and_then(|d| resource::material::from_compiled(&d).ok()) {
                 lint::matparams::collect(&m, &mut p);
+                g.collect(&m);
                 n += 1;
             }
         }
@@ -304,11 +310,38 @@ pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::m
     if n == 0 {
         return Err("no game materials decoded".into());
     }
-    if let Some(d) = cache.parent() {
+    let guards = g.finish();
+    if let Some(d) = params_cache.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    std::fs::write(cache, lint::matparams::to_tsv(&p, build)).map_err(|e| format!("{}: {e}", cache.display()))?;
-    Ok(p)
+    std::fs::write(params_cache, lint::matparams::to_tsv(&p, build)).map_err(|e| format!("{}: {e}", params_cache.display()))?;
+    if let Some(d) = guards_cache.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::write(guards_cache, lint::fca::to_tsv(&guards, build)).map_err(|e| format!("{}: {e}", guards_cache.display()))?;
+    Ok((p, guards))
+}
+
+/// The names Valve's materials set per shader (lint::matparams), from `cache` when present, else by reading every
+/// compiled material of the game once and writing both `material_params.tsv` and `material_guards.tsv`.
+pub fn material_params(game: &Path, cache: &Path, build: &str) -> Result<lint::matparams::MaterialParams, String> {
+    if let Ok(text) = std::fs::read_to_string(cache) {
+        if text.starts_with(&format!("{}\n", lint::matparams::header(build))) {
+            return Ok(lint::matparams::parse_tsv(&text));
+        }
+    }
+    collect_materials(game, cache, &material_guards_path(cache), build).map(|(p, _)| p)
+}
+
+/// The Bonferroni-corrected Galois Horn clauses mined across Valve's materials (lint::fca), from `cache` when present,
+/// else collected in one pass alongside `material_params.tsv`.
+pub fn material_guards(game: &Path, cache: &Path, build: &str) -> Result<lint::fca::ShaderGuards, String> {
+    if let Ok(text) = std::fs::read_to_string(cache) {
+        if text.starts_with(&format!("{}\n", lint::fca::header(build))) {
+            return Ok(lint::fca::parse_tsv(&text));
+        }
+    }
+    collect_materials(game, &cache.with_file_name("material_params.tsv"), cache, build).map(|(_, g)| g)
 }
 
 /// Which files Valve's effects draw (lint::effectfiles), from `cache` when present, else by reading what every effect,

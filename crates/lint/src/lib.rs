@@ -19,6 +19,7 @@ pub mod curve;
 pub mod deep;
 pub mod distfield;
 pub mod effectfiles;
+pub mod fca;
 pub mod frames;
 pub mod gamedata;
 pub mod integrity;
@@ -88,7 +89,7 @@ pub struct Rule {
 /// resting shells (`rest_share >= 0.20`); M185 flags bones thrown far from bind while scaled near zero.
 /// 16: M147 respects block-compressed 4x4 and 3-mip AO chains; M083 also checks `m_Constraints`; M184 checks custom hero
 /// materials under `materials/`; M186 catches unoriented extruded cloth tips; M187 catches `"none"` opvars and `sync_bpm 0`.
-pub const JUDGEMENT: u32 = 17;
+pub const JUDGEMENT: u32 = 18;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -259,7 +260,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M160", name: "physics-dropped", severity: Severity::Warn,
         in_game: "Valve's model simulates cloth and ours has none, ours lets cloth through the body where Valve's is stopped by it, or Valve's carries physics parts (a hero's ragdoll, a prop's body) that ours lacks: the pieces Valve's cloth swings hang stiff, and when the model dies, falls or breaks the lost parts are not simulated: they keep their last pose (seen on 6880, a hero's gun left hanging in the air after his death). A model built from a Source 2 Viewer decompile has no cloth, and its ragdoll joints are lost the same way; the compile says nothing. A skin's own cloth with other node counts is its design (M141 judges how it moves); only cloth gone altogether is said. Fair-play neutral: accept it with a reason in magician.allow." },
     Rule { code: "M143", name: "pbr-combo-invalid", severity: Severity::Error,
-        in_game: "A pbr material whose static combo breaks the shader's own FeatureRules (verified against build 6969's pbr_pc_50_features.vcs and pbr_vulkan_60_features.vcs, excluding the five rules Valve's own shipped materials break): the compiler exits 0 and keeps the flags but silently drops the inputs of one feature (F_SHEEN + F_DETAIL loses g_tDetail), and the game has no such shader variant, so the material renders without it." },
+        in_game: "A pbr material whose static combo breaks the shader's own FeatureRules (verified against build 6969's pbr_pc_50_features.vcs and pbr_vulkan_60_features.vcs): the compiler exits 0 and keeps the flags but silently drops the inputs of one feature (F_SHEEN + F_DETAIL loses g_tDetail), and the game has no such shader variant, so the material renders without it. The five rules Valve's own build 6969 materials also ship with are retained as Info advisories rather than errors." },
     Rule { code: "M144", name: "fair-play-unchecked", severity: Severity::Warn,
         in_game: "A fair-play comparison could not run on this file: its data, or Valve's original at the same path, did not decode (a new format after a patch, a damaged file), or the model gave nothing to measure. Whether it hides a cue, shrinks the silhouette or overflows the hitboxes is unknown, and unknown is never a pass: the grade's fair play reads fair play not checked until it runs." },
     Rule { code: "M145", name: "inside-out-shell", severity: Severity::Warn,
@@ -326,6 +327,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A free extruded cloth joint ($cc<joint>_0/_1 in m_FreeNodes) has neither a m_NodeBases entry nor a m_ReverseOffsets entry: CSDK 13 leaves the last joint of an extruded chain this way, so the tip bone keeps its animated pose and curls back toward bind while the cloth swings. Leave the last joint un-extruded (extrude_sides 0)." },
     Rule { code: "M187", name: "sound-runtime-invalid", severity: Severity::Warn,
         in_game: "A sound stack opvar operator sets input_field_name to empty or 'none' (logs failed-to-get-field-none every frame in game), or a sound event sets sync_bpm to 0 (a queued citadel_music event with sync_bpm 0 never starts). Verified 0/58 stack files and 0/161 event files on Valve's build." },
+    Rule { code: "M188", name: "shader-guard-missing", severity: Severity::Warn,
+        in_game: "A compiled material sets a parameter or feature whose Bonferroni-significant Galois feature guard (derived automatically across every shader's Valve materials on this build, 0 Valve counterexamples, p * H < 1e-6) is turned off. The compiler keeps valid names under disabled feature branches, so the setting silently does nothing in game." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -395,6 +398,11 @@ pub trait Game: Sync {
     /// The names Valve's materials set per shader on the build (cached per build). `None` when unavailable: then
     /// M150 can't run.
     fn material_params(&self) -> Option<&matparams::MaterialParams> {
+        None
+    }
+    /// Bonferroni-significant Galois Horn clauses mined across Valve's materials per shader on the build (cached
+    /// per build as `material_guards.tsv`). `None` when unavailable: then M188 can't run.
+    fn material_guards(&self) -> Option<&fca::ShaderGuards> {
         None
     }
     /// Which files Valve's effects draw on the build (cached per build). `None` when unavailable: then a replaced
@@ -1818,6 +1826,21 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 }
                 for m in pbrcombo::problems(&f.data) {
                     out.push(finding("M143", Some(p), m));
+                }
+                for m in pbrcombo::advisories(&f.data) {
+                    out.push(Finding { severity: Severity::Info, ..finding("M143", Some(p), m) });
+                }
+                if let (Some(guards), Ok(m)) = (input.game.and_then(|g| g.material_guards()), resource::material::from_compiled(&f.data)) {
+                    let is_pbr = m.shader.eq_ignore_ascii_case("pbr.vfx");
+                    for g in fca::violations(&m, guards) {
+                        if is_pbr && g.is_feature_rule() && pbrcombo::covers_pair(&g.lhs, &g.rhs) {
+                            continue;
+                        }
+                        out.push(finding("M188", Some(p), format!(
+                            "{} is set with {} off: across all {} of Valve's {} materials setting it ({} on in {}/{}, p < 1e{:.0}), {} is always on, so the shader most likely ignores it; turn {} on or remove it",
+                            g.lhs_label(), g.rhs, g.support, m.shader, g.rhs, g.rhs_count, g.total, g.log10_p.ceil(), g.rhs, g.rhs
+                        )));
+                    }
                 }
                 // M150: names no Valve material of this shader sets: the compiler kept them, the shader reads none
                 if let Some(unread) = input.game.and_then(|g| g.material_params()).and_then(|mp| resource::material::from_compiled(&f.data).ok().and_then(|m| matparams::unread(&m, mp).map(|u| (m, u)))) {

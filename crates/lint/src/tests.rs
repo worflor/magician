@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185", "M186", "M187",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185", "M186", "M187", "M188",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -2072,7 +2072,18 @@ fn pbr_mat(shader: &str, flags: &[&str]) -> Vec<u8> {
 
 fn combo(shader: &str, flags: &[&str]) -> Vec<Finding> {
     let g = game();
-    run(vec![file(MAT, pbr_mat(shader, flags))], Some(&g), None).into_iter().filter(|f| f.code == "M143").collect()
+    run(vec![file(MAT, pbr_mat(shader, flags))], Some(&g), None)
+        .into_iter()
+        .filter(|f| f.code == "M143" && f.severity == Severity::Error)
+        .collect()
+}
+
+fn combo_info(shader: &str, flags: &[&str]) -> Vec<Finding> {
+    let g = game();
+    run(vec![file(MAT, pbr_mat(shader, flags))], Some(&g), None)
+        .into_iter()
+        .filter(|f| f.code == "M143" && f.severity == Severity::Info)
+        .collect()
 }
 
 #[test]
@@ -2130,17 +2141,53 @@ fn m143_legal_combos_are_silent() {
     assert!(combo("pbr.vfx", &["F_USE_FRONT_FACE_NORMALS_FOR_BACK_FACES", "F_ALPHA_TEST", "F_RENDER_BACKFACES"]).is_empty());
     assert!(combo("pbr.vfx", &["F_ADDITIVE_BLEND", "F_TRANSLUCENT"]).is_empty());
     assert!(combo("pbr.vfx", &["F_ADVANCED_TRANSLUCENCY", "F_ALPHA_TEST"]).is_empty());
-    // the five FeatureRules omitted because Valve's own build 6969 materials ship with them
-    assert!(combo("pbr.vfx", &["F_WRITE_DEPTH_BEFORE_ALPHA_BLENDING"]).is_empty());
-    assert!(combo("pbr.vfx", &["F_UNLIT", "F_SELF_ILLUM"]).is_empty());
-    assert!(combo("pbr.vfx", &["F_SOLID_COLOR_OUTLINE", "F_OVERRIDE_NPR_OUTLINE", "F_USE_NPR_LIGHTING"]).is_empty());
-    assert!(combo("pbr.vfx", &["F_UNLIT", "F_PAINT_VERTEX_COLORS"]).is_empty());
-    assert!(combo("pbr.vfx", &["F_CLOAK", "F_DETAIL"]).is_empty());
+    // the five FeatureRules omitted as errors because Valve's own build 6969 materials ship with them,
+    // retained as Info advisories instead of discarded
+    for (flags, needle) in [
+        (&["F_WRITE_DEPTH_BEFORE_ALPHA_BLENDING"][..], "306 Valve material(s)"),
+        (&["F_UNLIT", "F_SELF_ILLUM"][..], "75 Valve material(s)"),
+        (&["F_SOLID_COLOR_OUTLINE", "F_OVERRIDE_NPR_OUTLINE", "F_USE_NPR_LIGHTING"][..], "10 Valve material(s)"),
+        (&["F_UNLIT", "F_PAINT_VERTEX_COLORS"][..], "3 Valve material(s)"),
+        (&["F_CLOAK", "F_DETAIL"][..], "1 Valve material(s)"),
+    ] {
+        assert!(combo("pbr.vfx", flags).is_empty(), "{flags:?}");
+        let info = combo_info("pbr.vfx", flags);
+        assert!(info.iter().any(|x| x.message.contains(needle)), "{flags:?}: {info:#?}");
+    }
     // the same shader however it is written, and another whose name begins the same
     assert_eq!((combo("PBR.vfx", &["F_SHEEN", "F_DETAIL"]).len(), combo("pbr_other.vfx", &["F_SHEEN", "F_DETAIL"]).len()), (1, 0));
     // another shader's flags of the same names are not judged by pbr's rules
     assert!(combo("particles.vfx", &["F_SHEEN", "F_DETAIL"]).is_empty());
     assert_eq!(rule("M143").severity, Severity::Error);
+}
+
+#[test]
+fn m188_shader_guard_flags_inert_param_without_double_reporting_m143() {
+    struct GuardGame(fca::ShaderGuards);
+    impl Game for GuardGame {
+        fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+        fn users(&self, _: &str) -> Vec<String> { Vec::new() }
+        fn material_guards(&self) -> Option<&fca::ShaderGuards> { Some(&self.0) }
+    }
+    let guards = fca::parse_tsv(&format!(
+        "{}\npbr.vfx\tfloat:g_flAlphaTestReference1\tF_ALPHA_TEST\t349\t349\t3276\t-30.000\npbr.vfx\tF_ADDITIVE_BLEND\tF_TRANSLUCENT\t273\t674\t3276\t-183.300\nprojected_decals.vfx\tF_SPECULAR\tF_NORMAL_MAP\t29\t50\t356\t-22.000\n",
+        fca::header("6969")
+    ));
+    let gg = GuardGame(guards);
+    let g = game();
+    let run_gg = |files: Vec<ModFile>| {
+        lint(&Input { vpk_name: "pak03_dir.vpk".into(), files, base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&gg), deep: true, fair_play: &policy::DEFAULT })
+    };
+    let pbr_inert = res_kv(&[], &[(b"DATA", kv(r#"{ m_shaderName = "pbr.vfx" m_intParams = [ { m_name = "F_ADDITIVE_BLEND" m_nValue = 1 } ] m_floatParams = [ { m_name = "g_flAlphaTestReference1" m_flValue = 0.5 } ] }"#))]);
+    let f = run_gg(vec![file(MAT, pbr_inert)]);
+    // M143 reports F_ADDITIVE_BLEND => F_TRANSLUCENT; M188 reports only the inert param, never double-reporting F_ADDITIVE_BLEND
+    assert!(f.iter().any(|x| x.code == "M143" && x.severity == Severity::Error));
+    let m188: Vec<&Finding> = f.iter().filter(|x| x.code == "M188").collect();
+    assert_eq!(m188.len(), 1, "{m188:#?}");
+    assert!(m188[0].message.contains("g_flAlphaTestReference1") && m188[0].message.contains("F_ALPHA_TEST"), "{}", m188[0].message);
+    let decal = res_kv(&[], &[(b"DATA", kv(r#"{ m_shaderName = "projected_decals.vfx" m_intParams = [ { m_name = "F_SPECULAR" m_nValue = 1 } ] }"#))]);
+    let f2 = run_gg(vec![file(MAT, decal)]);
+    assert!(f2.iter().any(|x| x.code == "M188" && x.message.contains("F_SPECULAR") && x.message.contains("F_NORMAL_MAP")), "{f2:#?}");
 }
 
 /// A 1x1 BGRA8888 texture of one colour (B, G, R, A), or a 2x1 one of two.

@@ -2001,6 +2001,10 @@ fn game_files(args: &[String], build: &str) -> Result<gamefiles::GameFiles, Stri
         Ok(p) => gf.material_params = Some(p),
         Err(e) => say!("note: Valve's material parameters unavailable ({e}); material parameters (M150) not checked"),
     }
+    match gamefiles::material_guards(&game, &reference_root().join(build).join("material_guards.tsv"), build) {
+        Ok(g) => gf.material_guards = Some(g),
+        Err(e) => say!("note: Valve's shader guards unavailable ({e}); shader guards (M188) not checked"),
+    }
     match gamefiles::effect_files(&gf, &game, &reference_root().join(build).join("effect_files.tsv"), build) {
         Ok(t) => gf.effect_files = Some(t),
         Err(e) => say!("note: which files Valve's effects draw is not known ({e}); the pictures, materials and models they draw (M174) are left undecided (M144)"),
