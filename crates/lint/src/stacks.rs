@@ -62,3 +62,21 @@ pub fn compare(path: &str, ours: &Value, valve: Option<&Value>, owners: &BTreeMa
     }
     out
 }
+
+/// Opvar operators in a sound stack whose `input_field_name` is empty or `"none"` (logs `failed-to-get-field-none` every
+/// frame in game). Verified 0/58 across Valve's stack files.
+pub fn opvar_problems(root: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    root.walk(&mut |path, v| {
+        let Some(op) = v.get("operator").and_then(Value::as_str) else { return };
+        if !op.to_ascii_lowercase().starts_with("opvar_") {
+            return;
+        }
+        let Some(field) = v.get("input_field_name").and_then(Value::as_str) else { return };
+        if field.is_empty() || field.eq_ignore_ascii_case("none") {
+            let name = v.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(path);
+            out.push(format!("{op} ({name}) sets input_field_name to '{field}', which fails at runtime and floods the console"));
+        }
+    });
+    out
+}

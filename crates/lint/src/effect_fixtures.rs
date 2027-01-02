@@ -323,3 +323,25 @@ fn m082_reads_the_plain_lights() {
     let lumens = kv(r#"{ _class = "CParticleSystemDefinition" m_Renderers = [ { _class = "C_OP_RenderStandardLight" m_flBrightnessLumens = 9000 } ] }"#);
     assert!(of(&judged(light(3.0), lumens, vec![]), "M144").iter().any(|x| x.message.ends_with("(M082)")));
 }
+
+#[test]
+fn m186_and_m187_catch_unoriented_extruded_tips_and_bad_sound_runtime_fields() {
+    // M186: extruded free tip without m_NodeBases or m_ReverseOffsets
+    let phys = |bases: &str, rev: &str, free: &str| {
+        res_kv(&[], &[(b"PHYS", kv(&format!(r#"{{ m_pFeModel = {{ m_CtrlName = [ "root", "tip", "$cctip_0", "$cctip_1" ] m_nNodeCount = 4 m_nStaticNodes = 1 m_NodeBases = [ {bases} ] m_ReverseOffsets = [ {rev} ] m_FreeNodes = [ {free} ] }} }}"#)))])
+    };
+    let model = "models/heroes_wip/lash/lash.vmdl_c";
+    let f = run(vec![file(model, phys("", "", "1, 2, 3"))], None, None);
+    assert!(of(&f, "M186").iter().any(|x| x.message.contains("tip")), "{f:?}");
+    assert!(of(&run(vec![file(model, phys("{ nNode = 1 }", "", "1, 2, 3"))], None, None), "M186").is_empty());
+    assert!(of(&run(vec![file(model, phys("", "{ nBoneCtrl = 1 }", "1, 2, 3"))], None, None), "M186").is_empty());
+    assert!(of(&run(vec![file(model, phys("", "", "2, 3"))], None, None), "M186").is_empty());
+
+    // M187: opvar field 'none' in sound stacks and sync_bpm 0 in sound events
+    let bad_stk = res_kv(&[], &[(b"DATA", kv(r#"{ my_stack = { ops = [ { name = "bad" operator = "opvar_get_float" input_field_name = "none" } { name = "ok" operator = "opvar_get_float" input_field_name = "real_field" } ] } }"#))]);
+    let f = run(vec![file("soundstacks/soundstack_custom.vsndstck_c", bad_stk)], None, None);
+    assert!(of(&f, "M187").len() == 1 && of(&f, "M187")[0].message.contains("input_field_name to 'none'"), "{f:?}");
+    let bad_ev = res_kv(&[], &[(b"DATA", kv(r#"{ "Music.Bad" = { type = "citadel_music" sync_bpm = [ 0.0 ] } "Music.Ok" = { type = "citadel_music" sync_bpm = [ 120.0 ] } }"#))]);
+    let f = run(vec![file("soundevents/music_custom.vsndevts_c", bad_ev)], None, None);
+    assert!(of(&f, "M187").len() == 1 && of(&f, "M187")[0].message.contains("Music.Bad: sync_bpm is 0"), "{f:?}");
+}

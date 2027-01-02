@@ -86,7 +86,9 @@ pub struct Rule {
 /// whose physics can't be read is said (M144) and not taken for one with none (M160).
 /// 15: M147 skips flat single-colour textures (cannot shimmer); M111 separates hanging parts anchored at one end from
 /// resting shells (`rest_share >= 0.20`); M185 flags bones thrown far from bind while scaled near zero.
-pub const JUDGEMENT: u32 = 15;
+/// 16: M147 respects block-compressed 4x4 and 3-mip AO chains; M083 also checks `m_Constraints`; M184 checks custom hero
+/// materials under `materials/`; M186 catches unoriented extruded cloth tips; M187 catches `"none"` opvars and `sync_bpm 0`.
+pub const JUDGEMENT: u32 = 16;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -320,6 +322,10 @@ pub const RULES: &[Rule] = &[
         in_game: "A hero's normal map is lit from the wrong side up and down: what should stick out looks pressed in, and grooves look raised. It was made with green down, as DirectX reads it, and Deadlock's hero shader reads green up; flip the green channel of the map it is built from. The two are told apart by the map itself: across a surface, the slope one way changes down the map as the other slope changes across it, so the two agree all over, with opposite sign once green is flipped." },
     Rule { code: "M185", name: "clip-bone-thrown-hidden", severity: Severity::Warn,
         in_game: "A bone in a compiled animation clip sits more than 500 units from its bind position while scaled near zero (under 0.05, on its own track or through a scaled-down ancestor): when animation blending brings the scale back up before the bone returns, geometry weighted to it stretches across the screen for a frame (seen on 6965 on one of Valve's 13,021 clips, a hidden balloon offset thrown 16,866 units away). Keep hidden bones near their parent while scaled down." },
+    Rule { code: "M186", name: "cloth-extruded-tip-unoriented", severity: Severity::Warn,
+        in_game: "A free extruded cloth joint ($cc<joint>_0/_1 in m_FreeNodes) has neither a m_NodeBases entry nor a m_ReverseOffsets entry: CSDK 13 leaves the last joint of an extruded chain this way, so the tip bone keeps its animated pose and curls back toward bind while the cloth swings. Leave the last joint un-extruded (extrude_sides 0)." },
+    Rule { code: "M187", name: "sound-runtime-invalid", severity: Severity::Warn,
+        in_game: "A sound stack opvar operator sets input_field_name to empty or 'none' (logs failed-to-get-field-none every frame in game), or a sound event sets sync_bpm to 0 (a queued citadel_music event with sync_bpm 0 never starts). Verified 0/58 stack files and 0/161 event files on Valve's build." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -337,7 +343,7 @@ pub const SEEN: &[&str] = &["on the hero", "effects, sound", "other heroes", "fr
 pub fn seen(code: &str) -> &'static str {
     let n: u32 = code.strip_prefix('M').and_then(|x| x.parse().ok()).unwrap_or(0);
     match n {
-        33 | 61..=65 | 72 | 81..=84 | 134 | 156 | 173 | 174 | 176 => "effects, sound",
+        33 | 61..=65 | 72 | 81..=84 | 134 | 156 | 173 | 174 | 176 | 187 => "effects, sound",
         90..=92 => "other heroes",
         120 | 122 | 123 | 127 | 128 | 146 => "frame cost",
         1 | 2 | 10 | 20 | 21 | 30 | 32 | 40..=42 | 50..=52 | 70 | 71 | 155 | 170 => "loading",
@@ -1520,6 +1526,20 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
     // the effects of Valve's paths that play one of the mod's own
     let played_by = |p: &str| -> Vec<String> { input.files.iter().map(|f| f.path.as_str()).filter(|q| q.ends_with(".vpcf_c") && replaces(q)).filter(|q| throughwalls::tree(q, &ours_kv).iter().any(|(x, _)| x == p)).map(str::to_string).collect() };
 
+    // Materials referenced by hero models under models/heroes*, so M184 checks skin materials kept under materials/.
+    let hero_mats: HashSet<String> = input
+        .files
+        .iter()
+        .filter(|f| f.path.starts_with("models/heroes") && f.path.ends_with(".vmdl_c"))
+        .filter_map(|f| {
+            let r = resource::parse(&f.data).ok()?;
+            let rerl = r.block(b"RERL")?;
+            resource::parse_rerl(resource::block_bytes(&f.data, rerl)).ok()
+        })
+        .flatten()
+        .map(|e| e.compiled_path().to_ascii_lowercase())
+        .filter(|p| p.ends_with(".vmat_c"))
+        .collect();
     // a normal map several materials share is told about once
     let mut leaned: HashSet<String> = HashSet::new();
     for f in &input.files {
@@ -1656,40 +1676,63 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                 }
             }
             "vsndevts_c" if replaces(p) => {
-                let (Some(kv), Some(vk)) = (data_of(&f.data), valve_kv(p)) else {
+                let Some(kv) = data_of(&f.data) else {
                     if input.game.is_some() {
-                        let whose = if data_of(&f.data).is_none() { "its data" } else { "Valve's original at this path" };
-                        out.push(finding("M144", Some(p), format!("{whose} did not decode, so the events were not compared with Valve's for hidden cues (M063)")));
+                        out.push(finding("M144", Some(p), "its data did not decode, so the events were not compared with Valve's for hidden cues (M063)".into()));
+                    }
+                    continue;
+                };
+                for m in soundkeys::music_problems(&kv) {
+                    out.push(finding("M187", Some(p), m));
+                }
+                let Some(vk) = valve_kv(p) else {
+                    if input.game.is_some() {
+                        out.push(finding("M144", Some(p), "Valve's original at this path did not decode, so the events were not compared with Valve's for hidden cues (M063)".into()));
                     }
                     continue;
                 };
                 sound_keys(p, &kv, &vk, out);
             }
             // an event of Valve's that the mod defines in a file of its own takes its place, if the game loads the file
-            "vsndevts_c" if input.game.is_some() => {
+            "vsndevts_c" => {
                 let Some(kv) = data_of(&f.data) else { continue };
-                let theirs: Vec<(String, Value)> = kv.members().iter().filter_map(|(n, _)| Some((n.clone(), all_events().get(n)?.clone()))).collect();
-                if !theirs.is_empty() {
-                    let vk = Value::Object(theirs);
-                    sound_keys(p, &kv, &vk, out);
+                for m in soundkeys::music_problems(&kv) {
+                    out.push(finding("M187", Some(p), m));
+                }
+                if input.game.is_some() {
+                    let theirs: Vec<(String, Value)> = kv.members().iter().filter_map(|(n, _)| Some((n.clone(), all_events().get(n)?.clone()))).collect();
+                    if !theirs.is_empty() {
+                        let vk = Value::Object(theirs);
+                        sound_keys(p, &kv, &vk, out);
+                    }
                 }
             }
-            "vsndstck_c" if stacks::is_stack_file(p) && input.game.is_some() => {
-                let valve = if replaces(p) { valve_kv(p) } else { None };
-                let Some(kv) = data_of(&f.data).filter(|_| valve.is_some() || !replaces(p)) else {
-                    let whose = if data_of(&f.data).is_none() { "its data" } else { "Valve's original at this path" };
-                    out.push(finding("M144", Some(p), format!("{whose} did not decode, so its sound stacks were not compared with Valve's (M180)")));
+            "vsndstck_c" if stacks::is_stack_file(p) => {
+                let Some(kv) = data_of(&f.data) else {
+                    if input.game.is_some() {
+                        out.push(finding("M144", Some(p), "its data did not decode, so its sound stacks were not compared with Valve's (M180)".into()));
+                    }
                     continue;
                 };
-                let (owners, unread) = valves_stacks.get_or_init(|| {
-                    let paths: Vec<&String> = input.base.map(|b| b.files.keys().filter(|q| stacks::is_stack_file(q)).collect()).unwrap_or_default();
-                    let read: Vec<(&str, Value)> = paths.iter().filter_map(|q| Some((q.as_str(), valve_kv(q)?))).collect();
-                    (stacks::owners(read.iter().map(|(q, v)| (*q, v))), paths.len() - read.len())
-                });
-                if *unread > 0 {
-                    out.push(finding("M144", Some(p), format!("{unread} of Valve's sound stack files did not decode, so whether this one takes the name of a stack in them is not known (M180)")));
+                for m in stacks::opvar_problems(&kv) {
+                    out.push(finding("M187", Some(p), m));
                 }
-                out.extend(stacks::compare(p, &kv, valve.as_ref(), owners).into_iter().map(|m| finding("M180", Some(p), m)));
+                if input.game.is_some() {
+                    let valve = if replaces(p) { valve_kv(p) } else { None };
+                    if replaces(p) && valve.is_none() {
+                        out.push(finding("M144", Some(p), "Valve's original at this path did not decode, so its sound stacks were not compared with Valve's (M180)".into()));
+                        continue;
+                    }
+                    let (owners, unread) = valves_stacks.get_or_init(|| {
+                        let paths: Vec<&String> = input.base.map(|b| b.files.keys().filter(|q| stacks::is_stack_file(q)).collect()).unwrap_or_default();
+                        let read: Vec<(&str, Value)> = paths.iter().filter_map(|q| Some((q.as_str(), valve_kv(q)?))).collect();
+                        (stacks::owners(read.iter().map(|(q, v)| (*q, v))), paths.len() - read.len())
+                    });
+                    if *unread > 0 {
+                        out.push(finding("M144", Some(p), format!("{unread} of Valve's sound stack files did not decode, so whether this one takes the name of a stack in them is not known (M180)")));
+                    }
+                    out.extend(stacks::compare(p, &kv, valve.as_ref(), owners).into_iter().map(|m| finding("M180", Some(p), m)));
+                }
             }
             "vsnd_c" if replaces(p) => {
                 let ctrl = |d: &[u8]| resource::kv3_block(d, b"CTRL").and_then(Result::ok);
@@ -1763,7 +1806,8 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
             }
             "vmat_c" => {
                 // M184: a hero's normal map made the other way up (the scenery's lie every way on the meshes it is drawn on)
-                let drawn = p.starts_with("models/heroes").then(|| resource::material::from_compiled(&f.data).ok()).flatten().filter(|m| m.shader.eq_ignore_ascii_case("pbr.vfx"));
+                let is_hero = p.starts_with("models/heroes") || hero_mats.contains(p);
+                let drawn = is_hero.then(|| resource::material::from_compiled(&f.data).ok()).flatten().filter(|m| m.shader.eq_ignore_ascii_case("pbr.vfx"));
                 for (_, map) in drawn.iter().flat_map(|m| &m.textures).filter(|(slot, _)| slot.starts_with("g_tNormalRoughness")) {
                     let q = format!("{}_c", map.to_ascii_lowercase());
                     let Some(ours) = by_path.get(q.as_str()).filter(|_| leaned.insert(q.clone())) else { continue };
@@ -2064,6 +2108,9 @@ fn model_findings(input: &Input, f: &ModFile, by_path: &HashMap<&str, &ModFile>,
         let valve_area = |n: &[String]| va.as_ref().and_then(|m| m.area(n));
         for m in cloth::judge(&f.data, valve.as_deref(), &ours_area, &valve_area) {
             out.push(("M141", m));
+        }
+        for m in cloth::unoriented_tips(&f.data, valve.as_deref()) {
+            out.push(("M186", m));
         }
         if let Some(m) = cloth::unreadable(&f.data) {
             out.push(("M100", m)); // unchecked is never clean

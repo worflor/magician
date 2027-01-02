@@ -44,6 +44,7 @@ pub struct MatInfo {
     pub translucent: bool,
     pub textured: bool,
     pub color: Option<String>,
+    pub ao: Option<String>,
     pub textures: Vec<String>,
     /// Every static feature (`F_*`) the material switches on.
     pub flags: Vec<String>,
@@ -109,6 +110,9 @@ pub fn mat_info(vmat: &[u8]) -> Option<MatInfo> {
         if name == "g_tColor" {
             m.color = Some(crate::deep::compiled(&v));
         }
+        if name == "g_tAmbientOcclusion" {
+            m.ao = Some(crate::deep::compiled(&v));
+        }
     }
     Some(m)
 }
@@ -157,9 +161,23 @@ pub struct MipReach {
     pub texels_per_metre: f64,
     /// True when mip 0 is one flat colour (max - min <= 1 on every RGBA channel): a flat texture cannot shimmer at any mip.
     pub uniform: bool,
+    /// True for block-compressed formats (DXT/BC/ATI), whose mip chains stop at 4x4.
+    pub block_compressed: bool,
+    /// True for `g_tAmbientOcclusion`, which resourcecompiler caps at 3 mips.
+    pub is_ao: bool,
 }
 
 impl MipReach {
+    /// The mip count Valve's compiler emits for this texture format and slot.
+    pub fn expected_mips(&self) -> u32 {
+        let chain = if self.block_compressed {
+            (32 - self.width.min(self.height).max(1).leading_zeros()).saturating_sub(2).max(1)
+        } else {
+            32 - self.width.max(self.height).max(1).leading_zeros()
+        };
+        if self.is_ao { chain.min(3) } else { chain }
+    }
+
     /// Texels of the smallest stored mip that fall on one screen pixel at `metres` (1080 rows, a 60 degree
     /// vertical field of view: the frame `Coverage` uses). Over 1, the sampler steps past texels it never reads.
     pub fn texels_per_pixel(&self, metres: f64) -> f64 {
@@ -1916,10 +1934,12 @@ impl Census {
                     mips: ti.mips as u32,
                     texels_per_metre: d / w * side / 0.0254,
                     uniform: false,
+                    block_compressed: ti.is_block_compressed(),
+                    is_ao: m.ao.as_deref() == Some(tex.as_str()),
                 };
                 // Decode mip 0 only for candidate mip-starved textures: a flat single-colour texture
                 // (such as resourcecompiler's 4x4 inline constants) has no variation to shimmer.
-                if r.texels_per_pixel(super::rules::MIP_REACH_METRES) > super::rules::MIP_TEXELS_PER_PIXEL {
+                if r.mips < r.expected_mips() && r.texels_per_pixel(super::rules::MIP_REACH_METRES) > super::rules::MIP_TEXELS_PER_PIXEL {
                     if let Some((_, _, px)) = (env.file)(tex).and_then(|bytes| resource::pixels::decode(&bytes, 0)) {
                         let (mut mn, mut mx) = ([255u8; 4], [0u8; 4]);
                         for c in px.as_chunks::<4>().0 {

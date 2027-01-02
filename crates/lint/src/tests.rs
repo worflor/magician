@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185", "M186", "M187",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -946,6 +946,11 @@ fn m083_particle_class_in_the_wrong_list() {
 
     let fine = run_game(vec![file(p, sys(r#"{ _class = "C_OP_Decay" }, { _class = "C_OP_BasicMovement" }"#))], &g, &fake);
     assert!(fine.is_empty(), "{fine:?}");
+
+    // an operator placed in m_Constraints is caught just like a constraint in m_Operators
+    let bad_c = res_kv(&[], &[(b"DATA", kv(r#"{ _class = "CParticleSystemDefinition" m_Constraints = [ { _class = "C_OP_Decay" } ] }"#))]);
+    let found_c = run_game(vec![file(p, bad_c)], &g, &fake);
+    assert!(found_c.iter().any(|x| x.code == "M083" && x.message.contains("m_Constraints[0] is C_OP_Decay, which Valve only uses in m_Operators")), "{found_c:?}");
 }
 
 fn kv(text: &str) -> Value {

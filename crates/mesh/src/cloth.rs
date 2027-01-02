@@ -108,6 +108,12 @@ pub struct Cloth {
     pub rest: Vec<Rest>,
     /// `m_NodeInvMasses`, one per node: 0 for a node the solver never moves.
     pub inv_mass: Vec<f64>,
+    /// Nodes with orientation bases (`m_NodeBases[].nNode`).
+    pub node_bases: std::collections::BTreeSet<usize>,
+    /// Control nodes driven by reverse offsets (`m_ReverseOffsets[].nBoneCtrl`).
+    pub reverse_offsets: std::collections::BTreeSet<usize>,
+    /// Free nodes simulated by the solver (`m_FreeNodes[]`).
+    pub free_nodes: std::collections::BTreeSet<usize>,
 }
 
 /// A node's rest transform in model space.
@@ -170,6 +176,31 @@ impl Cloth {
         };
         let out = [end(s.ends[0]), end(s.ends[1])];
         out.iter().flatten().all(|x| x.is_finite()).then_some(out)
+    }
+    /// Extruded free ribbon joints (`$cc<joint>_0` and `$cc<joint>_1` present, `<joint>` in `m_FreeNodes`) that lack
+    /// both `m_NodeBases` and `m_ReverseOffsets` entries. CSDK 13 leaves the last joint of an extruded chain this way,
+    /// so the tip keeps its animated pose instead of following the cloth.
+    pub fn unoriented_extruded(&self) -> Vec<String> {
+        let mut sides: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+        for name in &self.names {
+            let Some(rest) = name.strip_prefix("$cc") else { continue };
+            if let Some(joint) = rest.strip_suffix("_0") {
+                sides.entry(joint).or_default().0 = true;
+            } else if let Some(joint) = rest.strip_suffix("_1") {
+                sides.entry(joint).or_default().1 = true;
+            }
+        }
+        let mut out = Vec::new();
+        for (joint, (has0, has1)) in sides {
+            if !(has0 && has1) {
+                continue;
+            }
+            let Some(idx) = self.names.iter().position(|n| n == joint) else { continue };
+            if self.free_nodes.contains(&idx) && !self.node_bases.contains(&idx) && !self.reverse_offsets.contains(&idx) {
+                out.push(joint.to_string());
+            }
+        }
+        out
     }
 }
 
@@ -247,6 +278,15 @@ pub fn from_value(phys: &Value) -> Option<Cloth> {
         rods,
         shapes,
         tree_masks: nums("m_TreeCollisionMasks").into_iter().map(|x| x as u32).collect(),
+        node_bases: fe
+            .get("m_NodeBases")
+            .map(|a| a.as_array().iter().filter_map(|b| b.get("nNode").and_then(Value::as_f64).map(|x| x as usize)).collect())
+            .unwrap_or_default(),
+        reverse_offsets: fe
+            .get("m_ReverseOffsets")
+            .map(|a| a.as_array().iter().filter_map(|b| b.get("nBoneCtrl").and_then(Value::as_f64).map(|x| x as usize)).collect())
+            .unwrap_or_default(),
+        free_nodes: nums("m_FreeNodes").into_iter().map(|x| x as usize).collect(),
         rest: fe
             .get("m_InitPose")
             .map(|a| {

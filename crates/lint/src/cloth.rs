@@ -399,6 +399,25 @@ pub fn lost_collision(ours: &[u8], valve: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// M186: extruded free cloth joints that lack both `m_NodeBases` and `m_ReverseOffsets` (the CSDK 13 bug where the
+/// last joint of an extruded chain keeps its animated pose instead of following the cloth). Verified 0/40 across
+/// Valve's hero models with readable `PHYS`.
+pub fn unoriented_tips(ours: &[u8], valve: Option<&[u8]>) -> Vec<String> {
+    let Ok(Some(o)) = mesh::cloth::read(ours) else { return Vec::new() };
+    let theirs: std::collections::BTreeSet<String> = valve
+        .and_then(|d| mesh::cloth::read(d).ok().flatten())
+        .map(|c| c.unoriented_extruded().into_iter().collect())
+        .unwrap_or_default();
+    let bad: Vec<String> = o.unoriented_extruded().into_iter().filter(|n| !theirs.contains(n)).collect();
+    if bad.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "extruded cloth tip(s) {} have no m_NodeBases or m_ReverseOffsets entry (left unoriented by CSDK 13): they keep their animated pose and curl back toward bind while the cloth moves; leave the last joint un-extruded (extrude_sides 0)",
+        bad.join(", ")
+    )]
+}
+
 /// The M141 findings for our model against Valve's at the same path. `ours_area`/`valve_area` give the render mesh
 /// area (square units, LOD0) bound to a group's nodes, when the meshes decode.
 pub fn judge(ours: &[u8], valve: Option<&[u8]>, ours_area: BoundArea, valve_area: BoundArea) -> Vec<String> {

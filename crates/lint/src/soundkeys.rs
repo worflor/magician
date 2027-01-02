@@ -466,3 +466,20 @@ fn sounds(name: &str, cue: &str, o: &BTreeMap<String, Value>, v: &BTreeMap<Strin
         out.less.push(format!("{name}: it is silent for its first {:.2} s, Valve's for {:.2}{whose}", a.begins, b.begins));
     }
 }
+
+/// Music events whose `sync_bpm` is zero (`citadel_music` never starts when `sync_bpm` is `[0.0]`). Verified 0/161 across
+/// Valve's sound event files.
+pub fn music_problems(events: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, ev) in events.members() {
+        let Some(bpm) = ev.get("sync_bpm") else { continue };
+        let zero = match bpm {
+            Value::Array(items) => !items.is_empty() && items.iter().all(|x| x.as_f64() == Some(0.0)),
+            _ => bpm.as_f64() == Some(0.0),
+        };
+        if zero {
+            out.push(format!("{name}: sync_bpm is 0; a queued citadel_music event with sync_bpm 0 never starts"));
+        }
+    }
+    out
+}

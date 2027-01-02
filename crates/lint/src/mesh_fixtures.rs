@@ -1461,6 +1461,11 @@ fn m147_texture_mip_starved() {
     let r = crate::mesh::census::MipReach { mips: 1, texels_per_metre: 468.0, ..Default::default() };
     assert!((r.texels_per_pixel(8.0) - 468.0 / (1080.0 / (16.0 * 30f64.to_radians().tan()))).abs() < 1e-9);
     assert!((crate::mesh::census::MipReach { mips: 3, ..r.clone() }.texels_per_pixel(8.0) * 4.0 - r.texels_per_pixel(8.0)).abs() < 1e-9, "each mip halves it");
+    // block-compressed textures stop at 4x4 (full - 2) and AO maps at 3 mips
+    assert_eq!(crate::mesh::census::MipReach { width: 512, height: 512, block_compressed: true, ..Default::default() }.expected_mips(), 8);
+    assert_eq!(crate::mesh::census::MipReach { width: 4096, height: 2048, block_compressed: true, ..Default::default() }.expected_mips(), 10);
+    assert_eq!(crate::mesh::census::MipReach { width: 2048, height: 2048, block_compressed: true, is_ao: true, ..Default::default() }.expected_mips(), 3);
+    assert_eq!(crate::mesh::census::MipReach { width: 512, height: 512, block_compressed: false, ..Default::default() }.expected_mips(), 10);
 }
 
 #[test]
@@ -1926,5 +1931,11 @@ fn m184_a_heros_normal_map_made_with_green_down() {
         run_game(at(ours, "pbr.vfx", domes(-1.0, 0.8)), &g, &fake).iter().any(|f| f.code == "M184")
     };
     assert!(!against(-1.0) && against(1.0));
+    // skin materials kept under materials/ are checked when referenced by a hero model
+    let custom_mat = "materials/custom_skin/coat.vmat_c";
+    let custom_vmat = res_kv(&[], &[(b"DATA", kv(&format!("{{ m_shaderName = \"pbr.vfx\" m_textureParams = [ {{ m_name = \"g_tNormalRoughness\" m_pValue = \"{map}\" }} ] }}")))]);
+    let hero_ref = res_kv(&["materials/custom_skin/coat.vmat"], &[]);
+    let f = found(vec![file("models/heroes_wip/lash/lash.vmdl_c", hero_ref), file(custom_mat, custom_vmat), file(&compiled, domes(-1.0, 0.8))]);
+    assert!(f.len() == 1 && f[0].path.as_deref() == Some(compiled.as_str()), "{f:#?}");
 }
 

@@ -986,7 +986,7 @@ pub fn parse_particle_classes(text: &str) -> ParticleClasses {
 pub fn particle_class_problems(v: &Value, valve: &ParticleClasses) -> Vec<String> {
     let mut out = Vec::new();
     let empty = std::collections::BTreeSet::new();
-    for list in PARTICLE_LISTS {
+    for list in PARTICLE_LISTS.iter().chain([&CONSTRAINT_LIST]) {
         for (i, op) in v.get(list).map(Value::as_array).unwrap_or(&[]).iter().enumerate() {
             let c = class(op);
             if c.is_empty() || valve.get(*list).unwrap_or(&empty).contains(c) {

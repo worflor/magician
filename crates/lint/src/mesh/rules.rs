@@ -424,12 +424,12 @@ pub fn judge(ours: &Census, valve: Option<&Census>, fp: &FairPlay) -> Out {
     }
     // M147 a texture whose mip chain stops before the size the game draws it at.
     for r in &o.mip_reach {
-        if r.uniform || valve.is_some_and(|v| v.textures.contains(&r.texture) || v.materials.contains_key(&r.material)) {
-            continue; // flat constant texture (cannot shimmer) or Valve's own texture/material
+        let full = r.expected_mips();
+        if r.uniform || r.mips >= full || valve.is_some_and(|v| v.textures.contains(&r.texture) || v.materials.contains_key(&r.material)) {
+            continue; // flat constant texture, compiler's full chain (BC stops at 4x4, AO at 3 mips), or Valve's own texture/material
         }
         let per_pixel = r.texels_per_pixel(MIP_REACH_METRES);
         if per_pixel > MIP_TEXELS_PER_PIXEL {
-            let full = 32 - r.width.max(r.height).max(1).leading_zeros();
             out.push((
                 "M147",
                 format!(
