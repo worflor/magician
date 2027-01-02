@@ -15,15 +15,18 @@ pub(crate) const CODES: &[(u8, &str)] = &[
     (cli::UPDATE_AVAILABLE, "an update is available"),
 ];
 
+/// Front-door Python verbs that accept `--json` themselves (only these two emit a JSON document on stdout).
+const PASSTHROUGH_JSON: &[&str] = &["reprove", "camera"];
+
 /// `(command, what it is for, the exit codes it uses)`. The front-door verbs exit as their tool does.
 pub(crate) const ABOUT: &[(&str, &str, &[u8])] = &[
     ("doctor", "check this machine's setup", &[0, 1, 2]),
     ("new", "start a skin from nothing", &[0, 2, 3]),
     ("init", "write a mod.toml for paks or an addon's sources", &[0, 2, 3]),
     ("check", "one verdict on a mod on the installed build", &[0, 1, 2, 4]),
-    ("session", "run a mod's in-game session", &[0, 1, 2]),
-    ("reprove", "patch day in game, every mod that needs it", &[0, 1, 2, 4]),
-    ("camera", "see what a take's cameras will see", &[0, 1, 2]),
+    ("session", "run a mod's in-game session", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+    ("reprove", "patch day in game, every mod that needs it", &[0, 1, 2, 3, 4]),
+    ("camera", "see what a take's cameras will see", &[0, 1, 2, 4]),
     ("bundle", "build a player release bundle", &[0, 1, 2]),
     ("source", "build a mod source from bundles", &[0, 1, 2]),
     ("publish", "upload a bundle as a new version on a mod page", &[0, 1, 2, 3]),
@@ -81,6 +84,9 @@ fn about(cmd: &str) -> Option<&'static (&'static str, &'static str, &'static [u8
 /// The lines `magician help <command>` ends with.
 pub(crate) fn in_short(cmd: &str) -> String {
     let Some((_, purpose, codes)) = about(cmd) else { return String::new() };
+    if cmd == "session" {
+        return format!("\nIn short: {purpose}. Exit codes: its own (0-9; `magician session --help` lists them).\n");
+    }
     let codes: Vec<String> = codes.iter().map(u8::to_string).collect();
     format!("\nIn short: {purpose}. Exit codes it uses: {}.\n", codes.join(", "))
 }
@@ -125,7 +131,8 @@ fn command(spec: &Spec, cmd: &str, switches: &[&str]) -> String {
     let forms = forms(spec.usage, cmd);
     let inherited = spec.inherited(cmd);
     let repeatable = cli::repeatable(spec.usage);
-    let options = spec.takes(cmd).into_iter().filter(|o| !matches!(o.as_str(), "--help" | "-h" | "--version") && (o != "--json" || cli::JSON_COMMANDS.contains(&cmd) || spec.passthrough.contains(&cmd))).map(|o| {
+    let supports_json = cli::JSON_COMMANDS.contains(&cmd) || PASSTHROUGH_JSON.contains(&cmd);
+    let options = spec.takes(cmd).into_iter().filter(|o| !matches!(o.as_str(), "--help" | "-h" | "--version") && (o != "--json" || supports_json)).map(|o| {
         let shared: Option<&Shared> = spec.shared.iter().find(|s| s.name == o && match s.takers {
             Takers::Every => !spec.passthrough.contains(&cmd),
             Takers::Only(l) => l.contains(&cmd),
@@ -147,7 +154,7 @@ fn command(spec: &Spec, cmd: &str, switches: &[&str]) -> String {
         .strs("usage", &forms)
         .raw("options", options)
         .raw("exit_codes", arr(codes.iter().map(u8::to_string)))
-        .bool("json", cli::JSON_COMMANDS.contains(&cmd))
+        .bool("json", supports_json)
         .bool("passthrough", spec.passthrough.contains(&cmd))
         .str("help", &(spec.help(Some(cmd)) + &in_short(cmd)))
         .build()
@@ -186,7 +193,7 @@ mod tests {
             assert!(!forms(spec.usage, cmd).is_empty(), "{cmd}: no usage line");
             assert!(!purpose.is_empty() && !purpose.ends_with('.'), "{cmd}");
             assert!(codes.contains(&0) && codes.contains(&2), "{cmd}: every command can succeed and can be called wrongly");
-            assert!(codes.iter().all(|c| CODES.iter().any(|x| x.0 == *c)), "{cmd}");
+            assert!(spec.passthrough.contains(cmd) || codes.iter().all(|c| CODES.iter().any(|x| x.0 == *c)), "{cmd}");
         }
     }
 

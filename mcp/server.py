@@ -12,6 +12,7 @@ of its own; it is the one `headless` form here.
 Every tool runs with --json and its one JSON document is read from stdout; nothing here parses human text.
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -23,7 +24,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 LOG_DIR = os.environ.get("MAGICIAN_MCP_LOGS") or os.path.join(HERE, "logs")
-SERVER_INFO = {"name": "magician", "version": "0.1.0"}
+SERVER_INFO = {"name": "magician", "version": "0.15.0"}
 SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 # Never install, uninstall, launch or write into the game from here.
@@ -42,7 +43,8 @@ DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "releas
                    "ls": 60, "refs": 60, "dump": 60, "verify": 600, "rules": 30, "install_status": 30,
                    "drift": 300, "patchday": 600, "policy": 30, "check": 900,
                    "doctor": 60, "csdk": 60, "material": 300, "changes": 300, "diff": 300, "init": 300, "heroes": 60,
-                   "headless_check": 900, "paths": 60, "new": 300, "footprint": 300, "pack": 600, "unpack": 600,
+                   "headless_check": 900, "paths": 60,  # internal: game_folder()
+                   "new": 300, "footprint": 300, "pack": 600, "unpack": 600,
                    "scan": 600, "kv": 300, "textures": 300, "rubric": 30, "expr": 60, "inspect": 120, "scene_check": 120}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
@@ -976,8 +978,17 @@ TOOLS = [
 ]
 TOOL_FUNCS = {name: fn for name, _d, _s, fn in TOOLS}
 SCHEMAS = {name: s for name, _d, s, _f in TOOLS}
+def _is_number(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
 JSON_TYPES = {"string": lambda v: isinstance(v, str), "boolean": lambda v: isinstance(v, bool), "array": lambda v: isinstance(v, list),
-              "integer": lambda v: isinstance(v, int) and not isinstance(v, bool)}
+              "integer": lambda v: isinstance(v, int) and not isinstance(v, bool), "number": _is_number}
 
 
 def misfit(v, prop):

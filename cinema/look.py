@@ -71,8 +71,8 @@ the bottom), `from=front|left|back|right|any`; and `clip=NAME[@S]`, the clip the
 that isn't their standing one: somebody lying down is framed lying down. A line that is found keeps its own beat, anchor and speed. A line that says
 nothing of where the camera is (no `pos`, `bear`, `dist`, `height`, `look` or `off`) leaves it to `check`, which places it.
 
-Exit codes: 0 every shot shows what it is of; 1 one doesn't; 2 usage. The question put to `magician sight`, and its
-answer, are in docs/reference/camera.md.
+Exit codes: 0 every shot shows what it is of; 1 one doesn't; 2 usage; 4 compare could not read a film. The question
+put to `magician sight`, and its answer, are in docs/reference/camera.md.
 """
 import json
 import math

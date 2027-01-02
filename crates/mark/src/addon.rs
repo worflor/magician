@@ -994,9 +994,13 @@ fn sign_source(root: &Path, s: &Source, o: &SignOptions, last: &Last) -> Result<
             e
         };
         let prev = last.baseline_if_changed(&s.path, hash, o);
-        let public = public_in(&img, o);
+        let raw_public = scheme::detect(&img.rgba, img.w, img.h, o.key, None).filter(|f| f.step == 0);
+        let public = raw_public.clone().filter(|f| f.z >= ALREADY_Z);
         if let Some(k_author) = o.v2_author_key {
-            if public.is_some() || prev.is_some() {
+            // A Mark v2 layer laid over the public mark can nudge its z slightly below ALREADY_Z while `verify` still
+            // reads it as marked (p <= 1e-9). Keep it `already` when the keyed mark is also intact and not weakened.
+            let v2_public = public.as_ref().or_else(|| raw_public.as_ref().filter(|f| f.log10_p <= SIGNED_LOG10_P));
+            if v2_public.is_some() || prev.is_some() {
                 let keyed = keyed_in(&img, &k_author);
                 if let Some(a) = keyed.as_ref().filter(|a| a.detected && a.mod_id == Some(crate::v2::mod_id_26(&o.mod_name))) {
                     let dropped = prev.and_then(|b| {
@@ -1004,7 +1008,7 @@ fn sign_source(root: &Path, s: &Source, o: &SignOptions, last: &Last) -> Result<
                             Some(format!("ln_e {:.1} to {:.1}", b.ln_e.unwrap(), a.ln_e_value))
                         } else if a.z_par < RE_SIGN_SHARE * b.z {
                             Some(format!("z {:.1} to {:.1}", b.z, a.z_par))
-                        } else if let (Some(bp), Some(f)) = (b.public_z.filter(|&p| p > 0.0), public.as_ref()) {
+                        } else if let (Some(bp), Some(f)) = (b.public_z.filter(|&p| p > 0.0), v2_public) {
                             (f.z < RE_SIGN_SHARE * bp).then(|| format!("public z {:.1} to {:.1}", bp, f.z))
                         } else {
                             None
@@ -1012,7 +1016,7 @@ fn sign_source(root: &Path, s: &Source, o: &SignOptions, last: &Last) -> Result<
                     });
                     if let Some(drop_msg) = dropped {
                         degraded = Some(drop_msg);
-                    } else if let Some(f) = public.as_ref() {
+                    } else if let Some(f) = v2_public {
                         let keep_lne = prev.and_then(|b| b.ln_e).map_or(a.ln_e_value, |b| b.max(a.ln_e_value));
                         let keep_pub = prev.and_then(|b| b.public_z).map_or(f.z, |b| b.max(f.z));
                         let note = format!("v2 mod {:07x}, salt {}, ln_e {:.1}, public mark z {:.0} under it", a.mod_id.unwrap_or(0), a.salt_index.unwrap_or(0), keep_lne, keep_pub);

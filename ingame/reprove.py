@@ -36,9 +36,9 @@ goes to stderr):
 
 None of the three proves a mod: the pictures are not judged here (docs/PATCH-DAY.md, "Why stills are not compared").
 A person or an agent looks at the contact sheets; `look` says what to read first. Then `reprove.py accept <pass dir>`
-records it: it checks the pass is a whole one, filmed on the installed build with the paks that are installed now,
-runs `magician prove <mod.toml> --evidence <pass dir>` (the proof is recorded against the installed paks' bytes, with
-the pass's index.md hashed as its evidence), and leaves an ACCEPTED note in the pass folder.
+records it: it checks the pass is a whole one, filmed on the installed build, runs `magician prove <mod.toml> --evidence
+<pass dir>` (against the paks the pass filmed in `filmed.tsv`, so they may be out again; older passes without one must
+still be installed), and leaves an ACCEPTED note in the pass folder.
 
 --plan says what would run (which mods, whether a vanilla pass is needed, which scenarios, where to) and launches
 nothing. A mod whose packages are absent or different, or whose scenarios are missing or invalid, fails planning

@@ -79,14 +79,18 @@ crates/magician   the CLI: main.rs, cli.rs (--help, --version, options, exit cod
                   folder, and filling a bare verb in from it), heroes.rs (the game's hero table), checkcmd.rs, doctor.rs,
                   initcmd.rs and archive.rs (a mod.toml for paks, and the paks out of a download), diffcmd.rs (two paks,
                   the same mod or not), witness.rs and corpuscmd.rs (findings against the game's log and against
-                  Valve's content), newcmd.rs (a skin's folder from nothing), frontdoor.rs (session, reprove, bundle,
-                  source and publish: the Python tools through the CLI), update.rs (`update --check`, the release's `VERSION`,
+                  Valve's content), newcmd.rs (a skin's folder from nothing), frontdoor.rs (session, reprove, camera,
+                  bundle, source and publish: the Python tools through the CLI), help.rs (`help --json` and short
+                  summaries), update.rs (`update --check`, the release's `VERSION`,
                   the update source and the curl fetch) and updateapply.rs (applying one: the checksum, the swap and
                   its rollback, the git fast-forward and rebuild), out.rs (every write to stdout and stderr), style.rs,
-                  progress.rs, build.rs, csdk.rs (which CSDK, read from its files), materialcmd.rs (`magician material`), lock.rs (per-addon build lock), install.rs (slots, ledger, scene route, seat
-                  check), scene.rs (scene patches), patchday.rs and patchcmd.rs (eras, the rig and engine sidecars,
-                  drift verdicts, prove), proofs.rs (the proof ledger: which bytes were proven on which build, and the
-                  one "is it proven here" question), gamefiles.rs, meshcmd.rs, clothcmd.rs, markcmd.rs, jsonout.rs
+                  progress.rs, build.rs, csdk.rs (which CSDK, read from its files), materialcmd.rs (`magician material`),
+                  lock.rs (per-addon build lock), install.rs (slots, ledger, scene route, seat check), scene.rs (scene
+                  patches), patchday.rs and patchcmd.rs (eras, the rig and engine sidecars, drift verdicts, prove),
+                  proofs.rs (the proof ledger: which bytes were proven on which build, and the one "is it proven here"
+                  question), gamefiles.rs, gameinfo.rs, gone.rs, meshcmd.rs, clothcmd.rs, markcmd.rs, changescmd.rs,
+                  exprcmd.rs, sightcmd.rs, specimenscmd.rs, manifest.rs, matte.rs, rehearse.rs, resolve.rs,
+                  resources.rs, says.rs, headless*.rs, jsonout.rs, option_tests.rs, fuzz_tests.rs
   version_info.rs what Windows shows for the programs in Properties, included by their build scripts
 mcp/              MCP server: the CLI as JSON tools for agents, Python stdlib only; no install or launch tool
 skills/           the Agent Skills: using-magician (driving the CLI on a mod), moving-to-magician (bringing a mod under it)
@@ -146,6 +150,7 @@ python cinema/test_scene.py      # the film kit's language and encode, offline (
 python cinema/test_session.py    # the film kit's seat hand-back, on a fake clock
 python harness/test_hud_topbar.py  # the top-bar portrait sheet on synthetic cards, offline (needs Pillow)
 python harness/test_harness_cli.py # the harness's small scripts on input they cannot use, offline
+python qa/test_observation.py      # offline observation grading and witness selection
 ```
 
 The Python tests and tools that run the program find the release build where cargo put it (`CARGO_TARGET_DIR`, else `target/`); `MAGICIAN_BIN=<a program>` names another. The program finds its toolkit above itself, else in the checkout it was built from.
@@ -209,7 +214,7 @@ that says what it found, so every later run replays it first. Inputs there come 
 game file: a case found with `MAGICIAN_FUZZ_GAME` is a mutation of Valve's bytes, so it is not kept; write a test that
 builds the same shape from nothing instead (`typed_null_arrays` in `crates/resource/tests/fuzz.rs` is one).
 
-`crates/magician/tests/contract.rs` holds the built binary to its contract: `--help` after any command prints its usage and runs nothing, and the exit codes mean what they say. `crates/magician/tests/update.rs` holds `magician update` on scratch toolkits and checkouts, with a local folder or a server on this machine as the source (it needs `git`, `curl`, `tar` and `rustc`). `crates/magician/tests/real_mods.rs` grades real mods when the machine has them (Maid Lash, from a `model-replacements/maid-lash/` folder in any folder above the repository, and a new-character mod with a voice pak, named by `MAGICIAN_REAL_NEW_CHARACTER`) and skips otherwise; without them nothing is lost but those two grades. CI (`.github/workflows/ci.yml`) builds a fresh clone on clean Windows and Linux runners and runs the workspace tests, clippy and the Python tests on both, the harness's X11 side under Xvfb.
+`crates/magician/tests/contract.rs` holds the built binary to its contract: `--help` after any command prints its usage and runs nothing, and the exit codes mean what they say. `crates/magician/tests/json.rs`, `material_images.rs` and `resolve.rs` hold the JSON schemas, material image handling and path resolution. `crates/magician/tests/update.rs` holds `magician update` on scratch toolkits and checkouts, with a local folder or a server on this machine as the source (it needs `git`, `curl`, `tar` and `rustc`). `crates/magician/tests/real_mods.rs` grades real mods when the machine has them (Maid Lash, from a `model-replacements/maid-lash/` folder in any folder above the repository, and a new-character mod with a voice pak, named by `MAGICIAN_REAL_NEW_CHARACTER`) and skips otherwise; without them nothing is lost but those two grades. CI (`.github/workflows/ci.yml`) builds a fresh clone on clean Windows and Linux runners and runs the workspace tests, clippy and the Python tests on both, the harness's X11 side under Xvfb.
 
 The `dev` profile runs at opt-level 1 because VPK trees are 150k+ entries and unoptimised parsing is needlessly slow.
 

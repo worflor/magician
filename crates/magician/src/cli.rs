@@ -15,7 +15,7 @@
 //! | 1 | broken: a contract or rule failed, a person or an agent must act |
 //! | 2 | usage error: bad arguments, a missing file, something that could not run |
 //! | 3 | refused on purpose: lint errors at install, a held game seat or build lock, a slot another mod owns |
-//! | 4 | re-prove: it loads, but must be proven in game on the new build |
+//! | 4 | re-prove: it loads, but must be proven in game on the new build (or a reprove pass to look at, or part couldn't be judged) |
 //! | 5 | an update is available (`magician update --check`, and nothing else) |
 
 use std::collections::BTreeSet;

@@ -22,7 +22,7 @@ Or build from source with a stable Rust toolchain (no external crates):
     magician doctor --json       # this machine's setup, each part with its fix
     magician init --json         # run beside a pak: writes mod.toml (hero, what the mod replaces)
     magician check --json        # one verdict on the mod, then the evidence
-    magician new lash            # a folder for a new skin from the game's own data (no --json)
+    magician new lash --json     # a folder for a new skin from the game's own data
 
 `magician help --json` lists every command, its options and whether it takes --json.
 

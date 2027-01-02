@@ -115,7 +115,10 @@ magician camera check shots.txt --take take.dem --marks marks.tsv --fix better.t
 magician camera find "hat|crown" --take take.dem --beat dash --at 0.5 --dur 3
 magician camera cover changed --take take.dem --beat home --mod ../my-mod               # the fewest stills that show all of it
 magician camera live all --take take.dem --beat run --dur 3                             # follows as the take plays, never reading ahead
-magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures flaws/
+magician camera matte "hat|crown" --take take.dem --out matte_dir.vpk                   # flat-colour pak to measure real visibility
+magician camera views scenario.txt --actor haze --map new_player_basics                 # checks a pass's stills before or after
+magician camera home plan.stage --actor haze --map new_player_basics --fix better.stage # finds an open place to stand
+magician camera seen shots.txt film/ --take take.dem --fix again.txt --pictures flaws/  # --matte folder/ uses a matte film
 magician camera compare shots.txt film/ other/film/ --again film2/ --take take.dem     # what a change to the mod changed on film
 ```
 
@@ -123,9 +126,9 @@ A take can also be a run of the game's own server, which holds every bone of eve
 started ([a run as a take](../docs/reference/headless.md#a-run-as-a-take)). Give the run's folder as `--take`.
 
 `check` says which shots won't show what they are of, before the game is started: what hides it, who stands in front and
-for how long, and a line to film instead. `find` takes what you want to see and gives the shot, and `cover` the few that show it from every side. `seen` holds each film
+for how long, and a line to film instead. `find` takes what you want to see and gives the shot, and `cover` the few that show it from every side. `matte` writes a copy of the mod's pak painting the target one flat colour so `seen --matte` measures what really showed; `views` checks a pass's stills (`views.json` or a scenario). `seen` holds each film
 against what was worked out, says what is wrong in it and proposes the retake. `home` says where a plan's hero should stand to be filmed at all, and moves the plan there. `compare` holds two films of one take against each other and says where
-they differ; film one side twice (`--again`) and it can tell a change from the game's own sparks. `magician session film` and `film.py render` run `check` and `seen` by
+they differ; film one side twice (`--again`) and it can tell a change from the game's own sparks. `magician camera --help` lists shared options such as `--clip`, `--see`, `--size`, `--from`, `--name`, `--count`, `--pictures`, `--json` and `live --mode`. `magician session film` and `film.py render` run `check` and `seen` by
 themselves, and `session film` films from the places `check` gives. All of them take a scene file as well as a shots.txt, and a scene brings its own take and its own films (`magician camera seen scene.toml`). A shot can say what it is of (`see=hat|crown`), how close (`size=close`) and from which side
 (`from=left`), with no camera typed at all, and `off=N` turns the camera N degrees off its subject, for a hero who isn't in the middle.
 What it knows, what it only forecasts and where each line was set: [camera.md](../docs/reference/camera.md).

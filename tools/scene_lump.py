@@ -7,7 +7,7 @@ client-side), so retinting, moving and adding lights, light cookies (gobos), par
 lighting bake: only `<map>/entities/default_ents.vents_c` changes. That file is a resource with an edit-info
 block (RED2, copied as is) and a DATA block holding KeyValues3: `m_entityKeyValues[]`, each entity's keys in
 `keyValues3Data.values`. This script reads DATA through `magician dump` (the native KV3 decoder), applies the
-spec, and writes DATA back as binary KV3 v5, uncompressed (the layout of Magician's own `kv3::encode`), then
+spec, and writes DATA back as binary KV3 v4 by default (or v5 when `KV3_V5` is set), uncompressed, then
 proves the write by decoding it again with `magician dump` and comparing value for value.
 
 spec.json:
@@ -22,10 +22,10 @@ Numbers keep their KV3 kind: a JSON int is an int, a JSON float a double; lists 
 import json, os, re, shutil, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAGICIAN = os.path.join(HERE, "..", "target", "release", "magician.exe" if os.name == "nt" else "magician")
 sys.path.insert(0, os.path.join(HERE, "..", "ingame"))
+import clihelp  # noqa: E402
 import gamepaths  # noqa: E402
-VRF = gamepaths.vrf()
+MAGICIAN = gamepaths.magician()
 
 
 # ------------------------------------------------------------------------------------------- KV3 text (magician dump)
@@ -386,6 +386,12 @@ def matches(vals, m):
 
 
 def main():
+    if clihelp.asked(sys.argv[1:]):
+        print(__doc__.strip())
+        return
+    if len(sys.argv) < 4:
+        sys.exit("usage: python -I scene_lump.py <stock map.vpk> <spec.json> <out map.vpk> [--work DIR] [--extra DIR]")
+    vrf = gamepaths.vrf()
     src, spec_p, out = sys.argv[1:4]
     work = sys.argv[sys.argv.index("--work") + 1] if "--work" in sys.argv else out + ".work"
     spec = json.load(open(spec_p, encoding="utf-8"))
@@ -393,7 +399,7 @@ def main():
         shutil.rmtree(work)
     tree = os.path.join(work, "tree")
     os.makedirs(tree)
-    r = subprocess.run([VRF, "-i", src, "-o", tree, "-q"], capture_output=True, text=True)
+    r = subprocess.run([vrf, "-i", src, "-o", tree, "-q"], capture_output=True, text=True)
     lumps = [os.path.join(dp, f) for dp, _, fs in os.walk(tree) for f in fs if f == "default_ents.vents_c"]
     assert len(lumps) == 1, ("expected one entity lump", lumps, r.stdout[-500:])
     lump = lumps[0]

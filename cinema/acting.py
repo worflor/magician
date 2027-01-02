@@ -53,7 +53,7 @@ import names  # noqa: E402
 
 GAME = os.path.join(gamepaths.try_game(), "citadel")
 ADDONS = os.path.join(GAME, "addons")
-MAGICIAN = os.path.join(os.path.dirname(HERE), "target", "release", "magician.exe" if os.name == "nt" else "magician")
+MAGICIAN = gamepaths.magician()
 WORK = os.environ.get("CINEMA_WORK") or gamepaths.work("cinema")
 PAK90 = os.path.join(WORK, "pak90_dir.vpk")
 

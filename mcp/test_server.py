@@ -234,7 +234,16 @@ def main():
     pak = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MAGICIAN_TEST_PAK") or synthetic_pak() or ""
     c = Client()
     r = c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
-    check(r["result"]["serverInfo"]["name"] == "magician" and "tools" in r["result"]["capabilities"], "initialize")
+    cargo = os.path.join(os.path.dirname(HERE), "Cargo.toml")
+    want_ver = None
+    if os.path.isfile(cargo):
+        import re
+        m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', open(cargo, encoding="utf-8").read())
+        want_ver = m.group(1) if m else None
+    got_ver = r["result"]["serverInfo"].get("version")
+    check(r["result"]["serverInfo"]["name"] == "magician" and "tools" in r["result"]["capabilities"]
+          and (want_ver is None or got_ver == want_ver),
+          "initialize (version %s%s)" % (got_ver, f", Cargo.toml {want_ver}" if want_ver else ""))
     c.send("notifications/initialized", notify=True)
     check(c.send("ping")["result"] == {}, "ping")
 
@@ -373,6 +382,12 @@ def main():
         check(r["isError"] is True and "timeout must be" in r["structuredContent"]["error"], "timeout %r is refused before anything runs" % (t,))
     r = c.call("mesh", {"vpk": os.path.abspath(__file__), "model": "m.vmdl_c", "with": "abc"})["result"]
     check(r["isError"] is True and "a b c" not in json.dumps(r), "mesh: `with` is a list of strings, not characters")
+    r = c.call("cloth", {"vpk": pak, "model": "no.vmdl_c", "zeta": 0.35})["result"]
+    check("KeyError" not in json.dumps(r), "cloth: numeric zeta is accepted by schema validation")
+    for bad_z in (True, "0.35", 10 ** 400):
+        r = c.call("cloth", {"vpk": pak, "model": "no.vmdl_c", "zeta": bad_z})["result"]
+        check(r["isError"] is True and "zeta must be a number" in r["structuredContent"]["error"],
+              "cloth: invalid zeta %r is refused" % (bad_z,))
     c.close()
 
     # a relative path means the server's working folder, not the repository the binary runs in

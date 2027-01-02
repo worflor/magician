@@ -189,6 +189,11 @@ def play(out, log):
 
 
 def main():
+    if clihelp.asked(sys.argv[1:]):
+        print(__doc__.strip())
+        return
+    if len(sys.argv) < 2:
+        sys.exit("usage: python -I heropage.py <out dir> (--card TEMPLATE.png | --card-at X,Y) [--from-match] [--page] [--play] [--tag NAME]")
     out = sys.argv[1]
     if opt("--tag"):
         out = os.path.join(out, opt("--tag"))

@@ -89,8 +89,9 @@ launched or typed (walk.py: exit 2, the scenario, line and volume named). A map 
 for stops that scenario at once; the session loads its map again, selects the hero and goes on with the next.
 
 Exit codes: 0 ok, 1 failed (said why), 2 usage or no mod, 3 the seat is someone else's, 4 install failed, 5 a game
-this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, 8 a frozen hero
-(takes.py), 9 the seat or game is no longer this session's.
+this session did not start is running, 6 the demo ended before the film did, 7 the hero never loaded, the map never
+reached GameInProgress, or no room for the film list, 8 a frozen hero (takes.py), 9 the seat or game is no longer this
+session's.
 """
 import glob
 import json

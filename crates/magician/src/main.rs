@@ -132,20 +132,22 @@ ingame/mod_session.py; Python is MAGICIAN_PYTHON, `python =`, else python, pytho
 either is not there):
   magician session qa --mod <folder> --out <dir> [scenario]...
                                                 ingame/mod_session.py: a mod's in-game session (up, run, film, down,
-                                                all, qa); `magician session --help` for the rest
+                                                sheets, index, all, qa, sweep, where, join, group); `magician session --help`
+                                                for the rest
   magician reprove [--mod <folder>]... [--plan] | reprove accept <pass dir>
                                                 ingame/reprove.py: patch day in game: the patch-day check, then each mod
                                                 that needs it gets a vanilla pass (when the build has no baseline) and
                                                 its own pass, and one report gives each a state (exit 0 ready, 4 look,
                                                 1 failed); `accept` records a pass that was looked at with `prove`
   magician camera check <shots.txt> --take <take.dem> [--fix OUT.txt]
-  magician camera find|cover|live <what to see> --take <take.dem> --beat B | seen|compare <shots.txt> <film folder>...
+  magician camera find|cover|live|matte <what to see> --take <take.dem> --beat B | views|home | seen|compare <shots.txt> <film folder>...
                                                 cinema/look.py: what a take's cameras will see before anything is
                                                 filmed (what hides it, who stands in front, where to film from
                                                 instead), a shot from what you want to see, a camera that follows as
-                                                the take plays (`live`), and what a film really showed, with the
-                                                retake; a take is a recording or a `headless run` with `@take` in its
-                                                script; `magician camera --help` for the rest
+                                                the take plays (`live`), matte paks, still-view and standing-spot checks
+                                                (`views`, `home`), and what a film really showed, with the retake; a take
+                                                is a recording or a `headless run` with `@take` in its script;
+                                                `magician camera --help` for the rest
   magician bundle <bundle.json> [--zip] [--out DIR] [--target divine]
                                                 tools/bundle.py: the release, one zip of paks, readme, changelog and
                                                 previews for the store, DMM and Divine alike, its facts beside it; or
@@ -534,8 +536,9 @@ FAIL, drift or patchday BROKEN, a scene patch that no longer fits the game, an e
 release whose lint failed, `grade --gate` with a blocker); 2 usage error (bad arguments, a missing file, a tool that is
 not there); 3 refused on purpose, nothing changed (lint errors at install, a game seat or build lock someone else
 holds, a slot another mod owns, an update that could not be fetched or verified, a publish the release gate blocks);
-4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday), or part of it couldn't be
-judged (headless check); 5 an update is available (`update --check`, and nothing else).
+4 re-prove: it loads, but must be proven in game on this build (check, drift, patchday), a reprove pass has warnings
+to read, or part of it couldn't be judged (headless check, camera compare); 5 an update is available (`update --check`,
+and nothing else).
 `magician help --json` (or `help <command> --json`) is every command as data: its usage, purpose, options and exit
 codes.
 The reason for 1, 2 and 3 follows `magician:` on stderr; with --json, a command that stops on one prints it as the one
@@ -596,7 +599,7 @@ fn main() -> ExitCode {
             return headlesscmd::host(config);
         }
     }
-    // The front door: `session`, `reprove`, `bundle`, `source` and `publish` hand everything after the verb to the toolkit's Python tool
+    // The front door: `session`, `reprove`, `camera`, `bundle`, `source` and `publish` hand everything after the verb to the toolkit's Python tool
     // (frontdoor.rs), `--help` and `--json` included: those are the tool's own.
     if let Some(verb) = raw.first().filter(|v| frontdoor::script_of(v).is_some()) {
         return match frontdoor::run(verb, &raw[1..]) {

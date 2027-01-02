@@ -22,7 +22,7 @@ import clihelp  # noqa: E402
 import gamepaths  # noqa: E402  (locations as magician.exe resolves them)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAGICIAN = os.path.join(os.path.dirname(HERE), "target", "release", "magician.exe" if os.name == "nt" else "magician")
+MAGICIAN = gamepaths.magician()
 MAPS = os.path.join(gamepaths.try_game(), "citadel", "maps")
 WORK = os.environ.get("CINEMA_WORK") or gamepaths.work("cinema")
 

@@ -4,7 +4,7 @@
 //!
 //! | Verb | Runs |
 //! |---|---|
-//! | `session` | `ingame/mod_session.py`: a mod's in-game session (`up`, `run`, `film`, `down`, `all`, `qa`) |
+//! | `session` | `ingame/mod_session.py`: a mod's in-game session (`up`, `run`, `film`, `down`, `sheets`, `index`, `all`, `qa`, `sweep`, `where`, `join`, `group`) |
 //! | `reprove` | `ingame/reprove.py`: patch day in game, every mod that needs a re-prove, one report; `accept` records one |
 //! | `camera` | `cinema/look.py`: what a take's shots will show, where to stand instead, and what a film showed |
 //! | `bundle` | `tools/bundle.py`: a player release bundle from a `bundle.json` |

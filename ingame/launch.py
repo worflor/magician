@@ -1,7 +1,7 @@
 """Launch Deadlock for in-game testing and wait until the main menu is live.
 
     python -I launch.py                                  # windowed borderless 1920x1080
-    python -I launch.py --size 3840x2160                 # a window larger than the monitor (the cinema kit's supersampling; UNVERIFIED)
+    python -I launch.py --size 3840x2160                 # ask for a larger window (capped at the monitor's resolution; cinema/README.md)
     python -I launch.py --extra "+map new_player_basics" [--holder NAME] [--wait [SECS]] [--timeout SECS] [--adopt]
     python -I launch.py --update [--holder NAME] [--wait [SECS]]     # let Steam bring in a waiting update now
 

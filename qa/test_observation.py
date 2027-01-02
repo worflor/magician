@@ -15,3 +15,7 @@ class Observations(unittest.TestCase):
         self.assertFalse(same_stock_site(actual, dash))
         self.assertFalse(same_stock_site(actual, dict(actual, centroid=[0, 0, 0.1])))
         self.assertTrue(same_stock_site(actual, dict(actual, centroid=[0, 0, 0.01])))
+
+
+if __name__ == "__main__":
+    unittest.main()
