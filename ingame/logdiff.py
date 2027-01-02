@@ -1,7 +1,7 @@
 """What did the mod add to the game's log? Diff a modded console.log against a vanilla baseline of the same scene.
 
-    python -I logdiff.py --build 6866 --scene haze_new_player_basics [--mod <console.log>]
-    python -I logdiff.py --mod <console.log> --base <vanilla.log>          # two named logs
+    python -I logdiff.py --build 6866 --scene haze_new_player_basics [--mod <console.log>] [--json]
+    python -I logdiff.py --mod <console.log> --base <vanilla.log> [--json] # two named logs
     python -I logdiff.py                                   # current console.log vs the newest vanilla baseline
     python -I logdiff.py --save-vanilla --build 6866 --scene haze_new_player_basics [--mod <console.log>]
     python -I logdiff.py --save-baseline <name>            # copy the current console.log in under a name of your own
@@ -23,6 +23,7 @@ adds its log and its scenarios to the first. A baseline with no list predates it
 Exit codes: 0 nothing new, 1 new warnings with the mod, 3 not compared (no baseline for the scene).
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -150,28 +151,46 @@ def main(a):
     def opt(n, d=None):
         return clihelp.value(a, n, d)
 
+    as_json = "--json" in a
     mod = opt("--mod", LOG)
     build, scene = opt("--build"), opt("--scene")
     if "--save-baseline" in a:
         os.makedirs(BASES, exist_ok=True)
         dst = os.path.join(BASES, opt("--save-baseline") + ".log")
         shutil.copyfile(LOG, dst)
-        print(f"baseline -> {dst}")
+        if as_json:
+            print(json.dumps({"schema": "magician.logdiff/1", "saved": dst}))
+        else:
+            print(f"baseline -> {dst}")
         return 0
     if "--save-vanilla" in a:
         if not (build and scene):
-            print("--save-vanilla needs --build and --scene", file=sys.stderr)
+            msg = "--save-vanilla needs --build and --scene"
+            if as_json:
+                print(json.dumps({"schema": "magician.logdiff/1", "error": msg}))
+            else:
+                print(msg, file=sys.stderr)
             return 2
-        print(f"baseline -> {save_vanilla(mod, build, scene)}")
+        dst = save_vanilla(mod, build, scene)
+        if as_json:
+            print(json.dumps({"schema": "magician.logdiff/1", "saved": dst}))
+        else:
+            print(f"baseline -> {dst}")
         return 0
     note = ""
+    base_build, exact = None, None
     if opt("--base"):
         base = opt("--base")
     elif build and scene:
         got = pick_base(build, scene)
         if got is None:
-            print(f"NOT COMPARED: no vanilla baseline for scene {scene} on build {build} or any older one "
-                  f"(take one: mod_session.py qa --vanilla --restore)")
+            msg = (f"no vanilla baseline for scene {scene} on build {build} or any older one "
+                   f"(take one: mod_session.py qa --vanilla --restore)")
+            if as_json:
+                print(json.dumps({"schema": "magician.logdiff/1", "compared": False, "mod": mod,
+                                  "baseline": None, "error": msg}))
+            else:
+                print(f"NOT COMPARED: {msg}")
             return 3
         base, base_build, exact = got
         if not exact:
@@ -180,12 +199,32 @@ def main(a):
     else:
         bases = glob.glob(os.path.join(BASES, "vanilla_*.log"))
         if not bases:
-            print(f"NOT COMPARED: no vanilla baseline in {BASES}")
+            msg = f"no vanilla baseline in {BASES}"
+            if as_json:
+                print(json.dumps({"schema": "magician.logdiff/1", "compared": False, "mod": mod,
+                                  "baseline": None, "error": msg}))
+            else:
+                print(f"NOT COMPARED: {msg}")
             return 3
         base = max(bases, key=os.path.getmtime)
     m, b = warnings(mod), warnings(base)
     new = sorted(k for k in m if k not in b)
     gone = sorted(k for k in b if k not in m)
+    if as_json:
+        print(json.dumps({
+            "schema": "magician.logdiff/1",
+            "compared": True,
+            "mod": mod,
+            "baseline": base,
+            "base_build": base_build,
+            "exact": exact,
+            "note": note.strip(),
+            "new_count": len(new),
+            "gone_count": len(gone),
+            "new": [{"count": m[k], "line": k} for k in new],
+            "gone": [{"count": b[k], "line": k} for k in gone],
+        }))
+        return 1 if new else 0
     print(f"{note}mod log: {mod}\nbaseline: {base}\n")
     print(f"NEW warnings with the mod ({len(new)}):")
     for k in new:

@@ -147,7 +147,7 @@ pub fn cmd_mesh(args: &[String], game_dir: &Path, reference: &Path, policy: &gra
     say!("\nverdict: {grade}  ({} findings over {} rules)", findings.len(), codes.len());
     // `--json` prints and `--json-out` writes the same document
     let flat: Vec<(&'static str, String)> = codes.iter().flat_map(|(c, ms)| ms.iter().map(move |m| (*c, m.clone()))).collect();
-    let document = crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &angled, &flat);
+    let document = crate::jsonout::mesh_run(&path, vp, grade, &silhouettes, &angled, &flat, Some(crate::jsonout::MeshSummary { ours: &ours, valve: valve.as_ref(), fp }));
     if let Some(out) = flag("--json-out") {
         crate::write_output("--json-out", &out, &document).map_err(|e| e.text().to_string())?;
     }

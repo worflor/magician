@@ -53,6 +53,11 @@ pub struct Applied {
     pub stale: Vec<Allowance>,
 }
 
+pub fn format_line(code: &str, path: Option<&str>, needle: &str, reason: &str) -> String {
+    let p = path.filter(|s| !s.is_empty()).unwrap_or("*");
+    format!("{code}\t{p}\t{needle}\t{reason}")
+}
+
 fn matches(a: &Allowance, f: &Finding) -> bool {
     a.code == f.code
         && (a.path == "*" || f.path.as_deref() == Some(a.path.as_str()))

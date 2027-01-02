@@ -197,7 +197,8 @@ Every other command:
                                                 a compiled resource block, a texture's header, a sound's length and
                                                 level, or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
-  magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
+  magician index [--game DIR] [--out FILE] [--json]
+                                                build the users index (who uses each game file) for shared-file lint
   magician corpus [--game DIR] [--only SECTION] [--out FILE]
                                                 calibrate the rules on Valve's own content: how often each calibrated
                                                 rule's test fires on the installed build's heroes, which are known to
@@ -2012,6 +2013,29 @@ fn cmd_index(args: &[String]) -> R {
     let s = gamefiles::build_index(&game, &out, &build, &grade_sources(args)?)?;
     let bones = gamefiles::build_bone_users(&game, &gamefiles::bone_users_path(&out), &build)?;
     let attachments = gamefiles::build_attachment_users(&game, &gamefiles::attachment_users_path(&out), &build, &s)?;
+    let seconds = t.elapsed().as_secs_f64();
+    if json_mode() {
+        outln!(
+            "{}",
+            jsonout::Obj::new()
+                .str("schema", "magician.index/1")
+                .str("build", &build)
+                .int("files", s.files as i64)
+                .int("edges", s.edges as i64)
+                .int("owners", s.owners as i64)
+                .int("targets", s.targets as i64)
+                .str("users_out", &out.to_string_lossy())
+                .int("unreached", s.unreached as i64)
+                .str("unreached_out", &gamefiles::unreached_path(&out).to_string_lossy())
+                .int("bones", bones as i64)
+                .str("bones_out", &gamefiles::bone_users_path(&out).to_string_lossy())
+                .int("attachments", attachments as i64)
+                .str("attachments_out", &gamefiles::attachment_users_path(&out).to_string_lossy())
+                .num("seconds", seconds)
+                .build()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     say!(
         "build {build}: {} compiled files, {} references, {} owners, {} files with users -> {}; {} particles nothing names -> {}; {} bone names that anim graphs, clips, particles, vdata or the client code name -> {}; {} attachment names that vdata, particles, graphs, clips or the client code name -> {} ({:.0}s)",
         s.files,
@@ -2025,7 +2049,7 @@ fn cmd_index(args: &[String]) -> R {
         gamefiles::bone_users_path(&out).display(),
         attachments,
         gamefiles::attachment_users_path(&out).display(),
-        t.elapsed().as_secs_f64()
+        seconds
     );
     Ok(ExitCode::SUCCESS)
 }

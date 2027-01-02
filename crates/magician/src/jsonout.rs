@@ -20,41 +20,65 @@ fn path(p: &Option<String>) -> String {
     p.as_deref().map_or("null".to_string(), s)
 }
 
+const UNCHECKED_CODES: &[&str] = &["M091", "M100", "M144", "M191"];
+
+fn allowable(code: &str) -> bool {
+    !grade::rubric::NEVER_ALLOWABLE.contains(&code)
+        && code != grade::rubric::UNCHECKED
+        && code != "M021"
+}
+
 fn finding(f: &Finding, allowed: Option<&str>) -> String {
     let mut o = format!(
-        "{{\"code\":{},\"name\":{},\"severity\":{},\"path\":{},\"message\":{},\"allowed\":{}",
-        s(f.code), s(f.name), s(severity(f.severity)), path(&f.path), s(&f.message), allowed.is_some()
+        "{{\"code\":{},\"name\":{},\"severity\":{},\"path\":{},\"message\":{},\"in_game\":{},\"allowed\":{}",
+        s(f.code), s(f.name), s(severity(f.severity)), path(&f.path), s(&f.message), s(lint::rule(f.code).in_game), allowed.is_some()
     );
     if let Some(r) = allowed {
         o.push_str(&format!(",\"reason\":{}", s(r)));
+    } else if f.severity != Severity::Info && allowable(f.code) {
+        let line = lint::allow::format_line(f.code, f.path.as_deref(), "*", "<write reason>");
+        o.push_str(&format!(",\"allow_line\":{}", s(&line)));
     }
     o.push('}');
     o
 }
 
 /// The whole lint run after allowances: kept and allowed findings in one list (each marked), the stale
-/// allowances, and the counts the text output ends with.
+/// allowances, unchecked rules, and the counts the text output ends with.
 pub fn lint_run(r: &Applied, build: &str, vpk: &str, deep: bool) -> String {
     let errors = r.kept.iter().filter(|x| x.severity == Severity::Error).count();
     let warns = r.kept.iter().filter(|x| x.severity == Severity::Warn).count();
     let mut all: Vec<String> = r.kept.iter().map(|f| finding(f, None)).collect();
     all.extend(r.allowed.iter().map(|(f, why)| finding(f, Some(why))));
+    let unchecked: Vec<String> = r
+        .kept
+        .iter()
+        .filter(|f| UNCHECKED_CODES.contains(&f.code))
+        .map(|f| format!("{{\"code\":{},\"path\":{},\"message\":{}}}", s(f.code), path(&f.path), s(&f.message)))
+        .collect();
     let stale: Vec<String> = r
         .stale
         .iter()
         .map(|a| format!("{{\"line\":{},\"code\":{},\"path\":{},\"match\":{}}}", a.line, s(&a.code), s(&a.path), s(&a.needle)))
         .collect();
     format!(
-        "{{\"schema\":\"magician.lint/1\",\"vpk\":{},\"build\":{},\"depth\":{},\"counts\":{{\"errors\":{errors},\"warnings\":{warns},\"notes\":{},\"allowed\":{},\"stale\":{}}},\"findings\":[{}],\"stale_allowances\":[{}]}}\n",
+        "{{\"schema\":\"magician.lint/1\",\"vpk\":{},\"build\":{},\"depth\":{},\"counts\":{{\"errors\":{errors},\"warnings\":{warns},\"notes\":{},\"allowed\":{},\"stale\":{}}},\"unchecked\":[{}],\"findings\":[{}],\"stale_allowances\":[{}]}}\n",
         s(vpk), s(build), s(if deep { "deep" } else { "light" }),
-        r.kept.len() - errors - warns, r.allowed.len(), r.stale.len(), all.join(","), stale.join(",")
+        r.kept.len() - errors - warns, r.allowed.len(), r.stale.len(), unchecked.join(","), all.join(","), stale.join(",")
     )
 }
 
-/// `magician mesh`: verdict, the fair-play silhouettes against Valve's model (the numbers the report prints and M124
-/// judges; empty when there is no Valve model to compare with) and every finding. `findings` are (code, message) in
-/// the order printed.
-pub fn mesh_run(model: &str, vpk: &str, verdict: &str, silhouettes: &[lint::mesh::views::ViewCompare], angled: &[lint::mesh::views::ViewCompare], findings: &[(&'static str, String)]) -> String {
+/// LOD table and census summary carried into `magician.mesh/1`.
+pub struct MeshSummary<'a> {
+    pub ours: &'a lint::mesh::census::Census,
+    pub valve: Option<&'a lint::mesh::census::Census>,
+    pub fp: &'a lint::policy::FairPlay,
+}
+
+/// `magician mesh`: verdict, LOD table and stats, the fair-play silhouettes against Valve's model (the numbers the
+/// report prints and M124 judges; empty when there is no Valve model to compare with) and every finding. `findings`
+/// are (code, message) in the order printed.
+pub fn mesh_run(model: &str, vpk: &str, verdict: &str, silhouettes: &[lint::mesh::views::ViewCompare], angled: &[lint::mesh::views::ViewCompare], findings: &[(&'static str, String)], summary: Option<MeshSummary<'_>>) -> String {
     let views = |list: &[lint::mesh::views::ViewCompare]| list
         .iter()
         .map(|c| {
@@ -77,7 +101,65 @@ pub fn mesh_run(model: &str, vpk: &str, verdict: &str, silhouettes: &[lint::mesh
             format!("{{\"code\":{},\"name\":{},\"severity\":{},\"message\":{},\"in_game\":{}}}", s(c), s(r.name), s(severity(r.severity)), s(m), s(r.in_game))
         })
         .collect();
-    format!("{{\"schema\":\"magician.mesh/1\",\"model\":{},\"vpk\":{},\"verdict\":{},\"silhouettes\":[{}],\"angled\":[{}],\"findings\":[{}]}}\n", s(model), s(vpk), s(verdict), views(silhouettes), views(angled), items.join(","))
+    let (lods_json, stats_json) = match summary {
+        Some(ms) => {
+            let (o, v, fp) = (ms.ours, ms.valve, ms.fp);
+            let lods = arr(o.lods.iter().enumerate().map(|(k, l)| {
+                let mut obj = Obj::new()
+                    .int("lod", k as i64)
+                    .int("tris", l.tris as i64)
+                    .int("verts", l.verts as i64)
+                    .int("draws", l.draws as i64);
+                if let Some(vl) = v.and_then(|x| x.lods.get(k)) {
+                    obj = obj.int("valve_tris", vl.tris as i64).int("valve_verts", vl.verts as i64).int("valve_draws", vl.draws as i64);
+                }
+                obj.build()
+            }));
+            let e = &o.envelope;
+            let env_json = (e.area > 0.0).then(|| {
+                let mut eo = Obj::new()
+                    .num("area", e.area)
+                    .num("beyond_2_pct", 100.0 * e.beyond(2.0) / e.area)
+                    .num("beyond_warn_pct", 100.0 * e.beyond(fp.hitbox_warn_units) / e.area)
+                    .num("warn_units", fp.hitbox_warn_units)
+                    .num("beyond_taste_pct", 100.0 * e.beyond(fp.hitbox_taste_units) / e.area)
+                    .num("taste_units", fp.hitbox_taste_units)
+                    .num("p999", e.p999);
+                if let Some(ve) = v.map(|x| &x.envelope).filter(|x| x.area > 0.0) {
+                    eo = eo.num("valve_beyond_warn_pct", 100.0 * ve.beyond(fp.hitbox_warn_units) / ve.area).num("valve_p999", ve.p999);
+                }
+                eo.build()
+            });
+            let sym_json = o.symmetry.as_ref().map(|sy| {
+                let mut so = Obj::new().str("axis", &sy.axis.to_string()).num("mean_error", sy.mean_error).num("max_error", sy.max_error);
+                if let Some(vs) = v.and_then(|x| x.symmetry.as_ref()) {
+                    so = so.num("valve_mean_error", vs.mean_error).num("valve_max_error", vs.max_error);
+                }
+                so.build()
+            });
+            let mut so = Obj::new()
+                .int("bones", o.model.skeleton.names.len() as i64)
+                .int("shells", o.shells.len() as i64)
+                .int("textures", o.textures.len() as i64)
+                .int("texture_bytes", o.texture_bytes as i64)
+                .int("shape_families", o.families.len() as i64)
+                .raw("envelope", env_json.unwrap_or_else(|| "null".into()))
+                .raw("symmetry", sym_json.unwrap_or_else(|| "null".into()));
+            if let Some(vc) = v {
+                so = so
+                    .int("valve_bones", vc.model.skeleton.names.len() as i64)
+                    .int("valve_shells", vc.shells.len() as i64)
+                    .int("valve_textures", vc.textures.len() as i64)
+                    .int("valve_texture_bytes", vc.texture_bytes as i64);
+            }
+            (lods, so.build())
+        }
+        None => ("[]".into(), "null".into()),
+    };
+    format!(
+        "{{\"schema\":\"magician.mesh/1\",\"model\":{},\"vpk\":{},\"verdict\":{},\"lods\":{lods_json},\"stats\":{stats_json},\"silhouettes\":[{}],\"angled\":[{}],\"findings\":[{}]}}\n",
+        s(model), s(vpk), s(verdict), views(silhouettes), views(angled), items.join(",")
+    )
 }
 
 /// One pak's drift between two eras (`drift --json`, and each pak of `patchday --json`).
@@ -157,14 +239,20 @@ mod tests {
     #[test]
     fn lint_shape() {
         let f = Finding { code: "M011", name: "loose-media", severity: Severity::Warn, path: Some("a/b.png".into()), message: "say \"hi\"".into() };
+        let locked = Finding { code: "M021", name: "not-a-resource", severity: Severity::Error, path: Some("x.vtex_c".into()), message: "bad".into() };
+        let unchk = Finding { code: "M144", name: "fair-play-unchecked", severity: Severity::Warn, path: Some("m.vmdl_c".into()), message: "unread".into() };
         let g = Finding { code: "M001", name: "path-case", severity: Severity::Error, path: None, message: "x".into() };
-        let r = Applied { kept: vec![f], allowed: vec![(g, "known and accepted".into())], stale: vec![] };
+        let r = Applied { kept: vec![f, locked, unchk], allowed: vec![(g, "known and accepted".into())], stale: vec![] };
         let j = lint_run(&r, "6864", "p.vpk", true);
         assert!(j.starts_with("{\"schema\":\"magician.lint/1\",\"vpk\":\"p.vpk\""), "{j}");
         assert!(j.contains("\"depth\":\"deep\""));
-        assert!(j.contains("\"counts\":{\"errors\":0,\"warnings\":1,\"notes\":0,\"allowed\":1,\"stale\":0}"));
-        assert!(j.contains("\"message\":\"say \\\"hi\\\"\",\"allowed\":false}"));
-        assert!(j.contains("\"path\":null,\"message\":\"x\",\"allowed\":true,\"reason\":\"known and accepted\"}"));
+        assert!(j.contains("\"counts\":{\"errors\":1,\"warnings\":2,\"notes\":0,\"allowed\":1,\"stale\":0}"), "{j}");
+        assert!(j.contains("\"unchecked\":[{\"code\":\"M144\",\"path\":\"m.vmdl_c\",\"message\":\"unread\"}]"), "{j}");
+        assert!(j.contains("\"message\":\"say \\\"hi\\\"\",\"in_game\":"), "{j}");
+        assert!(j.contains("\"allow_line\":\"M011\\ta/b.png\\t*\\t<write reason>\""), "{j}");
+        assert!(!j.contains("\"allow_line\":\"M021"), "M021 is never allowable: {j}");
+        assert!(!j.contains("\"allow_line\":\"M144"), "M144 is never allowable: {j}");
+        assert!(j.contains("\"allowed\":true,\"reason\":\"known and accepted\"}"));
     }
 
     #[test]
@@ -178,12 +266,18 @@ mod tests {
 
     #[test]
     fn mesh_shape() {
-        let j = mesh_run("m.vmdl_c", "p.vpk", "PASS", &[], &[], &[]);
-        assert_eq!(j, "{\"schema\":\"magician.mesh/1\",\"model\":\"m.vmdl_c\",\"vpk\":\"p.vpk\",\"verdict\":\"PASS\",\"silhouettes\":[],\"angled\":[],\"findings\":[]}\n");
+        let j = mesh_run("m.vmdl_c", "p.vpk", "PASS", &[], &[], &[], None);
+        assert_eq!(j, "{\"schema\":\"magician.mesh/1\",\"model\":\"m.vmdl_c\",\"vpk\":\"p.vpk\",\"verdict\":\"PASS\",\"lods\":[],\"stats\":null,\"silhouettes\":[],\"angled\":[],\"findings\":[]}\n");
+        let mut ours = lint::mesh::census::Census::default();
+        ours.lods.push(lint::mesh::census::LodStats { tris: 100, verts: 60, draws: 2, ..Default::default() });
+        ours.model.skeleton.names = vec!["root".into(), "head".into()];
+        ours.envelope = lint::mesh::census::Envelope { area: 10.0, ..Default::default() };
         // the silhouette the report prints (and M124 judges) is in the file too
         let front = lint::mesh::views::ViewCompare { view: "front", ours: 930, valve: 1000, iou: 0.9, added: 10, lost: 80 };
         let angle = lint::mesh::views::ViewCompare { view: "left-high", ours: 90, valve: 100, iou: 0.9, added: 0, lost: 10 };
-        let j = mesh_run("m.vmdl_c", "p.vpk", "FAIL", &[front], &[angle], &[]);
+        let j = mesh_run("m.vmdl_c", "p.vpk", "FAIL", &[front], &[angle], &[], Some(MeshSummary { ours: &ours, valve: None, fp: &lint::policy::DEFAULT }));
+        assert!(j.contains("\"lods\":[{\"lod\":0,\"tris\":100,\"verts\":60,\"draws\":2}]"), "{j}");
+        assert!(j.contains("\"bones\":2,\"shells\":0,\"textures\":0,\"texture_bytes\":0,\"shape_families\":0"), "{j}");
         assert!(j.contains("\"angled\":[{\"view\":\"left-high\",\"percent_of_valve\":90,"), "{j}");
         assert!(j.contains("\"silhouettes\":[{\"view\":\"front\",\"percent_of_valve\":93,\"iou\":0.9,\"ours_px\":930,\"valve_px\":1000,\"added_px\":10,\"lost_px\":80}]"), "{j}");
     }

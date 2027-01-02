@@ -218,7 +218,7 @@ def server_itself():
         server.tmp_json = lambda: made.append(saved[4]()) or made[-1]
         server.subprocess.Popen = cannot_start
         r = server.call_tool("mesh", {"vpk": os.path.abspath(__file__), "model": "m.vmdl_c"})
-        check(r["isError"] is True and len(made) == 1 and not os.path.exists(made[0]), "mesh: its temporary file goes however the run ends")
+        check(r["isError"] is True and len(made) == 0, "mesh: streams --json with no temporary file")
         for msg in ({"jsonrpc": "2.0", "method": "ping"}, {"jsonrpc": "2.0", "method": "tools/list"},
                     {"jsonrpc": "2.0", "method": "ping", "params": 3}, {"jsonrpc": "2.0", "method": "no/such"}):
             said = io.StringIO()
@@ -266,11 +266,11 @@ def main():
         r = c.call("lint", {"vpk": pak})["result"]
         d = r["structuredContent"]
         check(r["isError"] is False, "lint: ran")
-        check({"vpk", "build", "depth", "counts", "findings", "stale_allowances", "ok", "run"} <= set(d), "lint: top-level keys")
+        check({"vpk", "build", "depth", "counts", "unchecked", "findings", "stale_allowances", "ok", "run"} <= set(d), "lint: top-level keys")
         check(set(d["counts"]) == {"errors", "warnings", "notes", "allowed", "stale"}, "lint: counts keys")
         check(d["depth"] == "light" and isinstance(d["build"], str) and os.path.isfile(d["run"]["log"]), "lint: depth, build, log path")
         check(d["schema"] == "magician.lint/1" and d["run"]["meaning"] in ("clean", "broken"), "lint: schema and exit meaning")
-        check(isinstance(d["findings"], list) and all({"code", "name", "severity", "path", "message", "allowed"} <= set(f) for f in d["findings"]),
+        check(isinstance(d["findings"], list) and all({"code", "name", "severity", "path", "message", "in_game", "allowed"} <= set(f) for f in d["findings"]),
               "lint: findings are objects (%d)" % len(d["findings"]))
         check(d["ok"] == (d["counts"]["errors"] == 0), "lint: ok matches error count")
         r = c.call("lint", {"vpk": pak, "deep": True})["result"]

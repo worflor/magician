@@ -266,24 +266,8 @@ def t_mesh(a):
     argv = ["mesh", vpk, model, "--no-png", "--against", value(a, "against", False) or "valve"]
     for w in strings(a, "with"):
         argv += ["--with", w]
-    out = tmp_json()
-    argv += ["--json-out", out]
-    try:
-        r = run_magician("mesh", argv, a.get("timeout"))
-    finally:
-        data = read_json_file(out)   # reads the verdict and removes the file, however the run ended
-    fail_unless_ran(r, "mesh")
-    if data is None:
-        raise ToolError("mesh produced no verdict (exit %s); log: %s\n%s" % (r["exit_code"], r["log"], "\n".join(r["tail"])))
-    data["run"] = run_meta(r)
-    # the LOD table is text-only today (the silhouettes are in the file): pass the head of the report through
-    head = []
-    for line in r["text"].splitlines():
-        if line.startswith("verdict:"):
-            break
-        head.append(line)
-    data["report_head"] = head
-    return data
+    argv.append("--json")
+    return json_result(run_magician("mesh", argv, a.get("timeout"), json_out=True), "mesh")
 
 
 def t_cloth(a):
@@ -801,13 +785,13 @@ TOOLS = [
     ("rules", "The lint rule catalogue: code, name, severity and what each rule costs in game.",
      schema({"timeout": TIMEOUT_PROP}, []), t_rules),
     ("lint", "Lint a mod VPK against the installed Deadlock build (schema magician.lint/1). Returns every finding as an "
-             "object (code, name, severity, path, message, allowed, reason) plus counts. deep=true adds the mesh "
-             "geometry rules (slow: seconds cold per hero model; default timeout 300 s).",
+             "object (code, name, severity, path, message, in_game, allowed, reason, optional allow_line) plus unchecked[] and counts. "
+             "deep=true adds the mesh geometry rules (slow: seconds cold per hero model; default timeout 300 s).",
      schema({"vpk": VPK_PROP, "deep": {"type": "boolean"}, "allow": dict(STRINGS_PROP, description="magician.allow files (one path or a list)."),
              "policy": POLICY_PROP,
              "timeout": TIMEOUT_PROP}, ["vpk"]), t_lint),
     ("mesh", "Full mesh verdict (PASS / ATTENTION / FAIL) for one compiled model in a VPK against Valve's model "
-             "at the same path, with every M1xx finding. No images are written.",
+             "at the same path (schema magician.mesh/1), with lods[], stats, silhouettes[], angled[] and every M1xx finding. No images are written.",
      schema({"vpk": VPK_PROP, "model": {"type": "string", "description": "Path in the VPK, e.g. models/heroes_staging/x/x.vmdl_c"},
              "against": {"type": "string", "enum": ["valve", "none"]},
              "with": {"type": "array", "items": {"type": "string"}, "description": "Extra VPKs that hold the model's materials."},

@@ -80,7 +80,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `help`, `help <command>` | `magician.help/1` | `exit_codes[]`, and per command its `usage`, `purpose`, `options[]`, `exit_codes`, `help` text |
 | `check` | `magician.check/1` | `verdict`, `label`, `steps[]` (the proof step's `others[]` are the paks in its way), the grade record, `next[]` |
 | `doctor` | `magician.doctor/1` | `checks[]`, `failing`, `todo` |
-| `lint` | `magician.lint/1` | `vpk`, `build`, `depth`, `counts`, `findings[]`, `stale_allowances[]` |
+| `lint` | `magician.lint/1` | `vpk`, `build`, `depth`, `counts`, `unchecked[]`, `findings[]` (with `in_game`, optional `allow_line`), `stale_allowances[]` |
 | `grade` | `magician.grade/3` | the grade record |
 | `release` | `magician.release/1` | departments, `signs`, `signed_now[]` (the sources it signed), `mark[]`, `mark_missing[]` (textures without the mark their sources carry), the lint run, the grade record |
 | `build` | `magician.build/1` | `ok`, `compile` (the compiler and why, fingerprints, counts, the compiler's error lines, distance fields), `left_out[]`, `mark[]`, the lint run |
@@ -103,7 +103,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `scan` | `magician.scan/1` | `parsed`, `failed`, `parse_errors[]`, `references`, `unresolved`, `targets[]` |
 | `dump` | `magician.dump/1` | `vpk`, `path`, `block` and `text`, or `texture`, or `sound` (its length, whether it loops, how loud it is). `--hitboxes` is `magician.hitboxes/1` |
 | `textures` | `magician.textures/1` | `vpk`, `prefix`, `folders[]` (`folder`, `format`, `textures`, `non_pow2`), `non_pow2[]` |
-| `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `silhouettes[]` (the five straight views), `angled[]` (seventeen other angles), `findings[]`; `--json-out FILE` writes the same |
+| `mesh` | `magician.mesh/1` | `model`, `vpk`, `verdict`, `lods[]`, `stats`, `silhouettes[]` (the five straight views), `angled[]` (seventeen other angles), `findings[]`; `--json-out FILE` writes the same |
 | `cloth` | `magician.cloth/1` | `vpk`, `model`, `cloth`, `valve`, `summary[]`, `chains`, `shapes` with `--shapes` |
 | `footprint` | `magician.footprint/1` | `hero`, `tokens[]`, `abilities[]`, `groups[]`, `files[]` with `--list` |
 | `rubric` | `magician.rubric/1` | `rules_version`, `policy`, `groups`, `criteria[]`, `kinds[]`, `fair_play` |
@@ -116,6 +116,7 @@ With `--json` a command prints one JSON document on stdout and no human text. Ea
 | `pack` | `magician.pack/1` | `out`, `files`, `only_kept`, `pulled[]`, `ok`, `lint` (`magician.lint/1`), `next[]` |
 | `unpack` | `magician.unpack/1` | `vpk`, `out`, `prefix`, `files`, `damaged[]`, `ok` |
 | `kv` | `magician.kv/1` | `vpk`, `prefix`, `key`, `block`, `files_decoded`, `failed`, `hits`, `values[]` |
+| `index` | `magician.index/1` | `build`, `files`, `edges`, `owners`, `targets`, `users_out`, `unreached`, `unreached_out`, `bones`, `bones_out`, `attachments`, `attachments_out`, `seconds` |
 
 Also written as files: `lint --json-out FILE`, `grade --record-out FILE` and `lint --findings-out FILE` (a lint run that `grade --findings` judges without linting again). Results are deterministic: `pack` writes byte-identical VPKs from identical input, lint findings come out in a fixed order, a grade record is byte-for-byte the same for the same paks, build, policy and toolchain, and the findings cache only ever returns what a fresh run would compute.
 

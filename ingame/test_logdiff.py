@@ -100,6 +100,41 @@ class Baselines(unittest.TestCase):
         self.assertNotIn("NOTE:", r.stdout)
         self.assertEqual(r.returncode, 0, "a log compared with itself adds nothing")
 
+    def test_json_output_is_structured_and_untruncated(self):
+        import json
+        long_path = "materials/" + ("deep_folder/" * 22) + "missing_shader_input.vmat_c"
+        long_line = f'11/24 18:02:00 [ResourceSystem] Failed loading resource "{long_path}" (ERROR_FILEOPEN: File not found)'
+        gone_line = f'11/24 17:02:00 [ResourceSystem] Failed loading resource "models/{("x/" * 95)}gone.vmdl_c" (ERROR_FILEOPEN: File not found)'
+        self.assertGreater(len(long_line), 260)
+        self.assertGreater(len(gone_line), 190)
+        mod = self.put("long_mod.log", VANILLA + long_line + "\n" + long_line + "\n")
+        env = dict(os.environ, MAGICIAN_REFERENCE=self.d)
+        bases = os.path.join(self.d, "work", "ingame-baselines")
+        os.makedirs(bases)
+
+        def run(*a):
+            return subprocess.run([sys.executable, "-I", os.path.join(HERE, "logdiff.py"), "--mod", mod, "--json"] + list(a),
+                                  capture_output=True, text=True, env=env)
+        r = run("--build", "6866", "--scene", "haze_new_player_basics")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual((d["schema"], d["compared"], d["baseline"]), ("magician.logdiff/1", False, None))
+        shutil.copyfile(self.put("v2.log", VANILLA + gone_line + "\n"), os.path.join(bases, "vanilla_6864_haze_new_player_basics.log"))
+        r = run("--build", "6866", "--scene", "haze_new_player_basics")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual((d["schema"], d["compared"], d["base_build"], d["exact"]), ("magician.logdiff/1", True, "6864", False))
+        self.assertEqual((d["new_count"], d["gone_count"]), (1, 1))
+        self.assertEqual(d["new"][0]["count"], 2)
+        self.assertIn(long_path, d["new"][0]["line"])
+        self.assertIn("gone.vmdl_c", d["gone"][0]["line"])
+        r = run("--save-vanilla", "--build", "6866", "--scene", "haze_new_player_basics")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(json.loads(r.stdout)["saved"]))
+        r = run("--save-vanilla")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("error", json.loads(r.stdout))
+
     def test_the_index_lists_what_vanilla_does_not_print_and_counts_the_rest(self):
         vanilla = L.warnings(self.put("v.log"))
         modded = [l for l in MODDED.strip().splitlines() if "Steam" not in l]
