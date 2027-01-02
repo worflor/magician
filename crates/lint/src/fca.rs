@@ -1,23 +1,28 @@
 //! Bonferroni-corrected Formal Concept Analysis (Galois Horn-clause lattice) over compiled materials.
 //!
-//! For each shader `S` with at least `MIN_SHADER_MATERIALS` shipped Valve materials, every parameter
-//! `p` (non-feature int, float, vector, texture slot, dynamic expression) and active feature `f` is mapped
-//! to the meet-intersection of active feature sets across all Valve materials setting it:
+//! Each shader's material population `M_S` is first quotiented by exact structural signature
+//! (`m1 ~ m2` iff `features(m1) == features(m2)` and `params(m1) == params(m2)`), so template clones
+//! and recolors count as one independent configuration rather than inflating support. Over the
+//! quotient lattice `Q_S = M_S / ~` (with `|Q_S| >= MIN_SHADER_MATERIALS`), every parameter `p`
+//! (non-feature int, float, vector, texture slot, dynamic expression) and active feature `f` is
+//! mapped to the meet-intersection of active feature sets across all distinct configurations setting it:
 //!
-//!   intent(x) = ⋂ { features(m) : m ∈ M_S, x ∈ m }
+//!   intent(x) = ⋂ { features(q) : q ∈ Q_S, x ∈ q }
 //!
-//! A candidate Horn clause `x => f` (`0` counterexamples in `M_S`, `support = |M_S(x)| >= 2`,
-//! `q = |M_S(f)| / |M_S| < 1`) is kept iff its Bonferroni-corrected exact coincidence probability in
+//! A candidate Horn clause `x => f` (`0` counterexamples in `Q_S`, `support = |Q_S(x)| >= 2`,
+//! `p_f = |Q_S(f)| / |Q_S| < 1`) is kept iff its Bonferroni-corrected exact coincidence probability in
 //! log10 space falls below `ALPHA_LOG10`:
 //!
-//!   support * log10(q) + log10((|P_S| + |F_S|) * |F_S|) < ALPHA_LOG10
+//!   support * log10(p_f) + log10((|P_S| + |F_S|) * |F_S|) < ALPHA_LOG10
 //!
 //! The resulting implication graph is transitively reduced using strict poset reachability (preserving
 //! mutual implications `F_A <=> F_B` while dropping redundant consequences such as `g_flSpecularCoefficient
 //! => F_COLOR_MAP` once `g_flSpecularCoefficient => F_SPECULAR => F_NORMAL_MAP => F_COLOR_MAP` is known).
 //!
-//! Derived purely from the installed build's compiled `.vmat_c` corpus (`material_guards.tsv` beside
-//! `material_params.tsv`), with zero hardcoded shader tables and zero false positives on Valve's build.
+//! Raw file counts and distinct folder counts are recorded beside quotient-signature support so reports
+//! stay transparent about sample diversity. Derived purely from the installed build's compiled `.vmat_c`
+//! corpus (`material_guards.tsv` beside `material_params.tsv`), with zero hardcoded shader tables and
+//! zero false positives on Valve's build.
 
 use resource::material::Material;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,14 +40,20 @@ pub struct Guard {
     pub lhs: String,
     /// Required active feature (`F_*`).
     pub rhs: String,
-    /// Number of Valve materials of the shader setting `lhs` (all of which also have `rhs` on).
+    /// Distinct `(features, params)` configurations setting `lhs` (all with `rhs` on).
     pub support: u32,
-    /// Number of Valve materials of the shader with `rhs` on.
+    /// Distinct `(features, params)` configurations with `rhs` on.
     pub rhs_count: u32,
-    /// Total Valve materials of the shader observed.
+    /// Total distinct `(features, params)` configurations of the shader observed.
     pub total: u32,
-    /// `log10(q^support * H)`, negative and `< ALPHA_LOG10`.
+    /// `log10(q^support * H)` on the quotient lattice, negative and `< ALPHA_LOG10`.
     pub log10_p: f64,
+    /// Total raw Valve materials setting `lhs`.
+    pub files: u32,
+    /// Distinct parent directories across Valve materials setting `lhs` (`0` when paths were not provided).
+    pub dirs: u32,
+    /// Total raw Valve materials of the shader observed.
+    pub total_files: u32,
 }
 
 impl Guard {
@@ -72,7 +83,7 @@ impl Guard {
 pub type ShaderGuards = BTreeMap<String, Vec<Guard>>;
 
 pub fn header(build: &str) -> String {
-    format!("# magician material guards build={build} rev=1 alpha=1e-6")
+    format!("# magician material guards build={build} rev=2 quotient=sig alpha=1e-6")
 }
 
 /// Active features and typed non-feature parameters of one compiled material.
@@ -103,16 +114,28 @@ pub fn terms(m: &Material) -> (BTreeSet<String>, BTreeSet<String>) {
     (features, params)
 }
 
-#[derive(Default)]
-struct ShaderState {
-    total: u32,
-    feat_counts: BTreeMap<String, u32>,
-    param_counts: BTreeMap<String, u32>,
-    feat_intent: BTreeMap<String, BTreeSet<String>>,
-    param_intent: BTreeMap<String, BTreeSet<String>>,
+fn dir_of(path: &str) -> Option<&str> {
+    let p = path.trim();
+    if p.is_empty() {
+        return None;
+    }
+    Some(p.rsplit_once('/').map_or(p, |(d, _)| d))
 }
 
-/// Streaming single-pass collector exploiting meet-semilattice idempotence (`O(1)` materials buffered).
+#[derive(Default)]
+struct SigInfo {
+    files: u32,
+    dirs: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct ShaderState {
+    total_files: u32,
+    sigs: BTreeMap<(BTreeSet<String>, BTreeSet<String>), SigInfo>,
+}
+
+/// Collector quotienting each shader's materials by exact `(features, params)` configuration so
+/// template clones and recolors count once toward support and Bonferroni significance.
 #[derive(Default)]
 pub struct Collector {
     shaders: BTreeMap<String, ShaderState>,
@@ -120,49 +143,85 @@ pub struct Collector {
 
 impl Collector {
     pub fn collect(&mut self, m: &Material) {
+        self.collect_from("", m);
+    }
+
+    pub fn collect_from(&mut self, path: &str, m: &Material) {
         let (features, params) = terms(m);
         let st = self.shaders.entry(m.shader.to_ascii_lowercase()).or_default();
-        st.total = st.total.saturating_add(1);
-        let update = |counts: &mut BTreeMap<String, u32>, intents: &mut BTreeMap<String, BTreeSet<String>>, key: String| {
-            *counts.entry(key.clone()).or_insert(0) += 1;
-            match intents.get_mut(&key) {
-                None => {
-                    intents.insert(key, features.clone());
-                }
-                Some(cur) => {
-                    cur.retain(|f| features.contains(f));
-                }
-            }
-        };
-        for f in &features {
-            update(&mut st.feat_counts, &mut st.feat_intent, f.clone());
-        }
-        for p in params {
-            update(&mut st.param_counts, &mut st.param_intent, p);
+        st.total_files = st.total_files.saturating_add(1);
+        let info = st.sigs.entry((features, params)).or_default();
+        info.files = info.files.saturating_add(1);
+        if let Some(d) = dir_of(path) {
+            info.dirs.insert(d.to_string());
         }
     }
 
     pub fn finish(self) -> ShaderGuards {
         let mut out = ShaderGuards::new();
         for (shader, st) in self.shaders {
-            let n_all = st.total as usize;
+            let n_all = st.sigs.len();
             if n_all < MIN_SHADER_MATERIALS {
                 continue;
             }
-            let h = ((st.param_counts.len() + st.feat_counts.len()) * st.feat_counts.len()).max(1) as f64;
+            let mut feat_counts: BTreeMap<String, u32> = BTreeMap::new();
+            let mut param_counts: BTreeMap<String, u32> = BTreeMap::new();
+            let mut feat_files: BTreeMap<String, u32> = BTreeMap::new();
+            let mut param_files: BTreeMap<String, u32> = BTreeMap::new();
+            let mut feat_dirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut param_dirs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut feat_intent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            let mut param_intent: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+            for ((features, params), info) in &st.sigs {
+                let update = |counts: &mut BTreeMap<String, u32>,
+                                  files: &mut BTreeMap<String, u32>,
+                                  dirs: &mut BTreeMap<String, BTreeSet<String>>,
+                                  intents: &mut BTreeMap<String, BTreeSet<String>>,
+                                  key: &String| {
+                    *counts.entry(key.clone()).or_insert(0) += 1;
+                    *files.entry(key.clone()).or_insert(0) += info.files;
+                    if !info.dirs.is_empty() {
+                        dirs.entry(key.clone()).or_default().extend(info.dirs.iter().cloned());
+                    }
+                    match intents.get_mut(key) {
+                        None => {
+                            intents.insert(key.clone(), features.clone());
+                        }
+                        Some(cur) => {
+                            cur.retain(|f| features.contains(f));
+                        }
+                    }
+                };
+                for f in features {
+                    update(&mut feat_counts, &mut feat_files, &mut feat_dirs, &mut feat_intent, f);
+                }
+                for p in params {
+                    update(&mut param_counts, &mut param_files, &mut param_dirs, &mut param_intent, p);
+                }
+            }
+
+            let h = ((param_counts.len() + feat_counts.len()) * feat_counts.len()).max(1) as f64;
             let log10_h = h.log10();
 
-            let keep = |lhs: &str, counts: &BTreeMap<String, u32>, intent: &BTreeSet<String>, out_map: &mut BTreeMap<String, Vec<Guard>>| {
+            let keep = |lhs: &str,
+                        counts: &BTreeMap<String, u32>,
+                        files: &BTreeMap<String, u32>,
+                        dirs: &BTreeMap<String, BTreeSet<String>>,
+                        intent: &BTreeSet<String>,
+                        out_map: &mut BTreeMap<String, Vec<Guard>>| {
                 let c = counts.get(lhs).copied().unwrap_or(0);
                 if c < 2 {
                     return;
                 }
+                let raw_files = files.get(lhs).copied().unwrap_or(c);
+                let n_dirs = dirs.get(lhs).map_or(0, |s| s.len() as u32);
                 for rhs in intent {
                     if rhs == lhs {
                         continue;
                     }
-                    let fc = st.feat_counts.get(rhs).copied().unwrap_or(0);
-                    if fc == 0 || fc >= st.total {
+                    let fc = feat_counts.get(rhs).copied().unwrap_or(0);
+                    if fc == 0 || fc as usize >= n_all {
                         continue;
                     }
                     let log10_p = (c as f64) * (fc as f64 / n_all as f64).log10() + log10_h;
@@ -172,22 +231,25 @@ impl Collector {
                             rhs: rhs.clone(),
                             support: c,
                             rhs_count: fc,
-                            total: st.total,
+                            total: n_all as u32,
                             log10_p,
+                            files: raw_files,
+                            dirs: n_dirs,
+                            total_files: st.total_files,
                         });
                     }
                 }
             };
 
             let mut by_lhs: BTreeMap<String, Vec<Guard>> = BTreeMap::new();
-            for f in st.feat_counts.keys() {
-                if let Some(intent) = st.feat_intent.get(f) {
-                    keep(f, &st.feat_counts, intent, &mut by_lhs);
+            for f in feat_counts.keys() {
+                if let Some(intent) = feat_intent.get(f) {
+                    keep(f, &feat_counts, &feat_files, &feat_dirs, intent, &mut by_lhs);
                 }
             }
-            for p in st.param_counts.keys() {
-                if let Some(intent) = st.param_intent.get(p) {
-                    keep(p, &st.param_counts, intent, &mut by_lhs);
+            for p in param_counts.keys() {
+                if let Some(intent) = param_intent.get(p) {
+                    keep(p, &param_counts, &param_files, &param_dirs, intent, &mut by_lhs);
                 }
             }
             let reduced = transitive_reduce(by_lhs);
@@ -240,10 +302,13 @@ fn transitive_reduce(by_lhs: BTreeMap<String, Vec<Guard>>) -> Vec<Guard> {
 }
 
 pub fn to_tsv(guards: &ShaderGuards, build: &str) -> String {
-    let mut out = format!("{}\n# shader\tlhs\trhs\tsupport\trhs_count\ttotal\tlog10_p\n", header(build));
+    let mut out = format!("{}\n# shader\tlhs\trhs\tsupport\trhs_count\ttotal\tlog10_p\tfiles\tdirs\ttotal_files\n", header(build));
     for (shader, list) in guards {
         for g in list {
-            out += &format!("{shader}\t{}\t{}\t{}\t{}\t{}\t{:.3}\n", g.lhs, g.rhs, g.support, g.rhs_count, g.total, g.log10_p);
+            out += &format!(
+                "{shader}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\n",
+                g.lhs, g.rhs, g.support, g.rhs_count, g.total, g.log10_p, g.files, g.dirs, g.total_files
+            );
         }
     }
     out
@@ -263,6 +328,9 @@ pub fn parse_tsv(text: &str) -> ShaderGuards {
         else {
             continue;
         };
+        let files = f.next().and_then(|s| s.parse().ok()).unwrap_or(support);
+        let dirs = f.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let total_files = f.next().and_then(|s| s.parse().ok()).unwrap_or(total);
         out.entry(shader.to_ascii_lowercase()).or_default().push(Guard {
             lhs: lhs.to_string(),
             rhs: rhs.to_string(),
@@ -270,6 +338,9 @@ pub fn parse_tsv(text: &str) -> ShaderGuards {
             rhs_count,
             total,
             log10_p,
+            files,
+            dirs,
+            total_files,
         });
     }
     out
@@ -301,24 +372,29 @@ mod tests {
         }
     }
 
+    fn distinct_mat(shader: &str, feats: &[&str], floats: &[&str], tag: usize) -> Material {
+        let mut m = mat(shader, feats, floats);
+        m.floats.push((format!("g_flVar{tag}"), tag as f64));
+        m
+    }
+
     #[test]
     fn mines_transitive_reduced_horn_clauses_and_catches_inert_params() {
         let mut c = Collector::default();
-        // 300 background materials with none of the chain on
-        for _ in 0..300 {
-            c.collect(&mat("projected_decals.vfx", &[], &[]));
+        // 300 distinct background configurations with none of the chain on
+        for i in 0..300 {
+            c.collect_from(&format!("materials/bg_{}/m.vmat_c", i % 20), &distinct_mat("projected_decals.vfx", &[], &[], i));
         }
         // 15 with F_COLOR_MAP only, 20 with +F_NORMAL_MAP, 25 with +F_SPECULAR + g_flSpec
-        for _ in 0..15 {
-            c.collect(&mat("projected_decals.vfx", &["F_COLOR_MAP"], &[]));
+        for i in 0..15 {
+            c.collect_from(&format!("materials/c_{}/m.vmat_c", i % 5), &distinct_mat("projected_decals.vfx", &["F_COLOR_MAP"], &[], 1000 + i));
         }
-        for _ in 0..20 {
-            c.collect(&mat("projected_decals.vfx", &["F_COLOR_MAP", "F_NORMAL_MAP"], &[]));
+        for i in 0..20 {
+            c.collect_from(&format!("materials/n_{}/m.vmat_c", i % 5), &distinct_mat("projected_decals.vfx", &["F_COLOR_MAP", "F_NORMAL_MAP"], &[], 2000 + i));
         }
-        for _ in 0..25 {
-            c.collect(&mat("projected_decals.vfx", &["F_COLOR_MAP", "F_NORMAL_MAP", "F_SPECULAR"], &["g_flSpec"]));
+        for i in 0..25 {
+            c.collect_from(&format!("materials/s_{}/m.vmat_c", i % 6), &distinct_mat("projected_decals.vfx", &["F_COLOR_MAP", "F_NORMAL_MAP", "F_SPECULAR"], &["g_flSpec"], 3000 + i));
         }
-        // Noise parameter appearing twice with a common feature fails Bonferroni
         let guards = c.finish();
         let pairs: Vec<(&str, &str)> = guards["projected_decals.vfx"].iter().map(|g| (g.lhs.as_str(), g.rhs.as_str())).collect();
         assert_eq!(
@@ -330,14 +406,24 @@ mod tests {
             ],
             "transitive reduction keeps only direct poset edges: {pairs:?}"
         );
-        // TSV round-trip preserves exact guards (log10_p formatted to 3 decimals)
+        // TSV round-trip preserves exact guards including files/dirs/total_files
         let back = parse_tsv(&to_tsv(&guards, "6969"));
         let (a, b) = (&back["projected_decals.vfx"], &guards["projected_decals.vfx"]);
         assert_eq!(a.len(), b.len());
         for (x, y) in a.iter().zip(b) {
-            assert_eq!((&x.lhs, &x.rhs, x.support, x.rhs_count, x.total), (&y.lhs, &y.rhs, y.support, y.rhs_count, y.total));
+            assert_eq!(
+                (&x.lhs, &x.rhs, x.support, x.rhs_count, x.total, x.files, x.dirs, x.total_files),
+                (&y.lhs, &y.rhs, y.support, y.rhs_count, y.total, y.files, y.dirs, y.total_files)
+            );
             assert!((x.log10_p - y.log10_p).abs() < 1e-3, "{} vs {}", x.log10_p, y.log10_p);
         }
+        assert_eq!(a[2].support, 25);
+        assert_eq!(a[2].files, 25);
+        assert_eq!(a[2].dirs, 6);
+        // Backward-compat: rev=1 7-column lines parse cleanly
+        let legacy = parse_tsv("# magician material guards build=6969 rev=1 alpha=1e-6\npbr.vfx\tfloat:g_flA\tF_A\t10\t20\t200\t-7.500\n");
+        let lg = &legacy["pbr.vfx"][0];
+        assert_eq!((lg.support, lg.files, lg.dirs, lg.total_files), (10, 10, 0, 200));
 
         // Clean material has zero violations; inert param without F_SPECULAR fires
         let clean = mat("projected_decals.vfx", &["F_COLOR_MAP", "F_NORMAL_MAP", "F_SPECULAR"], &["g_flSpec"]);
@@ -349,13 +435,26 @@ mod tests {
     }
 
     #[test]
+    fn cloned_templates_count_as_one_configuration() {
+        let mut c = Collector::default();
+        for i in 0..200 {
+            c.collect_from(&format!("materials/bg_{i}/m.vmat_c"), &distinct_mat("test.vfx", &[], &[], i));
+        }
+        // 50 identical recolor clones of one template must collapse to support = 1 and produce zero guards
+        for i in 0..50 {
+            c.collect_from(&format!("materials/clone_{i}/m.vmat_c"), &mat("test.vfx", &["F_A", "F_B"], &["g_flOnlyOnClone"]));
+        }
+        assert!(c.finish().is_empty(), "cloned template must not inflate Bonferroni support");
+    }
+
+    #[test]
     fn mutual_implications_survive_transitive_reduction() {
         let mut c = Collector::default();
-        for _ in 0..200 {
-            c.collect(&mat("test.vfx", &[], &[]));
+        for i in 0..200 {
+            c.collect(&distinct_mat("test.vfx", &[], &[], i));
         }
-        for _ in 0..20 {
-            c.collect(&mat("test.vfx", &["F_A", "F_B"], &[]));
+        for i in 0..20 {
+            c.collect(&distinct_mat("test.vfx", &["F_A", "F_B"], &[], 1000 + i));
         }
         let guards = c.finish();
         let pairs: Vec<(&str, &str)> = guards["test.vfx"].iter().map(|g| (g.lhs.as_str(), g.rhs.as_str())).collect();

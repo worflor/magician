@@ -509,6 +509,7 @@ fn read(b: &[u8]) -> Result<(Value, Marks), String> {
     match (&b[1..4], b[0]) {
         (b"3VK", 5) => decode_v5(b),
         (b"3VK", 4) => decode_v4(b),
+        (b"3VK", 2) => decode_v2(b),
         (b"3VK", v) => Err(format!("kv3: version {v} not supported")),
         _ if &b[..4] == b"VKV\x03" => Err("kv3: legacy VKV3 not supported".into()),
         _ => Err("kv3: not a KV3 block".into()),
@@ -525,7 +526,7 @@ pub fn format(b: &[u8]) -> Option<[u8; 16]> {
 
 /// True when the bytes start with a KV3 magic this reader knows.
 pub fn is_kv3(b: &[u8]) -> bool {
-    b.len() >= 4 && &b[1..4] == b"3VK" && (b[0] == 4 || b[0] == 5)
+    b.len() >= 4 && &b[1..4] == b"3VK" && matches!(b[0], 2 | 4 | 5)
 }
 
 fn unpack(method: u32, data: &[u8], size: usize) -> Result<Vec<u8>, String> {
@@ -653,6 +654,23 @@ fn decode_v5(b: &[u8]) -> Result<(Value, Marks), String> {
     Ok((v, c.marks))
 }
 
+fn decode_v2(b: &[u8]) -> Result<(Value, Marks), String> {
+    let mut s = Stream::new(b);
+    s.take(4 + 16)?;
+    let method = s.u32()?;
+    let _dict = s.u16()?;
+    let frame = s.u16()? as usize;
+    let (nb, ni, nd) = (s.u32()? as usize, s.u32()? as usize, s.u32()? as usize);
+    let st_size = s.u32()? as usize;
+    let (_oc, _ac) = (s.u16()?, s.u16()?);
+    let (unc, comp) = (s.u32()? as usize, s.u32()? as usize);
+    let (block_count, block_total) = (s.u32()? as usize, s.u32()? as usize);
+    if block_count > 0 || block_total > 0 {
+        return Err("kv3: version 2 binary blobs are not supported".into());
+    }
+    decode_single_buf(&mut s, method, frame, nb, 0, ni, nd, st_size, unc, comp, block_count, block_total, true)
+}
+
 fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     let mut s = Stream::new(b);
     s.take(4 + 16)?;
@@ -666,6 +684,25 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     let (block_count, block_total) = (s.u32()? as usize, s.u32()? as usize);
     let ns = s.u32()? as usize;
     let _comp_block_sizes = s.u32()? as usize / 2;
+    decode_single_buf(&mut s, method, frame, nb, ns, ni, nd, st_size, unc, comp, block_count, block_total, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_single_buf(
+    s: &mut Stream,
+    method: u32,
+    frame: usize,
+    nb: usize,
+    ns: usize,
+    ni: usize,
+    nd: usize,
+    st_size: usize,
+    unc: usize,
+    comp: usize,
+    block_count: usize,
+    block_total: usize,
+    trailing_sentinel: bool,
+) -> Result<(Value, Marks), String> {
     // zstd (method 2): the blobs' bytes may follow the buffer in the same compressed run (ice_dome's PHYS, 6965)
     let mut after: Vec<u8> = Vec::new();
     let buf = match method {
@@ -691,6 +728,9 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
     }
     let types = strings_and_types[sts.p..].to_vec();
     let blobs = if block_count == 0 {
+        if trailing_sentinel && d.u32()? != SENTINEL {
+            return Err("kv3: missing end marker".into());
+        }
         None
     } else {
         let mut sizes = Vec::with_capacity(block_count.min(d.left() / 4));
@@ -712,7 +752,7 @@ fn decode_v4(b: &[u8]) -> Result<(Value, Marks), String> {
             while d.p + 2 <= d.b.len() {
                 cs.push(d.u16()?);
             }
-            data = chained_blobs(method, frame.max(1), &sizes, &cs, &mut s)?;
+            data = chained_blobs(method, frame.max(1), &sizes, &cs, s)?;
         }
         Some((sizes.into_iter(), data, 0))
     };
@@ -1369,6 +1409,42 @@ mod tests {
             assert!(parse_text(&text(n)).unwrap_err().contains("nested more than"), "{n}");
         }
         assert!(parse_text(&"{ a = ".repeat(1_000_000)).unwrap_err().contains("nested more than"));
+    }
+
+    #[test]
+    fn decodes_kv3_v2_and_checks_sentinel() {
+        // Minimal KV3 v2 object: { "k" = 1 }
+        // ints: nstr=1, obj_count=1, key_id=0 (3 u32 = 12 B, aligned to 8 -> 16 B)
+        // strings+types: "k\0" (2 B) + Object(9) IntOne(16) (2 B) = 4 B
+        // sentinel: 0xFFEEDD00 (4 B) -> unc = 24 B
+        let mut payload = Vec::new();
+        for n in [1u32, 1, 0, 0] {
+            payload.extend_from_slice(&n.to_le_bytes());
+        }
+        payload.extend_from_slice(b"k\0\x09\x10");
+        payload.extend_from_slice(&SENTINEL.to_le_bytes());
+        let mut doc = Vec::new();
+        doc.extend_from_slice(b"\x023VK");
+        doc.extend_from_slice(&GENERIC);
+        doc.extend_from_slice(&0u32.to_le_bytes()); // method = uncompressed
+        doc.extend_from_slice(&0u16.to_le_bytes()); // dict
+        doc.extend_from_slice(&0u16.to_le_bytes()); // frame
+        doc.extend_from_slice(&0u32.to_le_bytes()); // nb
+        doc.extend_from_slice(&3u32.to_le_bytes()); // ni
+        doc.extend_from_slice(&0u32.to_le_bytes()); // nd
+        doc.extend_from_slice(&4u32.to_le_bytes()); // st_size
+        doc.extend_from_slice(&1u16.to_le_bytes()); // oc
+        doc.extend_from_slice(&0u16.to_le_bytes()); // ac
+        doc.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // unc
+        doc.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // comp
+        doc.extend_from_slice(&0u32.to_le_bytes()); // block_count
+        doc.extend_from_slice(&0u32.to_le_bytes()); // block_total
+        doc.extend_from_slice(&payload);
+        assert!(is_kv3(&doc));
+        assert_eq!(decode(&doc).unwrap(), Value::Object(vec![("k".into(), Value::Int(1))]));
+        let end = doc.len();
+        doc[end - 1] ^= 0xff;
+        assert!(decode(&doc).unwrap_err().contains("end marker"));
     }
 
     #[test]

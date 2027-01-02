@@ -302,7 +302,7 @@ fn collect_materials(game: &Path, params_cache: &Path, guards_cache: &Path, buil
         for e in todo {
             if let Some(m) = v.read(e).ok().and_then(|d| resource::material::from_compiled(&d).ok()) {
                 lint::matparams::collect(&m, &mut p);
-                g.collect(&m);
+                g.collect_from(&e.path, &m);
                 n += 1;
             }
         }

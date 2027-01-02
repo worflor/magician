@@ -89,7 +89,8 @@ pub struct Rule {
 /// resting shells (`rest_share >= 0.20`); M185 flags bones thrown far from bind while scaled near zero.
 /// 16: M147 respects block-compressed 4x4 and 3-mip AO chains; M083 also checks `m_Constraints`; M184 checks custom hero
 /// materials under `materials/`; M186 catches unoriented extruded cloth tips; M187 catches `"none"` opvars and `sync_bpm 0`.
-pub const JUDGEMENT: u32 = 18;
+/// 19: M188 quotients materials by exact `(features, params)` configuration so template clones do not inflate Bonferroni support.
+pub const JUDGEMENT: u32 = 19;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -328,7 +329,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M187", name: "sound-runtime-invalid", severity: Severity::Warn,
         in_game: "A sound stack opvar operator sets input_field_name to empty or 'none' (logs failed-to-get-field-none every frame in game), or a sound event sets sync_bpm to 0 (a queued citadel_music event with sync_bpm 0 never starts). Verified 0/58 stack files and 0/161 event files on Valve's build." },
     Rule { code: "M188", name: "shader-guard-missing", severity: Severity::Warn,
-        in_game: "A compiled material sets a parameter or feature whose Bonferroni-significant Galois feature guard (derived automatically across every shader's Valve materials on this build, 0 Valve counterexamples, p * H < 1e-6) is turned off. The compiler keeps valid names under disabled feature branches, so the setting silently does nothing in game." },
+        in_game: "A compiled material sets a parameter or feature whose Bonferroni-significant Galois feature guard (derived automatically over each shader's distinct (features, params) Valve configurations on this build so template clones count once, 0 Valve counterexamples, p * H < 1e-6) is turned off. The compiler keeps valid names under disabled feature branches, so the setting silently does nothing in game." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -1836,9 +1837,14 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                         if is_pbr && g.is_feature_rule() && pbrcombo::covers_pair(&g.lhs, &g.rhs) {
                             continue;
                         }
+                        let diversity = if g.dirs > 0 {
+                            format!("{} distinct Valve {} configurations ({} files in {} folders)", g.support, m.shader, g.files, g.dirs)
+                        } else {
+                            format!("{} distinct Valve {} configurations ({} files)", g.support, m.shader, g.files)
+                        };
                         out.push(finding("M188", Some(p), format!(
-                            "{} is set with {} off: across all {} of Valve's {} materials setting it ({} on in {}/{}, p < 1e{:.0}), {} is always on, so the shader most likely ignores it; turn {} on or remove it",
-                            g.lhs_label(), g.rhs, g.support, m.shader, g.rhs, g.rhs_count, g.total, g.log10_p.ceil(), g.rhs, g.rhs
+                            "{} is set with {} off: across all {diversity} setting it ({} on in {}/{} configs, p < 1e{:.0}), {} is always on, so the shader most likely ignores it; turn {} on or remove it",
+                            g.lhs_label(), g.rhs, g.rhs, g.rhs_count, g.total, g.log10_p.ceil(), g.rhs, g.rhs
                         )));
                     }
                 }

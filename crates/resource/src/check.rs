@@ -22,12 +22,13 @@ pub enum Issue {
 const KV3_TAGS: [&[u8; 4]; 13] = [b"RED2", b"CTRL", b"MDAT", b"PHYS", b"ANIM", b"AGRP", b"ASEQ", b"MRPH", b"DSTF", b"INSG", b"LaCo", b"SrMa", b"STAT"];
 
 /// The types whose `DATA` block is KV3.
-const KV3_DATA: [&str; 17] = ["vpcf_c", "vmat_c", "vnmclip_c", "vnmgraph_c", "vnmskel_c", "vcd_c", "vsmart_c", "vsndevts_c", "vsnap_c", "vrr_c", "vdata_c", "vsndstck_c", "vnmvar_c", "vmix_c", "vpost_c", "vpulse_c", "vsurf_c"];
+const KV3_DATA: [&str; 18] = ["vpcf_c", "vmat_c", "vnmclip_c", "vnmgraph_c", "vnmskel_c", "vcd_c", "vsmart_c", "vsndevts_c", "vsnap_c", "vrr_c", "vdata_c", "vsndstck_c", "vnmvar_c", "vmix_c", "vpost_c", "vpulse_c", "vsurf_c", "vvis_c"];
 
-/// Panorama's text types: `DATA` is a CRC-32, a count of named entries, those entries, then the text. In an image or
-/// a layout the CRC is the text's own; a style sheet's is not (221 of Valve's 223 with no entries, 6965), so there
-/// the text only has to be text.
-const PANORAMA: [&str; 4] = ["vsvg_c", "vcss_c", "vxml_c", "vjs_c"];
+/// Panorama's text and dynamic-image table types: `DATA` is a CRC-32 (or 0 for `vpdi_c`), a count of named entries,
+/// those entries (`cstr` + 8 bytes), then the text (empty for `LaCo` layouts and `vpdi_c`). In an image or a layout
+/// the CRC is the text's own; a style sheet's is not (221 of Valve's 223 with no entries, 6965), so there the text
+/// only has to be text.
+const PANORAMA: [&str; 5] = ["vsvg_c", "vcss_c", "vxml_c", "vjs_c", "vpdi_c"];
 
 /// Raw blocks whose content is checked elsewhere (the dependency list by `parse`, mesh buffers by the mesh crate) or
 /// holds nothing the game plays (edit info and introspection of old compilers, the tools' own vertex buffer).
@@ -67,6 +68,14 @@ pub fn check(ext: &str, data: &[u8], r: &Resource) -> Vec<Issue> {
             // judged below, or a sound's empty block
         } else if ext == "vrman_c" && &b.tag == b"DATA" {
             if let Some(issue) = resource_manifest(bytes) {
+                out.push(issue);
+            }
+        } else if ext == "vcdlist_c" && &b.tag == b"DATA" {
+            if let Some(issue) = vcd_list(bytes) {
+                out.push(issue);
+            }
+        } else if ext == "vvis_c" && &b.tag == b"VXVS" {
+            if let Some(issue) = voxel_visibility(data, r, bytes) {
                 out.push(issue);
             }
         } else if ext == "vsnap_c" && &b.tag == b"SNAP" {
@@ -328,6 +337,138 @@ fn resource_manifest(bytes: &[u8]) -> Option<Issue> {
     None
 }
 
+fn nonneg_usize(v: &kv3::Value) -> Option<usize> {
+    let f = v.as_f64()?;
+    (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= u32::MAX as f64).then_some(f as usize)
+}
+
+/// Validate a `.vvis_c` `VXVS` block against the 6 sub-block descriptors declared in `DATA`
+/// (`m_NodeBlock`×8, `m_RegionBlock`×8, `m_EnclosedClusterListBlock`×8, `m_EnclosedClustersBlock`×2,
+/// `m_MasksBlock`×8, `m_nVisBlocks`×1) and its PVS bitset bounds.
+fn voxel_visibility(data: &[u8], r: &Resource, vx: &[u8]) -> Option<Issue> {
+    let bad = |m: String| Some(Issue::Broken(format!("its visibility VXVS block is damaged ({m})")));
+    let Some(db) = r.block(b"DATA") else {
+        return bad("missing DATA block describing its layout".into());
+    };
+    let dbytes = block_bytes(data, db);
+    if !kv3::is_kv3(dbytes) {
+        return None;
+    }
+    // a DATA block that fails to decode is reported with the blocks
+    let Ok(kv) = kv3::decode(dbytes) else { return None };
+    let specs = [
+        ("m_NodeBlock", 8usize),
+        ("m_RegionBlock", 8),
+        ("m_EnclosedClusterListBlock", 8),
+        ("m_EnclosedClustersBlock", 2),
+        ("m_MasksBlock", 8),
+        ("m_nVisBlocks", 1),
+    ];
+    let mut cursor = 0usize;
+    let mut vis_cnt = 0usize;
+    for (name, stride) in specs {
+        let Some(blk) = kv.get(name) else {
+            return bad(format!("DATA lacks {name}"));
+        };
+        let (Some(off), Some(cnt)) = (blk.get("m_nOffset").and_then(nonneg_usize), blk.get("m_nElementCount").and_then(nonneg_usize)) else {
+            return bad(format!("DATA {name} has invalid offset or count"));
+        };
+        if off != cursor {
+            return bad(format!("{name} starts at {off}, expected {cursor}"));
+        }
+        let Some(end) = cnt.checked_mul(stride).and_then(|n| off.checked_add(n)) else {
+            return bad(format!("{name} size overflows"));
+        };
+        if end > vx.len() {
+            return bad(format!("{name} ends at {end}, past VXVS length {}", vx.len()));
+        }
+        cursor = end;
+        if name == "m_nVisBlocks" {
+            vis_cnt = cnt;
+        }
+    }
+    if cursor != vx.len() {
+        return bad(format!("sub-blocks cover {cursor} of {} bytes", vx.len()));
+    }
+    let (Some(base), Some(bpc)) = (kv.get("m_nBaseClusterCount").and_then(nonneg_usize), kv.get("m_nPVSBytesPerCluster").and_then(nonneg_usize)) else {
+        return bad("DATA lacks valid base cluster count or PVS stride".into());
+    };
+    let Some(min_vis) = base.checked_mul(bpc) else {
+        return bad("PVS size overflows".into());
+    };
+    let Some(max_bits) = bpc.checked_mul(8) else {
+        return bad("PVS bit width overflows".into());
+    };
+    if vis_cnt < min_vis || max_bits < base {
+        return bad(format!("PVS has {vis_cnt} bytes for {base} clusters at {bpc} bytes/cluster"));
+    }
+    None
+}
+
+/// Validate a `.vcdlist_c` `DATA` block (`ChoreoSceneFileData`): three relative-offset tables
+/// (`scenes`×24 pointing to `.vcd` name + `bvcd` or Valve `LZMA` blob, `string_offsets`×4 pointing into
+/// the UTF-8 string pool `data`, and `data` bytes covering the remainder of the block).
+fn vcd_list(d: &[u8]) -> Option<Issue> {
+    let bad = |m: &str| Some(Issue::Broken(format!("its choreography list DATA block is damaged ({m})")));
+    let (Some(s0_rel), Some(s0_cnt), Some(str_rel), Some(str_cnt), Some(data_rel), Some(data_cnt)) =
+        (u32_at(d, 0), u32_at(d, 4), u32_at(d, 8), u32_at(d, 12), u32_at(d, 16), u32_at(d, 20))
+    else {
+        return bad("shorter than 24-byte header");
+    };
+    let s0_off = s0_rel as usize;
+    let Some(s0_end) = (s0_cnt as usize).checked_mul(24).and_then(|n| s0_off.checked_add(n)) else {
+        return bad("scene table overflows");
+    };
+    let Some(str_off) = 8usize.checked_add(str_rel as usize) else { return bad("string table overflows") };
+    let Some(str_end) = (str_cnt as usize).checked_mul(4).and_then(|n| str_off.checked_add(n)) else {
+        return bad("string table overflows");
+    };
+    let Some(data_off) = 16usize.checked_add(data_rel as usize) else { return bad("data section overflows") };
+    let Some(data_end) = data_off.checked_add(data_cnt as usize) else { return bad("data section overflows") };
+    if s0_off < 24 || s0_end > str_off || str_end > data_off || data_end > d.len() {
+        return bad("table ranges overlap or run past end of block");
+    }
+    let check_cstr = |at: usize| -> Result<(), &'static str> {
+        let rest = d.get(at..).ok_or("string offset runs past end of block")?;
+        let nul = rest.iter().position(|&c| c == 0).ok_or("unterminated string")?;
+        std::str::from_utf8(rest.get(..nul).ok_or("bad string slice")?).map_err(|_| "string is not UTF-8")?;
+        Ok(())
+    };
+    for i in 0..s0_cnt as usize {
+        let base = s0_off + i * 24;
+        let (Some(name_rel), Some(blob_rel), Some(blob_len)) = (u32_at(d, base), u32_at(d, base + 4), u32_at(d, base + 8)) else {
+            return bad("truncated scene entry");
+        };
+        let Some(name_at) = base.checked_add(name_rel as usize) else { return bad("scene name offset overflows") };
+        if let Err(why) = check_cstr(name_at) {
+            return bad(why);
+        }
+        let Some(blob_at) = (base + 4).checked_add(blob_rel as usize) else { return bad("scene blob offset overflows") };
+        let Some(blob_end) = blob_at.checked_add(blob_len as usize) else { return bad("scene blob range overflows") };
+        let Some(blob) = d.get(blob_at..blob_end) else { return bad("scene blob runs past end of block") };
+        if blob.len() >= 4 && !blob.starts_with(b"bvcd") {
+            let valid_lzma = blob.starts_with(b"LZMA")
+                && blob.len() >= 17
+                && u32_at(blob, 8).is_some_and(|cs| 17usize.checked_add(cs as usize) == Some(blob.len()));
+            if !valid_lzma {
+                return bad("scene blob does not start with bvcd or valid LZMA header");
+            }
+        }
+    }
+    for i in 0..str_cnt as usize {
+        let p = str_off + i * 4;
+        let Some(off) = u32_at(d, p) else { return bad("truncated string entry") };
+        if off as usize >= data_cnt as usize {
+            return bad("string offset runs past string pool");
+        }
+        let Some(at) = data_off.checked_add(off as usize) else { return bad("string entry offset overflows") };
+        if let Err(why) = check_cstr(at) {
+            return bad(why);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +501,85 @@ mod tests {
         ok[len - 1] = 0;
         ok[len - 2] = 0xff;
         assert!(matches!(resource_manifest(&ok), Some(Issue::Broken(_))));
+    }
+
+    #[test]
+    fn vpdi_and_vcd_list_validation() {
+        // vpdi_c empty and populated reuse panorama_text
+        assert_eq!(panorama_text(&[0; 6], false), None);
+        let mut vpdi = vec![0, 0, 0, 0, 1, 0];
+        vpdi.extend_from_slice(b"a.vtex\0");
+        vpdi.extend_from_slice(&[1, 0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(panorama_text(&vpdi, false), None);
+        assert!(matches!(panorama_text(&vpdi[..vpdi.len() - 1], false), Some(Issue::Broken(_))));
+
+        // vcdlist_c with 1 scene ("s.vcd\0" + "bvcd\0") and 1 string ("x\0") at pool offset 11
+        let mut v = Vec::new();
+        // header: s0_off=24, s0_cnt=1, str_rel=48-8=40, str_cnt=1, data_rel=52-16=36, data_cnt=13
+        for n in [24u32, 1, 40, 1, 36, 13] {
+            v.extend_from_slice(&n.to_le_bytes());
+        }
+        // scene entry at 24..48: name at 52 (rel 28), blob at 58 (rel 30 from 28), len 5
+        for n in [28u32, 30, 5, 0, 0, 1] {
+            v.extend_from_slice(&n.to_le_bytes());
+        }
+        // string entry at 48..52: offset 11 in data pool (starts at 52) -> "x\0" at 63
+        v.extend_from_slice(&11u32.to_le_bytes());
+        v.extend_from_slice(b"s.vcd\0bvcd\0x\0");
+        assert_eq!(vcd_list(&v), None);
+        assert!(matches!(vcd_list(&v[..v.len() - 1]), Some(Issue::Broken(_))));
+        let mut bad_magic = v.clone();
+        bad_magic[58] = b'X';
+        assert!(matches!(vcd_list(&bad_magic), Some(Issue::Broken(_))));
+        // Valve LZMA-wrapped scene blob: "LZMA" + u32 unc + u32 comp + 5-byte props + stream (17 + comp == len)
+        let mut vl = Vec::new();
+        for n in [24u32, 1, 40, 1, 36, 26] {
+            vl.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [28u32, 30, 18, 0, 0, 1] {
+            vl.extend_from_slice(&n.to_le_bytes());
+        }
+        // "x\0" starts at pool offset 24
+        vl.extend_from_slice(&24u32.to_le_bytes());
+        vl.extend_from_slice(b"s.vcd\0LZMA");
+        vl.extend_from_slice(&40u32.to_le_bytes());
+        vl.extend_from_slice(&1u32.to_le_bytes());
+        vl.extend_from_slice(&[0x5d, 0, 0, 4, 0, 0]); // 5-byte props + 1 byte stream
+        vl.extend_from_slice(b"x\0");
+        assert_eq!(vcd_list(&vl), None);
+    }
+
+    #[test]
+    fn voxel_visibility_checks_descriptors_and_pvs() {
+        let data = kv3::encode(&kv3::Value::Object(vec![
+            ("m_nBaseClusterCount".into(), kv3::Value::Int(2)),
+            ("m_nPVSBytesPerCluster".into(), kv3::Value::Int(4)),
+            ("m_NodeBlock".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(0)), ("m_nElementCount".into(), kv3::Value::Int(1))])),
+            ("m_RegionBlock".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(8)), ("m_nElementCount".into(), kv3::Value::Int(1))])),
+            ("m_EnclosedClusterListBlock".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(16)), ("m_nElementCount".into(), kv3::Value::Int(0))])),
+            ("m_EnclosedClustersBlock".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(16)), ("m_nElementCount".into(), kv3::Value::Int(0))])),
+            ("m_MasksBlock".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(16)), ("m_nElementCount".into(), kv3::Value::Int(1))])),
+            ("m_nVisBlocks".into(), kv3::Value::Object(vec![("m_nOffset".into(), kv3::Value::Int(24)), ("m_nElementCount".into(), kv3::Value::Int(8))])),
+        ]));
+        let mut file = Vec::new();
+        let data_off = 16 + 24;
+        let vx_off = data_off + data.len();
+        let total = vx_off + 32;
+        file.extend_from_slice(&(total as u32).to_le_bytes());
+        file.extend_from_slice(&12u16.to_le_bytes());
+        file.extend_from_slice(&7u16.to_le_bytes());
+        file.extend_from_slice(&8u32.to_le_bytes());
+        file.extend_from_slice(&2u32.to_le_bytes());
+        file.extend_from_slice(b"DATA");
+        file.extend_from_slice(&((data_off - 20) as u32).to_le_bytes());
+        file.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        file.extend_from_slice(b"VXVS");
+        file.extend_from_slice(&((vx_off - 32) as u32).to_le_bytes());
+        file.extend_from_slice(&32u32.to_le_bytes());
+        file.extend_from_slice(&data);
+        file.extend_from_slice(&[0u8; 32]);
+        let r = crate::parse(&file).unwrap();
+        assert_eq!(voxel_visibility(&file, &r, &[0u8; 32]), None);
+        assert!(matches!(voxel_visibility(&file, &r, &[0u8; 31]), Some(Issue::Broken(_))));
     }
 }
