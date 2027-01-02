@@ -95,8 +95,29 @@ fn gameinfo_check(citadel: &Path, build: Option<&str>) -> Check {
     if !d.restricted.is_empty() {
         said.push(format!("{} differ from the stock file{older}: a party with such a change is refused matchmaking ('has unsupported changes', a community report, UNVERIFIED here)", d.restricted.join(", ")));
     }
-    let known = citadel.parent().and_then(crate::gameinfo::live_convars);
-    let au = crate::gameinfo::audit_convars(&now, known.as_ref(), Some(&st));
+    let missing_boot = crate::gameinfo::missing_boot_paths(&now);
+    if !missing_boot.is_empty() {
+        said.push(format!("SearchPaths mounts a custom Game folder before 'Game citadel' without {}: the engine derives MOD from the first Game entry, so startup fails on user_keys_default", missing_boot.join(" and ")));
+    }
+    if let (Some(c), Some(s)) = (crate::gameinfo::pgi_version(&now), crate::gameinfo::pgi_version(&st)) {
+        if !c.eq_ignore_ascii_case(&s) {
+            said.push(format!("PGIVersion '{c}' differs from stock '{s}'{older} (copied from another build's gameinfo.gi)"));
+        }
+    }
+    let nested = crate::gameinfo::nested_convar_diffs(&now, &st);
+    if !nested.is_empty() {
+        said.push(format!("nested ConVars differ from stock{older}: {}", nested.iter().take(4).map(|(k, c, s)| format!("{k}={c} (stock {s})")).collect::<Vec<_>>().join(", ")));
+    }
+    let specs = build.and_then(|b| crate::gameinfo::load_convar_specs(&crate::reference_root().join(b).join("convars.tsv")));
+    let known = if specs.is_some() { None } else { citadel.parent().and_then(crate::gameinfo::live_convars) };
+    let au = crate::gameinfo::audit_convars_with_specs(&now, known.as_ref(), specs.as_ref(), Some(&st));
+    if !au.locked.is_empty() {
+        let more = if au.locked.len() > 6 { format!(" (+{} more)", au.locked.len() - 6) } else { String::new() };
+        said.push(format!("{} gameinfo_cannot_override ConVar(s) ignored by the engine: {}{more}", au.locked.len(), au.locked.iter().take(6).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if !au.out_of_range.is_empty() {
+        said.push(format!("{} out-of-range ConVar(s): {}", au.out_of_range.len(), au.out_of_range.iter().take(4).map(|(k, v, lo, hi)| format!("{k}={v} (bounds {:?}..={:?})", lo, hi)).collect::<Vec<_>>().join(", ")));
+    }
     if !au.conflicting.is_empty() {
         said.push(format!("{} ConVar(s) set more than once with conflicting values: {}", au.conflicting.len(), au.conflicting.iter().take(4).map(|(k, v)| format!("{k} ({})", v.join(" -> "))).collect::<Vec<_>>().join(", ")));
     }

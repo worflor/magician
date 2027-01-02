@@ -93,7 +93,9 @@ pub struct Rule {
 /// 19: M188 quotients materials by exact `(features, params)` configuration so template clones do not inflate Bonferroni support.
 /// 20: M189 checks KeyValues1 localization files (syntax, duplicates, missing Valve tokens, placeholder drift);
 /// M031 honors dynamic `panorama/images/` prefixes in `.vjs_c`/`.vts_c`; M122 says "model" rather than "hero".
-pub const JUDGEMENT: u32 = 20;
+/// 21: M189 flags added/modified non-HTML `<tag>` markup that Panorama hides; M150 reports cross-build parameter
+/// removal/rename provenance when prior `material_params.tsv` snapshots exist.
+pub const JUDGEMENT: u32 = 21;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -334,7 +336,7 @@ pub const RULES: &[Rule] = &[
     Rule { code: "M188", name: "shader-guard-missing", severity: Severity::Warn,
         in_game: "A compiled material sets a parameter or feature whose Bonferroni-significant Galois feature guard (derived automatically over each shader's distinct (features, params) Valve configurations on this build so template clones count once, 0 Valve counterexamples, p * H < 1e-6) is turned off. The compiler keeps valid names under disabled feature branches, so the setting silently does nothing in game." },
     Rule { code: "M189", name: "localization-drift", severity: Severity::Warn,
-        in_game: "A KeyValues1 localization file under resource/localization/ has a syntax/encoding error (truncates or drops the file: an error), duplicate token keys, Valve tokens missing from the mod's copy (newer patch strings render as raw #Token_Name in game), or format placeholders ({s:name}, {d:count}, %s1) that disagree with Valve's string." },
+        in_game: "A KeyValues1 localization file under resource/localization/ has a syntax/encoding error (truncates or drops the file: an error), duplicate token keys, Valve tokens missing from the mod's copy (newer patch strings render as raw #Token_Name in game), format placeholders ({s:name}, {d:count}, %s1) that disagree with Valve's string, or added/modified non-HTML <tag> markup (Panorama parses <...> as markup and hides it; use [...] instead)." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -404,6 +406,10 @@ pub trait Game: Sync {
     /// The names Valve's materials set per shader on the build (cached per build). `None` when unavailable: then
     /// M150 can't run.
     fn material_params(&self) -> Option<&matparams::MaterialParams> {
+        None
+    }
+    /// Cross-build parameter removal/rename provenance derived from earlier `material_params.tsv` snapshots (M150).
+    fn material_param_history(&self) -> Option<&matparams::ParamHistory> {
         None
     }
     /// Bonferroni-significant Galois Horn clauses mined across Valve's materials per shader on the build (cached
@@ -886,6 +892,14 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
                     out.push(Finding {
                         severity: Severity::Warn,
                         ..finding("M189", Some(p), format!("{} token(s) changed format placeholders: {}{more}", drift.placeholder_mismatches.len(), sample.join("; ")))
+                    });
+                }
+                if !drift.bad_tags.is_empty() {
+                    let sample: Vec<String> = drift.bad_tags.iter().take(4).map(|(k, tags)| format!("{k} ({})", tags.join(", "))).collect();
+                    let more = if drift.bad_tags.len() > 4 { format!(" (+{} more)", drift.bad_tags.len() - 4) } else { String::new() };
+                    out.push(Finding {
+                        severity: Severity::Warn,
+                        ..finding("M189", Some(p), format!("{} token(s) use non-HTML <tag> markup (Panorama hides unknown <...> tags; use [...] instead): {}{more}", drift.bad_tags.len(), sample.join("; ")))
                     });
                 }
             }
@@ -1965,10 +1979,22 @@ fn deep_rules(input: &Input, referenced: &HashSet<String>, out: &mut Vec<Finding
                     let (m, unread) = unread;
                     if !unread.is_empty() {
                         let rim = if unread.iter().any(|n| n.to_ascii_lowercase().contains("rimlight") && !n.starts_with("g_t")) { "; a rim light's strength is the scene's, not the material's" } else { "" };
-                        // the name Valve's materials set that is nearest each one: a typo's fix, or what an update renamed it to
-                        let near: Vec<String> = input.game.and_then(|g| g.material_params()).map(|mp| unread.iter().filter_map(|n| matparams::suggest(&m, mp, n).map(|s| format!("{s} for {n}"))).collect()).unwrap_or_default();
+                        let hist = input.game.and_then(|g| g.material_param_history());
+                        let mp = input.game.and_then(|g| g.material_params());
+                        let mut prov_notes = Vec::new();
+                        let mut near = Vec::new();
+                        let sh_low = m.shader.to_ascii_lowercase();
+                        for n in &unread {
+                            if let Some(p) = hist.and_then(|h| h.get(&sh_low)).and_then(|s| s.get(&n.to_ascii_lowercase())) {
+                                let ren = p.renamed_to.as_deref().map_or(String::new(), |r| format!(" -> {r}"));
+                                prov_notes.push(format!("{n}: last seen on build {}, gone since {}{ren}", p.last_build, p.gone_build));
+                            } else if let Some(s) = mp.and_then(|mp| matparams::suggest(&m, mp, n)) {
+                                near.push(format!("{s} for {n}"));
+                            }
+                        }
+                        let prov = if prov_notes.is_empty() { String::new() } else { format!(" ({})", prov_notes.join("; ")) };
                         let near = if near.is_empty() { String::new() } else { format!("; Valve's materials of it set {} (a typo, or a name the shader changed in an update)", near.join(", ")) };
-                        out.push(finding("M150", Some(p), format!("sets {} that no Valve material of {} sets on this build: the compiler keeps any name, so the shader most likely ignores {}{near}{rim}", unread.join(", "), m.shader, if unread.len() == 1 { "it" } else { "them" })));
+                        out.push(finding("M150", Some(p), format!("sets {} that no Valve material of {} sets on this build: the compiler keeps any name, so the shader most likely ignores {}{prov}{near}{rim}", unread.join(", "), m.shader, if unread.len() == 1 { "it" } else { "them" })));
                     }
                 }
                 // M154: a one-cell texture window left across two cells

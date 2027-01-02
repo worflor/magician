@@ -8,7 +8,7 @@
 //! while any party member is running Tools-mode, or has unsupported changes`, on one community page, UNVERIFIED here).
 //! The stock file is the backup `install` keeps of each build's file before its first edit.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -246,16 +246,118 @@ pub fn missing_sections(current: &str, stock: &str) -> Vec<String> {
     out
 }
 
+/// Boot-path entries (`Mod citadel`, `Write citadel`) missing when a custom `Game <dir>` precedes `Game citadel`.
+/// Stock `gameinfo.gi` omits `Mod`/`Write`, so the engine derives `MOD` and `DEFAULT_WRITE_PATH` from the first
+/// `Game` entry; placing another folder before `Game citadel` without them breaks `user_keys_default` at launch.
+pub fn missing_boot_paths(text: &str) -> Vec<&'static str> {
+    let entries = search_paths(text);
+    let Some(cit_idx) = entries.iter().position(|(k, v)| k.eq_ignore_ascii_case("game") && v.eq_ignore_ascii_case("citadel")) else {
+        return Vec::new();
+    };
+    let has_custom_before = entries[..cit_idx].iter().any(|(k, v)| {
+        let vl = v.to_ascii_lowercase();
+        k.eq_ignore_ascii_case("game") && vl != "citadel" && vl != "core" && !vl.starts_with("citadel_") && !vl.starts_with("core_")
+    });
+    if !has_custom_before {
+        return Vec::new();
+    }
+    let mut missing = Vec::new();
+    if !entries.iter().any(|(k, v)| k.eq_ignore_ascii_case("mod") && v.eq_ignore_ascii_case("citadel")) {
+        missing.push("Mod citadel");
+    }
+    if !entries.iter().any(|(k, v)| k.eq_ignore_ascii_case("write") && v.eq_ignore_ascii_case("citadel")) {
+        missing.push("Write citadel");
+    }
+    missing
+}
+
+/// The `GameInfo.PGIVersion` schema hash when present.
+pub fn pgi_version(text: &str) -> Option<String> {
+    sections(text).into_iter().find_map(|n| match n {
+        Node::Leaf(k, v) if k.eq_ignore_ascii_case("PGIVersion") => Some(v),
+        _ => None,
+    })
+}
+
+/// Diffs in nested `GameInfo.ConVars` blocks (such as `rate { min default max }`) against `stock`.
+/// Returns `(block.key, current_value_or_missing, stock_value)`.
+pub fn nested_convar_diffs(current: &str, stock: &str) -> Vec<(String, String, String)> {
+    let blocks = |text: &str| -> BTreeMap<String, BTreeMap<String, (String, String)>> {
+        let mut out: BTreeMap<String, BTreeMap<String, (String, String)>> = BTreeMap::new();
+        let Some(Node::Block(_, children)) = sections(text).into_iter().find(|n| matches!(n, Node::Block(k, _) if k.eq_ignore_ascii_case("ConVars"))) else {
+            return out;
+        };
+        for child in children {
+            if let Node::Block(bk, leaves) = child {
+                let bmap = out.entry(bk.to_ascii_lowercase()).or_default();
+                for leaf in leaves {
+                    if let Node::Leaf(lk, lv) = leaf {
+                        bmap.insert(lk.to_ascii_lowercase(), (format!("{bk}.{lk}"), lv));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let (cur, st) = (blocks(current), blocks(stock));
+    let mut diffs = Vec::new();
+    for (bk, s_leaves) in st {
+        let c_leaves = cur.get(&bk);
+        for (lk, (orig, sval)) in s_leaves {
+            match c_leaves.and_then(|m| m.get(&lk)) {
+                Some((_, cval)) if convar_eq(cval, &sval) => {}
+                Some((_, cval)) => diffs.push((orig, cval.clone(), sval)),
+                None => diffs.push((orig, "<missing>".into(), sval)),
+            }
+        }
+    }
+    diffs
+}
+
+/// Engine-reported metadata for one ConVar (`reference/<build>/convars.tsv`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ConVarSpec {
+    pub default: Option<String>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub cannot_override: bool,
+}
+
+/// Load `reference/<build>/convars.tsv` (`# magician convars build=<B>` header; `name\tdefault\tmin\tmax\tflags`).
+pub fn load_convar_specs(path: &Path) -> Option<HashMap<String, ConVarSpec>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut out = HashMap::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let mut parts = t.split('\t');
+        let Some(name) = parts.next() else { continue };
+        let default = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
+        let min = parts.next().and_then(|s| s.parse::<f64>().ok());
+        let max = parts.next().and_then(|s| s.parse::<f64>().ok());
+        let flags = parts.next().unwrap_or("");
+        let cannot_override = flags.to_ascii_lowercase().contains("gameinfo_cannot_override");
+        out.insert(name.to_ascii_lowercase(), ConVarSpec { default, min, max, cannot_override });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// Result of auditing a `gameinfo.gi`'s `ConVars` section.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct ConVarAudit {
     pub total: usize,
     /// ConVars repeated with the same value across every occurrence.
     pub duplicates: Vec<(String, Vec<String>)>,
     /// ConVars repeated with differing values (only the last or engine-chosen value takes effect).
     pub conflicting: Vec<(String, Vec<String>)>,
-    /// ConVars absent from the build's DLL string tables, with an optional nearest match (`<= 2` edits).
+    /// ConVars absent from the build's DLL string tables (or `convars.tsv`), with an optional nearest match (`<= 2` edits).
     pub unknown: Vec<(String, Option<String>)>,
+    /// ConVars marked `gameinfo_cannot_override` in `convars.tsv` (ignored by the engine when placed in `gameinfo.gi`).
+    pub locked: Vec<String>,
+    /// Numeric ConVars outside `[min, max]` declared in `convars.tsv`: `(name, value, min, max)`.
+    pub out_of_range: Vec<(String, f64, Option<f64>, Option<f64>)>,
 }
 
 /// Exact word-boundary ASCII identifiers collected from the installed build's DLLs (`bin/win64` and `citadel/bin/win64`).
@@ -348,13 +450,26 @@ fn convar_list_eq(a: &[String], b: &[String]) -> bool {
 /// Audit a `gameinfo.gi`'s `ConVars` block for duplicates, conflicting values, and ConVars missing from `known`.
 /// When `stock` is given, ConVars already present in the stock file are treated as known (Valve keeps some tools-only
 /// or stripped ConVars in stock `gameinfo.gi`), and duplicates inherited verbatim from stock are not reported.
+#[cfg(test)]
 pub fn audit_convars(text: &str, known: Option<&HashSet<String>>, stock: Option<&str>) -> ConVarAudit {
+    audit_convars_with_specs(text, known, None, stock)
+}
+
+/// Same as [`audit_convars`], also checking `gameinfo_cannot_override` flags and numeric `[min, max]` bounds when
+/// `specs` (`reference/<build>/convars.tsv`) is available.
+pub fn audit_convars_with_specs(
+    text: &str,
+    known: Option<&HashSet<String>>,
+    specs: Option<&HashMap<String, ConVarSpec>>,
+    stock: Option<&str>,
+) -> ConVarAudit {
     let mut stock_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(st) = stock {
         for (k, v) in convars(st) {
             stock_by_key.entry(k.to_ascii_lowercase()).or_default().push(v);
         }
     }
+    let spec_keys: Option<HashSet<String>> = specs.map(|sp| sp.keys().cloned().collect());
     let list = convars(text);
     let total = list.len();
     let mut by_key: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
@@ -369,15 +484,31 @@ pub fn audit_convars(text: &str, known: Option<&HashSet<String>>, stock: Option<
             let inherited = stock_vals.is_some_and(|sv| convar_list_eq(&vals, sv));
             if !inherited {
                 if vals.iter().all(|v| convar_eq(&vals[0], v)) {
-                    audit.duplicates.push((orig.clone(), vals));
+                    audit.duplicates.push((orig.clone(), vals.clone()));
                 } else {
-                    audit.conflicting.push((orig.clone(), vals));
+                    audit.conflicting.push((orig.clone(), vals.clone()));
                 }
             }
         }
-        if let Some(known) = known {
-            if !known.contains(&low) && stock_vals.is_none() {
-                audit.unknown.push((orig, nearest_convar(&low, known)));
+        let known_set = spec_keys.as_ref().or(known);
+        if let Some(ks) = known_set {
+            if !ks.contains(&low) && stock_vals.is_none() {
+                audit.unknown.push((orig.clone(), nearest_convar(&low, ks)));
+            }
+        }
+        if let Some(spec) = specs.and_then(|sp| sp.get(&low)) {
+            let same_as_stock = stock_vals.is_some_and(|sv| convar_list_eq(&vals, sv));
+            if spec.cannot_override && !same_as_stock {
+                audit.locked.push(orig.clone());
+            }
+            if !same_as_stock {
+                if let Some(v) = vals.last().and_then(|s| s.parse::<f64>().ok()) {
+                    let below = spec.min.is_some_and(|lo| v < lo);
+                    let above = spec.max.is_some_and(|hi| v > hi);
+                    if below || above {
+                        audit.out_of_range.push((orig, v, spec.min, spec.max));
+                    }
+                }
             }
         }
     }
@@ -499,5 +630,31 @@ mod tests {
         assert_eq!(au.unknown.len(), 1, "stock-inherited 'e' skipped");
         assert_eq!(au.unknown[0].0, "/typo_var");
         assert_eq!(missing_sections(bad, stock), vec!["Physics"]);
+    }
+
+    #[test]
+    fn catches_missing_boot_paths_pgi_version_nested_rate_and_convar_specs() {
+        let stock = "\"GameInfo\" { PGIVersion \"AAA\" FileSystem { SearchPaths { Game citadel Game core } } ConVars { \"rate\" { \"min\" \"133120\" \"default\" \"786432\" } \"fov\" \"90\" } }";
+        let bad = "\"GameInfo\" { PGIVersion \"BBB\" FileSystem { SearchPaths { Game citadel/addons Game citadel Game core } } ConVars { \"rate\" { \"min\" \"98304\" } \"fov\" \"100\" \"locked\" \"0\" } }";
+        assert_eq!(missing_boot_paths(bad), vec!["Mod citadel", "Write citadel"]);
+        assert!(missing_boot_paths(stock).is_empty());
+        let fixed = bad.replace("Game citadel Game core", "Mod citadel Write citadel Game citadel Game core");
+        assert!(missing_boot_paths(&fixed).is_empty());
+        assert_eq!(pgi_version(stock).as_deref(), Some("AAA"));
+        assert_eq!(pgi_version(bad).as_deref(), Some("BBB"));
+        assert_eq!(
+            nested_convar_diffs(bad, stock),
+            vec![
+                ("rate.default".into(), "<missing>".into(), "786432".into()),
+                ("rate.min".into(), "98304".into(), "133120".into()),
+            ]
+        );
+        let mut specs = HashMap::new();
+        specs.insert("fov".into(), ConVarSpec { default: Some("90".into()), min: Some(75.0), max: Some(90.0), cannot_override: false });
+        specs.insert("locked".into(), ConVarSpec { default: Some("1".into()), min: None, max: None, cannot_override: true });
+        let au = audit_convars_with_specs(bad, None, Some(&specs), Some(stock));
+        assert_eq!(au.locked, vec!["locked"]);
+        assert_eq!(au.out_of_range, vec![("fov".into(), 100.0, Some(75.0), Some(90.0))]);
+        assert!(au.unknown.is_empty());
     }
 }

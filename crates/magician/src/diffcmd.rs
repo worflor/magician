@@ -132,7 +132,13 @@ pub fn cmd_diff(args: &[String]) -> R {
     };
     let verbose = args.iter().any(|x| x == "--verbose");
     let (pa, pb) = (Path::new(pa.as_str()), Path::new(pb.as_str()));
-    let is_plain = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "gi" | "cfg" | "txt" | "vcfg"));
+    let is_plain = |p: &Path| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+        name.contains(".gi.magician-backup-")
+            || name.ends_with(".gi.bak")
+            || name.ends_with(".gi.old")
+            || p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "gi" | "cfg" | "txt" | "vcfg"))
+    };
     if is_plain(pa) && is_plain(pb) {
         let xa = std::fs::read(pa).map_err(|e| format!("{}: {e}", pa.display()))?;
         let xb = std::fs::read(pb).map_err(|e| format!("{}: {e}", pb.display()))?;

@@ -31,6 +31,7 @@ pub struct GameFiles {
     pub index_missing: Option<String>,
     pub particle_classes: Option<lint::deep::ParticleClasses>,
     pub material_params: Option<lint::matparams::MaterialParams>,
+    pub material_param_history: Option<lint::matparams::ParamHistory>,
     pub material_guards: Option<lint::fca::ShaderGuards>,
     pub effect_files: Option<lint::effectfiles::EffectFiles>,
     /// The archives' sizes and times: what keys cached results to this install of the game.
@@ -131,6 +132,7 @@ impl GameFiles {
             index_missing,
             particle_classes: None,
             material_params: None,
+            material_param_history: None,
             material_guards: None,
             effect_files: None,
             identity,
@@ -229,6 +231,9 @@ impl lint::Game for GameFiles {
     fn material_params(&self) -> Option<&lint::matparams::MaterialParams> {
         self.material_params.as_ref()
     }
+    fn material_param_history(&self) -> Option<&lint::matparams::ParamHistory> {
+        self.material_param_history.as_ref()
+    }
     fn material_guards(&self) -> Option<&lint::fca::ShaderGuards> {
         self.material_guards.as_ref()
     }
@@ -292,8 +297,58 @@ pub fn particle_classes(game: &Path, cache: &Path, build: &str) -> Result<lint::
 /// None when that build's were never collected (or in an older format): drift compares two builds' without the game.
 pub fn material_params_kept(reference: &Path, build: &str) -> Option<lint::matparams::MaterialParams> {
     let text = std::fs::read_to_string(reference.join(build).join("material_params.tsv")).ok()?;
-    text.starts_with(&format!("{}
-", lint::matparams::header(build))).then(|| lint::matparams::parse_tsv(&text))
+    (text.lines().next() == Some(lint::matparams::header(build).as_str())).then(|| lint::matparams::parse_tsv(&text))
+}
+
+/// Cross-build parameter removal/rename provenance from all earlier numeric `reference/<build>/material_params.tsv`
+/// snapshots preceding `build` (skipping consecutive identical TSV bodies so 20+ unchanged builds parse once).
+pub fn material_param_history(reference: &Path, build: &str, current: &lint::matparams::MaterialParams) -> Option<lint::matparams::ParamHistory> {
+    let cur_num = build.parse::<u64>().ok()?;
+    let mut dirs: Vec<(u64, String, std::path::PathBuf)> = std::fs::read_dir(reference)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            let num = name.parse::<u64>().ok()?;
+            if num >= cur_num {
+                return None;
+            }
+            let p = e.path().join("material_params.tsv");
+            p.is_file().then_some((num, name, p))
+        })
+        .collect();
+    dirs.sort_by_key(|(n, _, _)| *n);
+    let mut snapshots: Vec<(String, lint::matparams::MaterialParams)> = Vec::new();
+    let mut prev_body = String::new();
+    let mut prev_name = String::new();
+    let mut run_last = String::new();
+    for (_, name, p) in dirs {
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        if text.lines().next() != Some(lint::matparams::header(&name).as_str()) {
+            continue;
+        }
+        let body = text.split_once('\n').map_or("", |(_, rest)| rest);
+        if !snapshots.is_empty() && body == prev_body {
+            run_last = name;
+            continue;
+        }
+        // Close the previous unchanged run with its last build so `last_build` and `gone_build` are both exact.
+        if !run_last.is_empty() && run_last != prev_name {
+            if let Some((_, params)) = snapshots.last() {
+                snapshots.push((std::mem::take(&mut run_last), params.clone()));
+            }
+        }
+        prev_body = body.to_string();
+        prev_name = name.clone();
+        run_last.clear();
+        snapshots.push((name, lint::matparams::parse_tsv(&text)));
+    }
+    if !run_last.is_empty() && run_last != prev_name {
+        if let Some((_, params)) = snapshots.last() {
+            snapshots.push((run_last, params.clone()));
+        }
+    }
+    (!snapshots.is_empty()).then(|| lint::matparams::build_history(&snapshots, build, current))
 }
 
 /// Where the shader Horn-clause guards (`material_guards.tsv`) live beside `material_params.tsv`.

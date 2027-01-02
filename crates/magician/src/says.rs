@@ -29,6 +29,7 @@ pub fn differences(
     read_a: &dyn Fn(&str) -> Option<Vec<u8>>,
     read_b: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Changes {
+    let lower_path = path.to_ascii_lowercase();
     let list = match path.rsplit('.').next().unwrap_or("") {
         "vmat_c" => crate::materialcmd::between(a, b),
         "vtex_c" => texture(a, b),
@@ -37,6 +38,7 @@ pub fn differences(
         "vcss_c" | "vjs_c" | "vts_c" | "vsvg_c" => return panorama_text(a, b),
         "txt" if lint::localize::is_localization_path(path) => return localization(a, b),
         "gi" | "cfg" | "txt" | "vcfg" => return text_lines(a, b),
+        _ if lower_path.contains(".gi.magician-backup-") || lower_path.ends_with(".gi.bak") || lower_path.ends_with(".gi.old") => return text_lines(a, b),
         _ if crate::changescmd::reads(path) => {
             return match crate::changescmd::values(path, a, b, read_a, read_b) {
                 Ok(c) => c,

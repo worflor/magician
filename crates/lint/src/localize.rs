@@ -244,6 +244,50 @@ pub struct Drift {
     pub missing: Vec<String>,
     /// `(original_key, valve_placeholders, mod_placeholders)` where placeholders differ.
     pub placeholder_mismatches: Vec<(String, Vec<String>, Vec<String>)>,
+    /// `(original_key, tags)` where an added or modified token introduces non-HTML `<...>` markup that Panorama hides.
+    pub bad_tags: Vec<(String, Vec<String>)>,
+}
+
+/// Real HTML/Panorama formatting tags accepted in Source 2 localization strings.
+const HTML_TAGS: &[&str] = &[
+    "a", "b", "br", "child", "div", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6", "i", "img", "label", "li", "p", "panel", "s", "span", "strong", "u",
+];
+
+/// Extract sorted non-HTML `<tag>` / `<stage direction>` sequences from a localization value.
+/// Panorama parses `<...>` as markup and hides unknown tags (e.g. `<battle cry>` or `<tchk>` render invisible);
+/// real Valve HTML/Panorama tags (`<span>`, `<br/>`, `<b>`, `<i>`, `<a>`, `<panel>`, `<child>`) are ignored.
+pub fn unknown_tags(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            if bytes.get(j) == Some(&b'/') {
+                j += 1;
+            }
+            if bytes.get(j).is_some_and(u8::is_ascii_alphabetic) {
+                let limit = (i + 120).min(bytes.len());
+                if let Some(rel) = bytes[j..limit].iter().position(|&b| b == b'>') {
+                    let close = j + rel;
+                    let name_end = bytes[j..close]
+                        .iter()
+                        .position(|b| b.is_ascii_whitespace() || *b == b'/')
+                        .map_or(close, |k| j + k);
+                    let name = text[j..name_end].to_ascii_lowercase();
+                    if !HTML_TAGS.contains(&name.as_str()) {
+                        out.push(text[i..=close].to_ascii_lowercase());
+                    }
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn compare(ours: &LocFile, valve: Option<&LocFile>) -> Drift {
@@ -252,18 +296,39 @@ pub fn compare(ours: &LocFile, valve: Option<&LocFile>) -> Drift {
         duplicates: ours.duplicates.clone(),
         ..Drift::default()
     };
-    let Some(v) = valve else { return d };
-    for (low, (orig_k, v_val)) in &v.tokens {
-        match ours.tokens.get(low) {
-            None => d.missing.push(orig_k.clone()),
-            Some((_, o_val)) if o_val != v_val => {
-                let vp = placeholders(v_val);
-                let op = placeholders(o_val);
-                if vp != op {
-                    d.placeholder_mismatches.push((orig_k.clone(), vp, op));
+    if let Some(v) = valve {
+        for (low, (orig_k, v_val)) in &v.tokens {
+            match ours.tokens.get(low) {
+                None => d.missing.push(orig_k.clone()),
+                Some((_, o_val)) if o_val != v_val => {
+                    let vp = placeholders(v_val);
+                    let op = placeholders(o_val);
+                    if vp != op {
+                        d.placeholder_mismatches.push((orig_k.clone(), vp, op));
+                    }
+                    let vtags = unknown_tags(v_val);
+                    let added_bad: Vec<String> = unknown_tags(o_val).into_iter().filter(|t| !vtags.contains(t)).collect();
+                    if !added_bad.is_empty() {
+                        d.bad_tags.push((orig_k.clone(), added_bad));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        for (low, (orig_k, o_val)) in &ours.tokens {
+            if !v.tokens.contains_key(low) {
+                let bad = unknown_tags(o_val);
+                if !bad.is_empty() {
+                    d.bad_tags.push((orig_k.clone(), bad));
                 }
             }
-            Some(_) => {}
+        }
+    } else {
+        for (orig_k, o_val) in ours.tokens.values() {
+            let bad = unknown_tags(o_val);
+            if !bad.is_empty() {
+                d.bad_tags.push((orig_k.clone(), bad));
+            }
         }
     }
     d
@@ -311,5 +376,15 @@ mod tests {
     #[test]
     fn ignores_non_placeholder_percents_and_braces() {
         assert!(placeholders("50% slower, {foo}, 100%").is_empty());
+    }
+
+    #[test]
+    fn flags_added_non_html_tags_without_nagging_on_html_or_stock_lines() {
+        assert!(unknown_tags("<span class=\"hi\">Deals <b>5</b><br/>damage</span> and 3 < 5").is_empty());
+        assert_eq!(unknown_tags("Wait... <tchk> [sigh] <battle cry>"), vec!["<battle cry>", "<tchk>"]);
+        let valve = parse(br#""lang" { "Tokens" { "Stock" "<laughs>" "Edited" "Move some meds" } }"#);
+        let modf = parse(br#""lang" { "Tokens" { "Stock" "<laughs>" "Edited" "Wait, <tchk> move some meds" "New" "<sigh>" } }"#);
+        let d = compare(&modf, Some(&valve));
+        assert_eq!(d.bad_tags, vec![("Edited".into(), vec!["<tchk>".into()]), ("New".into(), vec!["<sigh>".into()])]);
     }
 }

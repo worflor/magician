@@ -1998,7 +1998,10 @@ fn game_files(args: &[String], build: &str) -> Result<gamefiles::GameFiles, Stri
         Err(e) => say!("note: Valve's particle classes unavailable ({e}); particle class lists (M083) not checked"),
     }
     match gamefiles::material_params(&game, &reference_root().join(build).join("material_params.tsv"), build) {
-        Ok(p) => gf.material_params = Some(p),
+        Ok(p) => {
+            gf.material_param_history = gamefiles::material_param_history(&reference_root(), build, &p);
+            gf.material_params = Some(p);
+        }
         Err(e) => say!("note: Valve's material parameters unavailable ({e}); material parameters (M150) not checked"),
     }
     match gamefiles::material_guards(&game, &reference_root().join(build).join("material_guards.tsv"), build) {
@@ -2296,6 +2299,18 @@ fn lint_gameinfo(path: &Path, args: &[String]) -> R {
             for sec in crate::gameinfo::missing_sections(&now, &st) {
                 push(&mut findings, Severity::Warn, format!("missing stock GameInfo section '{sec}'"));
             }
+            let missing_boot = crate::gameinfo::missing_boot_paths(&now);
+            if !missing_boot.is_empty() {
+                push(&mut findings, Severity::Error, format!("SearchPaths mounts a custom Game folder before 'Game citadel' without {}: the engine derives MOD from the first Game entry, so startup fails on user_keys_default", missing_boot.join(" and ")));
+            }
+            if let (Some(c), Some(s)) = (crate::gameinfo::pgi_version(&now), crate::gameinfo::pgi_version(&st)) {
+                if !c.eq_ignore_ascii_case(&s) {
+                    push(&mut findings, Severity::Warn, format!("PGIVersion '{c}' differs from stock build {build}'s '{s}' (copied from another build's gameinfo.gi)"));
+                }
+            }
+            for (k, c, s) in crate::gameinfo::nested_convar_diffs(&now, &st) {
+                push(&mut findings, Severity::Warn, format!("ConVars.{k} is '{c}', stock build {build} has '{s}'"));
+            }
             if !d.missing.is_empty() {
                 push(&mut findings, Severity::Warn, format!("SearchPaths lacks stock entries: {}", d.missing.join(", ")));
             }
@@ -2311,8 +2326,23 @@ fn lint_gameinfo(path: &Path, args: &[String]) -> R {
             stock_text = Some(st);
         }
     }
-    let known = game.as_deref().and_then(crate::gameinfo::live_convars);
-    let au = crate::gameinfo::audit_convars(&now, known.as_ref(), stock_text.as_deref());
+    let specs = (build != "unknown")
+        .then(|| crate::gameinfo::load_convar_specs(&reference_root().join(&build).join("convars.tsv")))
+        .flatten();
+    let known = if specs.is_some() { None } else { game.as_deref().and_then(crate::gameinfo::live_convars) };
+    let au = crate::gameinfo::audit_convars_with_specs(&now, known.as_ref(), specs.as_ref(), stock_text.as_deref());
+    for k in au.locked {
+        push(&mut findings, Severity::Warn, format!("ConVar '{k}' is marked gameinfo_cannot_override on build {build} (ignored by the engine in gameinfo.gi)"));
+    }
+    for (k, v, lo, hi) in au.out_of_range {
+        let range = match (lo, hi) {
+            (Some(a), Some(b)) => format!("{a}..={b}"),
+            (Some(a), None) => format!(">={a}"),
+            (None, Some(b)) => format!("<={b}"),
+            (None, None) => "?".into(),
+        };
+        push(&mut findings, Severity::Warn, format!("ConVar '{k}' value {v} is outside build {build}'s declared range ({range})"));
+    }
     for (k, vals) in au.conflicting {
         push(&mut findings, Severity::Warn, format!("ConVar '{k}' set multiple times with conflicting values: {}", vals.join(" -> ")));
     }

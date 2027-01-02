@@ -166,6 +166,67 @@ pub struct Lost {
     pub now_name: Option<String>,
 }
 
+/// Provenance of a shader parameter that existed on an earlier build and disappeared before the current build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamProvenance {
+    pub last_build: String,
+    pub gone_build: String,
+    pub renamed_to: Option<String>,
+}
+
+/// `shader (lowercase)` -> `param name (lowercase)` -> [`ParamProvenance`].
+pub type ParamHistory = BTreeMap<String, BTreeMap<String, ParamProvenance>>;
+
+/// Build cross-build parameter removal/rename provenance from ascending `(build, params)` snapshots preceding `current_build`.
+pub fn build_history(snapshots: &[(String, MaterialParams)], current_build: &str, current: &MaterialParams) -> ParamHistory {
+    let mut last_seen: BTreeMap<(String, String), (usize, String)> = BTreeMap::new();
+    for (idx, (_, mp)) in snapshots.iter().enumerate() {
+        for (shader, counts) in mp {
+            for k in counts.keys() {
+                let Some((_, name)) = k.split_once(':') else { continue };
+                last_seen.insert((shader.to_ascii_lowercase(), name.to_ascii_lowercase()), (idx, name.to_string()));
+            }
+        }
+    }
+    let mut out: ParamHistory = BTreeMap::new();
+    for ((shader, low_name), (last_idx, orig_name)) in last_seen {
+        let Some(now_counts) = current.get(&shader) else { continue };
+        let now_names: BTreeMap<String, String> = now_counts
+            .keys()
+            .filter_map(|k| k.split_once(':'))
+            .map(|(_, n)| (n.to_ascii_lowercase(), n.to_string()))
+            .collect();
+        if now_names.contains_key(&low_name) {
+            continue;
+        }
+        let last_build = snapshots[last_idx].0.clone();
+        let (gone_build, next_params) = if last_idx + 1 < snapshots.len() {
+            (snapshots[last_idx + 1].0.clone(), &snapshots[last_idx + 1].1)
+        } else {
+            (current_build.to_string(), current)
+        };
+        let count = |p: &BTreeMap<String, u32>, name: &str| -> u32 {
+            p.iter().filter(|(k, _)| k.split_once(':').is_some_and(|(_, x)| x.eq_ignore_ascii_case(name))).map(|(_, c)| *c).max().unwrap_or(0)
+        };
+        let renamed_to = snapshots[last_idx].1.get(&shader).zip(next_params.get(&shader)).and_then(|(t, n)| {
+            let new_live: Vec<&String> = now_names
+                .iter()
+                .filter(|(l, x)| {
+                    if l.as_str() == low_name {
+                        return false;
+                    }
+                    let (was, is) = (count(t, x), count(n, x));
+                    is > 0 && (was == 0 || is / 2 >= was)
+                })
+                .map(|(_, x)| x)
+                .collect();
+            nearest(&orig_name, new_live.into_iter())
+        });
+        out.entry(shader).or_default().insert(low_name, ParamProvenance { last_build, gone_build, renamed_to });
+    }
+    out
+}
+
 /// The names of `m` that went quiet between two builds (`Lost`), sorted by name. Empty when either build has no
 /// material of the shader (nothing to judge by).
 pub fn lost(m: &resource::material::Material, then: &MaterialParams, now: &MaterialParams) -> Vec<Lost> {
@@ -259,5 +320,19 @@ mod tests {
         let l = lost(&mat("pbr.vfx", &["g_flCloakBlurAmount"]), &then, &now);
         assert_eq!(l.len(), 1, "{l:?}");
         assert_eq!(l[0].now_name.as_deref(), Some("g_flCloakBlurAmount1"));
+    }
+
+    #[test]
+    fn builds_cross_build_param_history_with_rename_and_removal_build() {
+        let (mut b6899, mut b6909, mut b6969) = (MaterialParams::new(), MaterialParams::new(), MaterialParams::new());
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint", "g_flKept", "g_flRemoved"]), &mut b6899);
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint1", "g_flKept"]), &mut b6909);
+        collect(&mat("pbr.vfx", &["g_vSolidOutlineTint1", "g_flKept", "g_flLater"]), &mut b6969);
+        let hist = build_history(&[("6899".into(), b6899), ("6909".into(), b6909)], "6969", &b6969);
+        let p = &hist["pbr.vfx"]["g_vsolidoutlinetint"];
+        assert_eq!((p.last_build.as_str(), p.gone_build.as_str(), p.renamed_to.as_deref()), ("6899", "6909", Some("g_vSolidOutlineTint1")));
+        let r = &hist["pbr.vfx"]["g_flremoved"];
+        assert_eq!((r.last_build.as_str(), r.gone_build.as_str(), r.renamed_to.as_deref()), ("6899", "6909", None));
+        assert!(!hist["pbr.vfx"].contains_key("g_flkept"));
     }
 }

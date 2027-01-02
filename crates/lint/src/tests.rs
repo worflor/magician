@@ -2201,7 +2201,7 @@ fn m189_localization_checks_syntax_duplicates_missing_and_placeholders() {
     }
     let path = "resource/localization/citadel_main/citadel_main_english.txt";
     let valve = br#""lang" { "Language" "English" "Tokens" { "A" "Hi {s:who}" "B" "New patch line" } }"#;
-    let mod_txt = br#""lang" { "Language" "English" "Tokens" { "A" "Hey" "a" "Dup" } }"#;
+    let mod_txt = br#""lang" { "Language" "English" "Tokens" { "A" "Hey" "a" "Dup" "C" "Wait <tchk>" } }"#;
     // Deadlock ships localization files loose on disk (absent from baseline.tsv): Game::read must still supply Valve's copy.
     let b = game();
     let lg = LocGame(valve);
@@ -2210,6 +2210,7 @@ fn m189_localization_checks_syntax_duplicates_missing_and_placeholders() {
     assert!(m189.iter().any(|x| x.message.contains("duplicate")), "{m189:#?}");
     assert!(m189.iter().any(|x| x.message.contains("missing") && x.message.contains("B")), "{m189:#?}");
     assert!(m189.iter().any(|x| x.message.contains("placeholders") && x.message.contains("A")), "{m189:#?}");
+    assert!(m189.iter().any(|x| x.message.contains("<tchk>")), "{m189:#?}");
     let broken = br#""lang" { "Tokens" { "A" "unclosed }"#;
     let f2 = lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(path, broken.to_vec())], base: Some(&b), built_against: None, original_refs: no_originals(), game: Some(&lg), deep: false, fair_play: &policy::DEFAULT });
     assert!(f2.iter().any(|x| x.code == "M189" && x.severity == Severity::Error), "{f2:#?}");
@@ -2412,6 +2413,23 @@ fn m150_a_material_name_no_valve_material_of_its_shader_sets() {
     let f = run_game(vec![file("materials/x/new.vmat_c", mat("{ m_name = \"g_flOutlineTint\" m_flValue = 3.0 }"))], &g, &fake);
     let m = f.iter().find(|x| x.code == "M150").unwrap_or_else(|| panic!("{f:#?}"));
     assert!(m.message.contains("set g_flOutlineTint1 for g_flOutlineTint (a typo, or a name the shader changed in an update)"), "{}", m.message);
+    // cross-build provenance names the exact removal build and rename
+    struct HistGame(matparams::MaterialParams, matparams::ParamHistory);
+    impl Game for HistGame {
+        fn read(&self, _: &str) -> Option<Vec<u8>> { None }
+        fn users(&self, _: &str) -> Vec<String> { Vec::new() }
+        fn material_params(&self) -> Option<&matparams::MaterialParams> { Some(&self.0) }
+        fn material_param_history(&self) -> Option<&matparams::ParamHistory> { Some(&self.1) }
+    }
+    let mut old = matparams::MaterialParams::new();
+    matparams::collect(&resource::material::Material { shader: "pbr.vfx".into(), floats: vec![("g_flOutlineTint".into(), 1.0)], compiled: true, ..Default::default() }, &mut old);
+    let mut cur = matparams::MaterialParams::new();
+    matparams::collect(&resource::material::Material { shader: "pbr.vfx".into(), floats: vec![("g_flOutlineTint1".into(), 1.0)], compiled: true, ..Default::default() }, &mut cur);
+    let hist = matparams::build_history(&[("6899".into(), old)], "6909", &cur);
+    let hg = HistGame(cur, hist);
+    let f = lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file("materials/x/new.vmat_c", mat("{ m_name = \"g_flOutlineTint\" m_flValue = 3.0 }"))], base: Some(&g), built_against: None, original_refs: no_originals(), game: Some(&hg), deep: false, fair_play: &policy::DEFAULT });
+    let m = f.iter().find(|x| x.code == "M150").unwrap_or_else(|| panic!("{f:#?}"));
+    assert!(m.message.contains("last seen on build 6899, gone since 6909 -> g_flOutlineTint1"), "{}", m.message);
 }
 
 #[test]
