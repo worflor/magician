@@ -20,7 +20,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 EXPECTED = {"rules", "lint", "mesh", "cloth", "grade", "release", "build", "install_status", "refs", "ls", "dump", "verify",
             "drift", "patchday", "policy", "check", "doctor", "csdk", "material", "changes", "diff", "init", "heroes",
-            "headless_check", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "inspect", "scene_check"}
+            "headless_check", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "project", "inspect", "scene_check"}
 FORBIDDEN = {"install", "uninstall", "launch"}
 
 failures = []
@@ -336,6 +336,8 @@ def main():
     check(r["isError"] is True and "either expression or material" in r["structuredContent"]["error"], "expr: one of the two")
     r = c.call("scene_check", {"patch": os.path.join(tempfile.gettempdir(), "magician-no-such-patch")})["result"]
     check(r["isError"] is True and "no such file" in r["structuredContent"]["error"], "scene_check: a missing patch is an error")
+    r = c.call("project", {"mod": os.path.join(tempfile.gettempdir(), "magician-no-such.toml")})["result"]
+    check(r["isError"] is True and "no such file" in r["structuredContent"]["error"], "project: a missing mod.toml is an error")
     r = c.call("inspect", {"mod": os.path.join(tempfile.gettempdir(), "magician-no-such.toml")})["result"]
     check(r["isError"] is True and "no such file" in r["structuredContent"]["error"], "inspect: a missing mod.toml is an error")
 

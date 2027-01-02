@@ -590,10 +590,17 @@ const MOST_POSES: usize = 4_000_000;
 /// another number of frames is held to Valve's at the same share of its length. Bones under `turn` and `shift` are left
 /// out. `Err` when the two cannot be laid side by side.
 pub fn clip_moves(ours: &Value, valve: &Value, turn: f64, shift: f64) -> Result<Vec<(usize, f64, f64)>, String> {
+    Ok(clip_moves_full(ours, valve, turn, shift, f64::INFINITY)?.into_iter().map(|(i, d, u, _)| (i, d, u)).collect())
+}
+
+/// Like [`clip_moves`], also reporting each bone's largest scale difference (for non-additive clips).
+pub fn clip_moves_full(ours: &Value, valve: &Value, turn: f64, shift: f64, scale: f64) -> Result<Vec<(usize, f64, f64, f64)>, String> {
     let text = |d: &Value| d.get("m_skeleton").and_then(Value::as_str).unwrap_or("").to_string();
     if text(ours) != text(valve) {
         return Err("the two are for different skeletons".into());
     }
+    let additive = ours.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false)
+        || valve.get("m_bIsAdditive").and_then(Value::as_bool).unwrap_or(false);
     let size = |d: &Value| (d.get("m_trackCompressionSettings").map(|t| t.as_array().len()).unwrap_or(0), d.get("m_compressedPoseOffsets").map(|t| t.numbers().len()).unwrap_or(0).max(1));
     let ((bones, frames), (theirs, last)) = (size(ours), size(valve));
     if bones != theirs {
@@ -604,16 +611,21 @@ pub fn clip_moves(ours: &Value, valve: &Value, turn: f64, shift: f64) -> Result<
     }
     let mut stock: Vec<Pose> = Vec::new();
     visit_clip_poses(valve, |_, _, p| stock.push(p))?;
-    let mut out = vec![(0.0f64, 0.0f64); bones];
+    let mut out = vec![(0.0f64, 0.0f64, 0.0f64); bones];
     visit_clip_poses(ours, |frame, i, p| {
         let at = if frames > 1 { (frame as f64 / (frames - 1) as f64 * (last - 1) as f64).round() as usize } else { 0 };
         if let (Some(v), Some(o)) = (stock.get(at * bones + i), out.get_mut(i)) {
             let x = p.from(v);
-            *o = (o.0.max(x.degrees), o.1.max(x.units));
+            *o = (o.0.max(x.degrees), o.1.max(x.units), o.2.max(if additive { 0.0 } else { x.scale }));
         }
     })?;
-    let mut out: Vec<(usize, f64, f64)> = out.into_iter().enumerate().map(|(i, (d, u))| (i, d, u)).filter(|x| x.1 >= turn || x.2 >= shift).collect();
-    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out: Vec<(usize, f64, f64, f64)> = out
+        .into_iter()
+        .enumerate()
+        .map(|(i, (d, u, s))| (i, d, u, s))
+        .filter(|x| x.1 >= turn || x.2 >= shift || x.3 >= scale)
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.2.total_cmp(&a.2)).then_with(|| b.3.total_cmp(&a.3)));
     Ok(out)
 }
 

@@ -126,7 +126,10 @@ impl Set<'_> {
         let known = self.game.material_params().ok_or("no material parameters")?;
         let old = release::old_names(&m.files, known);
         let clean = self.lint(&m.untouched(), scratch)?;
-        let had: std::collections::HashSet<_> = clean.iter().map(|f| (f.code, f.path.clone())).collect();
+        let mut had: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+        for f in &clean {
+            *had.entry((f.code, f.path.clone())).or_default() += 1;
+        }
         let hero = m.hero(self.base);
         let (mut entries, mut missed, mut own, mut renumbered) = (vec![], vec![], Download::default(), None);
         // the outline's old name is a case of its own, which a release with only that wrong is like
@@ -157,7 +160,20 @@ impl Set<'_> {
             let said = match &made.pak {
                 Some(_) if b.id == "as-released" => Said { new: check::codes(&clean), unread: None },
                 Some(p) if matches!(b.group, Group::Broken | Group::Harmless) => match self.lint(p, scratch) {
-                    Ok(found) => Said { new: check::codes(&found.into_iter().filter(|f| !had.contains(&(f.code, f.path.clone()))).collect::<Vec<_>>()), unread: None },
+                    Ok(found) => {
+                        let mut left = had.clone();
+                        let fresh: Vec<_> = found
+                            .into_iter()
+                            .filter(|f| match left.get_mut(&(f.code, f.path.clone())) {
+                                Some(n) if *n > 0 => {
+                                    *n -= 1;
+                                    false
+                                }
+                                _ => true,
+                            })
+                            .collect();
+                        Said { new: check::codes(&fresh), unread: None }
+                    }
                     Err(e) => Said { new: vec![], unread: Some(e) },
                 },
                 _ => Said { new: vec![], unread: None },

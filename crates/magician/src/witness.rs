@@ -271,28 +271,44 @@ pub fn judge(f: &Finding, ev: &Evidence) -> (Outcome, String) {
 /// The game's complaints in the pass that no finding predicted and the vanilla run (when given) does not make: what
 /// lint missed, or the vanilla game's own noise when there is no vanilla run to subtract.
 pub fn unpredicted(ev: &Evidence, findings: &[Finding]) -> Vec<String> {
-    let said: String = findings.iter().map(|f| f.message.to_ascii_lowercase()).collect::<Vec<_>>().join("\n");
+    let norm = |p: &str| p.replace('\\', "/").to_ascii_lowercase();
+    let stem = |p: &str| {
+        let n = norm(p);
+        n.strip_suffix("_c").unwrap_or(&n).to_string()
+    };
+    let any_says = |needle: &str| findings.iter().any(|f| f.message.to_ascii_lowercase().contains(needle));
+    let file_says = |target: &str, needle: &str| {
+        let want = stem(target);
+        findings.iter().any(|f| {
+            let matches_path = want.is_empty() || f.path.as_deref().is_some_and(|fp| stem(fp) == want);
+            matches_path && f.message.to_ascii_lowercase().contains(needle)
+        })
+    };
     let mut out = Vec::new();
     for p in &ev.log.failed {
-        if ev.vanilla.is_some_and(|v| v.failed.contains(p)) || said.contains(p.as_str()) {
+        if ev.vanilla.is_some_and(|v| v.failed.contains(p)) || any_says(p.as_str()) {
             continue;
         }
         out.push(format!("Failed loading resource \"{p}\""));
     }
     for (a, m) in &ev.log.no_attachment {
-        if ev.vanilla.is_some_and(|v| v.no_attachment.contains(&(a.clone(), m.clone()))) || said.contains(&format!("'{}'", a.to_ascii_lowercase())) {
+        let needle = format!("'{}'", a.to_ascii_lowercase());
+        if ev.vanilla.is_some_and(|v| v.no_attachment.contains(&(a.clone(), m.clone()))) || file_says(m, &needle) {
             continue;
         }
         out.push(format!("Unable to lookup attachment \"{a}\" on model \"{m}\""));
     }
     for (s, m) in &ev.log.no_texture {
-        if ev.vanilla.is_some_and(|v| v.no_texture.contains(&(s.clone(), m.clone()))) || said.contains(&format!("'{}'", s.to_ascii_lowercase())) {
+        let needle = format!("'{}'", s.to_ascii_lowercase());
+        if ev.vanilla.is_some_and(|v| v.no_texture.contains(&(s.clone(), m.clone()))) || file_says(m, &needle) {
             continue;
         }
         out.push(format!("Texture {s} doesn't exist in {m} (the game drew its error texture)"));
     }
     for (p, n) in &ev.log.pivot_wrong {
-        if ev.vanilla.is_some_and(|v| v.pivot_wrong.contains_key(p)) || said.contains(&format!("'{}'", p.to_ascii_lowercase())) {
+        let needle = format!("'{}'", p.to_ascii_lowercase());
+        let predicted = findings.iter().any(|f| f.code == "M062" && f.message.to_ascii_lowercase().contains(&needle));
+        if ev.vanilla.is_some_and(|v| v.pivot_wrong.contains_key(p)) || predicted {
             continue;
         }
         out.push(format!("Camera Pivot found ({p}) but its orientation is wrong ({n} times)"));
@@ -418,10 +434,33 @@ mod tests {
         let ev2 = Evidence { vanilla: None, ..ev };
         assert_eq!(judge(&f("M030", evts, "needs 'sounds/player/example/swing_gone_01.vsnd_c'"), &ev2).0, Outcome::NotReached);
         // what the game complained of that no finding said
-        let miss = unpredicted(&ev2, &[f("M062", "x", "attachment 'healthbar' missing")]);
+        let miss = unpredicted(&ev2, &[f("M062", "models/heroes/example/example.vmdl_c", "attachment 'healthbar' missing")]);
         assert!(miss.iter().any(|m| m.contains("swing_long_01")) && miss.iter().any(|m| m.contains("HandL_IK")), "{miss:?}");
         assert!(!miss.iter().any(|m| m.contains("healthbar")), "{miss:?}");
         assert!(unpredicted(&Evidence { vanilla: Some(&log), ..ev2 }, &[]).is_empty(), "vanilla says the same: the game's own");
+    }
+
+    #[test]
+    fn unpredicted_scopes_complaints_to_their_file_and_rule() {
+        let log = parse_log(LOG);
+        let none = BTreeMap::new();
+        let ev = Evidence { log: &log, vanilla: None, ours: &none, valve: &none, models: &[] };
+        let other = unpredicted(&ev, &[
+            f("M062", "models/heroes/other/other.vmdl_c", "attachment 'healthbar' missing"),
+            f("M149", "models/heroes/other/other.vmat_c", "texture 'g_tAltColor_Reveal' dropped"),
+            f("M030", "models/heroes/example/example.vmdl_c", "unrelated 'standing_pivot' note"),
+        ]);
+        assert!(other.iter().any(|m| m.contains("healthbar")), "{other:?}");
+        assert!(other.iter().any(|m| m.contains("g_tAltColor_Reveal")), "{other:?}");
+        assert!(other.iter().any(|m| m.contains("standing_pivot")), "{other:?}");
+        let exact = unpredicted(&ev, &[
+            f("M062", "models/heroes/example/example.vmdl_c", "attachment 'healthbar' missing"),
+            f("M149", "models/heroes/example/bow.vmat_c", "texture 'g_tAltColor_Reveal' dropped"),
+            f("M062", "models/heroes/example/example.vmdl_c", "attachment 'standing_pivot' moved"),
+        ]);
+        assert!(!exact.iter().any(|m| m.contains("healthbar")), "{exact:?}");
+        assert!(!exact.iter().any(|m| m.contains("g_tAltColor_Reveal")), "{exact:?}");
+        assert!(!exact.iter().any(|m| m.contains("standing_pivot")), "{exact:?}");
     }
 
     #[test]

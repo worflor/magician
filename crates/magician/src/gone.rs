@@ -44,6 +44,56 @@ fn parts(path: &str, data: &[u8]) -> Option<Parts> {
         out.insert(("sound event", "sound events"), events.members().iter().map(|(k, _)| k.to_string()).collect());
         return Some(out);
     }
+    if path.ends_with(".vxml_c") {
+        if let Some(ids) = lint::layout::ids(data) {
+            out.insert(("layout id", "layout ids"), ids);
+        }
+        if let Some(types) = lint::layout::panel_types(data) {
+            out.insert(("panel type", "panel types"), types);
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    if path.ends_with(".vnmskel_c") {
+        let bones: BTreeSet<String> = lint::carry::bone_names(data).into_iter().filter(|n| !n.is_empty()).collect();
+        if !bones.is_empty() {
+            out.insert(("bone", "bones"), bones);
+            return Some(out);
+        }
+        return None;
+    }
+    if path.ends_with(".vnmgraph_c") {
+        let g = resource::kv3_block(data, b"DATA")?.ok()?;
+        let params: BTreeSet<String> = g
+            .get("m_controlParameterIDs")
+            .map(|v| v.as_array().iter().filter_map(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .unwrap_or_default();
+        if !params.is_empty() {
+            out.insert(("control parameter", "control parameters"), params);
+            return Some(out);
+        }
+        return None;
+    }
+    if path.ends_with(".vdata_c") {
+        let d = resource::kv3_block(data, b"DATA")?.ok()?;
+        let keys: BTreeSet<String> = d.members().iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, _)| k.to_string()).collect();
+        if !keys.is_empty() {
+            out.insert(("data entry", "data entries"), keys);
+            return Some(out);
+        }
+        return None;
+    }
+    if path.ends_with(".vpcf_c") {
+        let d = resource::kv3_block(data, b"DATA")?.ok()?;
+        let children: BTreeSet<String> = d
+            .get("m_Children")
+            .map(|v| v.as_array().iter().filter_map(|x| x.get("m_ChildRef").and_then(resource::kv3::Value::as_str)).filter(|s| !s.is_empty()).map(str::to_string).collect())
+            .unwrap_or_default();
+        if !children.is_empty() {
+            out.insert(("child effect", "child effects"), children);
+            return Some(out);
+        }
+        return None;
+    }
     if !path.ends_with(".vmdl_c") {
         return None;
     }
@@ -150,7 +200,12 @@ pub fn since(then: &vpk::Vpk, paths: &[&str], now: &(dyn Fn(&str) -> Option<Vec<
         m
     });
     let (a, b) = (tally(&had), tally(&has));
-    let read: Vec<&vpk::Entry> = then.entries.iter().filter(|e| has.contains(e.path.as_str()) && (e.path.ends_with(".vmdl_c") || e.path.ends_with(".vsndevts_c"))).collect();
+    let inspectable = |p: &str| {
+        [".vmdl_c", ".vsndevts_c", ".vxml_c", ".vnmskel_c", ".vnmgraph_c", ".vdata_c", ".vpcf_c"]
+            .iter()
+            .any(|ext| p.ends_with(ext))
+    };
+    let read: Vec<&vpk::Entry> = then.entries.iter().filter(|e| has.contains(e.path.as_str()) && inspectable(&e.path)).collect();
     let parts = lint::par::map(&read, |e| -> Result<Option<(String, Vec<String>)>, String> {
         let x = then.read(e).map_err(|err| format!("{}: {}: {err}", then.dir_path.display(), e.path))?;
         let Some(y) = now(&e.path).filter(|y| *y != x) else { return Ok(None) };
@@ -207,5 +262,26 @@ mod tests {
         assert_eq!(fewer(&then, &of(&[], &["body", "coat"])), ["all of its cloth, 4 cloth nodes (coat_a, coat_b, coat_c, ...)"]);
         assert_eq!(fewer(&then, &of(&["coat_a", "coat_b", "coat_c"], &["body", "coat"])), ["1 cloth node (tail)"]);
         assert!(fewer(&then, &of(&["hem_1", "hem_2", "hem_3", "hem_4"], &["body", "coat"])).is_empty());
+    }
+
+    #[test]
+    fn structured_losses_are_read_for_layouts_skeletons_graphs_data_and_effects() {
+        let make = |tag: &[u8; 4], kv: &str| resource::synth_with(&[], &[(*tag, resource::kv3::encode(&resource::kv3::parse_text(kv).unwrap()))]);
+        let laco = |nodes: &str| make(b"LaCo", &format!("{{ m_AST = [ {nodes} ] }}"));
+        let lost = |path: &str, a: &[u8], b: &[u8]| fewer(&parts(path, a).unwrap(), &parts(path, b).unwrap());
+        let l = lost(
+            "panorama/layout/hud.vxml_c",
+            &laco(r#"{ eType = "PANEL" name = "KeepPanel" } { eType = "PANEL" name = "OldPanel" } { eType = "PANEL_ATTRIBUTE" name = "id" child = { name = "KeepId" } } { eType = "PANEL_ATTRIBUTE" name = "id" child = { name = "OldId" } }"#),
+            &laco(r#"{ eType = "PANEL" name = "KeepPanel" } { eType = "PANEL_ATTRIBUTE" name = "id" child = { name = "KeepId" } }"#),
+        );
+        assert!(l.iter().any(|s| s.contains("layout id (OldId)")) && l.iter().any(|s| s.contains("panel type (OldPanel)")), "{l:?}");
+        let skel = |bones: &str| make(b"DATA", &format!("{{ m_boneIDs = [ {bones} ] }}"));
+        assert_eq!(lost("models/x.vnmskel_c", &skel("\"root\", \"cape\""), &skel("\"root\"")), ["1 bone (cape)"]);
+        let graph = |p: &str| make(b"DATA", &format!("{{ m_controlParameterIDs = [ {p} ] }}"));
+        assert_eq!(lost("models/x.vnmgraph_c", &graph("\"speed\", \"aim\""), &graph("\"speed\"")), ["1 control parameter (aim)"]);
+        let data = |d: &str| make(b"DATA", &format!("{{ _class = \"X\" {d} }}"));
+        assert_eq!(lost("scripts/x.vdata_c", &data("a = 1 b = 2"), &data("a = 1")), ["1 data entry (b)"]);
+        let pcf = |c: &str| make(b"DATA", &format!("{{ m_Children = [ {c} ] }}"));
+        assert_eq!(lost("particles/x.vpcf_c", &pcf("{ m_ChildRef = \"a.vpcf\" }, { m_ChildRef = \"b.vpcf\" }"), &pcf("{ m_ChildRef = \"a.vpcf\" }")), ["1 child effect (b.vpcf)"]);
     }
 }

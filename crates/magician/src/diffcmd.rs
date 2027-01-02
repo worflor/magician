@@ -54,8 +54,8 @@ pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk, game: Option<&gamefiles::GameF
     let ours: std::collections::BTreeMap<&str, &vpk::Entry> = a.entries.iter().map(|e| (e.path.as_str(), e)).collect();
     let mut out: Vec<(String, Change)> = ours.keys().filter(|p| !theirs.contains_key(*p)).map(|p| (p.to_string(), Change::OnlyFirst)).collect();
     let both: Vec<(&str, &vpk::Entry, &vpk::Entry)> = ours.iter().filter_map(|(p, e)| theirs.get(p).map(|f| (*p, *e, *f))).collect();
-    // a file these refer to: a clip's skeleton
-    let find = |p: &str| [a, b].iter().find_map(|v| v.find(p).and_then(|e| v.read(e).ok())).or_else(|| game.and_then(|g| lint::Game::read(g, p)));
+    let read_a = |p: &str| a.find(p).and_then(|e| a.read(e).ok()).or_else(|| game.and_then(|g| lint::Game::read(g, p)));
+    let read_b = |p: &str| b.find(p).and_then(|e| b.read(e).ok()).or_else(|| game.and_then(|g| lint::Game::read(g, p)));
     // no file waits for another, and none is held longer than it takes to compare
     let compared = lint::par::map(&both, |&(p, e, f)| -> Result<Option<(String, Change)>, String> {
         // the bytes themselves: the CRC in a pak's directory is only what its maker wrote there
@@ -65,7 +65,7 @@ pub(crate) fn compare(a: &vpk::Vpk, b: &vpk::Vpk, game: Option<&gamefiles::GameF
             return Ok(None);
         }
         Ok(Some((p.to_string(), match compare_resource(&x, &y) {
-            Change::Changed(why, _) => Change::Changed(why, crate::says::differences(p, &x, &y, &find)),
+            Change::Changed(why, _) => Change::Changed(why, crate::says::differences(p, &x, &y, &read_a, &read_b)),
             c => c,
         })))
     });

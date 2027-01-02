@@ -21,6 +21,8 @@ const LISTED: usize = 12;
 /// The least a bone moves to be named: a clip compiled twice from one source differs by less.
 const TURN: f64 = 0.5;
 const SHIFT: f64 = 0.05;
+const SCALE: f64 = 0.01;
+const ROOT_MOVE: f64 = 0.5;
 
 /// The kinds of file read here, by what they are called.
 fn kind_of(path: &str) -> Option<&'static str> {
@@ -41,20 +43,39 @@ pub fn reads(path: &str) -> bool {
     kind_of(path).is_some()
 }
 
-/// Every value that differs between two versions of a file this reads. `skeleton` finds the one a clip is made for, for
-/// its bones' names.
-pub fn values(path: &str, a: &[u8], b: &[u8], skeleton: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Changes, String> {
-    let side = |d: &[u8]| Loaded { path: path.to_string(), label: String::new(), data: d.to_vec(), side: Side { pak: None, game: false } };
-    let c = compare(&side(a), &side(b), &GameFiles::open(Path::new(""), None))?;
+/// Every value that differs between two versions of a file this reads. `read_a` and `read_b` resolve files referenced by
+/// each side (a clip's skeleton, an effect's children, a sound event's sounds).
+pub fn values(
+    path: &str,
+    a: &[u8],
+    b: &[u8],
+    read_a: &dyn Fn(&str) -> Option<Vec<u8>>,
+    read_b: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Changes, String> {
+    let c = compare_with(path, "", a, "", b, read_a, read_b)?;
     let mut out = c.changes;
-    if let Some((x, y)) = c.reads.filter(|(x, y)| x != y && c.kind != "effect") {
-        out.list.insert(0, Change { path: c.kind.into(), ours: Some(x), valve: Some(y), art: false });
+    let mut head: Vec<Change> = Vec::new();
+    if let Some((x, y)) = c.reads.filter(|(x, y)| x != y) {
+        head.push(Change { path: c.kind.into(), ours: Some(x), valve: Some(y), art: false });
     }
-    let names = if c.moved.is_empty() { None } else { tree(path, a)?.get("m_skeleton").and_then(Value::as_str).and_then(|s| skeleton(&lint::deep::compiled(s))) };
-    let names = names.map(|d| lint::carry::bone_names(&d)).unwrap_or_default();
-    let named = |n: String| n.strip_prefix("bone ").and_then(|i| i.parse::<usize>().ok()).and_then(|i| names.get(i).cloned()).unwrap_or(n);
-    let bones = c.moved.into_iter().map(|(n, d, u)| (named(n), d, u)).map(|(n, d, u)| Change { path: format!("{n} held up to {d:.1} degrees and {u:.2} units elsewhere"), ours: None, valve: None, art: false });
-    out.list.splice(0..0, bones);
+    for l in c.less {
+        head.push(Change { path: format!("shows less: {l}"), ours: None, valve: None, art: false });
+    }
+    for l in c.louder {
+        head.push(Change { path: format!("louder: {l}"), ours: None, valve: None, art: false });
+    }
+    for u in c.unjudged {
+        head.push(Change { path: format!("not judged: {u}"), ours: None, valve: None, art: false });
+    }
+    for (n, d, u, s) in c.moved {
+        let line = if s >= SCALE {
+            format!("{n} held up to {d:.1} degrees, {u:.2} units and scale {s:.2} elsewhere")
+        } else {
+            format!("{n} held up to {d:.1} degrees and {u:.2} units elsewhere")
+        };
+        head.push(Change { path: line, ours: None, valve: None, art: false });
+    }
+    out.list.splice(0..0, head);
     Ok(out)
 }
 
@@ -116,14 +137,14 @@ struct Compared {
     /// What of a sound is heard much louder or further.
     louder: Vec<String>,
     unjudged: Vec<String>,
-    /// A clip's bones that are held other than in Valve's: name, degrees, units.
-    moved: Vec<(String, f64, f64)>,
+    /// A clip's bones that are held other than in b: name, degrees, units, scale.
+    moved: Vec<(String, f64, f64, f64)>,
     changes: Changes,
 }
 
 impl Compared {
     fn differ(&self) -> usize {
-        self.changes.len() + self.moved.len()
+        self.changes.len() + self.moved.len() + self.less.len() + self.louder.len()
     }
 }
 
@@ -161,60 +182,139 @@ fn clip_words(v: &Value) -> String {
     format!("{:.2} s in {frames} frame(s){}", v.get("m_flDuration").and_then(Value::as_f64).unwrap_or(0.0), if v.get("m_bIsAdditive").and_then(Value::as_bool) == Some(true) { ", laid over another pose" } else { "" })
 }
 
+fn db_text(v: f64) -> String {
+    if v <= resource::sound::SILENCE {
+        "silent".into()
+    } else {
+        format!("{:.1} dB", 20.0 * v.log10())
+    }
+}
+
+fn heard_words(h: &resource::sound::Heard, bytes: usize) -> String {
+    format!(
+        "{:.2} s, loud {}, ear {}, peak {} ({bytes} bytes)",
+        h.seconds,
+        db_text(h.loud),
+        db_text(h.ear),
+        db_text(h.peak),
+    )
+}
+
+fn root_motion_delta(x: &Value, y: &Value) -> Option<Change> {
+    let frames = |v: &Value| -> Vec<[f64; 3]> {
+        v.get("m_rootMotion")
+            .and_then(|r| r.get("m_transforms"))
+            .map(Value::as_array)
+            .unwrap_or(&[])
+            .iter()
+            .map(|t| {
+                let n = t.numbers();
+                [n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0)]
+            })
+            .collect()
+    };
+    let (a, b) = (frames(x), frames(y));
+    if a.is_empty() && b.is_empty() {
+        return None;
+    }
+    let at = |list: &[[f64; 3]], i: usize, n: usize| -> [f64; 3] {
+        if list.is_empty() {
+            return [0.0; 3];
+        }
+        if list.len() == 1 {
+            return list[0];
+        }
+        let j = if n > 1 { (i as f64 / (n - 1) as f64 * (list.len() - 1) as f64).round() as usize } else { 0 };
+        list.get(j).copied().unwrap_or([0.0; 3])
+    };
+    let n = a.len().max(b.len());
+    let (mut max_xy, mut max_z, mut az, mut bz) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for i in 0..n {
+        let (p, q) = (at(&a, i, n), at(&b, i, n));
+        let xy = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+        let dz = (p[2] - q[2]).abs();
+        max_xy = max_xy.max(xy);
+        if dz > max_z {
+            max_z = dz;
+            (az, bz) = (p[2], q[2]);
+        }
+    }
+    if max_xy < ROOT_MOVE && max_z < ROOT_MOVE {
+        return None;
+    }
+    Some(Change {
+        path: format!("root motion differs (up to {max_z:.1} units vertical, {max_xy:.1} horizontal)"),
+        ours: Some(format!("z {az:.1}")),
+        valve: Some(format!("z {bz:.1}")),
+        art: false,
+    })
+}
+
 fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String> {
-    let kind = kind_of(&a.path).ok_or_else(|| elsewhere(&a.path))?;
-    let (x, y) = (tree(&a.path, &a.data)?, tree(&b.path, &b.data)?);
     let bytes = |l: &Loaded, p: &str| -> Option<Vec<u8>> {
         l.side.pak.as_ref().and_then(|v| v.find(p).and_then(|e| v.read(e).ok())).or_else(|| if l.side.game { lint::Game::read(game, p) } else { None })
     };
+    compare_with(&a.path, &a.label, &a.data, &b.label, &b.data, &|p| bytes(a, p), &|p| bytes(b, p))
+}
+
+fn compare_with(
+    path: &str,
+    label_a: &str,
+    data_a: &[u8],
+    label_b: &str,
+    data_b: &[u8],
+    read_a: &dyn Fn(&str) -> Option<Vec<u8>>,
+    read_b: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Compared, String> {
+    let kind = kind_of(path).ok_or_else(|| elsewhere(path))?;
+    let (x, y) = (tree(path, data_a)?, tree(path, data_b)?);
     let fp = lint::policy::DEFAULT;
     let (mut reads, mut less, mut louder, mut unjudged, mut moved) = (None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     match kind {
         "effect" => {
-            let measure = |l: &Loaded, v: &Value| {
-                let read = |p: &str| bytes(l, p);
+            let measure = |read: &dyn Fn(&str) -> Option<Vec<u8>>, v: &Value| {
                 let system = |p: &str| read(p).and_then(|d| resource::kv3_block(&d, b"DATA")).and_then(Result::ok);
-                cue::measure(&l.path, v, &cue::Files { system: &system, bytes: &read, pictures: &cue::Measured::default(), shine: cue::brightest })
+                cue::measure(path, v, &cue::Files { system: &system, bytes: read, pictures: &cue::Measured::default(), shine: cue::brightest })
             };
-            let (m, n) = (measure(a, &x), measure(b, &y));
+            let (m, n) = (measure(read_a, &x), measure(read_b, &y));
             let v = cue::compare(&m, &n, &fp);
             reads = Some((cue::what(&m), cue::what(&n)));
             (less, unjudged) = (v.lost, v.unjudged);
         }
         "sound" => {
-            reads = Some((sound_words(&x, &a.data), sound_words(&y, &b.data)));
-            let voice = a.path.starts_with("sounds/vo/");
+            reads = Some((sound_words(&x, data_a), sound_words(&y, data_b)));
+            let voice = path.starts_with("sounds/vo/");
             less = lint::deep::vsnd_compare(&x, &y, &fp, voice).0;
-            match (heard(&a.data), heard(&b.data)) {
-                (Ok(m), Ok(n)) if less.is_empty() => less = lint::deep::heard_compare(&m, &n, &fp, voice),
-                (Ok(_), Ok(_)) => {}
+            match (heard(data_a), heard(data_b)) {
+                (Ok(m), Ok(n)) => less.extend(lint::deep::heard_compare(&m, &n, &fp, voice)),
                 (Err(e), _) => unjudged.push(format!("what a plays: {e}")),
                 (_, Err(e)) => unjudged.push(format!("what b plays: {e}")),
             }
-            less.extend(resource::sound::disagrees(&a.data));
+            less.extend(resource::sound::disagrees(data_a));
         }
         "sound event file" => {
             // a base in another file is the same on both sides unless an event names another one
             let (mine, theirs) = (|n: &str| x.get(n).cloned(), |n: &str| y.get(n).cloned());
-            let play = |ours: bool, p: &str| bytes(if ours { a } else { b }, p).map(|d| heard(&d));
+            let play = |ours: bool, p: &str| (if ours { read_a(p) } else { read_b(p) }).map(|d| heard(&d));
             let (quieter, _, far) = lint::deep::sound_events(&x, &y, &fp, &mine, &theirs);
-            let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play, &|p| bytes(a, p) != bytes(b, p));
+            let told = lint::soundkeys::compare(&x, &y, &fp, &mine, &theirs, &play, &|p| read_a(p) != read_b(p));
             louder = told.loud.into_iter().map(|(_, m)| m).chain(far).collect();
             less = quieter.into_iter().chain(told.less).collect();
             unjudged = told.unread;
         }
         "snapshot" => {
-            reads = Some((lint::effectfiles::snapshot_words(&a.data), lint::effectfiles::snapshot_words(&b.data)));
-            let v = lint::effectfiles::snapshot(&a.data, &b.data, &fp);
+            reads = Some((lint::effectfiles::snapshot_words(data_a), lint::effectfiles::snapshot_words(data_b)));
+            let v = lint::effectfiles::snapshot(data_a, data_b, &fp);
             (less, unjudged) = (v.lost, v.unjudged);
         }
         "animation clip" => {
             reads = Some((clip_words(&x), clip_words(&y)));
-            match lint::carry::clip_moves(&x, &y, TURN, SHIFT) {
+            match lint::carry::clip_moves_full(&x, &y, TURN, SHIFT, SCALE) {
                 Ok(m) => {
-                    let skeleton = x.get("m_skeleton").and_then(Value::as_str).unwrap_or("");
-                    let names = bytes(a, &lint::deep::compiled(skeleton)).map(|d| lint::carry::bone_names(&d)).unwrap_or_default();
-                    moved = m.into_iter().map(|(i, d, u)| (names.get(i).cloned().unwrap_or_else(|| format!("bone {i}")), d, u)).collect();
+                    let skeleton = x.get("m_skeleton").or_else(|| y.get("m_skeleton")).and_then(Value::as_str).unwrap_or("");
+                    let skel_path = lint::deep::compiled(skeleton);
+                    let names = read_a(&skel_path).or_else(|| read_b(&skel_path)).map(|d| lint::carry::bone_names(&d)).unwrap_or_default();
+                    moved = m.into_iter().map(|(i, d, u, s)| (names.get(i).cloned().unwrap_or_else(|| format!("bone {i}")), d, u, s)).collect();
                 }
                 Err(e) => unjudged.push(format!("which bones move: {e}")),
             }
@@ -230,6 +330,11 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
             || k.starts_with('_') && k != "_class"
     };
     let mut changes = changes::between(&x, &y, &skip);
+    if kind == "animation clip" {
+        if let Some(rm) = root_motion_delta(&x, &y) {
+            changes.list.insert(0, rm);
+        }
+    }
     if kind == "sound" {
         let points = |v: &Value| v.at("m_pEnvelopeAnalyzer.m_curve.m_spline").map(|s| s.as_array().len()).unwrap_or(0);
         let whole = changes::between(x.get("m_pEnvelopeAnalyzer").unwrap_or(&Value::Null), y.get("m_pEnvelopeAnalyzer").unwrap_or(&Value::Null), &|_| false);
@@ -238,15 +343,27 @@ fn compare(a: &Loaded, b: &Loaded, game: &GameFiles) -> Result<Compared, String>
         }
     }
     // what lies outside the block that is compared value by value
-    let rest = match kind {
-        "sound" => Some(("samples", resource::sound::samples(&a.data), resource::sound::samples(&b.data))),
-        "snapshot" => Some(("points", block(&a.data, b"SNAP"), block(&b.data, b"SNAP"))),
-        _ => None,
-    };
-    if let Some((name, m, n)) = rest.filter(|(_, m, n)| m != n) {
-        changes.list.push(Change { path: name.into(), ours: Some(format!("{} bytes", m.len())), valve: Some(format!("other ones, {} bytes", n.len())), art: false });
+    match kind {
+        "sound" => {
+            let (m, n) = (resource::sound::samples(data_a), resource::sound::samples(data_b));
+            if m != n {
+                let (ha, hb) = (heard(data_a), heard(data_b));
+                let (sa, sb) = match (ha, hb) {
+                    (Ok(ha), Ok(hb)) => (heard_words(&ha, m.len()), heard_words(&hb, n.len())),
+                    _ => (format!("{} bytes", m.len()), format!("other ones, {} bytes", n.len())),
+                };
+                changes.list.push(Change { path: "samples".into(), ours: Some(sa), valve: Some(sb), art: false });
+            }
+        }
+        "snapshot" => {
+            let (m, n) = (block(data_a, b"SNAP"), block(data_b, b"SNAP"));
+            if m != n {
+                changes.list.push(Change { path: "points".into(), ours: Some(format!("{} bytes", m.len())), valve: Some(format!("other ones, {} bytes", n.len())), art: false });
+            }
+        }
+        _ => {}
     }
-    Ok(Compared { path: a.path.clone(), kind, a: a.label.clone(), b: b.label.clone(), reads, less, louder, unjudged, moved, changes })
+    Ok(Compared { path: path.to_string(), kind, a: label_a.to_string(), b: label_b.to_string(), reads, less, louder, unjudged, moved, changes })
 }
 
 fn state(c: &Change) -> &'static str {
@@ -267,7 +384,7 @@ fn to_json(c: &Compared) -> String {
         .strs("not_judged", &c.unjudged)
         .int("differ", c.differ() as i64)
         .int("not_listed", c.changes.more as i64)
-        .raw("bones", arr(c.moved.iter().map(|(n, d, u)| Obj::new().str("name", n).num("degrees", *d).num("units", *u).build())))
+        .raw("bones", arr(c.moved.iter().map(|(n, d, u, s)| Obj::new().str("name", n).num("degrees", *d).num("units", *u).num("scale", *s).build())))
         .raw("rows", arr(c.changes.list.iter().map(|r| Obj::new().str("name", &r.path).str("state", state(r)).opt_str("a", r.ours.as_deref()).opt_str("b", r.valve.as_deref()).build())))
         .build()
 }
@@ -290,8 +407,12 @@ fn print(c: &Compared, verbose: bool) {
     }
     let shown = if verbose { c.changes.list.len() } else { LISTED };
     let bones = if verbose { c.moved.len() } else { LISTED };
-    for (n, d, u) in c.moved.iter().take(bones) {
-        outln!("moved\t{n}\tup to {d:.1} degrees\t{u:.2} units");
+    for (n, d, u, s) in c.moved.iter().take(bones) {
+        if *s >= SCALE {
+            outln!("moved\t{n}\tup to {d:.1} degrees\t{u:.2} units\tscale {s:.2}");
+        } else {
+            outln!("moved\t{n}\tup to {d:.1} degrees\t{u:.2} units");
+        }
     }
     if c.moved.len() > bones {
         outln!("moved\tand {} more bone(s)\t\t", c.moved.len() - bones);
@@ -300,7 +421,7 @@ fn print(c: &Compared, verbose: bool) {
         outln!("{}\t{}\t{}\t{}", state(r), r.path, r.ours.as_deref().unwrap_or("-"), r.valve.as_deref().unwrap_or("-"));
     }
     if c.kind == "animation clip" {
-        outln!("{} bone(s) are held other than in b (by {TURN} degrees or {SHIFT} units at some moment)", c.moved.len());
+        outln!("{} bone(s) are held other than in b (by {TURN} degrees, {SHIFT} units or scale {SCALE} at some moment)", c.moved.len());
     }
     let left = c.changes.len().saturating_sub(shown);
     outln!("{} {}value(s) of this {} differ{}", c.changes.len(), if c.kind == "animation clip" { "other " } else { "" }, c.kind, if left > 0 && !verbose { format!(" ({left} more: --verbose or --json lists them)") } else if left > 0 { format!(" ({left} more than are listed)") } else { String::new() });
@@ -390,4 +511,28 @@ pub fn cmd_changes(args: &[String]) -> crate::R {
         return Err(format!("{} file(s) could not be compared", failed.len()).into());
     }
     Ok(if differ == 0 { ExitCode::SUCCESS } else { ExitCode::from(crate::cli::BROKEN) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heard_words_and_db_text_format_silence_and_levels() {
+        assert_eq!(db_text(0.0), "silent");
+        assert_eq!(db_text(1.0), "0.0 dB");
+        let h = resource::sound::Heard { seconds: 1.5, peak: 0.5, whole: 0.5, loud: 0.25, ear: 0.0, begins: 0.0, sounding: 1.0, loops: false, mark: 0 };
+        let w = heard_words(&h, 1234);
+        assert!(w.contains("1.50 s") && w.contains("loud -12.0 dB") && w.contains("ear silent") && w.contains("peak -6.0 dB") && w.contains("1234 bytes"), "{w}");
+    }
+
+    #[test]
+    fn root_motion_delta_reports_lost_vertical_travel() {
+        let clip = |zs: &str| resource::kv3::parse_text(&format!("{{ m_rootMotion = {{ m_transforms = [ {zs} ] }} }}")).unwrap();
+        let flat = clip("[ 0.0, 0.0, 0.0 ], [ 0.0, 0.0, 0.0 ]");
+        let climb = clip("[ 0.0, 0.0, 0.0 ], [ 0.0, 0.0, 42.0 ]");
+        assert!(root_motion_delta(&flat, &flat).is_none());
+        let d = root_motion_delta(&flat, &climb).unwrap();
+        assert!(d.path.contains("42.0 units vertical") && d.ours.as_deref() == Some("z 0.0") && d.valve.as_deref() == Some("z 42.0"), "{d:?}");
+    }
 }

@@ -31,7 +31,7 @@ SUPPORTED_PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 ALLOWED_SUBCOMMANDS = {
     "lint", "mesh", "cloth", "grade", "release", "build", "ls", "refs", "dump", "verify", "rules",
     "drift", "patchday", "policy", "check", "doctor", "csdk", "diff", "init", "heroes", "paths",
-    "changes", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "inspect",
+    "changes", "new", "footprint", "pack", "unpack", "scan", "kv", "textures", "rubric", "expr", "project", "inspect",
 }
 # `material` only as its read-only sub-commands (export and apply write files)
 MATERIAL_READS = {"inspect", "diff", "verify"}
@@ -45,7 +45,7 @@ DEFAULT_TIMEOUT = {"lint": 300, "mesh": 300, "cloth": 120, "grade": 600, "releas
                    "doctor": 60, "csdk": 60, "material": 300, "changes": 300, "diff": 300, "init": 300, "heroes": 60,
                    "headless_check": 900, "paths": 60,  # internal: game_folder()
                    "new": 300, "footprint": 300, "pack": 600, "unpack": 600,
-                   "scan": 600, "kv": 300, "textures": 300, "rubric": 30, "expr": 60, "inspect": 120, "scene_check": 120}
+                   "scan": 600, "kv": 300, "textures": 300, "rubric": 30, "expr": 60, "project": 60, "inspect": 120, "scene_check": 120}
 # What each exit code means (`magician --help`): 0 clean, 1 broken, 2 usage error, 3 refused on purpose, 4 re-prove,
 # 5 an update is available (`update --check` only, which no tool runs).
 EXIT_MEANING = {0: "clean", 1: "broken", 2: "usage error", 3: "refused", 4: "re-prove", 5: "update available"}
@@ -511,6 +511,16 @@ def t_expr(a):
     return data
 
 
+def t_project(a):
+    """`project --json`: a mod project's declared identity, owners and local archives."""
+    argv = ["project"]
+    if a.get("mod"):
+        argv += ["--mod", existing_file(a, "mod")]
+    data = json_result(run_magician("project", argv + ["--json"], a.get("timeout"), json_out=True), "project")
+    data["ok"] = data["run"]["exit_code"] == 0
+    return data
+
+
 def t_inspect(a):
     """`inspect --json`: which draws and materials make a part of the hero, and which pak each comes from."""
     argv = ["inspect"]
@@ -893,6 +903,8 @@ TOOLS = [
              "attrs": dict(STRINGS_PROP, description="Each input's range, as name=lo:hi."),
              "caps": dict(STRINGS_PROP, description="The most a parameter may give, as PARAM=max."),
              "timeout": TIMEOUT_PROP}, []), t_expr),
+    ("project", "Read-only: a mod project's declared identity, owners and local archives (magician.project/1).",
+     schema({"mod": {"type": "string", "description": "The mod.toml."}, "timeout": TIMEOUT_PROP}, []), t_project),
     ("inspect", "Read-only: the draws and materials that make a part of a mod's hero, the bones that carry them, and the pak "
                 "each file comes from (magician.part/1; ok when the part was found).",
      schema({"mod": {"type": "string", "description": "The mod.toml."}, "part": {"type": "string"},

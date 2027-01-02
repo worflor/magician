@@ -137,12 +137,14 @@ fn command(spec: &Spec, cmd: &str, switches: &[&str]) -> String {
             Takers::Every => !spec.passthrough.contains(&cmd),
             Takers::Only(l) => l.contains(&cmd),
         });
-        let switch = switches.contains(&o.as_str()) || o == "--json" || o == "--no-cache";
-        let value = match shared {
-            _ if switch => None,
+        let raw_value = match shared {
             Some(s) if !s.value.is_empty() => Some(s.value.to_string()),
-            _ => value_name(&forms, &o).or_else(|| inherited.iter().find(|i| **i == o).and_then(|_| value_name(&self::forms(spec.usage, "lint"), &o))),
+            Some(_) => None,
+            None => value_name(&forms, &o).or_else(|| inherited.iter().find(|i| **i == o).and_then(|_| value_name(&self::forms(spec.usage, "lint"), &o))),
         };
+        let passthrough_switch = spec.passthrough.contains(&cmd) && raw_value.is_none();
+        let switch = switches.contains(&o.as_str()) || o == "--json" || o == "--no-cache" || passthrough_switch;
+        let value = if switch { None } else { raw_value };
         let from = if shared.is_some() { "shared" } else if inherited.contains(&o) { "inherited" } else { "own" };
         Obj::new().str("name", &o).bool("takes_value", !switch).opt_str("value", value.as_deref()).bool("repeatable", repeatable.contains(&o)).str("declared", from).build()
     });
@@ -208,5 +210,21 @@ mod tests {
         assert!(doc.contains("{\"name\":\"--with\",\"takes_value\":true,\"value\":\"<vpk>\",\"repeatable\":true,\"declared\":\"own\"}"), "{doc}");
         assert!(doc.contains("{\"name\":\"--game\",\"takes_value\":true,\"value\":\"DIR\",\"repeatable\":false,\"declared\":\"shared\"}"), "{doc}");
         assert!(document(&spec, Some("frobnicate"), crate::SWITCHES).is_err());
+    }
+
+    #[test]
+    fn passthrough_switches_do_not_claim_to_take_values() {
+        let spec = crate::spec();
+        let has = |cmd: &str, opt: &str, takes_value: bool| {
+            let doc = document(&spec, Some(cmd), crate::SWITCHES).unwrap();
+            let needle = format!("\"name\":\"{opt}\",\"takes_value\":{takes_value}");
+            assert!(doc.contains(&needle), "{cmd} {opt}: expected {needle} in {doc}");
+        };
+        has("bundle", "--zip", false);
+        has("reprove", "--plan", false);
+        has("source", "--prune", false);
+        has("publish", "--ignore-gate", false);
+        has("publish", "--page", false);
+        has("publish", "--zip", true);
     }
 }

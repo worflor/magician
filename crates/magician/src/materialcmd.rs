@@ -339,22 +339,37 @@ fn terms(l: &Loaded, mode: DiffMode) -> Result<Vec<(String, String)>, String> {
         };
         out.push((slot.clone(), v));
     }
+    if !m.render_attributes.is_empty() {
+        let mut attrs = m.render_attributes.clone();
+        attrs.sort();
+        out.push(("render attributes".to_string(), attrs.join(", ")));
+    }
     out.extend(m.dynamic.iter().map(|(k, v)| (format!("dynamic {k}"), crate::exprcmd::plain(v))));
     out.sort_by_key(|(k, _)| k.to_ascii_lowercase());
     Ok(out)
 }
 
-/// What differs between two compiled materials: each parameter, slot and expression that isn't the same.
+/// What differs between two compiled materials: each parameter, slot, render attribute and expression that isn't the same.
 pub fn between(a: &[u8], b: &[u8]) -> Vec<lint::changes::Change> {
     let terms = |d: &[u8]| {
         let m = mat::from_compiled(d).ok()?;
         terms(&Loaded { m, path: String::new(), label: String::new(), srcs: vec![] }, DiffMode::Authored).ok()
     };
     let (Some(x), Some(y)) = (terms(a), terms(b)) else { return Vec::new() };
-    let (x, y): (std::collections::BTreeMap<_, _>, std::collections::BTreeMap<_, _>) = (x.into_iter().collect(), y.into_iter().collect());
-    let names: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
-    let row = |n: &String| lint::changes::Change { path: n.clone(), ours: x.get(n).cloned(), valve: y.get(n).cloned(), art: false };
-    names.into_iter().map(row).filter(|c| c.ours != c.valve).collect()
+    let get = |t: &[(String, String)], k: &str| t.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
+    let mut keys: Vec<String> = x.iter().chain(&y).map(|(k, _)| k.clone()).collect();
+    keys.sort_by_key(|k| k.to_ascii_lowercase());
+    keys.dedup_by(|u, v| u.eq_ignore_ascii_case(v));
+    keys.into_iter()
+        .filter_map(|k| {
+            let (ours, valve) = (get(&x, &k), get(&y, &k));
+            let same = match (&ours, &valve) {
+                (Some(u), Some(v)) => u == v || same_number(u, v),
+                _ => false,
+            };
+            (!same).then_some(lint::changes::Change { path: k, ours, valve, art: false })
+        })
+        .collect()
 }
 
 fn diff(args: &[String]) -> crate::R {
@@ -1403,5 +1418,17 @@ mod tests {
         assert!(compare(&img, 0, &tex, 0).unwrap().mean > 50.0);
         let w = compare_weighted(&img, 0, &tex, 0, true).unwrap();
         assert!(w.mean <= CHANNEL_TOLERANCE && w.max <= 8, "{} {}", w.mean, w.max);
+    }
+
+    #[test]
+    fn between_matches_int_and_float_and_reports_render_attributes() {
+        let vmat = |kv: &str| resource::synth_with(&[], &[(*b"DATA", resource::kv3::encode(&resource::kv3::parse_text(kv).unwrap()))]);
+        let a = vmat(r#"{ m_shaderName = "hero.vfx" m_intParams = [ { m_name = "g_Same" m_nValue = 1 } ] m_renderAttributesUsed = [ "z_attr" "a_attr" ] }"#);
+        let b = vmat(r#"{ m_shaderName = "hero.vfx" m_floatParams = [ { m_name = "g_same" m_flValue = 1.0 } ] m_renderAttributesUsed = [ "a_attr" "b_attr" ] }"#);
+        let diff = between(&a, &b);
+        assert_eq!(diff.len(), 1, "{diff:?}");
+        assert_eq!(diff[0].path, "render attributes");
+        assert_eq!(diff[0].ours.as_deref(), Some("a_attr, z_attr"));
+        assert_eq!(diff[0].valve.as_deref(), Some("a_attr, b_attr"));
     }
 }

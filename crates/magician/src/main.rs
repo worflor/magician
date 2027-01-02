@@ -198,9 +198,12 @@ Every other command:
                                                 level, or native hitbox records (JSON)
   magician dump --text FILE                     re-print a KV3 text file (e.g. a decompile) in the same form, to diff
   magician index [--game DIR] [--out FILE]      build the users index (who uses each game file) for shared-file lint
-  magician corpus [--game DIR] [--out FILE]     calibrate the rules on Valve's own content: how often each calibrated
+  magician corpus [--game DIR] [--only SECTION] [--out FILE]
+                                                calibrate the rules on Valve's own content: how often each calibrated
                                                 rule's test fires on the installed build's heroes, which are known to
-                                                work (cloth in the air, voice line length, attachments); writes
+                                                work (cloth in the air, voice line length, attachments); --only runs
+                                                attachments, cloth, voice, mesh, readable or effects (comma-separated,
+                                                no corpus.tsv overwrite unless --out is given); writes
                                                 <reference>/<build>/corpus.tsv, which `rules` reads
   magician specimens --mod <release>... --out DIR [--only CASE]... [--labels] [--replace] [--seen FILE] [--verify INDEX]
                                                 working mods broken on purpose, with labels, for people who build mod
@@ -2030,9 +2033,16 @@ fn cmd_index(args: &[String]) -> R {
 fn cmd_corpus(args: &[String]) -> R {
     let game = game_dir(args)?;
     let build = game_build(&game)?;
-    let out = flag(args, "--out").map(PathBuf::from).unwrap_or_else(|| reference_root().join(&build).join("corpus.tsv"));
+    let only = corpuscmd::parse_only(flag(args, "--only").as_deref())?;
+    let explicit_out = flag(args, "--out").map(PathBuf::from);
+    let default_out = reference_root().join(&build).join("corpus.tsv");
+    let out = match (&explicit_out, &only) {
+        (Some(p), _) => Some(p.as_path()),
+        (None, None) => Some(default_out.as_path()),
+        (None, Some(_)) => None,
+    };
     let base = installed_baseline(&game)?;
-    Ok(corpuscmd::run(&game, &build, &out, &base)?)
+    Ok(corpuscmd::run(&game, &build, out, &base, only.as_ref())?)
 }
 
 fn cmd_witness(args: &[String]) -> R {

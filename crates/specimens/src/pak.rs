@@ -67,7 +67,7 @@ impl Pak {
                 parts.entry(n).or_default().extend(&f.data[f.preload.min(f.data.len())..]);
             }
         }
-        let stem = self.name.trim_end_matches("_dir.vpk");
+        let stem = self.name.strip_suffix("_dir.vpk").unwrap_or(&self.name);
         parts.into_iter().map(|(n, bytes)| (format!("{stem}_{n:03}.vpk"), bytes)).collect()
     }
 
