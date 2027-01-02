@@ -66,7 +66,7 @@ fn clean() -> Vec<ModFile> {
 const PROVEN: &[&str] = &[
     "M001", "M002", "M010", "M011", "M012", "M020", "M021", "M030", "M031", "M040", "M041", "M050", "M061", "M070", "M071", "M051", "M052", "M060",
     "M013", "M032", "M033", "M042", "M062", "M063", "M064", "M065", "M072", "M073", "M074", "M081", "M082", "M083", "M084", "M090", "M091", "M092",
-    "M190", "M191", "M192",
+    "M190", "M191", "M192", "M193",
     // the mesh family: fixtures in mesh_fixtures.rs
     "M100", "M101", "M102", "M103", "M104", "M105", "M106", "M107", "M108", "M109", "M110", "M111", "M112", "M113",
     "M114", "M115", "M116", "M117", "M118", "M119", "M120", "M121", "M122", "M123", "M124", "M125", "M126", "M127",
@@ -2717,4 +2717,32 @@ fn m144_a_number_that_is_not_one_is_never_let_by() {
     assert!(said(&run_game(vec![file(LIGHT, as_file(valve.clone()))], &g, &fake)).is_empty());
     fake.files.insert(LIGHT.into(), as_file(nan(valve.clone(), "m_flConstantRadius")));
     assert!(said(&run_game(odd(), &g, &fake)).is_empty());
+}
+
+#[test]
+fn m193_flags_invalid_panorama_css_in_vcss_c() {
+    let css_res = |text: &str| {
+        let mut data = vec![0u8; 6];
+        data[4..6].copy_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(text.as_bytes());
+        resource::synth_with(&[], &[(*b"DATA", data)])
+    };
+    const PATH: &str = "panorama/styles/qol.vcss_c";
+    let mut g = game();
+    with(&mut g, &[PATH]);
+    let bad = css_res(".A { visibility: collapse !important; pointer-events: none; position: relative; }");
+    let f = run_game(vec![file(PATH, bad.clone())], &g, &Fake::default());
+    let m: Vec<&Finding> = f.iter().filter(|x| x.code == "M193").collect();
+    assert_eq!(m.len(), 3, "{f:?}");
+    assert!(m.iter().all(|x| x.severity == Severity::Warn));
+    // valid Panorama CSS produces nothing
+    let ok = css_res(".A { vertical-align: middle; z-index: 2; opacity-mask: none; position: 10px 20px 0px; }");
+    assert!(run_game(vec![file(PATH, ok)], &g, &Fake::default()).iter().all(|x| x.code != "M193"));
+    // any kind already present in Valve's copy at the same path is skipped
+    let valve = css_res(".A { pointer-events: none; }");
+    let fake = Fake { files: HashMap::from([(PATH.into(), valve)]), ..Default::default() };
+    let f = run_game(vec![file(PATH, bad)], &g, &fake);
+    let m: Vec<&Finding> = f.iter().filter(|x| x.code == "M193").collect();
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(m.iter().all(|x| !x.message.contains("pointer-events")), "{m:?}");
 }

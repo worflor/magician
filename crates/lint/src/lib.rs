@@ -14,6 +14,7 @@ pub mod carry;
 pub mod changes;
 pub mod cloth;
 pub mod corpus;
+pub mod css;
 pub mod cue;
 pub mod curve;
 pub mod deep;
@@ -95,7 +96,8 @@ pub struct Rule {
 /// M031 honors dynamic `panorama/images/` prefixes in `.vjs_c`/`.vts_c`; M122 says "model" rather than "hero".
 /// 21: M189 flags added/modified non-HTML `<tag>` markup that Panorama hides; M150 reports cross-build parameter
 /// removal/rename provenance when prior `material_params.tsv` snapshots exist.
-pub const JUDGEMENT: u32 = 21;
+/// 22: M193 checks compiled Panorama stylesheets (`.vcss_c`) for web-CSS constructs rejected or ignored by Panorama (0/463 on Valve build 6969).
+pub const JUDGEMENT: u32 = 22;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -105,6 +107,8 @@ pub const RULES: &[Rule] = &[
         in_game: "Backslashes, leading slashes or '..' in a VPK path never match an engine lookup; the file is dead weight. So is a path with a name no file can have (a drive's or stream's colon, a device such as CON), which can also make a tool that unpacks the pak write somewhere else." },
     Rule { code: "M192", name: "path-listed-twice", severity: Severity::Error,
         in_game: "The pak's list names one path twice (also counting case and slashes, which the game's lookup ignores). Only one entry can be the file at that path, and a tool that shows or checks the pak may show the other. Pack the pak again from the files. No packer in use writes such a list." },
+    Rule { code: "M193", name: "panorama-css-invalid", severity: Severity::Warn,
+        in_game: "A compiled Panorama stylesheet (.vcss_c) uses a web-CSS construct that Panorama rejects or silently ignores (!important, hittest/hittestchildren in CSS, pointer-events, justify-content, align-items, flex-direction, gap, float, top/bottom/left/right, unset, display: flex/grid/inline-flex/block/inline-block, or position: absolute/relative/fixed/sticky). None appear in Valve's 463 stock build 6969 stylesheets. Replace with Panorama equivalents (selector specificity, XML/JS hittest, flow-children, align, margin, or 3-length position)." },
     Rule { code: "M010", name: "uncompiled-source", severity: Severity::Error,
         in_game: "The game only loads compiled resources (*_c). A source .vmdl/.vmat/.vpcf in a VPK is ignored." },
     Rule { code: "M011", name: "loose-media", severity: Severity::Warn,
@@ -1051,6 +1055,7 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
     }
 
     unreadable(input, &mut out);
+    panorama_css(input, &mut out);
     compiled_by(input, &mut out);
     deep_rules(input, &referenced, &mut out);
     stale_leftovers(input, &mut out);
@@ -1113,6 +1118,28 @@ fn unreadable(input: &Input, out: &mut Vec<Finding>) {
                 resource::check::Issue::Unchecked(m) if compared => finding("M144", Some(p), format!("not checked against Valve's: {m}")),
                 resource::check::Issue::Unchecked(m) => finding("M191", Some(p), format!("not checked: {m}")),
             });
+        }
+    }
+}
+
+/// M193: compiled Panorama stylesheets checked for web-CSS constructs Panorama rejects or ignores, skipping any kind already present in Valve's copy.
+fn panorama_css(input: &Input, out: &mut Vec<Finding>) {
+    let files: Vec<&ModFile> = input.files.iter().filter(|f| ext_of(&f.path).eq_ignore_ascii_case("vcss_c")).collect();
+    let found = par::map(&files, |f| {
+        let issues = css::check_compiled(&f.data);
+        if issues.is_empty() {
+            return Vec::new();
+        }
+        let valve_kinds: HashSet<&'static str> = input
+            .game
+            .and_then(|g| g.read(&f.path))
+            .map(|d| css::check_compiled(&d).into_iter().map(|i| i.kind).collect())
+            .unwrap_or_default();
+        issues.into_iter().filter(|i| !valve_kinds.contains(i.kind)).collect::<Vec<_>>()
+    });
+    for (f, issues) in files.iter().zip(found) {
+        for issue in issues {
+            out.push(finding("M193", Some(&f.path), issue.detail));
         }
     }
 }
