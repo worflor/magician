@@ -132,6 +132,37 @@ pub fn cmd_diff(args: &[String]) -> R {
     };
     let verbose = args.iter().any(|x| x == "--verbose");
     let (pa, pb) = (Path::new(pa.as_str()), Path::new(pb.as_str()));
+    let is_plain = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "gi" | "cfg" | "txt" | "vcfg"));
+    if is_plain(pa) && is_plain(pb) {
+        let xa = std::fs::read(pa).map_err(|e| format!("{}: {e}", pa.display()))?;
+        let xb = std::fs::read(pb).map_err(|e| format!("{}: {e}", pb.display()))?;
+        let (sa, sb) = (grade::sha256::hex(&xa), grade::sha256::hex(&xb));
+        let (na, nb) = apart(pa, pb);
+        if xa == xb {
+            say!("the same file: sha256 {sa}");
+            if json_mode() {
+                outln!("{}", diff_json("the same file", [(pa, &sa, 1), (pb, &sb, 1)], 1, &[]));
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        let d = crate::says::differences(&na, &xa, &xb, &|_| None, &|_| None);
+        let changes = vec![(na.clone(), Change::Changed("text differs".into(), d))];
+        let state = "different";
+        say!("{state}: {na} vs {nb}");
+        if let Change::Changed(_, d) = &changes[0].1 {
+            let shown = if verbose { d.list.len() } else { LISTED.max(20) };
+            for c in d.list.iter().take(shown) {
+                say!("  {}", crate::says::line(c, &na, &nb));
+            }
+            if d.len() > shown {
+                say!("  and {} more{}", d.len() - shown, if verbose { "" } else { " (--verbose)" });
+            }
+        }
+        if json_mode() {
+            outln!("{}", diff_json(state, [(pa, &sa, 1), (pb, &sb, 1)], 0, &changes));
+        }
+        return Ok(ExitCode::from(cli::BROKEN));
+    }
     let (a, b) = (open(pa)?, open(pb)?);
     let (all_a, all_b) = (hashes(&a)?, hashes(&b)?);
     let (sa, sb) = (all_a[0].clone(), all_b[0].clone());

@@ -73,7 +73,7 @@ const PROVEN: &[&str] = &[
     "M128", "M129", "M130", "M131", "M132", "M133", "M134", "M135", "M136", "M137", "M138", "M139", "M140",
     "M141", "M142", "M143", "M144", "M145", "M146", "M147", "M148", "M149", "M150", "M151", "M152", "M153", "M154", "M155", "M156", "M157", "M158", "M160", "M170", "M171", "M172", "M173",
     // effects, through walls, game data, settings: fixtures in effect_fixtures.rs
-    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185", "M186", "M187", "M188",
+    "M174", "M175", "M176", "M177", "M178", "M179", "M180", "M181", "M182", "M183", "M184", "M185", "M186", "M187", "M188", "M189",
 ];
 
 #[path = "mesh_fixtures.rs"]
@@ -2188,6 +2188,46 @@ fn m188_shader_guard_flags_inert_param_without_double_reporting_m143() {
     let decal = res_kv(&[], &[(b"DATA", kv(r#"{ m_shaderName = "projected_decals.vfx" m_intParams = [ { m_name = "F_SPECULAR" m_nValue = 1 } ] }"#))]);
     let f2 = run_gg(vec![file(MAT, decal)]);
     assert!(f2.iter().any(|x| x.code == "M188" && x.message.contains("F_SPECULAR") && x.message.contains("F_NORMAL_MAP")), "{f2:#?}");
+}
+
+#[test]
+fn m189_localization_checks_syntax_duplicates_missing_and_placeholders() {
+    struct LocGame(&'static [u8]);
+    impl Game for LocGame {
+        fn read(&self, p: &str) -> Option<Vec<u8>> {
+            (p == "resource/localization/citadel_main/citadel_main_english.txt").then(|| self.0.to_vec())
+        }
+        fn users(&self, _: &str) -> Vec<String> { Vec::new() }
+    }
+    let path = "resource/localization/citadel_main/citadel_main_english.txt";
+    let valve = br#""lang" { "Language" "English" "Tokens" { "A" "Hi {s:who}" "B" "New patch line" } }"#;
+    let mod_txt = br#""lang" { "Language" "English" "Tokens" { "A" "Hey" "a" "Dup" } }"#;
+    // Deadlock ships localization files loose on disk (absent from baseline.tsv): Game::read must still supply Valve's copy.
+    let b = game();
+    let lg = LocGame(valve);
+    let f = lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(path, mod_txt.to_vec())], base: Some(&b), built_against: None, original_refs: no_originals(), game: Some(&lg), deep: false, fair_play: &policy::DEFAULT });
+    let m189: Vec<&Finding> = f.iter().filter(|x| x.code == "M189").collect();
+    assert!(m189.iter().any(|x| x.message.contains("duplicate")), "{m189:#?}");
+    assert!(m189.iter().any(|x| x.message.contains("missing") && x.message.contains("B")), "{m189:#?}");
+    assert!(m189.iter().any(|x| x.message.contains("placeholders") && x.message.contains("A")), "{m189:#?}");
+    let broken = br#""lang" { "Tokens" { "A" "unclosed }"#;
+    let f2 = lint(&Input { vpk_name: "pak03_dir.vpk".into(), files: vec![file(path, broken.to_vec())], base: Some(&b), built_against: None, original_refs: no_originals(), game: Some(&lg), deep: false, fair_play: &policy::DEFAULT });
+    assert!(f2.iter().any(|x| x.code == "M189" && x.severity == Severity::Error), "{f2:#?}");
+    assert!(f2.iter().any(|x| x.code == "M189" && x.severity == Severity::Warn && x.message.contains("missing") && x.message.contains("B")), "{f2:#?}");
+}
+
+#[test]
+fn m031_honors_panorama_dynamic_prefixes_but_flags_unrelated_orphans() {
+    let js = br#"const DECK_DIR = "s2r://panorama/images/deck/"; img.SetImage(`${IMG}rp_vol_${idx}`);"#;
+    let script = file("panorama/scripts/ui.vjs_c", resource::synth_with(&[], &[(*b"DATA", js.to_vec())]));
+    let deck_card = file("panorama/images/deck/ace.vtex_c", vec![0]);
+    let rp = file("panorama/images/ui/rp_vol_0.vtex_c", vec![0]);
+    let junk = file("panorama/images/unrelated/orphan.vtex_c", vec![0]);
+    let f = run(vec![script, deck_card, rp, junk], Some(&game()), None);
+    let m31: Vec<&str> = f.iter().filter(|x| x.code == "M031").filter_map(|x| x.path.as_deref()).collect();
+    assert!(m31.contains(&"panorama/images/unrelated/orphan.vtex_c"), "{m31:?}");
+    assert!(!m31.contains(&"panorama/images/deck/ace.vtex_c"), "{m31:?}");
+    assert!(!m31.contains(&"panorama/images/ui/rp_vol_0.vtex_c"), "{m31:?}");
 }
 
 /// A 1x1 BGRA8888 texture of one colour (B, G, R, A), or a 2x1 one of two.

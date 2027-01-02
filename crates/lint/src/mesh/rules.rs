@@ -891,7 +891,7 @@ pub fn budget_rules(o: &Census, valve: Option<&Census>, out: &mut Out) {
                 out.push(("M122", format!("LOD{k}: {:.2} vertices per triangle, Valve's {:.2}: UV and normal splits cost vertex work with no visible gain", vpt(a), vpt(b))));
             }
             if k > 0 && a.tris as f64 > BUDGET_RATIO * b.tris as f64 && a.tris > b.tris + BUDGET_MIN_TRIS {
-                out.push(("M122", format!("LOD{k}: {} triangles, Valve's {} ({:.1}x): the distant hero costs more than Valve's", a.tris, b.tris, a.tris as f64 / b.tris.max(1) as f64)));
+                out.push(("M122", format!("LOD{k}: {} triangles, Valve's {} ({:.1}x): the distant model costs more than Valve's", a.tris, b.tris, a.tris as f64 / b.tris.max(1) as f64)));
             }
         }
         // how far each lower LOD is cut down, against how far Valve cuts its own at this path (a model Valve
@@ -900,7 +900,7 @@ pub fn budget_rules(o: &Census, valve: Option<&Census>, out: &mut Out) {
             let keep = |l: &[super::census::LodStats]| l[k].verts as f64 / l[0].verts.max(1) as f64;
             let (a, b) = (keep(&o.lods), keep(&v.lods));
             if v.lods[k].verts > 0 && a > BUDGET_RATIO * b && o.lods[k].verts > v.lods[k].verts + BUDGET_MIN_TRIS / 2 {
-                out.push(("M122", format!("LOD{k} keeps {:.0}% of LOD0's vertices, Valve's keeps {:.0}% (limit {BUDGET_RATIO}x Valve's): the distant hero is barely cheaper than the near one", 100.0 * a, 100.0 * b)));
+                out.push(("M122", format!("LOD{k} keeps {:.0}% of LOD0's vertices, Valve's keeps {:.0}% (limit {BUDGET_RATIO}x Valve's): the distant model is barely cheaper than the near one", 100.0 * a, 100.0 * b)));
             }
         }
         lod_inversions(o, Some(v), out);

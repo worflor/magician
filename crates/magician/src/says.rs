@@ -33,7 +33,10 @@ pub fn differences(
         "vmat_c" => crate::materialcmd::between(a, b),
         "vtex_c" => texture(a, b),
         "vmdl_c" => return model(a, b),
-        "vxml_c" => layout(a, b),
+        "vxml_c" => return layout(a, b),
+        "vcss_c" | "vjs_c" | "vts_c" | "vsvg_c" => return panorama_text(a, b),
+        "txt" if lint::localize::is_localization_path(path) => return localization(a, b),
+        "gi" | "cfg" | "txt" | "vcfg" => return text_lines(a, b),
         _ if crate::changescmd::reads(path) => {
             return match crate::changescmd::values(path, a, b, read_a, read_b) {
                 Ok(c) => c,
@@ -45,8 +48,11 @@ pub fn differences(
     Changes { list, more: 0 }
 }
 
-/// What differs in a compiled Panorama layout: element ids and panel types (`lint::layout`).
-fn layout(a: &[u8], b: &[u8]) -> Vec<Change> {
+const MAX_TEXT_DIFFS: usize = 200;
+
+/// What differs in a compiled Panorama layout: element ids and panel types (`lint::layout`), falling back to text lines
+/// when the id and panel-type sets are unchanged (e.g. attribute or stylesheet edits).
+fn layout(a: &[u8], b: &[u8]) -> Changes {
     let mut out = Vec::new();
     let set_diff = |label: &str, xa: Option<std::collections::BTreeSet<String>>, xb: Option<std::collections::BTreeSet<String>>, out: &mut Vec<Change>| {
         let (Some(p), Some(q)) = (xa, xb) else { return };
@@ -59,7 +65,106 @@ fn layout(a: &[u8], b: &[u8]) -> Vec<Change> {
     };
     set_diff("layout id", lint::layout::ids(a), lint::layout::ids(b), &mut out);
     set_diff("panel type", lint::layout::panel_types(a), lint::layout::panel_types(b), &mut out);
-    out
+    if !out.is_empty() {
+        return Changes { list: out, more: 0 };
+    }
+    panorama_text(a, b)
+}
+
+/// Extract text payload from a compiled Panorama resource (`u32 crc + u16 names + entries + text`) or bare text.
+fn panorama_body(data: &[u8]) -> Option<String> {
+    let r = resource::parse(data).ok()?;
+    let d = resource::block_bytes(data, r.block(b"DATA")?);
+    if d.is_empty() {
+        return None;
+    }
+    if !d.contains(&0) {
+        if let Ok(t) = std::str::from_utf8(d) {
+            return Some(t.to_string());
+        }
+    }
+    let names = u16::from_le_bytes([*d.get(4)?, *d.get(5)?]);
+    let mut at = 6usize;
+    for _ in 0..names {
+        let end = d.get(at..)?.iter().position(|&c| c == 0)?;
+        at = at.checked_add(end + 1 + 8)?;
+    }
+    let text = d.get(at..)?;
+    std::str::from_utf8(text).ok().map(str::to_string)
+}
+
+fn panorama_text(a: &[u8], b: &[u8]) -> Changes {
+    let (Some(ta), Some(tb)) = (panorama_body(a), panorama_body(b)) else {
+        return Changes::default();
+    };
+    line_diff(&ta, &tb)
+}
+
+fn text_lines(a: &[u8], b: &[u8]) -> Changes {
+    let (Ok(ta), Ok(tb)) = (lint::localize::decode_text(a), lint::localize::decode_text(b)) else {
+        return Changes::default();
+    };
+    line_diff(&ta, &tb)
+}
+
+fn line_diff(ta: &str, tb: &str) -> Changes {
+    let lines = |t: &str| {
+        let mut m: BTreeMap<String, usize> = BTreeMap::new();
+        for l in t.lines().map(|s| s.trim_end_matches('\r').trim()).filter(|s| !s.is_empty()) {
+            let s = if l.chars().count() > 140 { format!("{}...", l.chars().take(140).collect::<String>()) } else { l.to_string() };
+            *m.entry(s).or_insert(0) += 1;
+        }
+        m
+    };
+    let (ma, mb) = (lines(ta), lines(tb));
+    let keys: std::collections::BTreeSet<&String> = ma.keys().chain(mb.keys()).collect();
+    let mut list = Vec::new();
+    let mut more = 0usize;
+    for k in keys {
+        let (ca, cb) = (ma.get(k).copied().unwrap_or(0), mb.get(k).copied().unwrap_or(0));
+        if ca == cb {
+            continue;
+        }
+        if list.len() >= MAX_TEXT_DIFFS {
+            more += 1;
+            continue;
+        }
+        let (oa, ob) = match (ca, cb) {
+            (0, n) => (None, Some(if n == 1 { "present".into() } else { format!("{n}x") })),
+            (n, 0) => (Some(if n == 1 { "present".into() } else { format!("{n}x") }), None),
+            (x, y) => (Some(format!("{x}x")), Some(format!("{y}x"))),
+        };
+        list.push(row(format!("line {k}"), oa, ob));
+    }
+    Changes { list, more }
+}
+
+fn localization(a: &[u8], b: &[u8]) -> Changes {
+    let (fa, fb) = (lint::localize::parse(a), lint::localize::parse(b));
+    if !fa.has_tokens && !fb.has_tokens {
+        return text_lines(a, b);
+    }
+    let keys: std::collections::BTreeSet<&String> = fa.tokens.keys().chain(fb.tokens.keys()).collect();
+    let mut list = Vec::new();
+    let mut more = 0usize;
+    let cut = |s: &str| if s.chars().count() > 96 { format!("{}...", s.chars().take(96).collect::<String>()) } else { s.to_string() };
+    for k in keys {
+        let (va, vb) = (fa.tokens.get(k), fb.tokens.get(k));
+        if va.map(|x| x.1.as_str()) == vb.map(|x| x.1.as_str()) {
+            continue;
+        }
+        if list.len() >= MAX_TEXT_DIFFS {
+            more += 1;
+            continue;
+        }
+        let orig = va.or(vb).map(|x| x.0.as_str()).unwrap_or(k.as_str());
+        list.push(row(
+            format!("token {orig}"),
+            va.map(|x| format!("{:?}", cut(&x.1))),
+            vb.map(|x| format!("{:?}", cut(&x.1))),
+        ));
+    }
+    Changes { list, more }
 }
 
 /// The values of a file's data block.
@@ -325,5 +430,20 @@ mod tests {
         assert!(td.iter().any(|c| c.path.starts_with("mip 1 ")), "{td:?}");
         assert!(td.iter().any(|c| c.path.starts_with("mip 2 ")), "{td:?}");
         assert!(!td.iter().any(|c| c.path.starts_with("red,")), "{td:?}");
+    }
+
+    #[test]
+    fn panorama_scripts_and_localization_diff_semantically() {
+        let js = |body: &[u8]| resource::synth_with(&[], &[(*b"DATA", body.to_vec())]);
+        let d = differences("panorama/scripts/hud.vjs_c", &js(b"const a = 1;\nconst b = 2;\n"), &js(b"const a = 1;\nconst b = 3;\n"), &|_| None, &|_| None);
+        assert!(d.list.iter().any(|c| c.path.contains("const b = 2;")), "{d:?}");
+        assert!(d.list.iter().any(|c| c.path.contains("const b = 3;")), "{d:?}");
+
+        let la = br#""lang" { "Tokens" { "A" "Hello" "B" "Old" } }"#;
+        let lb = br#""lang" { "Tokens" { "A" "Hello" "B" "New" "C" "Added" } }"#;
+        let ld = differences("resource/localization/citadel_main/citadel_main_english.txt", la, lb, &|_| None, &|_| None);
+        assert_eq!(ld.list.len(), 2, "{ld:?}");
+        assert!(ld.list.iter().any(|c| c.path == "token B"), "{ld:?}");
+        assert!(ld.list.iter().any(|c| c.path == "token C" && c.ours.is_none()), "{ld:?}");
     }
 }

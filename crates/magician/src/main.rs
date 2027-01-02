@@ -2263,9 +2263,79 @@ fn witness_server(paks: &[PathBuf], args: &[String], console: &str, own: &str) -
 fn cmd_lint(args: &[String]) -> R {
     let p = positional(args);
     if p.is_empty() {
-        return Err("lint <mod.vpk>...".into());
+        return Err("lint <mod.vpk|gameinfo.gi>...".into());
+    }
+    if p.len() == 1 && Path::new(&p[0]).extension().is_some_and(|e| e.eq_ignore_ascii_case("gi")) {
+        return lint_gameinfo(Path::new(&p[0]), args);
     }
     print_lint(&lint_group(&p.iter().map(PathBuf::from).collect::<Vec<_>>(), args)?)
+}
+
+fn lint_gameinfo(path: &Path, args: &[String]) -> R {
+    let now = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let game = game_dir(args).ok();
+    let build = load_base(args).ok().map(|b| b.build).unwrap_or_else(|| "unknown".into());
+    let mut findings: Vec<lint::Finding> = Vec::new();
+    let push = |out: &mut Vec<lint::Finding>, sev: Severity, msg: String| {
+        out.push(lint::Finding { severity: sev, code: "M179", name: lint::rule("M179").name, path: Some(path.display().to_string()), message: msg });
+    };
+    let (_, syntax) = crate::gameinfo::parse_checked(&now);
+    for e in syntax {
+        push(&mut findings, Severity::Error, format!("gameinfo.gi syntax error: {e}"));
+    }
+    let stock = game.as_deref().and_then(|g| {
+        let citadel = g.join("citadel");
+        crate::doctor::stock_gameinfo(&citadel, (build != "unknown").then_some(build.as_str()))
+            .map(|(_, p)| p)
+            .or_else(|| Some(citadel.join("gameinfo.gi")))
+    });
+    let mut stock_text: Option<String> = None;
+    if let Some(sp) = stock.as_deref() {
+        if let Ok(st) = std::fs::read_to_string(sp) {
+            let d = crate::gameinfo::diff(&now, &st);
+            for sec in crate::gameinfo::missing_sections(&now, &st) {
+                push(&mut findings, Severity::Warn, format!("missing stock GameInfo section '{sec}'"));
+            }
+            if !d.missing.is_empty() {
+                push(&mut findings, Severity::Warn, format!("SearchPaths lacks stock entries: {}", d.missing.join(", ")));
+            }
+            if !d.added.is_empty() {
+                push(&mut findings, Severity::Info, format!("SearchPaths adds: {}", d.added.join(", ")));
+            }
+            if d.reordered {
+                push(&mut findings, Severity::Warn, "SearchPaths reorders stock entries (first match wins)".into());
+            }
+            if !d.restricted.is_empty() {
+                push(&mut findings, Severity::Warn, format!("modifies matchmaking-restricted section(s): {}", d.restricted.join(", ")));
+            }
+            stock_text = Some(st);
+        }
+    }
+    let known = game.as_deref().and_then(crate::gameinfo::live_convars);
+    let au = crate::gameinfo::audit_convars(&now, known.as_ref(), stock_text.as_deref());
+    for (k, vals) in au.conflicting {
+        push(&mut findings, Severity::Warn, format!("ConVar '{k}' set multiple times with conflicting values: {}", vals.join(" -> ")));
+    }
+    for (k, vals) in au.duplicates {
+        let mut distinct: Vec<&str> = Vec::new();
+        for v in &vals {
+            if !distinct.contains(&v.as_str()) {
+                distinct.push(v);
+            }
+        }
+        let msg = if distinct.len() == 1 {
+            format!("ConVar '{k}' set {} times with the same value ({})", vals.len(), distinct[0])
+        } else {
+            format!("ConVar '{k}' set {} times with equivalent boolean values ({})", vals.len(), distinct.join(" / "))
+        };
+        push(&mut findings, Severity::Info, msg);
+    }
+    for (k, near) in au.unknown {
+        let hint = near.map_or(String::new(), |n| format!(" (nearest live identifier: {n})"));
+        push(&mut findings, Severity::Warn, format!("ConVar '{k}' not found in build {build}'s game binaries (removed, renamed, or typoed){hint}"));
+    }
+    let name = path.display().to_string();
+    print_lint(&apply_allowances(findings, &[], false, &std::collections::HashSet::new(), &build, &name, flag(args, "--json-out").as_deref())?)
 }
 
 fn cmd_pack(args: &[String]) -> R {

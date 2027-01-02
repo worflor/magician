@@ -8,7 +8,9 @@
 //! while any party member is running Tools-mode, or has unsupported changes`, on one community page, UNVERIFIED here).
 //! The stock file is the backup `install` keeps of each build's file before its first edit.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
+use std::path::Path;
 
 /// A KeyValues node: a key with a value or a block of nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,24 +46,42 @@ enum Token {
 }
 
 /// The tokens of a KeyValues text: `//` comments, quoted or bare words, `{` `}` blocks.
-fn tokens(b: &[u8]) -> Vec<Token> {
+fn tokens(b: &[u8]) -> (Vec<Token>, Vec<String>) {
     let mut toks = Vec::new();
+    let mut errors = Vec::new();
     let mut i = 0;
+    let mut line = 1usize;
     while i < b.len() {
         match b[i] {
+            b'\n' => {
+                line += 1;
+                i += 1;
+            }
             b'/' if b.get(i + 1) == Some(&b'/') => {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
                 }
             }
             b'"' => {
+                let start_line = line;
                 let start = i + 1;
                 i += 1;
+                let mut closed = false;
                 while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\n' {
+                        line += 1;
+                    }
                     i += 1;
                 }
+                if i < b.len() {
+                    closed = true;
+                } else {
+                    errors.push(format!("unclosed quote starting at line {start_line}"));
+                }
                 toks.push(Token::Word(start..i));
-                i += 1;
+                if closed {
+                    i += 1;
+                }
             }
             c @ (b'{' | b'}') => {
                 toks.push(if c == b'{' { Token::Open } else { Token::Close });
@@ -79,18 +99,45 @@ fn tokens(b: &[u8]) -> Vec<Token> {
             }
         }
     }
-    toks
+    (toks, errors)
 }
 
 /// The nodes of a KeyValues text (a conditional `[$X]` after a value is kept with it). A text that does not close its
 /// blocks is read as far as it goes.
 pub fn parse(text: &str) -> Vec<Node> {
-    nodes(text, &tokens(text.as_bytes()), &mut 0, 0)
+    parse_checked(text).0
+}
+
+/// The same as [`parse`], also reporting unclosed quotes and unbalanced braces.
+pub fn parse_checked(text: &str) -> (Vec<Node>, Vec<String>) {
+    let (toks, mut errors) = tokens(text.as_bytes());
+    let mut depth = 0isize;
+    let mut bad_close = 0usize;
+    for tok in &toks {
+        match tok {
+            Token::Open => depth += 1,
+            Token::Close => {
+                if depth == 0 {
+                    bad_close += 1;
+                } else {
+                    depth -= 1;
+                }
+            }
+            Token::Word(_) => {}
+        }
+    }
+    if bad_close > 0 {
+        errors.push(format!("{bad_close} unexpected closing brace(s) '}}'"));
+    }
+    if depth > 0 {
+        errors.push(format!("{depth} unclosed brace(s) '{{'"));
+    }
+    (nodes(text, &toks, &mut 0, 0), errors)
 }
 
 /// Where the value of `key` stands in the first block called `block`, however deep that is.
 pub fn value_at(text: &[u8], block: &str, key: &str) -> Option<Range<usize>> {
-    let t = tokens(text);
+    let t = tokens(text).0;
     let is = |r: &Range<usize>, name: &str| text[r.clone()].eq_ignore_ascii_case(name.as_bytes());
     let named = |w: &[Token]| matches!(w, [Token::Word(r), Token::Open] if is(r, block));
     let mut at = t.windows(2).position(named)? + 2;
@@ -164,6 +211,177 @@ pub fn search_paths(text: &str) -> Vec<(String, String)> {
         Node::Leaf(k, v) => Some((k, v)),
         _ => None,
     }).collect()
+}
+
+/// Direct leaf `(name, value)` entries in `GameInfo.ConVars` in file order (preserving duplicates; nested blocks
+/// such as `rate { min default max }` are excluded).
+pub fn convars(text: &str) -> Vec<(String, String)> {
+    sections(text)
+        .into_iter()
+        .find_map(|n| match n {
+            Node::Block(k, c) if k.eq_ignore_ascii_case("ConVars") => Some(c),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|n| match n {
+            Node::Leaf(k, v) => Some((k, v)),
+            Node::Block(_, _) => None,
+        })
+        .collect()
+}
+
+/// Top-level `GameInfo` block sections present in `stock` and absent in `current`.
+pub fn missing_sections(current: &str, stock: &str) -> Vec<String> {
+    let have: BTreeSet<String> = sections(current).into_iter().filter_map(|n| match n {
+        Node::Block(k, _) => Some(k.to_ascii_lowercase()),
+        Node::Leaf(_, _) => None,
+    }).collect();
+    let mut out: Vec<String> = sections(stock).into_iter().filter_map(|n| match n {
+        Node::Block(k, _) if !have.contains(&k.to_ascii_lowercase()) => Some(k),
+        _ => None,
+    }).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Result of auditing a `gameinfo.gi`'s `ConVars` section.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ConVarAudit {
+    pub total: usize,
+    /// ConVars repeated with the same value across every occurrence.
+    pub duplicates: Vec<(String, Vec<String>)>,
+    /// ConVars repeated with differing values (only the last or engine-chosen value takes effect).
+    pub conflicting: Vec<(String, Vec<String>)>,
+    /// ConVars absent from the build's DLL string tables, with an optional nearest match (`<= 2` edits).
+    pub unknown: Vec<(String, Option<String>)>,
+}
+
+/// Exact word-boundary ASCII identifiers collected from the installed build's DLLs (`bin/win64` and `citadel/bin/win64`).
+pub fn live_convars(game: &Path) -> Option<HashSet<String>> {
+    let mut out = HashSet::new();
+    let mut read_any = false;
+    for dir in [game.join("bin").join("win64"), game.join("citadel").join("bin").join("win64")] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            read_any = true;
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_alphabetic() || b == b'_' {
+                    let start = i;
+                    i += 1;
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                    let len = i - start;
+                    if (3..=96).contains(&len) {
+                        if let Ok(s) = std::str::from_utf8(&bytes[start..i]) {
+                            out.insert(s.to_ascii_lowercase());
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    read_any.then_some(out)
+}
+
+fn edit_distance(a: &str, b: &str, cap: usize) -> usize {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > cap {
+        return cap + 1;
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(!ca.eq_ignore_ascii_case(cb));
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        if cur.iter().min().is_some_and(|m| *m > cap) {
+            return cap + 1;
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+fn nearest_convar(name: &str, known: &HashSet<String>) -> Option<String> {
+    let probe = name.trim_start_matches('/').to_ascii_lowercase();
+    if probe.len() < 4 {
+        return None;
+    }
+    known
+        .iter()
+        .filter(|k| k.len().abs_diff(probe.len()) <= 2 && k.as_str() != probe)
+        .map(|k| (edit_distance(&probe, k, 2), k))
+        .filter(|(d, _)| *d <= 2)
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+        .map(|(_, k)| k.clone())
+}
+
+fn convar_eq(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let norm = |s: &str| match s.to_ascii_lowercase().as_str() {
+        "0" | "false" => Some(false),
+        "1" | "true" => Some(true),
+        _ => None,
+    };
+    matches!((norm(a), norm(b)), (Some(x), Some(y)) if x == y)
+}
+
+fn convar_list_eq(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| convar_eq(x, y))
+}
+
+/// Audit a `gameinfo.gi`'s `ConVars` block for duplicates, conflicting values, and ConVars missing from `known`.
+/// When `stock` is given, ConVars already present in the stock file are treated as known (Valve keeps some tools-only
+/// or stripped ConVars in stock `gameinfo.gi`), and duplicates inherited verbatim from stock are not reported.
+pub fn audit_convars(text: &str, known: Option<&HashSet<String>>, stock: Option<&str>) -> ConVarAudit {
+    let mut stock_by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(st) = stock {
+        for (k, v) in convars(st) {
+            stock_by_key.entry(k.to_ascii_lowercase()).or_default().push(v);
+        }
+    }
+    let list = convars(text);
+    let total = list.len();
+    let mut by_key: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    for (k, v) in list {
+        let entry = by_key.entry(k.to_ascii_lowercase()).or_insert_with(|| (k, Vec::new()));
+        entry.1.push(v);
+    }
+    let mut audit = ConVarAudit { total, ..ConVarAudit::default() };
+    for (low, (orig, vals)) in by_key {
+        let stock_vals = stock_by_key.get(&low);
+        if vals.len() > 1 {
+            let inherited = stock_vals.is_some_and(|sv| convar_list_eq(&vals, sv));
+            if !inherited {
+                if vals.iter().all(|v| convar_eq(&vals[0], v)) {
+                    audit.duplicates.push((orig.clone(), vals));
+                } else {
+                    audit.conflicting.push((orig.clone(), vals));
+                }
+            }
+        }
+        if let Some(known) = known {
+            if !known.contains(&low) && stock_vals.is_none() {
+                audit.unknown.push((orig, nearest_convar(&low, known)));
+            }
+        }
+    }
+    audit
 }
 
 /// What a `gameinfo.gi` changes against the stock file of its build.
@@ -263,5 +481,23 @@ mod tests {
         for none in ["", "ModelDoc", "ModelDoc { features", "ModelDoc { } features a", "ModelDoc { features { a b } }"] {
             assert_eq!(of(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn audits_convars_syntax_and_missing_sections() {
+        let bad = "\"GameInfo\" { ConVars { \"a\" \"1\" \"a\" \"2\" \"b\" \"0\" \"b\" \"0\" \"c\" \"1\" \"c\" \"true\" \"d\" \"0\" \"d\" \"0\" \"e\" \"1\" \"rate\" { \"min\" \"1\" } \"/typo_var\" \"1\" } ";
+        let (_, errs) = parse_checked(bad);
+        assert!(errs.iter().any(|e| e.contains("unclosed brace")), "{errs:?}");
+        let known: HashSet<String> = ["a", "b", "c", "d", "good_var"].into_iter().map(String::from).collect();
+        let stock = "\"GameInfo\" { Physics { } ConVars { \"d\" \"0\" \"d\" \"0\" \"e\" \"1\" } }";
+        let au = audit_convars(bad, Some(&known), Some(stock));
+        assert_eq!(au.total, 10, "nested rate block excluded");
+        assert_eq!(au.conflicting.len(), 1);
+        assert_eq!(au.conflicting[0].0, "a");
+        let dup_names: Vec<&str> = au.duplicates.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(dup_names, vec!["b", "c"], "bool-equivalent duplicate grouped; stock-inherited 'd' skipped");
+        assert_eq!(au.unknown.len(), 1, "stock-inherited 'e' skipped");
+        assert_eq!(au.unknown[0].0, "/typo_var");
+        assert_eq!(missing_sections(bad, stock), vec!["Physics"]);
     }
 }

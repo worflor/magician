@@ -203,6 +203,18 @@ impl lint::Game for GameFiles {
                 }
             }
         }
+        // Deadlock ships resource/localization/**/*.txt loose on disk rather than inside pak01_dir.vpk.
+        if lint::localize::is_localization_path(path) {
+            let norm = path.replace('\\', "/");
+            if !norm.contains(':') && !norm.starts_with('/') && !norm.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+                for root in ["citadel", "core"] {
+                    let full = self.game.join(root).join(crate::build::native(&norm));
+                    if full.is_file() {
+                        return std::fs::read(full).ok();
+                    }
+                }
+            }
+        }
         None
     }
     fn users(&self, path: &str) -> Vec<String> {

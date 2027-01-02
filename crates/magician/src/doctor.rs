@@ -75,6 +75,14 @@ fn gameinfo_check(citadel: &Path, build: Option<&str>) -> Check {
     let older = if build.is_some_and(|b| b != of) { format!(" (build {of}'s; this build's is not on record)") } else { String::new() };
     let d = crate::gameinfo::diff(&now, &st);
     let mut said = Vec::new();
+    let (_, syntax) = crate::gameinfo::parse_checked(&now);
+    if !syntax.is_empty() {
+        said.push(format!("syntax error(s): {}", syntax.join("; ")));
+    }
+    let missing_sec = crate::gameinfo::missing_sections(&now, &st);
+    if !missing_sec.is_empty() {
+        said.push(format!("missing stock GameInfo section(s){older}: {}", missing_sec.join(", ")));
+    }
     if !d.missing.is_empty() {
         said.push(format!("SearchPaths lacks {} of the stock file{older}: a block pasted from an older guide or another manager, so what those paths mount does not load", d.missing.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")));
     }
@@ -86,6 +94,18 @@ fn gameinfo_check(citadel: &Path, build: Option<&str>) -> Check {
     }
     if !d.restricted.is_empty() {
         said.push(format!("{} differ from the stock file{older}: a party with such a change is refused matchmaking ('has unsupported changes', a community report, UNVERIFIED here)", d.restricted.join(", ")));
+    }
+    let known = citadel.parent().and_then(crate::gameinfo::live_convars);
+    let au = crate::gameinfo::audit_convars(&now, known.as_ref(), Some(&st));
+    if !au.conflicting.is_empty() {
+        said.push(format!("{} ConVar(s) set more than once with conflicting values: {}", au.conflicting.len(), au.conflicting.iter().take(4).map(|(k, v)| format!("{k} ({})", v.join(" -> "))).collect::<Vec<_>>().join(", ")));
+    }
+    if !au.duplicates.is_empty() {
+        said.push(format!("{} duplicate ConVar(s): {}", au.duplicates.len(), au.duplicates.iter().take(4).map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    if !au.unknown.is_empty() {
+        let more = if au.unknown.len() > 6 { format!(" (+{} more)", au.unknown.len() - 6) } else { String::new() };
+        said.push(format!("{} ConVar(s) not found in this build's game binaries: {}{more}", au.unknown.len(), au.unknown.iter().take(6).map(|(k, s)| match s { Some(n) => format!("{k} (nearest: {n})"), None => k.clone() }).collect::<Vec<_>>().join(", ")));
     }
     if said.is_empty() {
         return c("gameinfo", State::Ok, format!("as the stock file{older}, with the addons mount; no section a config must not touch is changed"), None);

@@ -25,6 +25,7 @@ pub mod gamedata;
 pub mod integrity;
 pub mod layout;
 pub mod ledger;
+pub mod localize;
 pub mod matconst;
 pub mod matparams;
 pub mod pbrcombo;
@@ -90,7 +91,9 @@ pub struct Rule {
 /// 16: M147 respects block-compressed 4x4 and 3-mip AO chains; M083 also checks `m_Constraints`; M184 checks custom hero
 /// materials under `materials/`; M186 catches unoriented extruded cloth tips; M187 catches `"none"` opvars and `sync_bpm 0`.
 /// 19: M188 quotients materials by exact `(features, params)` configuration so template clones do not inflate Bonferroni support.
-pub const JUDGEMENT: u32 = 19;
+/// 20: M189 checks KeyValues1 localization files (syntax, duplicates, missing Valve tokens, placeholder drift);
+/// M031 honors dynamic `panorama/images/` prefixes in `.vjs_c`/`.vts_c`; M122 says "model" rather than "hero".
+pub const JUDGEMENT: u32 = 20;
 
 /// The rule catalogue: one home for codes, names and in-game consequences.
 pub const RULES: &[Rule] = &[
@@ -330,6 +333,8 @@ pub const RULES: &[Rule] = &[
         in_game: "A sound stack opvar operator sets input_field_name to empty or 'none' (logs failed-to-get-field-none every frame in game), or a sound event sets sync_bpm to 0 (a queued citadel_music event with sync_bpm 0 never starts). Verified 0/58 stack files and 0/161 event files on Valve's build." },
     Rule { code: "M188", name: "shader-guard-missing", severity: Severity::Warn,
         in_game: "A compiled material sets a parameter or feature whose Bonferroni-significant Galois feature guard (derived automatically over each shader's distinct (features, params) Valve configurations on this build so template clones count once, 0 Valve counterexamples, p * H < 1e-6) is turned off. The compiler keeps valid names under disabled feature branches, so the setting silently does nothing in game." },
+    Rule { code: "M189", name: "localization-drift", severity: Severity::Warn,
+        in_game: "A KeyValues1 localization file under resource/localization/ has a syntax/encoding error (truncates or drops the file: an error), duplicate token keys, Valve tokens missing from the mod's copy (newer patch strings render as raw #Token_Name in game), or format placeholders ({s:name}, {d:count}, %s1) that disagree with Valve's string." },
     Rule { code: "M060", name: "model-document-replaced", severity: Severity::Info,
         in_game: "Replacing a .vmdl_c replaces the WHOLE model document: hitboxes, attachments, cloth, LODs and anim events come from your file. Run the contract check against the original." },
 ];
@@ -760,6 +765,8 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
 
     let mod_paths: HashSet<&str> = input.files.iter().map(|f| f.path.as_str()).collect();
     let mut referenced: HashSet<String> = HashSet::new();
+    let mut dyn_dirs: Vec<String> = Vec::new();
+    let mut dyn_stems: Vec<String> = Vec::new();
     // what each file of the mod names, for which of them the game reaches (M030 on a file it never reads)
     let mut names: HashMap<&str, Vec<String>> = HashMap::new();
     // For M033: the first mod file that names each debug-marked target.
@@ -847,6 +854,42 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
             continue;
         }
 
+        if localize::is_localization_path(p) {
+            let valve = input.game.and_then(|g| g.read(p)).map(|d| localize::parse(&d));
+            let replaces_loc = valve.is_some() || input.base.is_some_and(|b| b.contains(p));
+            let ours = localize::parse(&f.data);
+            if replaces_loc || ours.has_tokens {
+                let drift = localize::compare(&ours, valve.as_ref());
+                if !drift.errors.is_empty() {
+                    out.push(Finding {
+                        severity: Severity::Error,
+                        ..finding("M189", Some(p), format!("broken localization syntax/encoding: {}", drift.errors.iter().take(4).cloned().collect::<Vec<_>>().join("; ")))
+                    });
+                }
+                if !drift.duplicates.is_empty() {
+                    let more = if drift.duplicates.len() > 5 { format!(" (+{} more)", drift.duplicates.len() - 5) } else { String::new() };
+                    out.push(Finding {
+                        severity: Severity::Warn,
+                        ..finding("M189", Some(p), format!("{} duplicate token key(s) in Tokens: {}{more}", drift.duplicates.len(), drift.duplicates.iter().take(5).cloned().collect::<Vec<_>>().join(", ")))
+                    });
+                }
+                if !drift.missing.is_empty() {
+                    let more = if drift.missing.len() > 6 { format!(" (+{} more)", drift.missing.len() - 6) } else { String::new() };
+                    out.push(Finding {
+                        severity: Severity::Warn,
+                        ..finding("M189", Some(p), format!("{} Valve token(s) on this build are missing from this copy (render as raw #Token_Name in game): {}{more}", drift.missing.len(), drift.missing.iter().take(6).cloned().collect::<Vec<_>>().join(", ")))
+                    });
+                }
+                if !drift.placeholder_mismatches.is_empty() {
+                    let sample: Vec<String> = drift.placeholder_mismatches.iter().take(4).map(|(k, v, o)| format!("{k} (Valve: {}, mod: {})", v.join(" "), o.join(" "))).collect();
+                    let more = if drift.placeholder_mismatches.len() > 4 { format!(" (+{} more)", drift.placeholder_mismatches.len() - 4) } else { String::new() };
+                    out.push(Finding {
+                        severity: Severity::Warn,
+                        ..finding("M189", Some(p), format!("{} token(s) changed format placeholders: {}{more}", drift.placeholder_mismatches.len(), sample.join("; ")))
+                    });
+                }
+            }
+        }
         if ext.ends_with("_c") {
             match resource::parse(&f.data) {
                 Err(e) => out.push(finding("M021", Some(p), e.to_string())),
@@ -858,6 +901,11 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
                         let named = panorama_refs(&f.data);
                         names.entry(p).or_default().extend(named.iter().cloned());
                         referenced.extend(named);
+                        if matches!(ext.as_str(), "vjs_c" | "vts_c") {
+                            let (dirs, stems) = panorama_prefixes(&f.data);
+                            dyn_dirs.extend(dirs);
+                            dyn_stems.extend(stems);
+                        }
                     }
                     // A layout compiled into a `LaCo` block keeps its tree LZ4-compressed, so its scripts and styles
                     // (`panorama/scripts/x.vjs_c` under SCRIPTS) are read from the decoded tree, not the raw bytes.
@@ -1005,7 +1053,12 @@ pub fn lint_resources(input: &Input) -> Vec<Finding> {
                 continue;
             }
             let replaces = base.contains(p);
-            if !replaces && !referenced.contains(p) && !p.starts_with("materials/default/") {
+            let dyn_covered = p.starts_with("panorama/images/") && {
+                let base_name = p.rsplit('/').next().unwrap_or(p);
+                dyn_dirs.iter().any(|d| p.starts_with(d.as_str()))
+                    || dyn_stems.iter().any(|s| base_name.starts_with(s.as_str()))
+            };
+            if !replaces && !referenced.contains(p) && !dyn_covered && !p.starts_with("materials/default/") {
                 let others = p.starts_with("sounds/vo/").then(|| line_of_others(p, base, voices.get_or_insert_with(|| voice_folders(base)))).flatten();
                 out.push(finding("M031", Some(p), match others {
                     Some((hero, q)) => format!("neither replaces a game file nor is referenced by the mod: a line Valve records for other heroes ({q}), not for {hero}, so no sound event plays it"),
@@ -1121,6 +1174,65 @@ pub fn panorama_refs(data: &[u8]) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Dynamic image directory prefixes and filename-stem prefixes found in Panorama JS/TS scripts
+/// (e.g. `const DECK_DIR = "s2r://panorama/images/deck/";`, `` `s2r://panorama/images/cards/${g.key}.vtex` ``,
+/// or `` img.SetImage(`${IMG}rp_vol_${idx}`) ``). Used by `M031` so assets loaded dynamically by the
+/// mod's own scripts are not reported as orphaned.
+pub fn panorama_prefixes(data: &[u8]) -> (Vec<String>, Vec<String>) {
+    let text = String::from_utf8_lossy(data);
+    let mut dirs = Vec::new();
+    let mut stems = Vec::new();
+    let stop = |c: char| matches!(c, '"' | '\'' | '`' | ')' | '(' | ' ' | ';' | ',' | '\n' | '\r' | '\t' | '\0' | '<' | '>');
+    for (key, root) in [
+        ("s2r://panorama/images/", "panorama/images/"),
+        ("file://{images}/", "panorama/images/"),
+    ] {
+        for (i, _) in text.match_indices(key) {
+            let rest = &text[i + key.len()..];
+            let end = rest.find(stop).unwrap_or(rest.len());
+            let body = &rest[..end];
+            if let Some(at) = body.find("${") {
+                let before = body[..at].to_ascii_lowercase();
+                if let Some((dir, stem)) = before.rsplit_once('/') {
+                    let prefix = format!("{root}{dir}/");
+                    dirs.push(prefix);
+                    if stem.len() >= 3 {
+                        stems.push(stem.to_string());
+                    }
+                } else {
+                    dirs.push(root.to_string());
+                }
+            } else if body.ends_with('/') && !body.is_empty() {
+                dirs.push(format!("{root}{}", body.to_ascii_lowercase()));
+            }
+        }
+    }
+    let mentions_images = text.contains("panorama/images/") || text.contains("file://{images}/") || text.contains("SetImage");
+    if mentions_images {
+        for (i, _) in text.match_indices("${") {
+            let bytes = text.as_bytes();
+            let mut start = i;
+            while start > 0 {
+                let b = bytes[start - 1];
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                    start -= 1;
+                } else {
+                    break;
+                }
+            }
+            let stem = text[start..i].to_ascii_lowercase();
+            if stem.len() >= 4 && stem.ends_with('_') && !dirs.iter().any(|d| d.ends_with(&format!("/{stem}"))) {
+                stems.push(stem);
+            }
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    stems.sort();
+    stems.dedup();
+    (dirs, stems)
 }
 
 /// Words that mark a path as debug content when they are a whole token of it. Whole tokens only: `testing`,
